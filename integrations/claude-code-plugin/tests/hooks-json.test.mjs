@@ -189,12 +189,12 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   assert.deepEqual(at("SessionEnd", "both"), []);
 });
 
-test("at a prompt the launcher loads a lookup's script, and the row lines' script, only where its options leave it on", () => {
+test("at a prompt the launcher loads a lookup's script, and loom-prompt-rows, only where its options leave it on", () => {
   const at = (env) => waitedScripts("UserPromptSubmit", {}, env);
   const PACK = { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
   // The default install: the code pointers' script, which sends them where the
-  // checkout is indexed, in a mode with the code plane; the repository's row
-  // lines and the recall, in a mode with the memory plane.
+  // checkout is indexed, in a mode with the code plane; loom-prompt-rows and
+  // the recall, in a mode with the memory plane.
   assert.deepEqual(at({}), ["loom-prompt-pack", "loom-prompt-rows", "loom-prompt-recall"]);
   assert.deepEqual(at({ LOOM_MODE: "code" }), ["loom-prompt-pack"]);
   assert.deepEqual(at({ LOOM_MODE: "memory" }), ["loom-prompt-rows", "loom-prompt-recall"]);
@@ -202,7 +202,7 @@ test("at a prompt the launcher loads a lookup's script, and the row lines' scrip
   assert.deepEqual(at(PACK), ["loom-prompt-pack", "loom-prompt-rows", "loom-prompt-recall"]);
   assert.deepEqual(at({ LOOM_PROMPT_PACK: "on", LOOM_MODE: "code" }), ["loom-prompt-pack"]);
   assert.deepEqual(at({ ...PACK, LOOM_MODE: "memory" }), ["loom-prompt-rows", "loom-prompt-recall"]);
-  // Turned off, by the option, the variable or a value that names no setting: the row lines stay.
+  // Turned off, by the option, the variable or a value that names no setting: loom-prompt-rows stays.
   assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }), ["loom-prompt-rows", "loom-prompt-recall"]);
   assert.deepEqual(at({ LOOM_PROMPT_PACK: "off", LOOM_MODE: "code" }), []);
   assert.deepEqual(at({ ...PACK, LOOM_PROMPT_PACK: "off" }), ["loom-prompt-rows", "loom-prompt-recall"]);
@@ -214,12 +214,13 @@ test("at a prompt the launcher loads a lookup's script, and the row lines' scrip
     "loom-prompt-pack",
     "loom-prompt-rows",
   ]);
-  // The row lines are the test report's: its switch leaves their script unloaded, and the lookups as they are.
+  // The lines loom-prompt-rows prints are the test report's: its switch leaves the script unloaded, and the
+  // lookups as they are.
   for (const off of [{ LOOM_TEST_REPORT: "off" }, { CLAUDE_PLUGIN_OPTION_TEST_REPORT: "false" }]) {
     assert.deepEqual(at(off), ["loom-prompt-pack", "loom-prompt-recall"]);
     assert.deepEqual(at({ ...off, LOOM_PROMPT_PACK: "off", LOOM_PROMPT_RECALL: "off" }), []);
   }
-  // With both lookups off the row lines' script is the one loaded.
+  // With both lookups off loom-prompt-rows is the one loaded.
   assert.deepEqual(at({ LOOM_PROMPT_PACK: "off", LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-rows"]);
   // Everything a prompt gets turned off: no script is loaded, whatever the others say.
   for (const silenced of [{ LOOM_PROMPT_CONTEXT: "off" }, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }]) {

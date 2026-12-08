@@ -2053,6 +2053,15 @@ test("the prompt's context off stops the cost line, with the code pointers on or
   assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
 });
 
+test("the row script started alone reads no row in code mode: the rows are the memory plane's", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t, { get: row() });
+  const box = sandbox(t, server);
+  assert.deepEqual(await ask(box, { script: "loom-prompt-rows", extra: { LOOM_MODE: "code" } }), QUIET);
+  assert.deepEqual(server.sent("memory.get"), []);
+});
+
 test("a checkout with no remote, and a folder outside a checkout, have no row to read", {
   skip: WINDOWS,
 }, async (t) => {
@@ -2098,9 +2107,13 @@ test("a bug report's context is the pointer block, then the cost line, then the 
   assert.deepEqual({ code: r.code, stderr: r.stderr }, { code: 0, stderr: "" });
   // One answer, the bytes the pointer hook and the row hook each print, joined by a line end.
   assert.equal(r.stdout, `${JSON.stringify(packPayload(`${BLOCK}\n${lines}`))}\n`);
+  // The two reads are sent together: either may arrive first.
   assert.deepEqual(
-    server.requests.filter((q) => q.op === "memory.get").map((q) => q.body.memory_key),
-    [KEY, flagsKey({ repo: { id: REPO } })],
+    server.requests
+      .filter((q) => q.op === "memory.get")
+      .map((q) => q.body.memory_key)
+      .sort(),
+    [KEY, flagsKey({ repo: { id: REPO } })].sort(),
   );
   // With the pointers off the same lines come alone, from the session's state.
   assert.equal(context(await ask(box, { extra: { LOOM_PROMPT_PACK: "off" } })), lines);

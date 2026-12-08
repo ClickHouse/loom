@@ -31,12 +31,13 @@
 // Each row is one `memory.get`, and the two are sent together. The session
 // keeps the row it read last, a miss too, with the checkout it was read in: a
 // later bug report in that checkout sends no read. A read is waited for no
-// longer than the pointer search is by default (`PROMPT_TIMEOUT_MS`, 2,500 ms),
-// and no longer than a lower LOOM_HOOK_TIMEOUT_MS. A read that has not answered
-// by then, or that failed, gives no line and keeps nothing: the next bug report
-// asks again. The git calls that resolve the checkout's scope come before the
-// first read, in this thread and each bounded at 1,500 ms, where no script of
-// the prompt has resolved it in the process.
+// longer than the default bound of a prompt that asks the code index for no
+// pick (`PROMPT_TIMEOUT_MS`, 2,500 ms), and no longer than a lower
+// LOOM_HOOK_TIMEOUT_MS. A read that has not answered by then, or that failed,
+// gives no line and keeps nothing: the next bug report asks again. The git
+// calls that resolve the checkout's scope come before the first read, in this
+// thread and each bounded at 1,500 ms, where no script of the prompt has
+// resolved it in the process.
 //
 // Under Claude Code the launcher (loom-record) joins the lines after the
 // pointer block and before the recall, and prints the three as one answer when

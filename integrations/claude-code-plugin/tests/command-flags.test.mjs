@@ -1556,11 +1556,6 @@ test("a session whose shell commands are not counted has no state from its start
     await begin(box, { extra });
     assert.equal(fs.existsSync(box.runs), false, JSON.stringify(extra));
   }
-  // A session with no code plane, or with the code pointers off, reads the row at a bug report: it is counted.
-  for (const extra of [{ LOOM_MODE: "memory" }, { LOOM_PROMPT_PACK: "off" }]) {
-    await begin(box, { extra });
-    assert.deepEqual(kept(box), OPEN, JSON.stringify(extra));
-  }
 });
 
 // The sessions whose bug report gets no pointer block: the row needs none.

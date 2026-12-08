@@ -1,11 +1,12 @@
 // The launcher: at a prompt, after a tool call, at Stop and at SessionEnd the
 // host waits for a hand-off, not for a recording request; it also waits, in
 // the same process, for the scripts whose answer it reads (a prompt's two
-// lookups and its repository row lines, a tool call's context and test line,
-// the gates at Stop); before a compaction it waits for the records.
-// Each case runs hooks/loom-record.mjs as the host does against a fake Loom
-// that keeps its answers back until the test lets them go, so "the hook
-// returned" and "the record arrived" are observed apart.
+// lookups, a bug report's test cost and command conventions lines, a tool
+// call's context and test line, the gates at Stop); before a compaction it
+// waits for the records. Each case runs hooks/loom-record.mjs as the host
+// does against a fake Loom that keeps its answers back until the test lets
+// them go, so "the hook returned" and "the record arrived" are observed
+// apart.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";

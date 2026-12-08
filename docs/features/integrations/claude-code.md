@@ -97,13 +97,13 @@ end of this section are the exceptions. The plugin sends:
   minute or more starts; a session that has the test report reads that row with one
   `memory.get` at a bug report, unless it keeps the row it read in that checkout
   ([what a whole run costs](#what-a-whole-run-costs); `LOOM_TEST_REPORT=off` stops both,
-  `LOOM_SESSION_MEMORY=off` the write, and `LOOM_PROMPT_CONTEXT=off` the read and with
-  it the write; Claude Code only);
+  `LOOM_SESSION_MEMORY=off` the write, and `LOOM_PROMPT_CONTEXT=off` the read and with it
+  the write; Claude Code only);
 - for a flag a session added to a command it had already run, the program's name, three
   counts of sessions and the flag's word or a hash of the program's name and the word,
   to `memory.set` at the session's end, as one memory row a repository; a session reads
-  that row with one `memory.get` at a bug report, unless it keeps the row it read in
-  that checkout ([command conventions](#command-conventions); the same switches, and
+  that row with one `memory.get` at a bug report, unless it keeps the row it read in that
+  checkout ([command conventions](#command-conventions); the same switches, and
   `LOOM_PROMPT_CONTEXT=off` stops the count too; Claude Code on a POSIX host only);
 - a run record (the first prompt as its goal, the last reply) and a working-memory note
   (goal, git status, files edited, last reply);
@@ -288,7 +288,7 @@ plugin, not the server.
 | `local_first`    | `false`                                                                                                                          | `true` stands the code shunt down (same as `LOOM_CODE_LOCAL_FIRST=on`)                                                                                                                    |
 | `prompt_pack`    | `auto`                                                                                                                           | `auto`, `on` or `off`: the code index's pointers for a prompt, at `auto` where this Loom holds the checkout's own repository (same as `LOOM_PROMPT_PACK`; [below](#what-a-prompt-gets))   |
 | `prompt_recall`  | `first`                                                                                                                          | `first`, `on` or `off`: the memory recall for a prompt (same as `LOOM_PROMPT_RECALL`)                                                                                                     |
-| `prompt_context` | `true`                                                                                                                           | `false` stops everything the plugin adds to a prompt: code pointers, a bug report's repository lines and memory recall (same as `LOOM_PROMPT_CONTEXT=off`)                                |
+| `prompt_context` | `true`                                                                                                                           | `false` stops everything the plugin adds to a prompt: code pointers, a bug report's test cost and command conventions lines and memory recall (same as `LOOM_PROMPT_CONTEXT=off`)         |
 | `stop_test_gate` | `false`                                                                                                                          | `true` holds the end of a session that changed code and ran no test since, once (same as `LOOM_TEST_GATE=stop`; [the test gate](#the-test-gate))                                          |
 | `test_report`    | `true`                                                                                                                           | `false` stops the result-file option in `PYTEST_ADDOPTS`, the failure digest, the test cost note and command conventions (as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report)) |
 
@@ -1182,14 +1182,14 @@ that arrives later replaces that close
   close itself (**SessionEnd budget**, below).
 - The launcher also runs, in its own process, the scripts whose answer the session waits
   for and prints what they answered as one answer, so an event starts one process: at a
-  prompt the code pointers, a bug report's repository lines and the recall, after a tool
-  call the file's memory, the mentor hint, the blast radius and the test line (the last
-  only after a command that may have written a file), at Stop the gates the install runs.
-  Each script's text is unchanged and on a line of its own; gates that hold the same stop
-  give one block. A script that throws, or is still running when the wait for its answer
-  is over, has no answer, and the others keep theirs. Before a tool call the host starts
-  the one script wired for the tool, and before a shell command none unless the command
-  runs `gh`.
+  prompt the code pointers, a bug report's test cost and command conventions lines and the
+  recall, after a tool call the file's memory, the mentor hint, the blast radius and the
+  test line (the last only after a command that may have written a file), at Stop the
+  gates the install runs. Each script's text is unchanged and on a line of its own; gates
+  that hold the same stop give one block. A script that throws, or is still running when
+  the wait for its answer is over, has no answer, and the others keep theirs. Before a
+  tool call the host starts the one script wired for the tool, and before a shell command
+  none unless the command runs `gh`.
 - Before a compaction the launcher runs the event's scripts itself and returns when they
   have, so the working-memory note is written before the compaction's primer reads it.
 - The namespace audit is asked once per session by the first prompt's detached process,
@@ -1232,7 +1232,7 @@ text sent with its lines, without the code it pastes.
 | ---------------- | --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `prompt_pack`    | `LOOM_PROMPT_PACK`    | `auto`  | `auto`: where this Loom holds the checkout's own repository, each prompt is searched in its index and up to three pointers are added (`loom-prompt-pack.mjs`); elsewhere no prompt text is sent. `on`: each prompt is searched in whatever index Loom matched to the checkout. `off`: never. |
 | `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: memory is asked once, on the first qualifying prompt of a session (`loom-prompt-recall.mjs`). `on`: every one. `off`: never, and the SessionStart primer of a new session searches memory for the project instead of listing its pinned and newest rows.                            |
-| `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: neither lookup runs, whatever the two rows above say, and a bug report gets no repository lines. Nothing is added to a prompt and its text goes to no lookup.                                                                                                                           |
+| `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: neither lookup runs, whatever the two rows above say, and a bug report gets no test cost or command conventions line. Nothing is added to a prompt and its text goes to no lookup.                                                                                                      |
 
 A variable outranks its option. Codex and a hand-wired client have no install option
 and set the variable.
@@ -1240,9 +1240,9 @@ and set the variable.
 A prompt that reads as a bug report also gets the lines of two memory rows of the
 checkout's repository: the test cost line
 ([what a whole run costs](#what-a-whole-run-costs)) and the command conventions lines
-([command conventions](#command-conventions)). A script of their own reads the rows by
-key (`loom-prompt-rows.mjs`). It sends no prompt text and needs the memory plane and no
-code index, so each switch does one thing:
+([command conventions](#command-conventions)). A script of their own reads the rows by key
+(`loom-prompt-rows.mjs`). It sends no prompt text and needs the memory plane and no code
+index, so each switch does one thing:
 
 - `prompt_pack` off removes only the pointer block. The lines still come, and the
   session's shell commands are still counted for the conventions;
@@ -1289,8 +1289,8 @@ code index, so each switch does one thing:
 - **`on` and `off`.** `on` searches whatever index the lookup matched to the checkout:
   the checkout's own, else the `upstream` remote's, another
   remote's, a fork's parent's or the one `code_repo` names; it also looks up a checkout
-  whose entry has lapsed. `--config prompt_pack=off`, or `LOOM_PROMPT_PACK=off`, sends
-  no prompt to the code index: the agent still has the code tools, and
+  whose entry has lapsed. `--config prompt_pack=off`, or `LOOM_PROMPT_PACK=off`, sends no
+  prompt to the code index: the agent still has the code tools, and
   [the instruction block](#the-instruction-block) says when to search. The hook has only
   the prompt's text to search with, and no rule it can apply tells a list that names the
   code a task changes from one that does not, so the pointers are candidates to check.
@@ -1515,7 +1515,7 @@ Beyond the off switches in the table:
 | `LOOM_CONTEXT_RUNS`                | `false`                   | include recent runs in the primer; `LOOM_CONTEXT_RUNS_LIMIT` (8) bounds them                                                                                                                 |
 | `LOOM_PROMPT_RECALL_MIN_CONF`      | `0.5`                     | minimum `retrieval_confidence` before the prompt recall injects anything                                                                                                                     |
 | `LOOM_PROMPT_RECALL_MAX_CHARS`     | `1600`                    | cap on the injected recall; a record that does not fit is left out, the first is cut when none fits                                                                                          |
-| `LOOM_PROMPT_CONTEXT`              | `on`                      | `off`: nothing is added to a prompt, neither code pointers nor a bug report's repository lines nor recall (the `prompt_context` option)                                                      |
+| `LOOM_PROMPT_CONTEXT`              | `on`                      | `off`: nothing is added to a prompt, neither code pointers nor a bug report's test cost and command conventions lines nor recall (the `prompt_context` option)                               |
 | `LOOM_PROMPT_RECALL`               | `first`                   | the prompt recall: `first`, `on` or `off` (the `prompt_recall` option)                                                                                                                       |
 | `LOOM_PROMPT_PACK`                 | `auto`                    | `auto` adds code pointers to a prompt where this Loom holds the checkout's own repository, `on` searches whatever index Loom matched to the checkout, `off` never (the `prompt_pack` option) |
 | `LOOM_PROMPT_PACK_TOP_K`           | `3`                       | pointers per prompt                                                                                                                                                                          |
@@ -1922,8 +1922,8 @@ session's end): a file of a worktree or a submodule under the checkout is anothe
 checkout's, and one git ignores is not the repository's.
 
 **What a prompt gets.** A prompt that reads as a bug report
-([what a prompt gets](#what-a-prompt-gets)) carries one more line, under its code
-pointers or alone where it gets none:
+([what a prompt gets](#what-a-prompt-gets)) carries one more line, under its code pointers
+or alone where it gets none:
 
 ```text
 Test cost in this repository (measured in earlier sessions): a whole run of tests/test_big.py collects about 8000 cases and takes about 140 s. A run filtered with -k takes about 2 s. Check a change with -k selections of the cases it affects. A whole run needs a shell call timeout of about 210000 ms, more than the default 120000 ms.
@@ -1970,8 +1970,8 @@ What it does not do:
   row does not say how its run was started: a session that runs the file only in
   parallel lowers a row that a serial run made, a row under 60 s prints nothing, and the
   next serial run raises it again;
-- a session none of whose prompts read the row stores nothing: one with no bug report,
-  one in a checkout with no remote, and every session with the prompt's context off;
+- a session none of whose prompts read the row stores nothing: one with no bug report, one
+  in a checkout with no remote, and every session with the prompt's context off;
 - a session stores only where it ends in the checkout of the row it read last: one that
   ends in a checkout whose row it read before a bug report in another checkout stores
   nothing;
@@ -2373,8 +2373,8 @@ Command conventions in this repository (counted in earlier sessions, from the fi
   start at the first session that converged on the pair, and the line says so;
 - a prompt gets two lines at most, for the pairs with the most converged sessions;
 - the line gives the counts and no instruction;
-- the row is read with one `memory.get`, by the script that reads the test cost row,
-  and waited for 2.5 s at most. A read that fails or takes longer adds nothing;
+- the row is read with one `memory.get`, by the script that reads the test cost row, and
+  waited for 2.5 s at most. A read that fails or takes longer adds nothing;
 - the session keeps the row it read, with the checkout it was read in. A later bug
   report in that checkout sends no read;
 - the line is made of the row's program, flag and counts. A value that is not the stored
@@ -2394,8 +2394,8 @@ What it does not do:
 - a change of folder or a program that the call's text does not spell as its own word
   is not seen: an alias, a shell function, an `eval`, a variable that expands to one. A
   run after such a change is noted in the command's folder;
-- a session none of whose prompts read the row stores nothing: one with no bug report,
-  one in a checkout with no remote, and every session with the prompt's context off;
+- a session none of whose prompts read the row stores nothing: one with no bug report, one
+  in a checkout with no remote, and every session with the prompt's context off;
 - a convention that no longer holds stays in the row while the row hands it, since the
   sessions that are handed it do not count. So does a pair that 30 sessions did not
   hand, until a new pair takes its place in a full row: while the row holds it, a

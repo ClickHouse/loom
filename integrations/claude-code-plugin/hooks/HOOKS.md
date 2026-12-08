@@ -61,32 +61,32 @@ is JSON on stdin.
   working-memory note is written before the compaction's primer reads it.
 - **An event starts one process.** `loom-record` also runs, in the hook
   itself and side by side, the scripts whose answer the host waits for: a
-  prompt's two lookups and its repository row lines (`loom-prompt-pack`,
-  `loom-prompt-recall`, `loom-prompt-rows`; **What a prompt gets**, below,
-  says which are on), after a
-  tool call the file context, the mentor hint, the blast radius, the tests
-  line and the test report, each for the tools its row names, and at Stop the gates. It
+  prompt's two lookups and a bug report's test cost and command conventions
+  lines (`loom-prompt-pack`, `loom-prompt-recall`, `loom-prompt-rows`;
+  **What a prompt gets**, below, says which are on), after a tool call the
+  file context, the mentor hint, the blast radius, the tests line and the
+  test report, each for the tools its row names, and at Stop the gates. It
   prints what they answered as one answer, each script's text unchanged on a
   line of its own, in the order of the events table: the code pointers, then
-  the repository's row lines, then the recall; a file's memory, then its
-  test line; the reasons of the gates
-  that hold a stop as one block. Of those it loads only the scripts for the
-  call's tool whose plane the install's mode runs (**Modes**, below), of a
-  prompt's three scripts and the test gate at Stop only the ones the options
-  turn on, after a shell command the test line only when the command may
-  have written a file (**loom-test-gate**, below), the test report only
-  when it starts a test runner or its output shows a pytest refusing the
-  report's option (**loom-test-report**, below), and
-  none where there is none; the recording scripts are loaded in every mode,
-  and each checks its plane itself. One that throws or does not load has no answer and the
-  others keep theirs. So does one still running when the wait for its answer
-  is over: a second before the launcher's own exit (twice the request bound
-  plus ten seconds), and two seconds for the file context after a read.
-  Before it starts the detached process at a prompt it
-  writes the run's begin to the session's run state (**loom-run**, below),
-  with the checkout lookup the scripts share. Before a tool call the host
-  starts the one script wired for the tool, the shunt or the file context,
-  and before a shell command none, unless the command runs `gh`.
+  the test cost and command conventions lines, then the recall; a file's
+  memory, then its test line; the reasons of the gates that hold a stop as
+  one block. Of those it loads only the scripts for the call's tool whose
+  plane the install's mode runs (**Modes**, below), of a prompt's three
+  scripts and the test gate at Stop only the ones the options turn on, after
+  a shell command the test line only when the command may have written a
+  file (**loom-test-gate**, below), the test report only when it starts a
+  test runner or its output shows a pytest refusing the report's option
+  (**loom-test-report**, below), and none where there is none; the recording
+  scripts are loaded in every mode, and each checks its plane itself. One
+  that throws or does not load has no answer and the others keep theirs. So
+  does one still running when the wait for its answer is over: a second
+  before the launcher's own exit (twice the request bound plus ten seconds),
+  and two seconds for the file context after a read. Before it starts the
+  detached process at a prompt it writes the run's begin to the session's
+  run state (**loom-run**, below), with the checkout lookup the scripts
+  share. Before a tool call the host starts the one script wired for the
+  tool, the shunt or the file context, and before a shell command none,
+  unless the command runs `gh`.
 - **Where a hook has nothing to add, less is waited for.** Under Claude Code
   a shell command starts no process before it unless it runs `gh` and, after
   one that only reads, a process that loads no code script; a tool call that
@@ -302,7 +302,7 @@ hand-wired client) sets the variable.
 | ---------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `prompt_pack`    | `LOOM_PROMPT_PACK`    | `auto`  | `auto`: `loom-prompt-pack` searches the code index with the prompt and adds up to three pointers where the server the session talks to holds the checkout's own repository, and sends no prompt text where it does not. `on`: it searches whatever index the repository lookup matched to the checkout. `off`: never. Needs the code plane. |
 | `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: `loom-prompt-recall` asks memory once, on the first qualifying prompt. `on`: on every qualifying prompt. `off`: never, and the SessionStart primer of a new session searches memory for the project instead of listing its pinned and newest rows. Needs the memory plane.                                                         |
-| `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: neither lookup runs, whatever the two rows above say, and a bug report gets no row lines. The plugin adds nothing to a prompt and sends its text to no lookup.                                                                                                                                                                         |
+| `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: neither lookup runs, whatever the two rows above say, and a bug report gets no test cost or command conventions line. The plugin adds nothing to a prompt and sends its text to no lookup.                                                                                                                                             |
 
 A prompt that reads as a bug report also gets the lines of two memory rows
 of the checkout's repository, the test cost line and the command conventions
@@ -1127,25 +1127,24 @@ in.
   `memory.get` by a key that names the repository by the id of the
   checkout's remote: a folder outside a checkout and a checkout with no
   remote have no row. The two reads are sent together, and each is waited
-  for 2,500 ms at most, the default bound of the pointer search, or
-  `LOOM_HOOK_TIMEOUT_MS` where that is lower: an answer that has not come by
-  then, an error and a miss print nothing. Before the first read is sent the
-  script resolves the checkout's scope in its own thread: where no script of
-  the prompt has done so in the process, that is git calls of 1,500 ms at
-  most each (one `git config` where the index's match is cached). Under
-  Claude Code the launcher prints the prompt's one answer when the pointers,
-  the lines and the recall have each answered or their wait is over: a
-  prompt whose search has answered waits for a row's read up to the read's
-  2,500 ms bound, and the pointers are the same bytes with or without the
-  lines.
-  The row as it was read, a miss too, is kept in the session's state with
-  its hash, the agent that wrote it, the key and scope the read named and
-  the checkout it was read in. The state keeps one row of each kind, the one
-  read last: a later bug report in that checkout asks nothing, one in
-  another checkout reads that repository's row in its place, and the
-  session's end writes to the key of the row kept. A read that failed, or
-  had not answered within its bound, keeps nothing and is asked again at
-  the next bug report.
+  for 2,500 ms at most, the default bound of a prompt that asks for no pick,
+  or `LOOM_HOOK_TIMEOUT_MS` where that is lower: an answer that has not come
+  by then, an error and a miss print nothing. Before the first read is sent
+  the script resolves the checkout's scope in its own thread: where no
+  script of the prompt has done so in the process, that is git calls of
+  1,500 ms at most each (one `git config` where the index's match is
+  cached). Under Claude Code the launcher prints the prompt's one answer
+  when the pointers, the lines and the recall have each answered or their
+  wait is over: a prompt whose search has answered waits for a row's read up
+  to the read's 2,500 ms bound, and the pointers are the same bytes with or
+  without the lines. The row as it was read, a miss too, is kept in the
+  session's state with its hash, the agent that wrote it, the key and scope
+  the read named and the checkout it was read in. The state keeps one row of
+  each kind, the one read last: a later bug report in that checkout asks
+  nothing, one in another checkout reads that repository's row in its place,
+  and the session's end writes to the key of the row kept. A read that
+  failed, or had not answered within its bound, keeps nothing and is asked
+  again at the next bug report.
   **The test cost line.** The first line, where an earlier session stored
   what a whole run of a slow test file costs in the repository
   (**loom-test-report**, below, **The cost of a run**):
@@ -1163,9 +1162,9 @@ than the default 120000 ms.` The sentence on a filtered run is printed
   longest a call can ask for by default (a run over 400 s), the sentence
   names that limit and ends
   `more than the longest a call can ask for, 600000 ms` in place of the
-  default (`renderCost` in lib/test-cost.mjs). namespace.audit leaves
-  reads of the row's key out of its exact-key count (`exact_key_store`
-  from rule version 3) and the mentor out of the agent's exact-key reads
+  default (`renderCost` in lib/test-cost.mjs). namespace.audit leaves reads
+  of the row's key out of its exact-key count (`exact_key_store` from rule
+  version 3) and the mentor out of the agent's exact-key reads
   (`HOOK_READ_KEYS` in server/memory/domain/namespace_shapes.py), so the
   read brings neither the namespace-health line nor the mentor's
   `recall_by_key_only` and `reads_miss` hints; an older server counts it
@@ -1174,9 +1173,9 @@ than the default 120000 ms.` The sentence on a filtered run is printed
   row whose whole run is under 60 s, or whose file the checkout does not
   hold. It needs a session that has the test report.
   **The command conventions lines.** Below that line, or first where there
-  is none, the same prompt carries a line for each pair of a
-  program and a flag that the repository's command conventions row hands
-  (**loom-record, command conventions**, below), two at most:
+  is none, the same prompt carries a line for each pair of a program and a
+  flag that the repository's command conventions row hands (**loom-record,
+  command conventions**, below), two at most:
   `Command conventions in this repository (counted in earlier sessions, from
 the first that added the flag): of the <R> sessions that ran <program>, <C>
 first ran it without <flag> and then added that flag to a <program> command
@@ -1190,15 +1189,14 @@ they had already run; none had the flag on its first <program> run.` The
   the first session that converged on the pair, and the line says so. The
   two pairs with the most converged sessions are printed. The line gives
   counts and no instruction. The row is the second `memory.get` by key, and
-  the two reads share one resolution of the checkout's scope. The
-  line is made of the row's program, flag and counts and never of its text:
-  a value that is not the stored sentence prints nothing. namespace.audit
-  leaves reads of the row's key out of its exact-key count
-  (`exact_key_store` from rule version 4) and the mentor out of the agent's
-  exact-key reads, as with the test cost row (`HOOK_READ_KEYS`); a server of
-  an earlier release counts it in both, one a session and checkout. The
-  lines need a Claude Code session on a POSIX host, with or without the
-  test report.
+  the two reads share one resolution of the checkout's scope. The line is
+  made of the row's program, flag and counts and never of its text: a value
+  that is not the stored sentence prints nothing. namespace.audit leaves
+  reads of the row's key out of its exact-key count (`exact_key_store` from
+  rule version 4) and the mentor out of the agent's exact-key reads, as with
+  the test cost row (`HOOK_READ_KEYS`); a server of an earlier release
+  counts it in both, one a session and checkout. The lines need a Claude
+  Code session on a POSIX host, with or without the test report.
 - **loom-run.** The run ledger. The first prompt opens a run (goal = the
   prompt, run_id = cc-<session_id>, cx- for Codex; when run.begin answers
   another id, it is kept in the session's run state and every hook uses it;
@@ -1759,20 +1757,20 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     untracked (one `git ls-files` at the session's end, 1,000 ms at most):
     a file of a worktree or a submodule under the checkout is another
     checkout's, and one git ignores is not the repository's.
-    `loom-prompt-rows` prints the row's line for a bug report (**The
-    test cost line**, above). `LOOM_SESSION_MEMORY=off` stops the note and
-    the write, and a session in code-only mode notes, stores and prints
-    nothing. With `prompt_context` off no prompt reads the row, so the
-    session prints no line and stores nothing; `prompt_pack` off changes
-    none of it. At SessionEnd `loom-session-memory` removes what the session
-    noted and the row it read from the session's state, whatever it
-    stores. In a session that stays open they go with the other state
-    files, at any session's start a day after their last write. The row
-    is written when a bug report reads it and not again: once it is gone,
-    the session stores nothing unless a later bug report reads the row
-    again. The runs go a day after the last one was noted. A session
-    whose report state went that way (**The file's end**, above) reads no
-    row, prints no line and notes no run.
+    `loom-prompt-rows` prints the row's line for a bug report (**The test
+    cost line**, above). `LOOM_SESSION_MEMORY=off` stops the note and the
+    write, and a session in code-only mode notes, stores and prints nothing.
+    With `prompt_context` off no prompt reads the row, so the session prints
+    no line and stores nothing; `prompt_pack` off changes none of it. At
+    SessionEnd `loom-session-memory` removes what the session noted and the
+    row it read from the session's state, whatever it stores. In a session
+    that stays open they go with the other state files, at any session's
+    start a day after their last write. The row is written when a bug report
+    reads it and not again: once it is gone, the session stores nothing
+    unless a later bug report reads the row again. The runs go a day after
+    the last one was noted. A session whose report state went that way
+    (**The file's end**, above) reads no row, prints no line and notes no
+    run.
   - LOOM_TEST_REPORT=off, or the `test_report` option set to false, stops
     all of it from the session's next start.
 - **loom-record, command conventions.** A repository can need a flag on a
@@ -1790,12 +1788,11 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
   `prompt_context` not off, and where its end can store them, with the
   memory plane on, LOOM_SESSION_MEMORY not off and a credential: with the
   code pointers off, in memory mode and in a checkout no index holds too.
-  Any other session notes no run, and its start writes no state.
-  One whose prompts are told still reads the row at a bug report and keeps
-  its copy. The session needs no test report. The reader refuses a shape it
-  does not know: a missed convention costs nothing, and a wrong line is read
-  by every later session. The lists named here are written out in the
-  feature page
+  Any other session notes no run, and its start writes no state. One whose
+  prompts are told still reads the row at a bug report and keeps its copy.
+  The session needs no test report. The reader refuses a shape it does not
+  know: a missed convention costs nothing, and a wrong line is read by every
+  later session. The lists named here are written out in the feature page
   ([command conventions](../../../docs/features/integrations/claude-code.md#command-conventions)).
   - **A call that is not read.** No run of a call is read where it holds a
     backquote, `$(` or `$'` outside single quotes, a `$"` outside quotes, a
@@ -2009,8 +2006,7 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     lines, and so does LOOM_PROMPT_CONTEXT=off; LOOM_SESSION_MEMORY=off
     stops the note and the write, and a session in code-only mode notes,
     stores and prints nothing. LOOM_PROMPT_PACK=off stops none of them. A
-    session with no
-    credential notes nothing and reads no row. At SessionEnd
+    session with no credential notes nothing and reads no row. At SessionEnd
     `loom-session-memory` removes the runs and the row from the session's
     state, whatever it stores, and the launcher removes them for a session
     that ends with no credential (`endFlags`). In a session that stays open
@@ -2233,7 +2229,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_COLLECTIONS_LINE` (on)                                                                                                                  | session-start                                                       | the collections line                                                                                                     |
 | `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                                                       | the setup line                                                                                                           |
 | `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start                                        | briefs, the primer line, a fixed key, the flusher's bound                                                                |
-| `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-rows, prompt-recall, loom-record, session-start | off: the plugin adds nothing to a prompt (no code pointers, row lines or recall) and notes no command conventions        |
+| `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-rows, prompt-recall, loom-record, session-start | off: the plugin adds nothing to a prompt and notes no command conventions                                                |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                                                       | first, on or off; a value that names none is off; off leaves the memory search to the primer                             |
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall                                                       | the confidence bar, hits per plane, pack budget, injected cap                                                            |
 | `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk, or a pick worded `high` or `medium`), `LOOM_PROMPT_PACK_TOP_K` (3)   | prompt-pack, loom-record, session-start                             | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                                          |

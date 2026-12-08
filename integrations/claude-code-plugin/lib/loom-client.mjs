@@ -139,8 +139,8 @@ export function planeEnabled(plane, env = process.env) {
 // pointers (hooks/loom-prompt-pack.mjs) and the memory recall
 // (hooks/loom-prompt-recall.mjs). Each reads its switch here, the environment
 // above the install option, and `prompt_context` rules both out. It rules out
-// the repository row lines of a bug report too (hooks/loom-prompt-rows.mjs),
-// whose script sends no prompt text.
+// the test cost and command conventions lines of a bug report too
+// (hooks/loom-prompt-rows.mjs), whose script sends no prompt text.
 
 /** Whether the plugin may add anything to a prompt: on unless
  *  LOOM_PROMPT_CONTEXT, else the `prompt_context` option, turns it off, for a
