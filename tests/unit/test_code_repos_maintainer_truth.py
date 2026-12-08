@@ -422,10 +422,11 @@ def _wire_inheriting_account(
     row lives in ORG. The account holds a writer grant on BRANCH, a request on MASTER, a
     viewer grant on LOWER and nothing on DOCS. Its creator `ann` holds writer on LOWER, no
     live grant on UNHELD (ranked 0) or ABSENT (no key), and viewer on every other ORG
-    entry, among them PRIVATE, whose directory row restricts it, `snap`, which the
-    classification snapshot restricts, and a namespace of ORG named like the other org's
-    entry. With `map_fails` the creator's grant-map read fails; with `account_fails` the
-    account-row read fails. Returns the orgs the account row is read in."""
+    entry, among them PRIVATE, whose directory row restricts it, and `snap`, which the
+    classification snapshot restricts; it also holds viewer on `code-other`, a namespace
+    of ORG that is no entry, named like the other org's entry. With `map_fails` the
+    creator's grant-map read fails; with `account_fails` the account-row read fails.
+    Returns the orgs the account row is read in."""
     import server.code.domain.index.repos as repos
     import server.core.ch as ch_mod
     import server.core.grant_cache as grant_cache
@@ -447,7 +448,8 @@ def _wire_inheriting_account(
 
     class _CH:
         async def query_all(self, sql, params=None):
-            if "lower(subject) IN" in sql:  # the caller's grants: a writer grant, a request
+            # The caller's grants: writer on BRANCH, a request on MASTER, viewer on LOWER.
+            if "lower(subject) IN" in sql:
                 return [
                     {"org": ORG, "namespace": BRANCH, "status": "active", "role": "writer"},
                     {"org": ORG, "namespace": MASTER, "status": "pending", "role": "writer"},
