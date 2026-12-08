@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core import pg
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.store.rows import MemoryRow, _hydrate, identity_key, next_version
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, _SEQUENTIAL, attested_sql
@@ -167,8 +167,14 @@ async def find_embedding_stubs(
     for part in parts:
         rows.extend(await _stub_rows(ch, part, params, extra_where))
     if len(parts) > 1:
-        rows.sort(key=lambda r: (r.get("created_at") is None, r.get("created_at") or 0))
+        _oldest_first(rows)
     return rows[: int(batch_size)]
+
+
+def _oldest_first(rows: list[dict[str, Any]]) -> None:
+    """Sort the rows of several sliced reads by `created_at`, oldest first, as each
+    slice's statement ordered its own (a row with none, as a test's fake answers, last)."""
+    rows.sort(key=lambda r: (r.get("created_at") is None, r.get("created_at") or 0))
 
 
 def _stub_key(r: dict[str, Any]) -> tuple[str, ...]:
@@ -328,14 +334,15 @@ async def find_memories_to_reindex(
     # Each row is written one above the newest of its memory row and its key's rows of
     # this model (an embedding-only re-emit or a stub tombstone can sit above the
     # memory row), not at a version drawn after the embed call: a 'high' write that
-    # lands meanwhile fences above it. One keyed read for the batch. That read can
+    # lands meanwhile fences above it. Keyed reads, a form field of keys each. They can
     # also see a high write's fence landing after the row read; the reindex re-reads
     # the heads after its insert for that (`memory.reindex`).
     keys: list[tuple[str, str, str, str]] = [
         (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
         for r in rows
     ]
-    newest = await ch.query_all(
+    newest = await query_all_sliced(
+        ch,
         """
         SELECT agent, user_id, session_id, memory_key, max(version) AS ev
         FROM loom.memory_embeddings
@@ -345,7 +352,8 @@ async def find_memories_to_reindex(
               IN {keys:Array(Tuple(String, String, String, String))}
         GROUP BY agent, user_id, session_id, memory_key
         """,
-        params={"org": org, "ns": namespace, "model": embedding_model, "keys": keys},
+        {"org": org, "ns": namespace, "model": embedding_model, "keys": keys},
+        "keys",
     )
     ev = {
         (str(n["agent"]), str(n["user_id"]), str(n["session_id"]), str(n["memory_key"])): int(
@@ -530,7 +538,8 @@ async def find_memories_without_embedding_rows(
     # The memory row's version rides along as the stub's: a 'high' write that lands
     # after this read fences above it, so the stub (and its fill at + 1) stays hidden.
     # The cutoff again: a key rewritten since phase 1 has a head in flight.
-    heads = await ch.query_all(
+    heads = await query_all_sliced(
+        ch,
         f"""
         SELECT {_EMBEDDING_MIRROR_COLUMNS}, m.version AS version
         FROM loom.memory AS m FINAL
@@ -544,12 +553,12 @@ async def find_memories_without_embedding_rows(
         ORDER BY m.created_at ASC
         LIMIT {{lim:UInt32}}
         """,
-        params={
-            **{k: v for k, v in params.items() if k not in ("since_s", "model")},
-            "keys": keys,
-        },
+        {**{k: v for k, v in params.items() if k not in ("since_s", "model")}, "keys": keys},
+        "keys",
     )
-    return await _not_owed_a_document(heads)
+    # A form field of keys at a time, each its own oldest: the oldest of them all.
+    _oldest_first(heads)
+    return await _not_owed_a_document(heads[: params["lim"]])
 
 
 async def _not_owed_a_document(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -576,11 +585,10 @@ async def memory_mirror_rows_for_keys(
 ) -> list[dict[str, Any]]:
     """The live, embeddable memory rows of the given identity keys as embedding-mirror
     rows (`_EMBEDDING_MIRROR_COLUMNS` plus `version`): what a stub for the embed worker
-    is built from."""
-    if not keys:
-        return []
+    is built from, a form field of keys a statement."""
     ch = ch or _default_client()
-    return await ch.query_all(
+    return await query_all_sliced(
+        ch,
         f"""
         SELECT {_EMBEDDING_MIRROR_COLUMNS}, m.version AS version
         FROM loom.memory AS m FINAL
@@ -592,7 +600,8 @@ async def memory_mirror_rows_for_keys(
           AND length(m.value) > 0
         {_SEQUENTIAL if sequential else ""}
         """,
-        params={"keys": [tuple(k) for k in keys], "unsearchable": sorted(NON_SEARCHABLE_TYPES)},
+        {"keys": [tuple(k) for k in keys], "unsearchable": sorted(NON_SEARCHABLE_TYPES)},
+        "keys",
     )
 
 
