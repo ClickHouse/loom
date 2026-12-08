@@ -686,11 +686,10 @@ any live replica of any deployment sharing the database has a schema version bel
 table's migration, or no heartbeat has been read, `knowledge.corrections.open`,
 `knowledge.corrections.checkpoint`, `knowledge.corrections.close`,
 `knowledge.corrections.cancel` and `knowledge.corrections.apply` answer 503 `OVERLOADED`
-with `retry_after_s: 30`. Before a
-rollback, delete the table's rows, and
-delete again after the first older replica serves, or accept no erasure request until
-this build serves again: an erasure the older build completes leaves the table
-([rolling upgrades](rolling-upgrades.md#the-rules)).
+with `retry_after_s: 30`. Before a rollback, delete the table's rows, and delete again
+after the first older replica serves and the writes this build had in flight have ended:
+an erasure the older build completes leaves the erased user's or namespace's rows in the
+table ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 A build that does not know change plans refuses `result: "awaiting_review"` with 422 and
 refuses a cancel of a closed correction with 409, so a plan is submitted and rejected

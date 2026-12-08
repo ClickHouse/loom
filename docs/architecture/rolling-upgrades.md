@@ -1186,7 +1186,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     below 122, or no heartbeat has been read, N writes no receipt, as it records no miss
     under rule 48; reads answer as before. Before a rollback, turn
     `read_receipts_enabled` off with `loom settings set` and truncate the table, then
-    truncate it again after the first N-1 replica serves
+    truncate it again after the first N-1 replica serves and the writes N had in flight
+    have ended
     ([read receipts](read-receipts.md#rolling-upgrades), the
     [rollback note](../operations/upgrades.md#rollback)).
     `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
@@ -1723,7 +1724,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      below 137, or no heartbeat has been read, `knowledge.reports.submit`, `update` and
      `evidence` answer 503, as knowledge gaps do under rule 48; N-1 serves no
      `knowledge.reports.*` op. Before a rollback, delete the table's rows, then delete
-     again after the first N-1 replica serves
+     again after the first N-1 replica serves and the writes N had in flight have ended
      ([knowledge reports](knowledge-reports.md#rolling-upgrades)).
      `tests/unit/test_knowledge_reports.py` checks the refusal; the mixed-version gate
      does not.
@@ -2126,11 +2127,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      op, no reader and no erasure step for the table. So while any live replica, in every
      deployment sharing the database, has a schema version below 150, or no heartbeat has
      been read, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`,
-     `knowledge.corrections.close` and `knowledge.corrections.cancel`, the ops
-     that write the table, answer 503, as knowledge reports do under rule 101; N-1 serves
-     no `knowledge.corrections.*` op. Before a rollback, delete the
-     table's rows, then delete again after the first N-1 replica serves, or accept no
-     erasure request until N serves again: an erasure N-1 completes leaves the table
+     `knowledge.corrections.close`, `knowledge.corrections.cancel` and
+     `knowledge.corrections.apply`, the ops that write the table, answer 503, as
+     knowledge reports do under rule 101; N-1 serves no `knowledge.corrections.*` op.
+     Before a rollback, delete the table's rows, then delete again after the first N-1
+     replica serves and the writes N had in flight have ended: an erasure N-1 completes
+     leaves the erased user's or namespace's rows in the table
      ([corrections](corrections.md#rolling-upgrades)). `tests/unit/test_corrections.py`
      checks the refusal; the mixed-version gate does not.
 

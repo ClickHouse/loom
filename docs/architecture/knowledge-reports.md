@@ -450,7 +450,8 @@ sharing the database has a schema below the migration that adds the table, or no
 heartbeat can be read, submit, update and evidence answer 503
 (`every_replica_stores_reports` in `server/knowledge/app/reports.py`), as knowledge gaps
 do ([rolling upgrades](rolling-upgrades.md)). Before a rollback, the
-operator deletes the table's rows, and again after the first older replica serves.
+operator deletes the table's rows, and again after the first older replica serves and
+the writes this build had in flight have ended.
 
 The list's person filters and the fields below store nothing, so they need no gate. A
 replica one release behind ignores `assigned_to_me` and `filed_by_me` and names them in
