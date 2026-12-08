@@ -261,16 +261,17 @@ is a command whose every part, between `;`, `&&`, `||`, `|` and line ends, start
 `cat`, `tail`, `head`, `less`, `more`, `grep`, `rg`, `wc`, `ls`, `git`, `sed -n`, `echo`,
 `cd`, `sleep` or `wait`, and a tool call whose input names no command (a poll of a
 background command's output). The braces of a group are no command of their own:
-`{ cat a.log; } 2>&1 | tail -5` only shows text. The command may stand on one line or
-several. A line that a backslash continues is one with the next, and the text of a
-here-document is no part of it. Comment lines are taken out before anything reads the
-command: one is no part of it, names no runner and is not listed. A line that starts with
-`#` after a line that a backslash continues is left: the shell reads it as the end of that
-line. So is one that holds the client's cut mark: the kept end of the command after the
-mark may be the run. A line of quoted text or of a here-document that starts with `#` is
-read as a comment line. Where no line is the end word of a here-document, the lines after
-its sign are parts of the command too: they may hold a run (`grep -c "<<EOF" run.sh` above
-`./run_tests.sh`).
+`{ cat a.log; } 2>&1 | tail -5` only shows text.
+
+The command may stand on one line or several. A line that a backslash continues is one
+with the next, and the text of a here-document is no part of it. Comment lines are taken
+out before anything reads the command: one is no part of it, names no runner and is not
+listed. A line that starts with `#` after a line that a backslash continues is left: the
+shell reads it as the end of that line. So is one that holds a cut mark: the kept end of
+the command after the mark may be the run. A line of quoted text or of a here-document
+that starts with `#` is read as a comment line. Where no line is the end word of a
+here-document, the lines after its sign are parts of the command too: they may hold a run
+(`grep -c "<<EOF" run.sh` above `./run_tests.sh`).
 
 A part that waits for a background run to end is read like one that shows text: one that
 starts with `pgrep`, `ps`, `kill -0`, `test`, `[`, `true`, `:` or `break`. The words of a
