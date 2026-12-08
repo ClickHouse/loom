@@ -75,7 +75,7 @@ def plane(monkeypatch):
     }
 
     async def _state(auth):
-        return policies, {}, {}, set()
+        return policies, dict.fromkeys(policies, "code"), {}, {}, set()
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     nc.reset()
@@ -162,6 +162,42 @@ async def test_closed_standard_entry_is_hidden_from_a_viewer_but_flagged_for_adm
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("standing", ["none", "member"])
+async def test_a_restricted_entry_whose_row_is_not_a_repository_s_is_listed_to_its_members_only(
+    plane, monkeypatch, standing
+) -> None:
+    """The join and namespace.browse decide a restricted namespace from its directory
+    row's kind, so an operator entry naming a namespace whose row is not (yet) code takes
+    no stranger's request there and is not listed request-only to one; its members keep
+    their row whatever the rule."""
+    from server.code.api.models_repos import CodeReposInput
+
+    _entries, policies = plane
+    key = ("clickhouse", "code-example-private")
+
+    async def _state(auth):
+        kinds = dict.fromkeys(policies, "code") | {key: "memory"}
+        mine = {key: standing} if standing != "none" else {}
+        return policies, kinds, mine, {key: "viewer"} if mine else {}, set()
+
+    monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
+    set_current_auth(
+        AuthInfo(
+            subject="v@x",
+            org=ORG,
+            namespaces=("personal",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
+    listed = [("code-clickhouse", False, "open")]
+    if standing == "member":
+        listed.append(("code-example-private", False, "approval"))
+    assert _repos(out) == listed
+
+
+@pytest.mark.asyncio
 async def test_another_org_sees_nothing(plane, monkeypatch) -> None:
     """Even where a subject of the same spelling holds a grant there: a subject names a
     person only within its org."""
@@ -171,7 +207,8 @@ async def test_another_org_sees_nothing(plane, monkeypatch) -> None:
     keys = [("clickhouse", "code-clickhouse"), ("clickhouse", "code-example-private")]
 
     async def _state(auth):
-        return policies, dict.fromkeys(keys, "member"), dict.fromkeys(keys, "viewer"), set()
+        kinds = dict.fromkeys(keys, "code")
+        return policies, kinds, dict.fromkeys(keys, "member"), dict.fromkeys(keys, "viewer"), set()
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     set_current_auth(
@@ -278,7 +315,7 @@ async def test_a_refused_entry_stays_listed_to_its_members_and_requesters(
     roles = {key: "viewer"} if standing == "member" else {}
 
     async def _state(auth):
-        return policies, {key: standing}, roles, set()
+        return policies, dict.fromkeys(policies, "code"), {key: standing}, roles, set()
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     set_current_auth(

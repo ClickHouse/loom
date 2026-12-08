@@ -92,7 +92,8 @@ def plane(monkeypatch):
     }
 
     async def _state(auth):
-        return state["policies"], state["standing"], state["roles"], state["maintained"]
+        kinds = dict.fromkeys(state["policies"], "code")
+        return state["policies"], kinds, state["standing"], state["roles"], state["maintained"]
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     nc.reset()
@@ -208,9 +209,12 @@ async def test_directory_state_reads_admin_grants_for_all_keys_once(monkeypatch)
 
     _al._CACHE.clear()
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
-    policies, standing, roles, maintained = await repos_mod._repo_directory_state(_login_token())
+    policies, kinds, standing, roles, maintained = await repos_mod._repo_directory_state(
+        _login_token()
+    )
     assert maintained == {(ORG, MASTER), (ORG, PRIVATE)}
     assert roles == {(ORG, PRIVATE): "admin"} and standing == {(ORG, PRIVATE): "member"}
+    assert set(kinds.values()) == {"code"}
     assert len(policies) == 3 and sum("GROUP BY org, namespace" in s for s in statements) == 1
 
 
@@ -255,7 +259,7 @@ async def test_directory_state_reads_the_callers_grants_in_any_case(monkeypatch)
     _al._CACHE.clear()
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
     token = replace(_login_token(), subject="Avery@X")
-    _p, standing, roles, _m = await repos_mod._repo_directory_state(token)
+    _p, _k, standing, roles, _m = await repos_mod._repo_directory_state(token)
     assert "lower(subject) IN {subs:Array(String)}" in seen["sql"]
     assert seen["subs"] == ["avery@x"]
     assert standing == {
@@ -281,7 +285,7 @@ async def test_directory_state_grants_read_failure_yields_none(monkeypatch) -> N
             raise RuntimeError("grants table unreachable")
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
-    _p, _s, _r, maintained = await repos_mod._repo_directory_state(_login_token())
+    _p, _k, _s, _r, maintained = await repos_mod._repo_directory_state(_login_token())
     assert maintained is None
 
 
@@ -311,7 +315,7 @@ async def test_directory_state_caller_grants_failure_leaves_the_gate_its_own_rea
 
     _al._CACHE.clear()
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
-    _p, _s, roles, maintained = await repos_mod._repo_directory_state(_login_token())
+    _p, _k, _s, roles, maintained = await repos_mod._repo_directory_state(_login_token())
     assert maintained is None and roles == {}
     assert repos_mod._known_grant_kw(roles, (ORG, MASTER), grants_read=maintained is not None) == {}
 

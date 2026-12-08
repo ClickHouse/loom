@@ -1153,7 +1153,7 @@ def plane(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(authz, "check_authorized", _allow)
 
     async def _state(auth: Any) -> Any:
-        return {}, {}, {}, None
+        return {}, {}, {}, {}, None
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     nc.reset()

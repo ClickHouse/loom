@@ -240,10 +240,10 @@ reads. Three switches change ordinary namespace access:
 
 A restricted repository is listed (`code.repos`, `namespace.browse`) to a person who may
 not read it and has no grant or request there, and takes their join as a request, only
-when its rule is `approval`. `code.repos` also lists any repository, whatever its rule, to its members and
-requesters; to a caller who may not read it, it lists none whose directory row is missing
-or unread. A repository's entry restricts it before an ingest pass writes `restricted` to
-its directory row.
+when its rule is `approval` and its directory row is a repository's. `code.repos` also
+lists any repository, whatever its rule, to its members and requesters; to a caller who
+may not read it, it lists none whose directory row is missing or unread. A repository's
+entry restricts it before an ingest pass writes `restricted` to its directory row.
 
 A `code.repo.set_access` row wins over the configured classification and join policy
 and survives restarts. `code.refresh` (writer) and the admin ops always need a grant.

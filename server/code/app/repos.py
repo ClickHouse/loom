@@ -18,11 +18,7 @@ from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT
-from server.identity.domain.join_policy import (
-    CODE_KIND,
-    effective_join_policy,
-    listed_when_restricted,
-)
+from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
 from server.observability import degradations
 from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
@@ -143,7 +139,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # row carries its org; the per-entry check below is the real gate.
     # The directory's join policy and the caller's standing
     # ride every row so the Code view can offer Join / Request / Cancel.
-    policies, standing, roles, maintained = await _repo_directory_state(auth)
+    policies, kinds, standing, roles, maintained = await _repo_directory_state(auth)
     from server.identity.app.namespace_classification import is_restricted_cached
 
     entries = list(configured_repos())
@@ -160,6 +156,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             auth,
             cfg,
             policies=policies,
+            kinds=kinds,
             standing=standing,
             roles=roles,
             grants_read=maintained is not None,
@@ -301,6 +298,7 @@ async def _listing_gate(
     cfg: Any,
     *,
     policies: dict[tuple[str, str], str],
+    kinds: dict[tuple[str, str], str],
     standing: dict[tuple[str, str], str],
     roles: dict[tuple[str, str], str],
     grants_read: bool,
@@ -339,10 +337,11 @@ async def _listing_gate(
         # Its members and requesters see their own row whatever the rule.
         if key in standing:
             return False
-        # A restricted entry, only when its rule is approval: namespace.browse lists it
-        # and the join takes a stranger's request there.
+        # A restricted entry, only where its row is a repository's and its rule is
+        # approval: namespace.browse lists it and the join takes a stranger's request
+        # there, both deciding from the row's kind.
         if is_restricted_cached(cfg.org, cfg.namespace):
-            return False if listed_when_restricted(CODE_KIND, policy) else None
+            return False if listed_when_restricted(kinds.get(key, ""), policy) else None
         # A closed one only to a flat admin, flagged unreadable (the adopt path).
         if policy == "closed" and not auth.has_role(Role.ADMIN):
             return None
@@ -362,10 +361,12 @@ def _known_grant_kw(
     return {"known_grant": by_name.get(roles.get(key, ""))}
 
 
-async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _KeySet | None]:
-    """(org, namespace) → resolved join policy, → the caller's standing
-    (`member` / `pending` / `none`), → the caller's active role, and the set
-    of entries that HAVE an active admin (None when that read
+async def _repo_directory_state(
+    auth: Any,
+) -> tuple[_Keyed, _Keyed, _Keyed, _Keyed, _KeySet | None]:
+    """(org, namespace) → resolved join policy, → the directory row's kind, → the
+    caller's standing (`member` / `pending` / `none`), → the caller's active role, and
+    the set of entries that HAVE an active admin (None when any of the directory reads
     failed, which the caller renders as "maintained"), for every configured
     code namespace. Three statements. A failed policies or maintainers read (they run
     together) lists only what the caller reads; a failed grants read leaves the gate its
@@ -376,8 +377,9 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
 
     keys = [(c.org, c.namespace) for c in configured_repos()]
     if not keys:
-        return {}, {}, {}, set()
+        return {}, {}, {}, {}, set()
     policies: _Keyed = {}
+    kinds: _Keyed = {}
     standing: _Keyed = {}
     roles: _Keyed = {}
     maintained: _KeySet | None = None
@@ -418,7 +420,9 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
             _aliases(),
         )
         for r in rows:
-            policies[(str(r["org"]), str(r["namespace"]))] = effective_join_policy(r)
+            key = (str(r["org"]), str(r["namespace"]))
+            policies[key] = effective_join_policy(r)
+            kinds[key] = str(r["kind"])
         if subject:
             grants = await ch.query_all(
                 """
@@ -450,8 +454,8 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
         maintained = maintained_now
     except Exception as err:  # noqa: BLE001 — the listing must not fail on the directory read
         degradations.partial("identity", "directory_state_unread", err)
-        return policies, standing, roles, maintained
-    return policies, standing, roles, maintained
+        return policies, kinds, standing, roles, maintained
+    return policies, kinds, standing, roles, maintained
 
 
 async def _maintained_entries(ch: Any, keys: list[tuple[str, str]]) -> _KeySet:

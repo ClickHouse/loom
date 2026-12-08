@@ -82,7 +82,7 @@ def plane(monkeypatch):
     monkeypatch.setattr(authz, "check_authorized", _allow)
 
     async def _state(auth):
-        return {}, {}, {}, None
+        return {}, {}, {}, {}, None
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     nc.reset()

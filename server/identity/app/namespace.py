@@ -772,16 +772,16 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     return out
 
 
-async def _restricted_names(org: str, entries: set[str]) -> set[str] | None:
+async def _restricted_names(org: str, restricted_entries: set[str]) -> set[str] | None:
     """Every namespace of `org` restricted by its directory row or its repository
-    config (`entries`); None when the directory cannot be read."""
+    config (`restricted_entries`); None when the directory cannot be read."""
     from server.auth.directory import ClassificationUnavailable, directory
 
     try:
         names = set(await directory().restricted_set(org))
     except ClassificationUnavailable:
         return None
-    return names | entries
+    return names | restricted_entries
 
 
 def _guide_shown(
@@ -847,9 +847,9 @@ async def handle_namespace_browse(
 
     # the restricted names, then each code row is asked for its entry
     with derived_once():
-        entries = directory().restricted_code_namespaces(input.org)
-        params["restricted_entries"] = sorted(entries)
-        hidden = await _restricted_names(input.org, entries)
+        restricted_entries = directory().restricted_code_namespaces(input.org)
+        params["restricted_entries"] = sorted(restricted_entries)
+        hidden = await _restricted_names(input.org, restricted_entries)
         if input.query:
             match = [
                 "positionCaseInsensitive(n.namespace, {q:String}) > 0",

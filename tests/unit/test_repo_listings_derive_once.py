@@ -75,10 +75,10 @@ def _directory() -> RecordingCH:
     ch.on(
         "toString(join_policy) AS join_policy",
         [
-            {"org": "o", "namespace": "code-vault", "join_policy": "closed"},
-            {"org": "o", "namespace": "code-widgets", "join_policy": "open"},
+            {"org": "o", "namespace": "code-vault", "kind": "code", "join_policy": "closed"},
+            {"org": "o", "namespace": "code-widgets", "kind": "code", "join_policy": "open"},
             *(
-                {"org": "o", "namespace": ns, "join_policy": "approval"}
+                {"org": "o", "namespace": ns, "kind": "code", "join_policy": "approval"}
                 for ns in ("code-gears", "code-safe", "code-widgets-25-3")
             ),
         ],
