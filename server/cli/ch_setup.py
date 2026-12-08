@@ -447,11 +447,12 @@ def _write_analyst() -> None:
     except Exception as e:  # insights.query is optional; the rest of setup stands
         if unfinished(e):
             raise  # `_dispatch` prints it
-        # Loom's own refusal is shown whole; error_line's cut is for a driver's text.
-        line = str(e) if isinstance(e, SetupRefused) else error_line(e)
         if isinstance(e, SetupRefused):
-            advice = ""  # a refusal Loom wrote names its own next step
+            # Loom's own refusal, whole (error_line's cut is for a driver's text); it
+            # names its own next step.
+            line, advice = str(e), ""
         else:
+            line = error_line(e)
             # Prefer a specific native fix before the guarded administrative command.
             _, fix = shown_cause(e)
             advice = (

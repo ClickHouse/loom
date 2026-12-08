@@ -457,6 +457,17 @@ def test_guarded_apply_prints_the_access_management_refusal_whole(monkeypatch, c
     assert capsys.readouterr().err.rstrip().endswith("set to a user with access management")
 
 
+def test_ch_setups_analyst_line_prints_the_access_management_refusal_whole(monkeypatch, capsys):
+    from server.cli import ch_setup
+
+    monkeypatch.setattr(ch_setup, "run_connected", lambda fn, **declared: asyncio.run(fn(None)))
+    monkeypatch.setattr(app, "lease", _NoLease)
+    monkeypatch.setattr(app.store, "secrets_table_exists", _returns(True))
+    monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
+    ch_setup._write_analyst()
+    assert capsys.readouterr().out.rstrip().endswith("set to a user with access management)")
+
+
 def test_rewrite_before_the_first_boot_says_to_run_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
