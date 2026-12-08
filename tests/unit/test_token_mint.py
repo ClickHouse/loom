@@ -80,6 +80,27 @@ async def _setup(monkeypatch: pytest.MonkeyPatch, caller: AuthInfo, body: dict) 
     return await me.me_service_accounts_create(request, body)
 
 
+@pytest.mark.asyncio
+async def test_capture_issuance_reports_unverified_authorization_as_unavailable(
+    monkeypatch: pytest.MonkeyPatch, grants: dict
+) -> None:
+    from server.auth.fail_closed import note_unreadable
+    from server.core.errors import BackendUnavailableError
+
+    async def unreadable_check(*args: Any, **kwargs: Any) -> None:
+        note_unreadable()
+        raise PermissionError("authorization could not be verified")
+
+    monkeypatch.setattr(authz, "_check_authorized_claims", unreadable_check)
+    with pytest.raises(BackendUnavailableError):
+        await _setup(
+            monkeypatch,
+            _caller(),
+            {"namespaces": [{"namespace": "a", "role": "writer"}], "capture_origin": "codex"},
+        )
+    assert not saved
+
+
 def _caller(**kw: Any) -> AuthInfo:
     base: dict[str, Any] = {
         "subject": "alice",

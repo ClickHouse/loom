@@ -416,7 +416,14 @@ async def _create_token(
         try:
             await check_authorized(parent, Role.ADMIN, org=org, namespace=explicit_names[0])
             admin_grant = await me_callers.caller_admin_of(org, explicit_names[0], subject)
-        except PermissionError:
+        except PermissionError as exc:
+            if getattr(exc, "unverified", False):
+                from server.auth.fail_closed import refused_unverified
+
+                refused_unverified()
+                raise BackendUnavailableError(
+                    "could not verify namespace administrator access"
+                ) from exc
             admin_grant = False
         if not admin_grant:
             raise HTTPException(
