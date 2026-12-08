@@ -528,7 +528,8 @@ def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, 
 async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveOutput:
     """A maintainer retires a repository index. The transport's ADMIN gate on the namespace is
     who may call. Needs `confirm` equal to the namespace, so a mis-clicked op cannot purge an
-    index. Every entry is retired, whichever way it was added (`_retire_branch`)."""
+    index. An entry is retired whichever way it was added (`_retire_branch`), unless
+    `_require_retirable` refuses it."""
     # Not behind the code switch: a retirement only deletes, so a maintainer can
     # remove an index on a deployment that has code intelligence off.
     from server.code.domain.index.repos import repo_for_namespace
@@ -544,7 +545,7 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     if cfg is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
     await _require_retirable(cfg)
-    return await _retire_branch(cfg)
+    return await _retire_branch(cfg, op="code.repo.remove")
 
 
 async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepoRemoveAllOutput:
@@ -580,7 +581,7 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
     for branch in mine:
         try:
             await _require_retirable(branch)
-            out.removed.append(await _retire_branch(branch))
+            out.removed.append(await _retire_branch(branch, op="code.repo.remove_all"))
         except Exception as e:  # noqa: BLE001 — one branch's failure must not hide the rest
             logger.warning("code.repo.remove_all: %s not retired: %s", branch.label, e)
             detail = e.to_detail() if isinstance(e, LoomServerError) else {}
@@ -626,7 +627,7 @@ async def _require_retirable(cfg: Any) -> None:
         )
 
 
-async def _retire_branch(cfg: Any) -> CodeRepoRemoveOutput:
+async def _retire_branch(cfg: Any, *, op: str) -> CodeRepoRemoveOutput:
     """Retire one entry. A page entry's registry row goes inactive; an operator entry gets
     a removed `page` row for its namespace, which every replica reads as an entry not to
     list. The rows leave through an erasure saga: a detached `namespace_list` purge over
@@ -641,7 +642,7 @@ async def _retire_branch(cfg: Any) -> CodeRepoRemoveOutput:
     from server.knowledge.app.sources import deactivate_namespace_sources, sources_lease
 
     org, namespace = cfg.org, cfg.namespace
-    requester = current_caller()[0] or "code.repo.remove"
+    requester = current_caller()[0] or op  # with no principal, the op that retired it
     ch = get_client()
     # set_access's account claim: it cannot write the row back to life; busy refuses.
     async with sources_lease(org, namespace), account_change(org, namespace):
