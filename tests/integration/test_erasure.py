@@ -36,9 +36,10 @@ sys.path.insert(0, str(ROOT))
 async def admin_agent(control_plane_url: str, mint_test_token):
     """An agent representing the platform admin who initiates erasures.
 
-    Uses a generous 60s timeout — erasure sagas run multiple
-    `mutations_sync=2` ALTER UPDATEs whose latency scales with partition
-    size; well past the 10s SDK default in some test orderings.
+    Sets no timeout, so the erasure ops read for the time the server declares
+    for them: a saga runs several `mutations_sync=2` ALTER UPDATEs, and under
+    the Postgres storage authority it outlasts the SDK's 60 s default. A
+    timeout set here would be used instead of the declared one.
 
     Mints an admin-role token: erasure.request / status / export are all
     role=admin endpoints.
@@ -59,7 +60,6 @@ async def admin_agent(control_plane_url: str, mint_test_token):
         namespace=ns,
         agent="platform-admin",
         base_url=control_plane_url,
-        timeout_s=60.0,
         api_key=tok,
     ) as a:
         yield a
@@ -478,7 +478,6 @@ async def test_a_single_namespace_erasure_says_it_did_not_purge(admin_agent) -> 
             "requester": "ops@example.com",
             "purge": True,
         },
-        timeout_s=120.0,
     )
     assert result["status"] == "completed"
     assert result["purge"] is False
@@ -506,7 +505,6 @@ async def index_admin(control_plane_url: str, mint_test_token):
         namespace="admin",
         agent="platform-admin",
         base_url=control_plane_url,
-        timeout_s=60.0,
         api_key=tok,
     ) as a:
         yield a

@@ -734,7 +734,6 @@ async def test_an_erased_readers_receipts_in_a_named_namespace_leave_the_answer(
         namespace=home,
         agent="platform-admin",
         base_url=control_plane_url,
-        timeout_s=60.0,
         api_key=token,
     ) as admin:
         run = await _begin(admin)
