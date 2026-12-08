@@ -635,8 +635,11 @@ is opened. It lists the previews and runs of the namespace's rules in the last 9
 from the namespace's [audit log](observability/audit.md), newest first, 50 at a time with
 **Load more**: when, the rule and its revision, who asked, whether it was a preview or a
 run, and how many memories were proposed, held back and failed. A preview's count reads as
-what it would have proposed. A record the dashboard cannot read shows when and by whom
-alone. The list covers every rule of the namespace, a deleted rule's included, and has no
+what it would have proposed. The counts of a rule's source namespace go only to a reader
+of that namespace: for anyone else the Held back cell reads "withheld", and so does the
+Proposed cell of a preview, while a run's Proposed and Failed cells keep their counts,
+which record what was written into this namespace. A record the dashboard cannot read
+shows when and by whom alone. The list covers every rule of the namespace, a deleted rule's included, and has no
 filter by rule. A namespace that holds no rule shows it under the empty state.
 
 A repository index and a tracker namespace hold no copy rule: with one in the header the

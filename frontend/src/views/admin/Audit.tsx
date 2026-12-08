@@ -117,6 +117,13 @@ export function summarize(event_type: string, subject: Record<string, unknown>):
       return `Demoted "${s("memory_key")}" back to private`;
     case "memory.cross_promote":
       return `Cross-promoted "${s("memory_key")}" to ${s("target_namespace") || s("namespace")}`;
+    case "memory.copy_rule.run": {
+      // Only a record that says it wrote is a run. A reader without the rule's source
+      // namespace gets the record without that namespace's counts.
+      const did = subject["dry_run"] === false ? "Ran" : "Previewed";
+      const withheld = subject["source_counts"] === "withheld" ? ". Source counts withheld" : "";
+      return `${did} copy rule ${s("rule_id")}${withheld}`;
+    }
     case "memory.outcome": {
       const key = s("memory_key");
       const outcome = s("outcome") || s("result");

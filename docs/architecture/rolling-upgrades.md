@@ -2504,6 +2504,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      and the pair without hashes, `tests/unit/test_conflicts_resolve_scope.py` the pair
      of two `definition/` keys, and the mixed-version gate does not check this rule.
 
+138. **A copy rule's schedule** (`schedule_hours` and `schedule_revision` on
+     `memory.copy_rule.set`, `schedule` and `executed_as` on a listed rule, and
+     `schedule_hours`, `schedule_revision` and `schedule_consented_at` on
+     `loom.memory_copy_rules`, migration `160_copy_rule_schedule.sql`; no setting and
+     no gate): N-1 reads a rule with its own column list and serves it without the two
+     fields. It ignores the two request fields and names them in `ignored_args`, so a
+     consent sent to it stores no schedule and the caller reads why. Its save, pause and
+     delete write the rule's whole row without the three columns, which stores their
+     defaults: a schedule N stored ends. Nothing is gated, because storing a schedule
+     runs nothing and the most an older replica does is end one; the owner consents
+     again once N serves alone. After a rollback the columns stay stored and nothing
+     reads them ([copy rules](copy-rules.md#rolling-upgrades)).
+     `tests/integration/test_copy_rules_stored.py` checks the row an older build
+     writes over a scheduled rule, `tests/unit/test_cli_copy_rule.py` the command's
+     answer to ignored fields, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
