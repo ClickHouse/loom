@@ -611,6 +611,29 @@ async def test_a_high_row_is_listed_without_its_hash(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.suite_gate
+async def test_the_refusal_of_a_high_row_names_the_read_of_the_version_it_reinstates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the refusal sends the caller to `memory.get_by_id` for the hash of a
+    held `high` row: that reads the key's head, whose text is not the text held, so
+    results recorded under its hash never release the rollback."""
+    from server.core.errors import ChecksRequiredError
+    from server.identity.app import namespace_rollback as handler
+
+    history = _History(monkeypatch)
+    _rollback(monkeypatch, [history.key(f"{_PREFIX}net", "a secret", sensitivity="high")])
+
+    with pytest.raises(ChecksRequiredError) as refused:
+        await handler.handle_namespace_rollback(_input(dry_run=False))
+
+    assert "memory.get_by_id" not in refused.value.message
+    assert (
+        "read the key's newest version at or before the rollback's instant with "
+        "memory.history (its `until`) for its content hash"
+    ) in refused.value.message
+
+
+@pytest.mark.suite_gate
 async def test_suites_that_cannot_be_read_refuse_the_plan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -671,5 +694,7 @@ async def test_a_refusal_at_a_later_batch_is_audited_with_what_landed(
         await handler.handle_namespace_rollback(_input(dry_run=False))
 
     assert [h["memory_key"] for h in refused.value.extra["held"]] == [keys[-1]]
+    # The held text is an earlier version here too: the refusal names the read of it.
+    assert refused.value.hash_read == ChecksRequiredError.ROLLED_BACK_ROW_READ
     assert sorted(inserted) == keys[:_INSERT_BATCH]
     assert [(a["reinstate"], a["completed"]) for a in audited] == [(_INSERT_BATCH, False)]

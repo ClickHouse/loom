@@ -522,7 +522,9 @@ versions, so it can be undone the same way.
   and `held_total`, and writes nothing: no memory, no audit row. Three ways on: record
   passing results for each listed hash with `knowledge.suites.submit_results`, turn the
   suite's requirement off, or roll back the keys that are not held by naming them in
-  `memory_keys`. The hash of a memory graded `high` is not listed (`""`).
+  `memory_keys`. The hash of a memory graded `high` is not listed (`""`): read it from
+  the key's newest version at or before the instant, with `memory.history` and its
+  `until`. The key's live row holds another text and another hash.
 - A requirement published while a rollback is being applied stops it at the batch of
   500 keys that holds a covered key, with the same 409. The batches before it stay, the
   audit row records what was written with `completed: false`, and the same rollback can

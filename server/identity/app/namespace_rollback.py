@@ -105,7 +105,9 @@ async def handle_namespace_rollback(
         return out
     if held:
         # No audit row: it records what landed, and nothing did.
-        raise ChecksRequiredError(held, narrowed=request_narrowed())
+        raise ChecksRequiredError(held, narrowed=request_narrowed()).mark_hash_read(
+            ChecksRequiredError.ROLLED_BACK_ROW_READ
+        )
 
     applied_at = _naive_utc(now)
     applied = memory_rollback.Applied()
@@ -115,6 +117,10 @@ async def handle_namespace_rollback(
             input.org, input.namespace, plan, applied_at=applied_at, ch=ch, applied=applied
         )
         completed = True
+    except ChecksRequiredError as e:
+        # A requirement published since the plan: the held text is the earlier version too.
+        e.mark_hash_read(e.ROLLED_BACK_ROW_READ)
+        raise
     finally:
         # Audited with what landed, a rollback a 503 cut off after its first batches too.
         if completed or applied.reinstated or applied.removed:
