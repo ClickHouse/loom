@@ -21,9 +21,7 @@ async def reassert_local_switch(ch: CHClient) -> None:
 
 
 async def require(auth: AuthInfo | None) -> None:
-    """A protection promise or a recent deployment absence admits session content. The
-    latch state a proof of this process read serves `STATE_SECONDS`; the instance
-    heartbeat writes the latch afresh."""
+    """A protection promise or a recent deployment absence admits session content."""
     declared = protected_for(auth)
     try:
         if settings.knowledge_mirrored_sources_enabled:

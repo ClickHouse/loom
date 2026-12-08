@@ -1502,9 +1502,10 @@ reads the switch on and finds it absent, so neither a lost write nor a restore o
 without it lifts the refusal. Only the mirror-erase command deletes the row, last, once
 no namespace of the `acl-` form holds rows in any store, and it refuses while any live
 process reports the switch on. The check fails closed: a process that cannot read the
-row refuses, and the first mirrored `add` waits until every live process reports the
-switch on, as the schema check does. Since the refusal lifts only then, it says nothing
-of when another org's mirrors went.
+row refuses once the state it last read is 5 seconds old ([below](#the-session-rule)),
+and the first mirrored `add` waits until every live process reports the switch on, as
+the schema check does. Since the refusal lifts only then, it says nothing of when
+another org's mirrors went.
 
 A process with the switch on confirms durable protection before startup can admit
 clients or start workers. Its existing instance heartbeat reasserts that state, so a
@@ -1551,16 +1552,20 @@ set answers every request of the group with the 409 and is final. After a proof 
 reached no decision, or distrusted what it read, a request with time left waits for one
 more proof, which also starts after it arrived, and takes that proof's answer.
 
-For 5 seconds from the arrival of the requests a proof answered, the process answers
-later requests from the state that proof read, absent or set, and runs no proof. A latch
-another process sets is therefore read by every request that arrives 5 seconds or more
-after the write was acknowledged, and a latch the mirror-erase command deletes refuses
-for up to 5 seconds more. A process with the switch on writes the latch for its requests
-at most once in 5 seconds, and on every heartbeat whatever it read. A refused proof is
-never kept. The window replaces a proof per request, five statements with two KeeperMap
-writes, and it is short against turning mirrored sources on: a process with the switch
-on writes the latch at startup, before it admits a client or starts the workers that
-copy mirrored content.
+For 5 seconds from the arrival of the latest request a proof answered, the process
+answers later requests from the state that proof read, absent or set, and runs no proof.
+A latch another process sets is therefore read by every request that arrives 5 seconds
+or more after the write was acknowledged, and a latch the mirror-erase command deletes
+refuses for up to 5 seconds more. A process with the switch on writes the latch for its
+requests at most once in 5 seconds, and on every heartbeat whatever it read. A refused
+proof is never kept. The window replaces a proof per request, five statements with two
+KeeperMap writes. It lets no mirrored content reach a client that does not declare
+protection. The first mirrored `add` waits until every live process reports the switch
+on, so a process with the switch off that is live beside mirrored content started after
+that `add`, and its proofs read the row the processes with the switch on wrote. Only a
+lost row, or a restore of a copy without it, lets such a process read an absence beside
+mirrored content, and there the window adds at most 5 seconds to the time before a
+process with the switch on repairs the row at its startup or heartbeat.
 
 The proof runs in a task of its own that carries no request's context: no request's
 traffic class, quota key or cancellation reaches it. A request that disconnects leaves

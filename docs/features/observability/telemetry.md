@@ -454,8 +454,10 @@ waits for one proof against ClickHouse, and requests that wait at the same time 
 that proof
 ([the session rule](../../architecture/document-sources.md#the-session-rule)). With
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request waits for no proof and
-records nothing. A process with it on runs `ensure` at startup, on its heartbeat and for
-the requests to such an op, declared or not, which share it the same way.
+records nothing. A process with it on runs `ensure` at startup and on its heartbeat. For
+the requests to such an op, declared or not, it runs `ensure` only when the latch state
+its last proof read is 5 seconds old, and requests that wait at the same time share it;
+the requests in between take that state.
 
 | Metric                                  | Type      | Meaning                                                                                                   |
 | --------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------- |
@@ -480,7 +482,8 @@ the requests to such an op, declared or not, which share it the same way.
 stopped waiting first, at its own 5-second deadline or because its client disconnected,
 is not counted, so a proof that outlived every request records 0. The proofs a process
 runs are the count of this histogram; its sum over that count is the requests a proof
-serves.
+serves. A request that takes the state a proof read in the last 5 seconds waits for no
+proof and is in no sample, so a drop in `members` is not a drop in traffic.
 
 The 5-second deadline bounds a proof's `channel_open` and `statements`, the cleanup
 aside. The wait for a proof's first slot is outside it: a group of requests waits for a

@@ -265,8 +265,13 @@ async def test_admission_reads_the_latch_once_a_window(monkeypatch, mirror_latch
     clock = ManualClock(t=1000)
     monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
     world = mirror_latch_world
-    # Each proof takes one second from its slot to its statements.
-    monkeypatch.setattr(world, "entering", lambda part: part == "channel" and clock.advance(1))
+
+    def entering(part):
+        # Each proof takes one second from its slot to its statements.
+        if part == "channel":
+            clock.advance(1)
+
+    monkeypatch.setattr(world, "entering", entering)
     op = OPERATIONS_BY_NAME["conversation.create"]
     with request_declaration({"headers": []}):
         for _ in range(3):
@@ -287,9 +292,11 @@ async def test_admission_reads_the_latch_once_a_window(monkeypatch, mirror_latch
     assert world.counts["head"] == 2 and not world.leases
 
 
-async def test_a_refused_proof_is_never_kept(mirror_latch_world):
+async def test_a_refused_proof_is_never_kept(monkeypatch, mirror_latch_world):
     """Fails when a proof that refused answers a later request, or when a request with a
     kept state skips the refusal of a caller that may run no proof."""
+    clock = ManualClock(t=1000)
+    monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
     world = mirror_latch_world
     op = OPERATIONS_BY_NAME["conversation.create"]
     world.fault = "wrong_engine"
@@ -308,12 +315,44 @@ async def test_a_refused_proof_is_never_kept(mirror_latch_world):
     assert world.counts["head"] == 3 and not world.leases
 
 
+async def test_an_earlier_proof_never_replaces_the_state_a_later_one_read(
+    monkeypatch, mirror_latch_world
+):
+    """Fails when a slow proof that read the latch absent, finishing after a later proof
+    read it set, leaves this process admitting on the older absence."""
+    clock = ManualClock(t=1000)
+    monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
+    world = mirror_latch_world
+    execute, holding, released = world.execute, asyncio.Event(), asyncio.Event()
+
+    async def held_release(sql, params=None):
+        # The first proof stops before its release, after its ordered read found the
+        # latch absent.
+        if sql.startswith("ALTER TABLE loom._migration_lock DELETE") and not holding.is_set():
+            holding.set()
+            await released.wait()
+        await execute(sql, params)
+
+    monkeypatch.setattr(world, "execute", held_release)
+    first = asyncio.create_task(mirror_latch.enabled(recent=True))
+    await holding.wait()
+    world.enabled = True
+    clock.advance(1)
+    assert await mirror_latch.enabled(recent=True)
+    released.set()
+    assert not await first
+    assert world.latch_seen == ("set", 1001)
+    assert await mirror_latch.enabled(recent=True)
+    assert world.counts["head"] == 2 and not world.leases
+
+
 async def test_a_switch_on_process_writes_the_latch_once_a_window_and_on_every_beat(
     monkeypatch, mirror_latch_world
 ):
     """Fails when a declared request on a process with the switch on writes the latch
     when this process confirmed it less than `STATE_SECONDS` ago, or when the instance
-    heartbeat skips its write because a request confirmed it."""
+    heartbeat skips its write because a request confirmed it or does not refresh the
+    kept state."""
     from server import boot
     from server.settings import settings
     from server.workers import leader
@@ -328,13 +367,15 @@ async def test_a_switch_on_process_writes_the_latch_once_a_window_and_on_every_b
         for _ in range(3):
             await gates.session_content(op, None)
         assert world.counts["set"] == 1
+        # The beat writes whatever is kept, and its write starts a new window.
+        clock.advance(3)
         world.enabled = False
         await boot.refresh_instance_state(world)
         assert world.enabled and world.counts["set"] == 2
-        clock.advance(mirror_latch.STATE_SECONDS - 0.001)
+        clock.advance(3)
         await gates.session_content(op, None)
         assert world.counts["set"] == 2
-        clock.advance(0.001)
+        clock.advance(2)
         await gates.session_content(op, None)
     assert world.counts["set"] == 3 and not world.leases
 

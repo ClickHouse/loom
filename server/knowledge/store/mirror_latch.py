@@ -1,11 +1,11 @@
-"""Deployment privacy state; an absent row needs a fresh ordered Keeper proof.
+"""Deployment privacy state; an absent row needs an ordered Keeper proof, kept 5 seconds.
 
 Requests that wait at the same time share one proof. A request joins the group whose
 proof has not started, and a proof starts when it takes one of the client's proof slots:
 every statement of the proof that answers a request is sent after that request arrived.
 A request that asks for a `recent` state takes the latch state a proof of this process
 read, absent or set, while it is less than `STATE_SECONDS` old, counted from the arrival
-of the request that proof answered. A refusal is never kept.
+of the latest request that proof answered. A refusal is never kept.
 
 A proof that reads the latch absent sends five statements in one coordination session:
 the head (both engines, the Keeper client and the latch; it creates the session and names
@@ -298,8 +298,9 @@ class _Group:
 
 
 async def enabled(*, ch: CHClient | None = None, recent: bool = False) -> bool:
-    """Whether the latch is set, read by a proof that starts after this call, or with
-    `recent` from the state this process read less than `STATE_SECONDS` ago."""
+    """Whether the latch is set, read by a proof that starts after this call, which a
+    caller needs to see a write acknowledged before it called. With `recent`, from the
+    state this process read less than `STATE_SECONDS` ago."""
     return await _member(ch or get_client(), "enabled", recent=recent) == "set"
 
 
@@ -322,7 +323,7 @@ async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
     arrived = monotonic()
     if recent and ch.latch_seen is not None:
         seen, read_for = ch.latch_seen
-        # `ensure` needs the latch set: an absence it read sends the write.
+        # `ensure` needs the latch set: a kept absence still sends the write.
         if arrived - read_for < STATE_SECONDS and (seen == "set" or proof == "enabled"):
             return seen
     # A proof logs its own refusal without a request id, and none when its task is lost:
