@@ -182,6 +182,22 @@ async def pg_conn(pg_authority: str) -> AsyncIterator[Any]:
 
 
 @pytest.fixture
+async def process_ch(pg_authority: str) -> AsyncIterator[None]:
+    """This process's ClickHouse client, connected as a server's is, for a test that commits
+    here: the commit reads the namespace's required regression suites through it, and
+    refuses new content with 503 when that read fails. After `pg_authority`, so a test
+    that skips never connects it."""
+    from server.core.ch import get_client
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        yield
+    finally:
+        await ch.disconnect()
+
+
+@pytest.fixture
 def org() -> str:
     return unique_org("pgauth")
 
@@ -1845,6 +1861,7 @@ async def test_only_a_claim_taken_over_mid_publish_counts_an_attempt(
         await pg.close_pool()
 
 
+@pytest.mark.usefixtures("process_ch")
 async def test_a_redaction_refuses_a_lock_on_a_profile_key_rebuilt_without_it(
     call: Any, pg_conn: Any, org: str
 ) -> None:
@@ -2070,6 +2087,7 @@ async def test_a_copy_of_a_version_redacted_since_its_read_answers_contended(
 
 
 @pytest.mark.parametrize("since", ["deleted", "rewritten"])
+@pytest.mark.usefixtures("process_ch")
 async def test_a_summary_over_a_source_moved_since_its_read_answers_contended(
     call: Any, pg_conn: Any, org: str, since: str
 ) -> None:
@@ -2228,6 +2246,7 @@ async def test_a_set_over_a_delete_from_a_clock_ahead_becomes_the_head(
     assert head.get("tombstoned_at") is None and "written after" in str(head.get("value"))
 
 
+@pytest.mark.usefixtures("process_ch")
 async def test_a_redaction_leaves_another_key_holding_the_same_id_alone(
     call: Any, pg_conn: Any, org: str
 ) -> None:
@@ -2287,6 +2306,7 @@ async def test_a_redaction_leaves_another_key_holding_the_same_id_alone(
     assert "99" in revisions[("b", int(copy["version"]))]
 
 
+@pytest.mark.usefixtures("process_ch")
 async def test_a_search_document_is_judged_by_its_own_keys_revision(
     call: Any, pg_conn: Any, org: str
 ) -> None:
@@ -2345,6 +2365,7 @@ async def test_a_delete_not_yet_in_clickhouse_is_restored(
     )
 
 
+@pytest.mark.usefixtures("process_ch")
 async def test_an_export_shows_the_authoritys_heads_before_clickhouse_has_them(
     call: Any, pg_conn: Any, org: str
 ) -> None:
@@ -2404,6 +2425,7 @@ async def test_an_export_shows_the_authoritys_heads_before_clickhouse_has_them(
         )
 
 
+@pytest.mark.usefixtures("process_ch")
 async def test_a_users_export_shows_only_visible_heads_before_its_limit(
     call: Any, pg_conn: Any, org: str
 ) -> None:
@@ -2821,6 +2843,7 @@ async def test_a_namespace_named_like_a_policy_scope_is_refused(call: Any, pg_co
     assert r.status_code in (400, 403, 422), r.text
 
 
+@pytest.mark.usefixtures("process_ch")
 async def test_an_erasure_takes_an_in_flight_requests_claim(
     call: Any, pg_conn: Any, org: str
 ) -> None:
@@ -2997,6 +3020,7 @@ async def test_a_hit_of_another_type_or_older_content_is_not_served(
     assert stale == [False, True, True]
 
 
+@pytest.mark.usefixtures("process_ch")
 async def test_a_retry_that_retakes_an_erased_claim_never_lets_the_old_request_commit(
     call: Any, pg_conn: Any, org: str
 ) -> None:
@@ -3966,6 +3990,7 @@ async def test_the_orphan_scan_queues_a_memory_no_delivery_will_send_a_document_
     assert (version, dim > 0) == (int(late["version"]) + 1, True)
 
 
+@pytest.mark.usefixtures("process_ch")
 async def test_a_summary_over_a_merged_key_commits_over_its_own_source(
     call: Any, pg_conn: Any, org: str
 ) -> None:
@@ -5398,6 +5423,7 @@ async def test_an_id_op_on_a_restored_source_reads_the_source(
     assert by_id.json()["found"] is False, by_id.text
 
 
+@pytest.mark.usefixtures("process_ch")
 async def test_list_and_bulk_get_serve_what_the_authority_holds(
     call: Any, pg_conn: Any, org: str
 ) -> None:

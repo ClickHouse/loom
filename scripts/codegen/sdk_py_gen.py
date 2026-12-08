@@ -4,11 +4,12 @@ response TypedDicts of the Python SDK — from the server's registry
 
 The Python SDK stays dict-in / dict-out. What this adds is
 the *names*: `OpName` (a Literal of every served op), `OPS` (idempotency,
-role, maturity, latency budget per op) and one TypedDict per input and
-output model, so an editor completes `agent.call("memory.search", …)` and a
-type checker sees the field names without the SDK growing a typed model
-layer it would have to keep in step by hand. The dicts are `total=False`
-with `Required[...]` on the fields the server requires.
+role, maturity, latency budget, audit, read-only and client timeout per op)
+and one TypedDict per input and output model, so an editor completes
+`agent.call("memory.search", …)` and a type checker sees the field names
+without the SDK growing a typed model layer it would have to keep in step by
+hand. The dicts are `total=False` with `Required[...]` on the fields the server
+requires.
 
     python scripts/codegen/sdk_py_gen.py           # write the file
     python scripts/codegen/sdk_py_gen.py --check   # exit 1 when the file is stale (CI)
