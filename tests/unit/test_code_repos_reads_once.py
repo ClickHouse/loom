@@ -118,15 +118,58 @@ async def test_the_gate_with_a_known_grant_reads_no_grants(monkeypatch: pytest.M
         await authz.check_authorized(viewer, Role.VIEWER, org="o", namespace="n", known_grant=None)
 
 
-def test_the_listing_hands_the_gate_its_grant() -> None:
-    src = open(repos.__file__, encoding="utf-8").read()
-    # The listing's per-entry loop lives in _code_repo_rows, its gate in _listing_gate
-    body = src[src.index("async def _code_repo_rows(") :]
-    body = body[: body.index("\nasync def ", 1)]
-    assert "grants_read=maintained is not None" in body
-    gate = src[src.index("async def _listing_gate(") :]
-    gate = gate[: gate.index("\ndef ", 1)]
-    assert "**_known_grant_kw(roles, key, grants_read=grants_read)" in gate
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("maintained", "handed"),
+    [(set(), {"known_grant": Role.VIEWER}), (None, {})],
+    ids=["grants-read", "grants-unread"],
+)
+async def test_the_listing_hands_the_gate_its_grant(
+    monkeypatch: pytest.MonkeyPatch, maintained: set[Any] | None, handed: dict[str, Any]
+) -> None:
+    """Each entry's gate gets the grant the listing's one grants read found; after a
+    failed read it gets none, and reads its own."""
+    import server.code.domain.index.repos as index_repos
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.code.api.models_repos import CodeReposInput
+    from server.identity.app import namespace_classification
+    from tests.unit.code_fixtures import repo_config
+
+    key = ("o", "code-n")
+    cfg = repo_config(org="o", namespace="code-n", repo="o/n", git_branch="main")
+    monkeypatch.setattr(index_repos, "configured_repos", lambda: [cfg])
+    monkeypatch.setattr(index_status, "require_code_intel", lambda: None)
+    monkeypatch.setattr(namespace_classification, "is_restricted_cached", lambda o, n: False)
+
+    async def _state(auth: Any) -> repos._DirectoryState:
+        return repos._DirectoryState(
+            {key: "approval"}, {key: "code"}, {key: "member"}, {key: "viewer"}, maintained
+        )
+
+    seen: list[dict[str, Any]] = []
+
+    async def check(auth: Any, role: Role, **kw: Any) -> None:
+        seen.append({k: v for k, v in kw.items() if k == "known_grant"})
+        raise PermissionError("refused")  # listed request-only: no status read
+
+    monkeypatch.setattr(repos, "_repo_directory_state", _state)
+    monkeypatch.setattr(authz, "check_authorized", check)
+    set_current_auth(
+        AuthInfo(
+            subject="v@x",
+            org="o",
+            namespaces=("personal",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        out = await repos.handle_code_repos(CodeReposInput(org="o"))
+    finally:
+        set_current_auth(None)
+    assert [r.namespace for r in out.repos] == ["code-n"]
+    assert seen == [handed]
 
 
 @pytest.mark.parametrize(
@@ -159,10 +202,7 @@ def test_the_listing_gate_names_a_check_it_could_not_run_not_a_refusal(
         listed = await repos._listing_gate(
             caller,
             SimpleNamespace(org="o", namespace="n"),
-            policies={("o", "n"): "approval"},
-            roles={},
-            standing={},
-            grants_read=True,
+            repos._DirectoryState({("o", "n"): "approval"}, {("o", "n"): "code"}, {}, {}, set()),
         )
         return listed, degradations.current()
 
