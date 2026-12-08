@@ -47,6 +47,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ir.ACTIVE_PAST_VALID_TO_SQL,
         ir.HIGH_WITH_EMBEDDING_SQL,
         nc.UNREGISTERED_LIVE_SQL,
+        nc.BENCH_NAMES_SQL,
         nc.BENCH_GC_CANDIDATES_SQL,
         budget_violations_sql("AND org IN {orgs:Array(String)}" if scoped else ""),
         cl.KEYS_SQL,

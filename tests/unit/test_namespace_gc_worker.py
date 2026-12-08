@@ -1,10 +1,11 @@
 """The namespace_gc worker retires registered bench
 namespaces by idleness through the list-scoped purge saga;
-the census SQL it shares with the gauges names the registry, not a prefix."""
+its census SQL names the registry, not a prefix."""
 
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -36,18 +37,20 @@ def _cand(org: str, ns: str, rows: int = 3) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 async def test_candidates_are_registered_bench_rows_with_live_memory_and_no_recent_write() -> None:
-    ch = _CH()
+    ch = _CH([_cand("clickhouse", "lme-a")])
     await census.bench_gc_candidates(
         idle_hours=24, org="clickhouse", namespaces=("lme-a",), limit=5, ch=ch
     )
-    sql, params = ch.calls[0]
-    assert "kind = 'bench'" in sql
-    assert "loom.namespace_write_marks" in sql
-    assert "loom.memory FINAL" in sql and "tombstoned_at IS NULL" in sql
-    assert "created_at < now() - INTERVAL {idle:UInt32} HOUR" in sql
-    assert "retention_days" not in sql, "a bench namespace is never on a TTL"
-    assert "LIKE" not in sql, "the registry, not a prefix, names the candidates"
-    assert params == {"idle": 24, "org": "clickhouse", "nss": ["lme-a"], "lim": 5}
+    (names_sql, names_params), (sql, params) = ch.calls
+    for text in (names_sql, sql):
+        assert "retention_days" not in text, "a bench namespace is never on a TTL"
+        assert "LIKE" not in text, "the registry, not a prefix, names the candidates"
+    assert names_params == {"idle": 24, "org": "clickhouse", "nss": ["lme-a"]}
+    assert params == {"idle": 24, "names": [("clickhouse", "lme-a")], "lim": 5}
+    # no bench name, no memory read
+    ch = _CH()
+    assert await census.bench_gc_candidates(idle_hours=24, ch=ch) == []
+    assert len(ch.calls) == 1
 
 
 def _memory(org: str, ns: str, rows: int, *, days: int = 2, tombstoned: bool = False) -> str:
@@ -70,15 +73,15 @@ def _registered(
     )
 
 
-def _recent_mark(org: str, ns: str) -> str:
+def _mark(org: str, ns: str, hours_ago: int = 1) -> str:
     return (
         f"INSERT INTO loom.namespace_write_marks VALUES ('{org}', '{ns}', 'memory',"
-        " now64(3) - INTERVAL 1 HOUR)"
+        f" now64(3) - INTERVAL {hours_ago} HOUR)"
     )
 
 
-def _gc_store(*rows: str) -> LocalCH:
-    return LocalCH(ddl("memory"), ddl("namespaces"), ddl("namespace_write_marks"), *rows)
+def _gc_store(*statements: str) -> LocalCH:
+    return LocalCH(ddl("memory"), ddl("namespaces"), ddl("namespace_write_marks"), *statements)
 
 
 @local
@@ -90,7 +93,14 @@ async def test_candidates_are_idle_bench_names_with_live_rows() -> None:
         # written to an hour ago
         _registered("dev", "lme-busy"),
         _memory("dev", "lme-busy", 3),
-        _recent_mark("dev", "lme-busy"),
+        _mark("dev", "lme-busy"),
+        # no write mark, memory written today
+        _registered("dev", "lme-fresh"),
+        _memory("dev", "lme-fresh", 3, days=0),
+        # a write mark 30 hours old, newer than its 4-day-old memory
+        _registered("dev", "lme-marked"),
+        _memory("dev", "lme-marked", 2, days=4),
+        _mark("dev", "lme-marked", hours_ago=30),
         # registered inside the idle window
         _registered("dev", "lme-new", hours_ago=1),
         _memory("dev", "lme-new", 3),
@@ -118,7 +128,16 @@ async def test_candidates_are_idle_bench_names_with_live_rows() -> None:
         ("dev", "lme-late", 1),
         ("dev", "lme-idle", 3),
         ("ops", "lme-idle", 2),
+        ("dev", "lme-marked", 2),
     ]
+    # the write mark, not the 4-day-old memory row, is the last write (each statement
+    # rebuilds the store, so the two reads of now64() differ by seconds)
+    mark = await ch.query_one(
+        "SELECT last_write FROM loom.namespace_write_marks WHERE namespace = 'lme-marked'"
+    )
+    assert mark is not None
+    last_write = datetime.fromisoformat(str(found[-1].last_write))
+    assert abs(last_write - datetime.fromisoformat(mark["last_write"])) < timedelta(minutes=1)
     oldest = await census.bench_gc_candidates(idle_hours=24, limit=1, ch=ch)
     assert [(c.org, c.namespace) for c in oldest] == [("dev", "lme-late")]
     in_ops = await census.bench_gc_candidates(idle_hours=24, org="ops", ch=ch)
@@ -143,7 +162,7 @@ async def test_a_pass_reads_only_the_rows_of_names_it_can_purge() -> None:
         " now64(3) FROM numbers(20000)",
         _registered("dev", "lme-busy"),
         _memory("dev", "lme-busy", 20_000),
-        _recent_mark("dev", "lme-busy"),
+        _mark("dev", "lme-busy"),
         _registered("dev", "lme-a"),
         _memory("dev", "lme-a", 3),
         "SET max_rows_to_read = 2000",
@@ -216,7 +235,7 @@ async def test_sagas_per_pass_bounds_the_work(monkeypatch: pytest.MonkeyPatch) -
     res = await gc.run_pass(gc.GcConfig(batch=2, sagas_per_pass=1), ch=ch)
     assert len(submitted) == 1 and res.sagas == 1 and res.erased == 2
     # the candidate read is bounded to what the pass can erase
-    assert ch.calls[0][1]["lim"] == 2
+    assert ch.calls[-1][1]["lim"] == 2
 
 
 @pytest.mark.asyncio
