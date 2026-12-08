@@ -248,8 +248,9 @@ def test_a_bot_moved_after_its_create_was_admitted_is_left(world) -> None:
 
 
 def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(world, monkeypatch) -> None:
-    """The org a create takes the bot from gets its `auth.machine_created` row too, naming
-    where the bot went, and the org it is saved in names where it came from."""
+    """The org a create takes the bot from gets an `auth.machine_moved` row, and the org it
+    is saved in an `auth.machine_created` row marked moved. Each org's admins read its own
+    rows, so neither names the other org or tells one org the other's bot."""
     asyncio.run(
         account_admin.create_bot(
             {**_bot(["triage=writer"]), "org": "beta"}, by="ops", replace=False
@@ -272,10 +273,12 @@ def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(world, monkeypatch) -
 
     monkeypatch.setattr(account_admin.audit, "emit", emit)
     asyncio.run(create())
-    assert [(e, org, s.get("moved_from"), s.get("moved_to")) for e, org, s in audited] == [
-        ("auth.machine_created", "acme", "beta", None),
-        ("auth.machine_created", "beta", None, "acme"),
+    assert [(e, org) for e, org, _ in audited] == [
+        ("auth.machine_created", "acme"),
+        ("auth.machine_moved", "beta"),
     ]
+    assert audited[0][2]["moved"] is True and "beta" not in repr(audited[0][2])
+    assert audited[1][2] == {"name": "triage", "moved": True}
 
 
 def test_a_cutoff_refused_after_the_save_says_the_bot_may_be_saved(world, monkeypatch) -> None:
@@ -290,8 +293,101 @@ def test_a_cutoff_refused_after_the_save_says_the_bot_may_be_saved(world, monkey
     monkeypatch.setattr(revocation, "cut_off", busy)
     with pytest.raises(account_admin.SaveUnfinished, match="may be saved") as unfinished:
         asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
-    assert isinstance(unfinished.value.cause, GrantBusyError)
+    assert isinstance(unfinished.value.cause, GrantBusyError) and unfinished.value.replaced
     assert world["bots"]["triage"]["ns_roles"] == [("triage", "viewer")]
+
+
+def _trust_bot() -> machines.Machine:
+    return account_admin.bot_from(
+        name="deploy",
+        org="acme",
+        namespace_roles=["triage=writer"],
+        issuer="https://sts.example",
+        audience="loom",
+        claims=["repository=acme/app"],
+    )
+
+
+def _release_fails_for(prefix: str, monkeypatch) -> None:
+    """Claims as the unit fakes take them, but the release of one named `prefix…` raises."""
+    from server.auth import grant_claims
+    from tests.unit.claims_fake import MemoryClaims
+
+    claims = MemoryClaims()
+
+    async def take(name: str, **kw: Any) -> Any:
+        claim = await claims.take(name, **kw)
+        if claim is not None and name.startswith(prefix):
+
+            async def release() -> None:
+                claims.held.discard(name)
+                raise RuntimeError("Keeper away at the release")
+
+            claim.release = release
+        return claim
+
+    monkeypatch.setattr(grant_claims, "take", take)
+
+
+def _save_outlives_its_claim(world, monkeypatch) -> None:
+    """The save lands, then runs past the change's bound (`_bounded`), which cuts it off."""
+    from server.auth import grant_claims
+
+    async def slow(m: machines.Machine, *, by: str, active: bool = True) -> None:
+        world["bots"][m["name"]] = {**m, "active": active}
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.5)
+    monkeypatch.setattr(machines, "save", slow)
+
+
+def _save_raises(world, monkeypatch) -> None:
+    async def lost(m: machines.Machine, *, by: str, active: bool = True) -> None:
+        world["bots"][m["name"]] = {**m, "active": active}  # it landed; its answer did not
+        raise RuntimeError("ClickHouse away after the insert")
+
+    monkeypatch.setattr(machines, "save", lost)
+
+
+@pytest.mark.parametrize(
+    ("fail", "cause"),
+    [
+        (_save_raises, "ClickHouse away after the insert"),
+        (_save_outlives_its_claim, "did not finish in time"),
+        (lambda world, monkeypatch: _release_fails_for("bot:", monkeypatch), "at the release"),
+    ],
+)
+@pytest.mark.parametrize("replace", [False, True])
+def test_a_failure_from_the_save_on_says_the_bot_may_be_saved(
+    world, monkeypatch, fail: Any, cause: str, replace: bool
+) -> None:
+    """The save itself, the bound on the change cutting it off once it landed, and the
+    release of the bot's claim after it: each leaves a bot that may be saved, never a failure
+    that reads as a refusal. Only a replace has old tokens left to cut off."""
+    if replace:
+        asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+    fail(world, monkeypatch)
+    with pytest.raises(account_admin.SaveUnfinished, match="may be saved") as unfinished:
+        asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
+    assert cause in str(unfinished.value.cause)
+    assert unfinished.value.replaced is replace
+    assert ("old tokens not yet cut off" in str(unfinished.value)) is replace
+    assert world["bots"]["triage"]["ns_roles"] == [("triage", "viewer")]
+
+
+def test_a_failure_under_the_claims_before_the_save_is_raised_as_itself(world, monkeypatch) -> None:
+    """A read under the bot's claim that fails before the save (the other trusts, for one
+    that takes CI tokens) saved nothing: it is raised as it is, which its caller answers as
+    a refusal that hands out no key."""
+    from server.core.errors import BackendUnavailableError
+
+    async def unread() -> list[dict[str, Any]]:
+        raise BackendUnavailableError("ClickHouse away", operation="machines.listed")
+
+    monkeypatch.setattr(machines, "listed", unread)
+    with pytest.raises(BackendUnavailableError, match="ClickHouse away"):
+        asyncio.run(account_admin.create_bot(_trust_bot(), by="ops", replace=False))
+    assert world["bots"] == {}
 
 
 def _agent_trust(**changed: Any) -> dict[str, Any]:
@@ -429,15 +525,6 @@ def test_a_token_minted_from_the_old_row_during_a_replace_is_revoked(world, monk
     monkeypatch.setattr(revocation, "CLOCK_SKEW_S", 0)  # and a short one
     asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
     assert read_during_save[0] < world["cutoff"].timestamp()
-
-
-def test_a_saved_bot_stands_when_its_audit_row_fails(world, monkeypatch) -> None:
-    async def down(event_type: str, **kw: Any) -> str:
-        raise RuntimeError("ClickHouse away")
-
-    monkeypatch.setattr(account_admin.audit, "emit", down)
-    asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
-    assert "triage" in world["bots"]
 
 
 def _cutoff_read_at(monkeypatch) -> float:

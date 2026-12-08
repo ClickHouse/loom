@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Iterable
@@ -15,12 +14,9 @@ from typing import Any
 from server.auth import agents, machines, revocation, sso_links
 from server.auth.grant_claims import account_change, bot_change, trusts_change
 from server.core.errors import GrantBusyError
-from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
 from server.observability import audit
 from server.settings import settings
-
-log = logging.getLogger(__name__)
 
 # The API's check of an org an account or bot action reaches, which raises to refuse it;
 # the host CLI passes none.
@@ -542,13 +538,15 @@ async def admit_bot_move(name: str, org: str, admit: Admit) -> frozenset[str]:
 
 
 class SaveUnfinished(Exception):
-    """`create_bot` failed once its save had begun: the bot is saved, or may be, and the
-    tokens of the bot it replaced may not be cut off yet. `cause` is the failure. Anything
-    else `create_bot` raises came before the save, so nothing of the bot was written."""
+    """`create_bot` failed once its save had begun: the bot is saved, or may be, and when
+    it `replaced` one, that one's tokens may not be cut off yet. `cause` is the failure;
+    `state` says what may be left, without it. Anything else `create_bot` raises came
+    before the save, so nothing of the bot was written."""
 
-    def __init__(self, name: str, cause: Exception) -> None:
-        super().__init__(f"bot {name!r} may be saved, its old tokens not yet cut off: {cause}")
-        self.cause = cause
+    def __init__(self, name: str, cause: Exception, *, replaced: bool) -> None:
+        self.cause, self.replaced = cause, replaced
+        self.state = "may be saved" + ", its old tokens not yet cut off" * replaced
+        super().__init__(f"bot {name!r} {self.state}: {cause}")
 
 
 async def create_bot(
@@ -585,7 +583,7 @@ async def create_bot(
                 await end_tokens(machines.subject(name), by=by, reason="bot replaced")
             )
         except Exception as e:
-            raise SaveUnfinished(name, e) from e
+            raise SaveUnfinished(name, e, replaced=True) from e
     await _audit_created(bot, existing, by=by)
 
 
@@ -630,7 +628,7 @@ async def _save_checked(
             await machines.save(bot, by=by)
     except Exception as e:
         if saving:  # a write that raised may have landed
-            raise SaveUnfinished(name, e) from e
+            raise SaveUnfinished(name, e, replaced=existing is not None) from e
         raise
     return existing
 
@@ -639,31 +637,23 @@ async def _audit_created(
     bot: machines.Machine, existing: machines.Machine | None, *, by: str
 ) -> None:
     """The `auth.machine_created` row in the bot's org and, when the create took the name
-    from another org, in that org too, each naming the other."""
+    from another org, `auth.machine_moved` in that one. Each org's admins read its rows, so
+    neither names the other org, and the org left learns nothing of the bot it became."""
     name, org = bot["name"], bot["org"]
-    subject = {
+    subject: dict[str, Any] = {
         "name": name,
         "key": bool(bot["public_keys"]),
         "issuer": bot["issuer"],
         "max_access_token_s": bot["max_access_token_s"],
         "platform_admin": bool(bot.get("platform_admin", False)),
     }
-    rows = [(org, subject)]
     left = org if existing is None else existing["org"]
     if left != org:
-        rows = [(org, {**subject, "moved_from": left}), (left, {**subject, "moved_to": org})]
-    for where, said in rows:
-        try:
-            await audit.emit(
-                "auth.machine_created", org=where, namespace="-", actor=by, subject=said
-            )
-        except Exception as e:  # noqa: BLE001 — the bot is saved; its caller must keep the key
-            log.warning(
-                "bot %s saved, but its audit row in %s was not: %s",
-                log_value(name),
-                log_value(where),
-                log_value(e),
-            )
+        subject["moved"] = True
+    await audit.emit("auth.machine_created", org=org, namespace="-", actor=by, subject=subject)
+    if left != org:
+        subject = {"name": name, "moved": True}
+        await audit.emit("auth.machine_moved", org=left, namespace="-", actor=by, subject=subject)
 
 
 async def _refuse_overlap(name: str) -> None:
@@ -747,7 +737,8 @@ async def provision_agent(
     a malformed agent name, a trust that tells no agents apart, or a namespace the
     trust refuses. `admit` is awaited for the trust's org, where the namespace is
     made; `ensure_namespace` reads the trust again under its lock before it writes,
-    and raises GrantBusyError (retry) when a replace moved it to another org since."""
+    and raises GrantBusyError (retry) when a replace moved it to another org since or
+    changed what it takes a token by since it was read."""
     if not agents.AGENT.fullmatch(agent):
         # As its claim must give it: the name is refused, never rewritten. Its format is
         # public, so it is checked before the trust is read or its org admitted.

@@ -209,7 +209,9 @@ def test_generating_a_key_and_giving_one_is_refused(calls) -> None:
 
 def test_a_late_failure_still_hands_back_the_generated_key(calls, monkeypatch) -> None:
     async def half_done(bot: Any, *, by: str, replace: bool, admitted: Any = None) -> None:
-        raise account_admin.SaveUnfinished("t", RuntimeError("Keeper away after the save"))
+        raise account_admin.SaveUnfinished(
+            "t", RuntimeError("Keeper away after the save"), replaced=False
+        )
 
     monkeypatch.setattr(account_admin, "create_bot", half_done)
     r = _client().post(
@@ -217,7 +219,9 @@ def test_a_late_failure_still_hands_back_the_generated_key(calls, monkeypatch) -
         json={"name": "t", "org": "acme", "namespace_roles": ["t=writer"], "generate_key": True},
     )
     assert r.status_code == 200 and "PRIVATE KEY" in r.json()["private_key_pem"]
-    assert "send this again" in r.json()["warning"]
+    warning = r.json()["warning"]
+    assert "may be saved" in warning and "send this again with replace" in warning
+    assert "old tokens" not in warning  # a new bot had none
 
 
 def test_a_replace_whose_cutoff_waits_on_another_revocation_hands_back_its_key(
@@ -263,6 +267,7 @@ def test_a_replace_whose_cutoff_waits_on_another_revocation_hands_back_its_key(
     r = _client().post("/v1/admin/bots.create", json=body)
     assert r.status_code == 200, r.text
     assert "PRIVATE KEY" in r.json()["private_key_pem"]
+    assert "its old tokens not yet cut off" in r.json()["warning"]
     assert "send this again with replace" in r.json()["warning"]
     assert bots["triage"]["ns_roles"] == [("triage", "viewer")] and bots["triage"]["public_keys"]
 
@@ -280,22 +285,36 @@ def test_a_malformed_bot_is_refused_before_the_bot_of_its_name_is_read(calls, mo
     assert r.status_code == 422 and not calls
 
 
-def test_a_failure_with_no_key_to_hand_back_is_an_error(calls, monkeypatch) -> None:
+@pytest.mark.parametrize("replaced", [False, True])
+def test_a_failure_with_no_key_to_hand_back_says_to_send_it_with_replace(
+    calls, monkeypatch, replaced: bool
+) -> None:
+    """With no key to hand back, a bot that may be saved is a 503 whose outcome is unknown,
+    and it names the retry that finishes it: sent again as it was, a create that did save
+    would find its own bot and answer 422. The failure itself is the operator's, in the
+    log."""
+    from server.core.errors import register_exception_handler
+
     async def down(bot: Any, *, by: str, replace: bool, admitted: Any = None) -> None:
-        raise account_admin.SaveUnfinished("t", RuntimeError("ClickHouse away"))
+        raise account_admin.SaveUnfinished(
+            "t", RuntimeError("ClickHouse at ch-7.internal away"), replaced=replaced
+        )
 
     monkeypatch.setattr(account_admin, "create_bot", down)
     pem = machines.generate_key()[1].decode()
-    with pytest.raises(RuntimeError, match="ClickHouse away"):
-        _client().post(
-            "/v1/admin/bots.create",
-            json={
-                "name": "t",
-                "org": "acme",
-                "namespace_roles": ["t=writer"],
-                "public_key_pem": pem,
-            },
-        )
+    app = FastAPI()
+    app.include_router(admin_account_routes.router)
+    register_exception_handler(app)
+    r = TestClient(app).post(
+        "/v1/admin/bots.create",
+        json={"name": "t", "org": "acme", "namespace_roles": ["t=writer"], "public_key_pem": pem},
+    )
+    assert r.status_code == 503, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "BACKEND_UNAVAILABLE" and detail["outcome_unknown"] is True
+    assert "may be saved" in detail["message"] and "send it again with replace" in detail["message"]
+    assert ("old tokens" in detail["message"]) is replaced
+    assert "ch-7.internal" not in r.text
 
 
 def test_a_password_link_is_absolute_without_an_issuer_set(calls, monkeypatch) -> None:

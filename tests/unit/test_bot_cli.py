@@ -71,23 +71,29 @@ def test_the_key_goes_with_a_bot_never_saved(
 
 
 def test_the_key_stays_with_a_bot_that_may_be_saved(monkeypatch, tmp_path, capsys) -> None:
+    """Exit 3, apart from a refusal's 2: the key file stays, and the run that finishes the
+    create is named. A fresh bot had no tokens to cut off."""
+
     async def create_bot(bot: Any, *, by: str, replace: bool) -> None:
-        raise account_admin.SaveUnfinished("triage", RuntimeError("Keeper away after the save"))
+        raise account_admin.SaveUnfinished(
+            "triage", RuntimeError("Keeper away after the save"), replaced=False
+        )
 
     monkeypatch.setattr(account_admin, "create_bot", create_bot)
     key = tmp_path / "bot.pem"
-    assert bots._cmd_create(_args(key)) == 2
+    assert bots._cmd_create(_args(key)) == 3
     assert key.exists()
     said = capsys.readouterr().err
-    assert "may be saved" in said and str(key) in said and "--replace" in said
+    assert "may be saved" in said and str(key) in said and "old tokens" not in said
+    assert "--replace and another --generate-key path" in said
 
 
 def test_a_replace_whose_cutoff_waits_on_another_revocation_keeps_its_key(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, capsys
 ) -> None:
     """The cutoff a replace takes after its save can find another revocation of the bot's
     subject running (`GRANT_BUSY`): the bot stands on the new key by then, so its file
-    stays."""
+    stays, and the run the message names finishes the replace."""
     from unittest.mock import AsyncMock
 
     from server.auth import machines, revocation
@@ -113,8 +119,18 @@ def test_a_replace_whose_cutoff_waits_on_another_revocation_keeps_its_key(
     key = tmp_path / "bot.pem"
     args = _args(key)
     args.replace = True
-    assert bots._cmd_create(args) == 2
+    assert bots._cmd_create(args) == 3
     assert key.exists() and saved["triage"]["public_keys"]
+    said = capsys.readouterr().err
+    assert "its old tokens not yet cut off" in said
+    assert "run this again with --replace and another --generate-key path" in said
+    # As it says: the kept file is not written over, so the run takes another path.
+    monkeypatch.setattr(revocation, "cut_off", AsyncMock(return_value=None))
+    monkeypatch.setattr(revocation, "wait_out", AsyncMock(return_value=None))
+    first = saved["triage"]["public_keys"]
+    args.generate_key = str(tmp_path / "again.pem")
+    assert bots._cmd_create(args) == 0
+    assert (tmp_path / "again.pem").exists() and saved["triage"]["public_keys"] != first
 
 
 def test_a_bots_longest_token_is_given_on_the_command_line(monkeypatch, tmp_path) -> None:

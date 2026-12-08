@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict
 from server.auth import agents, machines, oauth, revocation, subject_revocation
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
+from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
 from server.core.principals import org_of_end_user_revocation, revocation_refusal
 from server.identity.app import account_admin
@@ -227,12 +228,16 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     except ValueError as e:
         raise _invalid(e) from None
     except account_admin.SaveUnfinished as e:  # it may be saved: its only key must not be lost
-        if not private:
-            raise e.cause from None
         log.exception("bots.create %s may be half done", log_value(input.name))
+        if not private:
+            # Sent again as it was, a create that did save finds its bot and answers 422.
+            raise BackendUnavailableError(
+                f"bot {input.name!r} {e.state}: send it again with replace",
+                operation="bots.create",
+                outcome_unknown=True,
+            ) from e
         answer["warning"] = (
-            "the bot may be saved, its old tokens not yet revoked: send this again "
-            "with replace, or use the key it carries"
+            f"the bot {e.state}: send this again with replace, or use the key it carries"
         )
     return answer
 
