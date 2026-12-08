@@ -95,10 +95,12 @@ memory tag to the same line). The sentences are the Claude Code plugin's.
 
 - A session whose MCP connection already carries the checkout's namespace prints no line
   for a readable index: the server applies the namespace to its `loom_code_*` calls.
-- An index whose join policy is `closed` is not listed to a member who cannot read it
-  (a token whose own role is `admin` still sees a standard one), and no index is listed
-  to a caller of another org. Such a session prints the "not indexed" line, so it does
-  not confirm that the index exists.
+- An index is not listed to a session that cannot read it when the caller is of another
+  org, when its directory row is missing, deleted or unread (such as an operator's entry
+  before its first ingest pass), or, for a caller with no grant or request there, when its
+  join policy is `closed` (a token whose own role is `admin` still sees a standard one) or
+  it is restricted and its policy is not `approval`. Such a session prints the "not
+  indexed" line, so it does not confirm that the index exists.
 
 ## Check that it worked
 
