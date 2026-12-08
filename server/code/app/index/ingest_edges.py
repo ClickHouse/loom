@@ -941,24 +941,35 @@ async def _scope_dialects_for(
     ns: str,
     table: dict[str, list[tuple[str, str, str]]],
 ) -> dict[str, str]:
-    """{candidate's scope: its file's `dialect` facet} for every name the table holds MORE
-    than one definition of, as `narrow_by_dialect` reads it. One id → path read, then one
-    facet read per path; a file whose tables are all unambiguous pays nothing."""
-    ambiguous = [c for cands in table.values() if len(cands) > 1 for c in cands][:200]
+    """{candidate's scope: its dialect} for every name the table holds MORE than one
+    definition of, as `narrow_by_dialect` reads it: the file's `dialect` facet, else that of
+    the statement that creates the name (the SQL a code file runs has no file-level one). One
+    id → path read, then one facet read per path; a file whose tables are all unambiguous
+    pays nothing."""
+    from server.code.domain.extract.lang_sql_objects import FACET_CREATES
+
+    ambiguous = [(n, c) for n, cands in table.items() if len(cands) > 1 for c in cands][:200]
     if not ambiguous:
         return {}
-    paths = await repo.symbol_paths_for_ids(org, ns, [c[0] for c in ambiguous])
-    by_path: dict[str, str] = {}
+    paths = await repo.symbol_paths_for_ids(org, ns, [c[0] for _n, c in ambiguous])
+    by_path: dict[str, dict[str, str]] = {}  # {created name, '' for the file: dialect}
     for path in sorted(set(paths.values())):
-        for f in await repo.live_facets_for_path(org, ns, path):
-            if str(f["facet_kind"]) == "dialect" and int(f["ordinal"]) == 0:
-                by_path[path] = str(f["name"])
-                break
-    return {
-        qn.split("::", 1)[0]: by_path[paths[sid]]
-        for sid, qn, _kind in ambiguous
-        if paths.get(sid) in by_path
-    }
+        rows = await repo.live_facets_for_path(org, ns, path)
+        dialects: dict[int, str] = {}
+        for f in rows:
+            if str(f["facet_kind"]) == "dialect":
+                dialects.setdefault(int(f["ordinal"]), str(f["name"]))
+        known = by_path[path] = {"": dialects.get(0, "")}
+        for f in rows:
+            if str(f["facet_kind"]) == FACET_CREATES:
+                known.setdefault(str(f["name"]), dialects.get(int(f["ordinal"]), ""))
+    out: dict[str, str] = {}
+    for name, (sid, qn, _kind) in ambiguous:
+        known = by_path.get(paths.get(sid, ""), {})
+        dialect = known.get("") or known.get(name, "")
+        if dialect:
+            out.setdefault(qn.split("::", 1)[0], dialect)
+    return out
 
 
 async def _sql_object_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:

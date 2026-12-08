@@ -1514,19 +1514,38 @@ end
     assert {e.from_symbol_id for e in edges} <= {s.id for s in pf.symbols}
 
 
-def test_a_root_files_table_keeps_its_dialect_when_an_island_narrows_by_it() -> None:
+def test_a_table_a_ruby_file_creates_keeps_the_dialect_of_its_statement() -> None:
+    # the Ruby chunk stage writes the dialect at the statement's ordinal, not at 0
+    src = b"""require "pg"
+class Setup
+  def up
+    connection.execute("SELECT 1")
+    connection.execute("CREATE TABLE entries (id INTEGER)")
+  end
+end
+"""
+    pf, err = parse_for_ingest("setup.rb", src)
+    assert err == "" and pf is not None
+    facets = _chunks_for(pf, pf.path, src, 6000)[2]
+    rows = {
+        "setup.rb": [{"facet_kind": f.kind, "ordinal": f.ordinal, "name": f.name} for f in facets],
+        "db/ch.sql": [{"facet_kind": "dialect", "ordinal": 0, "name": "clickhouse"}],
+    }
+    assert ("dialect", 0) not in {(r["facet_kind"], r["ordinal"]) for r in rows["setup.rb"]}
+    (rb,) = [s for s in pf.symbols if s.kind == "table"]
+
     class Repo:
         async def symbol_paths_for_ids(self, org: str, ns: str, ids: list[str]) -> Any:
-            return {"rb": "setup.rb", "ch": "db/ch.sql"}
+            return {rb.id: "setup.rb", "ch": "db/ch.sql"}
 
         async def live_facets_for_path(self, org: str, ns: str, path: str) -> Any:
-            name = "postgres" if path == "setup.rb" else "clickhouse"
-            return [{"facet_kind": "dialect", "ordinal": 0, "name": name}]
+            return rows[path]
 
-    table = {"entries": [("rb", "root.setup::entries", "table"), ("ch", "db.ch::entries", "table")]}
+    table = {"entries": [(rb.id, rb.qualified_name, "table"), ("ch", "db.ch::entries", "table")]}
     repo: Any = Repo()
     dialects = asyncio.run(_scope_dialects_for(repo, "o", "n", table))
     assert narrow_by_dialect(table, "postgres", dialects)["entries"] == [table["entries"][0]]
+    assert narrow_by_dialect(table, "clickhouse", dialects)["entries"] == [table["entries"][1]]
 
 
 @pytest.mark.parametrize(
