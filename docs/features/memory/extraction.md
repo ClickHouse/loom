@@ -284,9 +284,10 @@ ends its line. `until grep -q ok t.log; do sleep 5; done` and
 `while kill -0 $PID; do sleep 5; done` run no test.
 
 A comment after `do`, `then` or `else` on its line (`do # poll`) and an option of
-`timeout` (`timeout -k 5 110`) are not read: a loop written with one is read as a run. A
-substitution inside a part that shows text or waits is not read:
-`for l in "$(./run_tests.sh | tail -2)"; do echo "$l"; done` is no run, as
+`timeout` (`timeout -k 5 110`) are not read: a loop written with one is read as a run. So
+is one whose `|` or `;` follows a backslash outside quoted text: it ends its part like any
+other (`grep -E passed\|failed`). A substitution inside a part that shows text or waits is
+not read: `for l in "$(./run_tests.sh | tail -2)"; do echo "$l"; done` is no run, as
 `echo "$(./run_tests.sh)"` is none.
 
 A summary shown any other way (`python -c`, a script that prints a log, a loop built of
