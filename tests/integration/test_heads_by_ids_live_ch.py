@@ -20,7 +20,7 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 _COLUMNS = ["org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type"]
-_COLUMNS += ["value", "version", "memory_id", "tombstoned_at", "expires_at"]
+_COLUMNS += ["value", "version", "memory_id", "tombstoned_at", "expires_at", "lock_mode"]
 
 
 @pytest.fixture
@@ -55,14 +55,15 @@ async def test_a_batch_answers_each_id_as_a_read_of_it_alone(
         # The same key in another session: a row of its own.
         ("n", "s", "plain", other_session, 3, None, None),
         ("other", "-", "elsewhere", elsewhere, 1, None, None),
-        # Expired, and still read by id.
+        # Expired, and still read by id; locked, so the expiry sweep leaves it.
         ("n", "-", "expired", expired, 1, None, gone),
     ]
     ch_client.insert(
         "loom.memory",
         [
-            [org, ns, "a", "-", session, key, "semantic", key, version, mid, dead, ends]
+            [org, ns, "a", "-", session, key, "semantic", key, version, mid, dead, ends, lock]
             for ns, session, key, mid, version, dead, ends in rows
+            for lock in ["read_only" if ends else ""]
         ],
         column_names=_COLUMNS,
         # Every version kept apart until a merge, as separate writes are; a merge changes
@@ -109,8 +110,8 @@ async def test_an_id_under_two_keys_answers_its_newer_head(ch_client: Any, ch: A
     ch_client.insert(
         "loom.memory",
         [
-            [org, "n", "a", "-", "-", "old", "semantic", "old", 4, mid, None, None],
-            [org, "n", "a", "-", "s", "restored", "semantic", "restored", 2, mid, None, None],
+            [org, "n", "a", "-", "-", "old", "semantic", "old", 4, mid, None, None, ""],
+            [org, "n", "a", "-", "s", "restored", "semantic", "restored", 2, mid, None, None, ""],
         ],
         column_names=_COLUMNS,
     )
