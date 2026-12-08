@@ -79,7 +79,7 @@ async def test_a_wave_over_a_stale_key_is_left_to_the_key_by_key_takeover() -> N
 
 
 @pytest.mark.asyncio
-async def test_a_live_key_refuses_a_wave_that_also_holds_a_stale_key() -> None:
+async def test_a_live_key_refuses_a_wave_over_a_stale_key_too() -> None:
     """The holder read sorts a live holder ahead of a stale one: one row decides."""
     c = CHClient()
     await c.connect()
@@ -94,6 +94,8 @@ async def test_a_live_key_refuses_a_wave_that_also_holds_a_stale_key() -> None:
         with pytest.raises(leases.LeaseBusy) as busy:
             await leases.take_free(names, ttl_s=60, ch=c)
         assert str(busy.value) == names[2]
+        # refused before any insert or takeover: both holders keep their keys
+        assert await _holders(c, names) == {names[0]: stale.holder, names[2]: live.holder}
     finally:
         await stale.release()
         if live is not None:
