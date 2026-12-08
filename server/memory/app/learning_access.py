@@ -10,22 +10,16 @@ from server.settings import settings
 
 
 async def private_candidates_visible(org: str, namespace: str) -> bool:
-    """Only a namespace admin reads its private candidates (`PRIVATE_CANDIDATE_KINDS`)."""
-    from server.auth.authz import CachedGate
-    from server.auth.context import current_auth
-    from server.operations.base import Role
-
-    auth = current_auth()
-    if auth is None:
-        return not settings.auth_actually_required()
-    return await CachedGate(auth, org).admits(namespace, Role.ADMIN)
+    """Whether the caller reads `namespace`'s private candidates."""
+    return bool(await private_candidates_visible_in(org, [namespace]))
 
 
 async def private_candidates_visible_in(org: str, namespaces: Sequence[str]) -> list[str]:
-    """Those of `namespaces`, in order, that `private_candidates_visible` answers True
-    for, asked through one gate. It reads the caller's grants once. For a platform
-    admin's checks that no claim or grant covers, it reads the org's repository registry
-    once when it asks about two or more namespaces (`repositories_read_once`)."""
+    """Those of `namespaces`, in order, whose private candidates (`PRIVATE_CANDIDATE_KINDS`)
+    the caller reads: only a namespace admin does. Asked through one gate, it reads the
+    caller's grants once. For a platform admin's checks that no claim or grant covers, it
+    reads the org's repository registry once when it asks about two or more namespaces
+    (`repositories_read_once`)."""
     from server.auth.authz import CachedGate
     from server.auth.context import current_auth
     from server.auth.directory import repositories_read_once
@@ -35,7 +29,7 @@ async def private_candidates_visible_in(org: str, namespaces: Sequence[str]) -> 
     if auth is None:
         return [] if settings.auth_actually_required() else list(namespaces)
     gate = CachedGate(auth, org)
-    with repositories_read_once(len(namespaces)):
+    with repositories_read_once(namespaces):
         return [ns for ns in namespaces if await gate.admits(ns, Role.ADMIN)]
 
 

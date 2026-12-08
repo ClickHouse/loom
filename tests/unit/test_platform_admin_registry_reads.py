@@ -131,6 +131,19 @@ async def test_a_platform_admins_quality_rollup_reads_the_registry_once(
     assert len(registry.statements(REGISTRY_READS)) == 1
 
 
+async def test_a_platform_admins_skill_list_reads_the_registry_once(
+    registry: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth.fanout import Split
+    from server.identity.api.models_skills import SkillListInput
+    from server.identity.app import skills
+
+    monkeypatch.setattr(skills, "namespaces_to_search", AsyncMock(return_value=Split(NAMES, [])))
+    with acting_as(_platform_admin()):
+        await skills.handle_skill_list(SkillListInput(org=ORG, namespace="team-a", kind="team"))
+    assert _reads(registry) == ["org"]
+
+
 async def test_a_platform_admins_skill_reach_reads_the_registry_once(registry: RecordingCH) -> None:
     from server.identity.app import skills
 
@@ -321,7 +334,7 @@ async def test_the_read_is_kept_per_org(registry: RecordingCH) -> None:
     """Inside one scope, a check in another org reads that org, not the first one's set."""
     from server.auth.directory import directory, repositories_read_once
 
-    with repositories_read_once(2):
+    with repositories_read_once(["repo-page", "team-a"]):
         assert await directory().is_repository(ORG, "repo-page")
         assert not await directory().is_repository("other", "repo-page")
         assert not await directory().is_repository(ORG, "team-a")

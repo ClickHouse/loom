@@ -16,7 +16,7 @@ on an unreadable directory denies on it too.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Protocol
@@ -128,15 +128,15 @@ _repositories: ContextVar[dict[str, frozenset[str]] | None] = ContextVar(
 
 
 @contextmanager
-def repositories_read_once(namespaces: int) -> Iterator[None]:
-    """For a caller about to ask the gate at writer or above about `namespaces`
-    namespaces of an org (`learnings.quality` with no namespace, `skills.reach`). With
-    two or more, `is_repository` inside it reads an org's repositories in one statement
-    at the org's first call and answers the org's later calls from that read, instead of
-    one read per check. With one it changes nothing: that namespace's checks keep their
-    point reads, key reads, where the org read reads every registry row of the org.
-    Wrap reads only: a repository registered inside it is not seen."""
-    if namespaces < 2:
+def repositories_read_once(namespaces: Sequence[str]) -> Iterator[None]:
+    """For a caller about to ask the gate at writer or above about `namespaces` of an org
+    (`learnings.quality` with no namespace, `skills.reach`). With two or more,
+    `is_repository` inside it reads an org's repositories in one statement at the org's
+    first call and answers the org's later calls from that read, instead of one read per
+    check. With fewer than two it does nothing: each check keeps its `LIMIT 1` key read,
+    where the org read reads every registry row of the org. Wrap reads only: a
+    repository registered inside it is not seen."""
+    if len(namespaces) < 2:
         yield
         return
     token = _repositories.set({})

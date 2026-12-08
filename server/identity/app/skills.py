@@ -342,7 +342,7 @@ async def reach(
         found = [] if settings.auth_actually_required() else list(namespaces)
         return found, set(found), set(found) if admin else set()
     gate = CachedGate(auth, org)
-    with repositories_read_once(len(namespaces)):
+    with repositories_read_once(namespaces):
         readable = [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
         writable = {ns for ns in readable if await gate.admits(ns, Role.WRITER)}
         administered = {ns for ns in namespaces if admin and await gate.admits(ns, Role.ADMIN)}

@@ -50,13 +50,13 @@ class IdentityDirectory:
             return True
         from server.code.app.index import repo_registry
 
-        read = repositories_read()
+        repositories = repositories_read()
         try:
-            if read is None:
+            if repositories is None:
                 return await repo_registry.registered(org, namespace)
-            if org not in read:  # a failed read is not kept: the next call reads again
-                read[org] = await repo_registry.registered_namespaces(org)
-            return namespace in read[org]
+            if org not in repositories:  # a failed read is not kept: the next call reads again
+                repositories[org] = await repo_registry.registered_namespaces(org)
+            return namespace in repositories[org]
         except Exception as e:  # an unread registry is an outage: a 503 unless a grant admits
             log.warning(
                 "repository registry read failed for %s/%s: %s",
