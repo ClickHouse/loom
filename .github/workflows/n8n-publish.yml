@@ -101,11 +101,11 @@ jobs:
           # cached metadata can lag that publish, so look a few times before failing.
           if ! npm publish --provenance --access public; then
             for _ in 1 2 3 4 5 6; do
+              sleep 10
               if published; then
-                echo "Package version was published by another run"
+                echo "Package version is now on the registry"
                 exit 0
               fi
-              sleep 10
             done
             exit 1
           fi
