@@ -238,7 +238,15 @@ async def admin_audit_summary(
         rows = [r for r in rows if r["org"] in readable]
     by_type: dict[str, dict[str, Any]] = {}
     for r in rows:
-        t = by_type.setdefault(r["event_type"], {**r, "cnt": 0})
+        t = by_type.setdefault(
+            r["event_type"],
+            {
+                "event_type": r["event_type"],
+                "cnt": 0,
+                "first_ts": r["first_ts"],
+                "last_ts": r["last_ts"],
+            },
+        )
         t["cnt"] += int(r["cnt"])
         t["first_ts"] = min(t["first_ts"], r["first_ts"])
         t["last_ts"] = max(t["last_ts"], r["last_ts"])
@@ -712,12 +720,17 @@ async def admin_settings_history(input: SettingsHistoryInput) -> SettingsHistory
 async def admin_fleet_cost(
     input: FleetCostInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> FleetCostOutput:
-    """Top-N tenants by attributed cost over a window."""
+    """Top-N tenants by attributed cost over a window, over the orgs the caller may read."""
     since_seconds = input.since_seconds
     top_n = input.top_n
     group_by = input.group_by
+    # An org's agents and namespaces, with their cost, are its data as much as its own
+    # row, so a refused org's events are left out before any grouping.
+    orgs = await _orgs_to_read(
+        auth, None, "read the fleet cost of", lambda: admin_repo.event_orgs(since_seconds)
+    )
     rows = await admin_repo.fleet_cost(
-        since_seconds, top_n, group_by, operator=_raw_event_diagnostics(auth)
+        since_seconds, top_n, group_by, orgs=orgs, operator=_raw_event_diagnostics(auth)
     )
     return FleetCostOutput.model_validate(
         {
@@ -1064,28 +1077,40 @@ async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
         ) from e
 
 
+# Subject checks one read runs at once: on a cold memo each reads a few statements.
+# not a setting: one request's fan-out; the ClickHouse pool bounds the total
+_ORG_CHECKS_AT_ONCE = 8
+
+
 async def admitted_orgs(info: AuthInfo | None, orgs: Iterable[str]) -> list[str]:
     """The orgs of `orgs` in which the subject the token acts for is not refused
     (`authz.check_acted_for`, in each org as `admit_org` reads a body's: "" and "-" in the
-    token's own), each checked once. A platform-admin read naming no org keeps to these,
-    as if the others held no rows; a check that cannot be read raises its 503, so the read
-    never answers for part of its orgs."""
+    token's own), each checked once, `_ORG_CHECKS_AT_ONCE` at a time. A platform-admin
+    read naming no org keeps to these, as if the others held no rows; the first check that
+    cannot be read raises its 503 and ends the others, so the read never answers for part
+    of its orgs."""
     from server.auth import authz
     from server.core.naming import named
 
-    admitted: list[str] = []
-    passed: dict[str | None, bool] = {}
-    for org in sorted(set(orgs)):
-        scope = named(org)
-        if scope not in passed:
+    spanned = sorted(set(orgs))
+    scopes = list(dict.fromkeys(named(org) for org in spanned))
+    at_once = asyncio.Semaphore(_ORG_CHECKS_AT_ONCE)
+
+    async def passes(scope: str | None) -> bool:
+        async with at_once:
             try:
                 await authz.check_acted_for(info, scope)
-                passed[scope] = True
             except PermissionError:
-                passed[scope] = False
-        if passed[scope]:
-            admitted.append(org)
-    return admitted
+                return False
+            return True
+
+    checks = [asyncio.create_task(passes(scope)) for scope in scopes]
+    try:
+        passed = dict(zip(scopes, await asyncio.gather(*checks), strict=True))
+    finally:
+        for check in checks:  # a done check ignores it
+            check.cancel()
+    return [org for org in spanned if passed[named(org)]]
 
 
 async def _orgs_to_read(

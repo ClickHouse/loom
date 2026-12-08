@@ -2356,7 +2356,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      claim it lists when there is none, and for every claim the assistant toolset reads
      from, without platform reach (`authz.CachedGate.admits_without_platform_reach`, the
      same token with `platform_admin` lowered to `writer`), where N-1 asks the whole
-     gate. Only a token that wields the platform admin role
+     gate. Among tokens with no creator, only one that wields the platform admin role
      (`AuthorizationClaims.wielded_roles`) gets another namespace, so while both builds
      serve, the same call from such a token that names no namespace can land in different
      namespaces on N-1 and N, read from different claims on the assistant toolset, and
@@ -2379,11 +2379,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      N-1 also answers such a token's default with a 503 when the repository registry
      cannot be read for a candidate only platform reach admits; N does not read it for
      the default. N in turn asks a shared collection among the candidates through
-     `sharing.roles`, which reads the collection tree and the grant maps of the person,
-     their groups and everyone, none of which N-1 reads for a platform admin: when one
-     of them cannot be read, N answers 503 or 504 (the retries the gate raises: 503 for
-     an outage or a shed query, 504 for a timeout) or passes the collection over (any
-     other failure) where N-1 makes it the default. N runs the token's own subject and
+     `sharing.roles`, which reads the collection tree, the person's groups and the grant
+     maps of the person, their groups and everyone, none of which N-1 reads for a
+     platform admin: when one of them cannot be read, N answers with the retry the gate
+     raises, or passes the collection over (any other failure), where N-1 makes it the
+     default. A grant map that cannot be read is a 503, as the grant cache answers every
+     failed read; the collection tree or the groups read is a 503 when shed or out and a
+     504 when it times out. N runs the token's own subject and
      cell checks before the lowered check, in the gate's order, so neither build places
      an org for a platform admin, nor records one for a refused subject. Every other
      token lands in the namespace it does on N-1, but for one case: on the assistant
@@ -2391,13 +2393,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      the personal namespace being given to the person, which N-1 passes over until the
      grant exists.
 
-     For every token, a timeout or a shed query in a read the default asks (a grant map,
-     a collection tree, the subject check) is a retry on N, as the gate answers it, where
-     N-1 logs it and answers no default: an MCP tool call or an assistant answer that
-     names no namespace answers 504 or 503, and `initialize` leaves its instructions
-     out. An outage is a retry on both builds. A service account or personal token minted
-     while such a read fails is handed over with no `saves_to` on both, and an
-     `all_mine` search whose home cannot be asked stays on the default filled in.
+     For every token, a timeout or a shed query in a read the default makes as raised
+     (the saved pick in `loom.user_state`, the ranked grants, a collection tree) is a
+     retry on N, where N-1 logs it and answers no default. Every MCP call of an op
+     answers 504 or 503, whether or not it names a namespace and `code.*` included: the
+     transport reads the defaults before it looks at the call's namespace
+     (`mcp_call._bind_caller_identity`). So does an assistant answer that names no
+     namespace, and `initialize` leaves its instructions out. A grant map that cannot be
+     read, and an outage, are a 503 on both builds. A service account or personal token
+     minted while such a read fails is handed over on both builds: with `saves_to: ""` on
+     N-1, which the dashboard shows as each call having to name a namespace, and
+     `saves_to: null` on N, which it shows as worked out on each call. An `all_mine`
+     search whose home cannot be asked stays on the default filled in.
 
      Nothing is written differently, so a rollback leaves nothing to repair, and on N-1
      these defaults come back. `tests/unit/test_mcp_default_namespace.py`,

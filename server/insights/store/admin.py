@@ -121,6 +121,8 @@ async def events_tail(
     `filters` keys: namespace, agent, operation (str), success (bool).
     Unknown keys are ignored — caller validates.
     """
+    if orgs is not None and not orgs:
+        return []  # no org to read
     ch = ch or _default_client()
     where = [
         "ts >= toDateTime64(now() - INTERVAL {since:UInt32} SECOND, 3, 'UTC')",
@@ -165,6 +167,8 @@ async def budget_violations(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The violations of `orgs` (None: every org)."""
+    if orgs is not None and not orgs:
+        return []  # no org to read
     ch = ch or _default_client()
     extra_where, params = _orgs_filter(orgs)
     params.update(since=int(since_seconds), lim=int(limit))
@@ -217,6 +221,8 @@ async def consumers(
     `claimed_spend_usd` count the rows whose tag a token claim bound
     (`args['consumer_source'] = 'claimed'`); the rest were the request's own
     word or the subject class."""
+    if orgs is not None and not orgs:
+        return []  # no org to read
     ch = ch or _default_client()
     extra_where, params = _orgs_filter(orgs)
     params.update(since=int(since_seconds), lim=int(limit))
@@ -269,6 +275,8 @@ async def consumer_tagging(
     written under — how many request rows carried an explicit `consumer` tag
     and how many fell back to the subject class, so a client that tags only
     some of its calls reads as one row with a ratio, not two consumers."""
+    if orgs is not None and not orgs:
+        return []  # no org to read
     ch = ch or _default_client()
     extra_where, params = _orgs_filter(orgs)
     params.update(since=int(since_seconds), lim=int(limit))
@@ -310,6 +318,8 @@ async def consumer_outcomes(
     """Outcome feedback per client over a window: the `source` a code.outcome
     row names is the consumer tag by convention (plugin_hook, the shunt, an
     external client's name), so the two sides join by name."""
+    if orgs is not None and not orgs:
+        return []  # no org to read
     ch = ch or _default_client()
     extra_where, params = _orgs_filter(orgs)
     params.update(since=int(since_seconds), lim=int(limit))
@@ -404,11 +414,17 @@ async def fleet_cost(
     top_n: int,
     group_by: str,
     *,
+    orgs: Sequence[str] | None = None,
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Top-N rollup over agent_events. group_by ∈ {namespace, agent, org}."""
+    """Top-N rollup over agent_events of `orgs` (None: every org). group_by ∈ {namespace,
+    agent, org}."""
+    if orgs is not None and not orgs:
+        return []  # no org to read
     ch = ch or _default_client()
+    extra_where, params = _orgs_filter(orgs)
+    params.update(since=int(since_seconds), top_n=int(top_n))
     namespaces_select = (
         ", uniqExact(namespace) AS namespaces_distinct" if group_by != "namespace" else ""
     )
@@ -423,9 +439,10 @@ async def fleet_cost(
         FROM {ALL_EVENTS if operator else MASKED_EVENTS}
         WHERE ts >= now() - INTERVAL {{since:UInt32}} SECOND AND {not_reserved_sql()}
           {"" if operator else "AND mirror_marked = 0"}
+          {extra_where}
         GROUP BY {group_by}
         ORDER BY total_cost_usd DESC
         LIMIT {{top_n:UInt32}}
         """,
-        params={"since": int(since_seconds), "top_n": int(top_n)},
+        params=params,
     )

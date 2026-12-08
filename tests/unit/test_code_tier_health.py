@@ -257,6 +257,29 @@ async def test_record_writes_a_failure_clears_it_once_and_then_writes_nothing() 
 
 
 @pytest.mark.asyncio
+async def test_a_disk_reserve_refusal_is_recorded_as_disk_with_the_setting() -> None:
+    from server.code.app.index.disk_reserve import DiskReserveReached
+
+    repo = _StateRepo()
+    refusal = DiskReserveReached(
+        "4.0 GiB free at /cache/checkout, at or below the 5 GiB reserve "
+        "(LOOM_CODE_MIN_FREE_DISK_GB)"
+    )
+    record = await recorder.record(repo, "o", "ns", "clang_full", refusal)
+    assert record is not None and record.kind == "disk"
+    assert "/cache/checkout" in record.error and "harness" not in record.error
+    assert "LOOM_CODE_MIN_FREE_DISK_GB" in record.fix
+    unreadable = DiskReserveReached("cannot read the free space at /cache/checkout", kind="unknown")
+    record = await recorder.record(repo, "o", "ns", "clang_full", unreadable)
+    assert record is not None and record.kind == "unknown"
+    assert "readable by the user the workers run as" in record.fix
+    full = recorder.ToolOutputError("write delta.json: No space left on device")
+    record = await recorder.record(repo, "o", "ns", "scip_py_delta", full)
+    assert record is not None and record.kind == "disk"
+    assert "LOOM_CODE_MIN_FREE_DISK_GB" not in record.fix
+
+
+@pytest.mark.asyncio
 async def test_a_store_that_fails_never_fails_the_pass() -> None:
     repo = AsyncMock()
     repo.get_state.side_effect = RuntimeError("clickhouse down")
@@ -709,12 +732,13 @@ class _FullArgs:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["harness", "error", "lease_lost", "ok"])
+@pytest.mark.parametrize("outcome", ["harness", "disk", "error", "lease_lost", "ok"])
 async def test_scip_full_records_the_full_run(
-    outcome: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    outcome: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
     from server.cli import code_scip
     from server.code.app.index import compiler_tier, scip_full
+    from server.code.app.index.disk_reserve import DiskReserveReached
     from server.code.app.index.entry_lock import EntryLockLost
 
     for d in ("checkout", "repo.git"):
@@ -730,6 +754,9 @@ async def test_scip_full_records_the_full_run(
     monkeypatch.setattr(compiler_tier, "unsandboxed_skip", lambda *_a, **_k: "")
     raised = {
         "harness": scip_full.FullIndexFailed(1, "cmake failed"),
+        "disk": DiskReserveReached(
+            "4.0 GiB free at /cache, at or below the 5 GiB reserve (LOOM_CODE_MIN_FREE_DISK_GB)"
+        ),
         "error": recorder.ToolOutputError("git submodule failed: Could not resolve host: h"),
         "lease_lost": EntryLockLost("entry lease lost"),
     }.get(outcome)
@@ -740,13 +767,19 @@ async def test_scip_full_records_the_full_run(
         return type("Stats", (), {"model_dump": lambda self: {}})(), ""
 
     monkeypatch.setattr(scip_full, "full_index", full_index)
+    notes: dict[str, Any] = {}
+    monkeypatch.setattr(code_scip, "_note", lambda **kw: notes.update(kw))
     repo = _StateRepo({"git_head": "b" * 40, "tier_health:clang_full": FAILING_FULL})
     with patch("server.code.store.index.CodeRepo", return_value=repo):
         if outcome in ("error", "lease_lost"):
             with pytest.raises(type(raised)):
                 await code_scip._scip_full_locked(_FullArgs(), "o", "ns", _Cfg())
         else:
-            await code_scip._scip_full_locked(_FullArgs(), "o", "ns", _Cfg())
+            code = await code_scip._scip_full_locked(_FullArgs(), "o", "ns", _Cfg())
+            assert code == (0 if outcome == "ok" else 1)
+    if outcome == "disk":
+        assert "stopped: 4.0 GiB free at /cache" in capsys.readouterr().err
+        assert notes["stopped"] == "disk"
     health = tier_health.parse("clang_full", repo.state["tier_health:clang_full"])
     assert health is not None
     if outcome == "lease_lost":
@@ -755,7 +788,7 @@ async def test_scip_full_records_the_full_run(
         assert not health.failing
     else:
         assert health.failed_passes == 2
-        assert health.kind == {"harness": "harness", "error": "network"}[outcome]
+        assert health.kind == {"harness": "harness", "disk": "disk", "error": "network"}[outcome]
 
 
 @pytest.mark.parametrize(
