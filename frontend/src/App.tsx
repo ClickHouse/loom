@@ -242,6 +242,9 @@ export default function App() {
     [identity, inspectedAgent, inspectedOwner, inspectedScope],
   );
   const inspect = useStore((s) => s.inspect);
+  // A memory is read in a namespace: with none picked and none named by how it was opened,
+  // there is none to read it in (memory.get requires one), and the drawer stays closed.
+  const inspecting = !!inspectedKey && !!inspectorIdentity?.namespace && !denied;
   const setAuthed = useStore((s) => s.setAuthed);
   const gateReason = useStore((s) => s.gateReason);
   const sessionExpired = useStore((s) => s.sessionExpired);
@@ -264,9 +267,9 @@ export default function App() {
   } | null>(null);
 
   // Escape closes the memory inspector from anywhere on the page. Bound only while it is
-  // open, so it does not take the key (and preventDefault it) from a view or a component
+  // mounted, so it does not take the key (and preventDefault it) from a view or a component
   // that handles Escape itself.
-  useKeyboard({ Escape: () => inspect(null) }, authed && !!inspectedKey);
+  useKeyboard({ Escape: () => inspect(null) }, authed && inspecting);
 
   // Browser back/forward: the view from the URL, then the place the entry remembers — the
   // scroll of <main>, the memory in the drawer, the focused element. A move inside one
@@ -715,9 +718,7 @@ export default function App() {
           panel and its chunk, so it is live from the first paint and never inert. */}
       <p id="loom-assistant-status" role="status" aria-live="polite" aria-atomic="true" className="sr-only" />
 
-      {/* A memory is read in a namespace: with none picked and none named by how it was
-          opened, there is none to read it in (memory.get requires one). */}
-      {inspectedKey && inspectorIdentity?.namespace && !denied && (
+      {inspecting && inspectedKey && inspectorIdentity && (
         <Suspense fallback={null}>
           <MemoryInspector
             identity={inspectorIdentity}

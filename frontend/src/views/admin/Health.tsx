@@ -693,9 +693,9 @@ export function parseOpMix(d: unknown): OpMixData | null {
  *  check). Any other failed read is said as one. */
 export function OpMixPanel() {
   const identity = useIdentity();
-  const [picked, setScope] = useState<"namespace" | "org">("namespace");
+  const [pickedScope, setPickedScope] = useState<"namespace" | "org">("namespace");
   // With no namespace picked the org is the only scope there is.
-  const scope = identity.namespace ? picked : "org";
+  const scope = identity.namespace ? pickedScope : "org";
   const [op, setOp] = useState<
     { check: OpsHealthCheck; data: OpMixData | null; scope: typeof scope } | null | undefined
   >(undefined);
@@ -767,7 +767,7 @@ export function OpMixPanel() {
             { value: "org", label: "Whole org" },
           ]}
           selected={scope}
-          onClick={(value) => setScope(value === "org" ? "org" : "namespace")}
+          onClick={(value) => setPickedScope(value === "org" ? "org" : "namespace")}
         />
       )}
       {summary}
