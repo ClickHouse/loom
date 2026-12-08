@@ -1640,7 +1640,7 @@ export function runsWhole(command, file) {
     const words = (run[1].replace(/\d?>>?\s*\S*/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) || []).map(unquoted);
     return (
       ranHere(text.slice(0, run.index)) &&
-      // An option's value (`--ignore=<path>`, `--ignore <path>`) is not a file the run names.
+      // The value of `--ignore` (`--ignore=<path>`, `--ignore <path>`) is not a file the run names.
       words.some(
         (word, i) =>
           (word === file || word.endsWith(`/${file}`)) && !word.startsWith("-") && words[i - 1] !== "--ignore",
