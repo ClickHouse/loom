@@ -41309,6 +41309,21 @@ pub struct CopyRuleSchedule {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CopyRuleLastRun {
+    pub revision: Integer,
+    pub trigger: String,
+    pub started_at: String,
+    pub finished_at: String,
+    pub outcome: String,
+    #[serde(default = "default_copy_rule_last_run_reason")]
+    pub reason: Option<String>,
+    pub applied: Integer,
+    pub failed: Integer,
+    pub pending: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CopyRule {
     pub rule_id: String,
     pub from_namespace: String,
@@ -41324,6 +41339,10 @@ pub struct CopyRule {
     pub schedule: Option<CopyRuleSchedule>,
     #[serde(default = "default_copy_rule_executed_as")]
     pub executed_as: String,
+    #[serde(default = "default_copy_rule_last_run")]
+    pub last_run: Option<CopyRuleLastRun>,
+    #[serde(default = "default_copy_rule_next_due")]
+    pub next_due: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78781,6 +78800,15 @@ fn default_copy_rule_schedule() -> Option<CopyRuleSchedule> {
 }
 fn default_copy_rule_executed_as() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_copy_rule_last_run_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_copy_rule_last_run() -> Option<CopyRuleLastRun> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_copy_rule_next_due() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_copy_rule_list_output_rules() -> Vec<CopyRule> {
     serde_json::from_str("[]").expect("schema default")

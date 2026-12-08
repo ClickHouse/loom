@@ -7688,6 +7688,8 @@ export interface CopyRule {
   readable?: boolean;
   schedule?: CopyRuleSchedule | null;
   executed_as?: string;
+  last_run?: CopyRuleLastRun | null;
+  next_due?: string | null;
 }
 
 export interface CopyRuleSchedule {
@@ -7695,6 +7697,18 @@ export interface CopyRuleSchedule {
   revision: number;
   consented_at: string; // date-time
   live: boolean;
+}
+
+export interface CopyRuleLastRun {
+  revision: number;
+  trigger: string;
+  started_at: string; // date-time
+  finished_at: string; // date-time
+  outcome: string;
+  reason?: string | null;
+  applied: number;
+  failed: number;
+  pending: number;
 }
 
 export interface MemoryCopyRuleListOutput {

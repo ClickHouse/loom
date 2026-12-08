@@ -3,7 +3,9 @@ enabled, revised and deleted over HTTP and through `loom call` with every stored
 read back, and two people saving one new id at once leave one owner. A rule's owner
 consents to a schedule for the revision the rule is at: the consent is stored, kept by
 a pause, and ended by a change of the conditions, a delete, and a row written without
-the schedule columns.
+the schedule columns. The list answers each rule's stored last unattended run and when
+the rule is next due, and the run's reason only to the rule's owner and to a reader of
+its source.
 
 Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 """
@@ -15,6 +17,7 @@ import json
 import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier
 from typing import Any
@@ -111,6 +114,8 @@ def test_a_rule_round_trips_through_http_and_loom_call(
         "readable": True,
         "schedule": None,
         "executed_as": "copy_rule:runbooks@1",
+        "last_run": None,
+        "next_due": None,
     }
     assert first["created_at"] == first["updated_at"]
     row = _stored(ch_client, org, team, "runbooks")
@@ -396,11 +401,12 @@ def test_a_consent_on_an_unchanged_rule_is_stored_and_listed_live(
     # The consent's time is the save's.
     assert row["schedule_consented_at"] == row["updated_at"] > before["updated_at"]
     assert row["version"] > before["version"]
-    # A viewer of the destination lists it with its schedule.
+    # A viewer of the destination lists it with its schedule, due at the consent.
     reader = mint_test_token(
         org=rule.org, namespaces=[rule.team], roles=["viewer"], subject="sa:reader"
     )
-    assert rule.listed(reader) == saved["rule"] == rule.listed()
+    listed = {**saved["rule"], "next_due": schedule["consented_at"]}
+    assert rule.listed(reader) == listed == rule.listed()
 
 
 def test_the_same_consent_sent_twice_writes_one_row_and_keeps_consented_at(
@@ -591,3 +597,252 @@ async def test_a_conditions_change_and_a_consent_sent_at_once_never_leave_a_live
             assert rule.schedule() == _NONE, f"round {n}: a schedule at an unseen revision"
             assert rule.listed()["schedule"] is None
             was = change
+
+
+# A rule's last unattended run: one row a rule id in `loom.memory_copy_rule_runs`. No
+# op writes the table, so a test stores the row the way a run would.
+
+_RUNS = "loom.memory_copy_rule_runs"
+_RUN = (
+    "SELECT * FROM loom.memory_copy_rule_runs FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND rule_id = {rule:String}"
+)
+
+
+def utc(at: Any) -> datetime:
+    """A time the server answered or ClickHouse returned, as an aware UTC time."""
+    at = datetime.fromisoformat(at) if isinstance(at, str) else at
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def store_runs(ch_client: Any, rows: list[dict[str, Any]]) -> None:
+    from server.memory.store.copy_rule_runs import _COLUMNS
+
+    columns = _COLUMNS.split(", ")
+    ch_client.insert(_RUNS, [[row[name] for name in columns] for row in rows], column_names=columns)
+
+
+def run_of(
+    org: str, namespace: str, rule_id: str, from_namespace: str, started_at: datetime, **over: Any
+) -> dict[str, Any]:
+    """A whole run row of the rule, as the store builds it: refused two seconds after
+    it started, because the source is restricted."""
+    from server.memory.store.copy_rule_runs import run_row
+
+    columns: dict[str, Any] = {
+        "org": org,
+        "namespace": namespace,
+        "rule_id": rule_id,
+        "from_namespace": from_namespace,
+        "revision": 1,
+        "trigger": "schedule",
+        "started_at": started_at,
+        "finished_at": started_at + timedelta(seconds=2),
+        "outcome": "refused",
+        "reason": "restricted",
+        "applied": 0,
+        "failed": 0,
+        "pending": 3,
+        "version": 1,
+    }
+    return run_row(**{**columns, **over})
+
+
+def _ran(rule: _Rule, **over: Any) -> dict[str, Any]:
+    """A run of `rule` stored as its last, started right after the rule was saved."""
+    started = utc(rule.listed()["created_at"]) + timedelta(milliseconds=1)
+    row = run_of(rule.org, rule.team, "runbooks", rule.source, started, **over)
+    store_runs(rule.ch, [row])
+    return row
+
+
+def _last_run(answer: dict[str, Any]) -> dict[str, Any]:
+    """A listed rule's `last_run` with its two times as aware UTC times."""
+    last = dict(answer["last_run"])
+    return {**last, "started_at": utc(last["started_at"]), "finished_at": utc(last["finished_at"])}
+
+
+def test_the_list_shows_a_stored_run_and_the_next_due(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    rule = _Rule(control_plane_url, ch_client)
+    never = rule.listed()
+    assert (never["last_run"], never["next_due"]) == (None, None)
+    schedule = rule.consented(hours=24)
+    # Scheduled and never run: due at the consent.
+    never = rule.listed()
+    assert (never["last_run"], never["next_due"]) == (None, schedule["consented_at"])
+    row = _ran(rule, trigger="request", outcome="ran", reason="", applied=3, failed=1, pending=7)
+    listed = rule.listed()
+    assert _last_run(listed) == {
+        "revision": 1,
+        "trigger": "request",
+        "started_at": row["started_at"],
+        "finished_at": row["finished_at"],
+        "outcome": "ran",
+        "reason": "",
+        "applied": 3,
+        "failed": 1,
+        "pending": 7,
+    }
+    assert utc(listed["next_due"]) == row["started_at"] + timedelta(hours=24)
+    # Every column of the row is the one built.
+    [stored] = ch_client.query(
+        _RUN, parameters={"org": rule.org, "ns": rule.team, "rule": "runbooks"}
+    ).named_results()
+    times = ("started_at", "finished_at")
+    assert {**stored, **{name: utc(stored[name]) for name in times}} == row
+    # The rule's next run replaces the row: a failed one is due an hour after its start.
+    later = row["started_at"] + timedelta(hours=24)
+    store_runs(
+        ch_client,
+        [
+            {**row, "started_at": later, "finished_at": later, "version": 2}
+            | {"outcome": "failed", "reason": "error", "applied": 0, "failed": 0}
+        ],
+    )
+    listed = rule.listed()
+    assert (listed["last_run"]["outcome"], listed["last_run"]["reason"]) == ("failed", "error")
+    assert utc(listed["next_due"]) == later + timedelta(hours=1)
+    # A paused rule keeps its last run and is not due.
+    rule.saved(enabled=False)
+    paused = rule.listed()
+    assert (paused["next_due"], paused["last_run"]) == (None, listed["last_run"])
+
+
+def test_a_destination_viewer_without_the_source_reads_no_reason(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    rule = _Rule(control_plane_url, ch_client)
+    row = _ran(rule)
+    reader = mint_test_token(
+        org=rule.org, namespaces=[rule.team], roles=["viewer"], subject="sa:reader"
+    )
+    # The sentinel: the stored reason is one the owner is served.
+    assert rule.listed()["last_run"]["reason"] == "restricted"
+    assert _last_run(rule.listed(reader)) == {
+        "revision": 1,
+        "trigger": "schedule",
+        "started_at": row["started_at"],
+        "finished_at": row["finished_at"],
+        "outcome": "refused",
+        "reason": None,
+        "applied": 0,
+        "failed": 0,
+        "pending": 3,
+    }
+    # Nor does an administrator of the destination who cannot read the source.
+    admin = person(rule.org, [rule.team], "carol", role="admin")
+    assert rule.listed(admin)["last_run"]["reason"] is None
+
+
+def test_the_owner_and_a_reader_of_the_source_read_the_reason(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    rule = _Rule(control_plane_url, ch_client)
+    _ran(rule)
+    bob = person(rule.org, [rule.team, rule.source], "bob", role="viewer")
+    robot = mint_test_token(
+        org=rule.org, namespaces=[rule.team, rule.source], roles=["viewer"], subject="sa:reader"
+    )
+    for token in (rule.alice, bob, robot):
+        assert rule.listed(token)["last_run"]["reason"] == "restricted"
+    # The owner reads it without a grant on the source left.
+    alone = person(rule.org, [rule.team], "alice", role="viewer")
+    assert rule.listed(alone)["last_run"]["reason"] == "restricted"
+
+
+def test_a_rule_deleted_and_saved_again_lists_no_last_run(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    rule = _Rule(control_plane_url, ch_client)
+    rule.consented()
+    _ran(rule)
+    assert rule.listed()["last_run"]["outcome"] == "refused"
+    by_id = {**rule.scope, "rule_id": "runbooks"}
+    assert ok(control_plane_url, rule.alice, "memory.copy_rule.delete", by_id)["deleted"]
+
+    def stored() -> list[Any]:
+        return list(
+            ch_client.query(
+                "SELECT rule_id, outcome FROM loom.memory_copy_rule_runs FINAL "
+                "WHERE org = {org:String}",
+                parameters={"org": rule.org},
+            ).result_rows
+        )
+
+    # The delete removed no run row, and the id saved again does not list the old run.
+    assert stored() == [("runbooks", "refused")]
+    assert rule.saved()["rule"]["revision"] == 2
+    anew = rule.listed()
+    assert (anew["last_run"], anew["next_due"]) == (None, None)
+    schedule = rule.consented(revision=2)
+    due = rule.listed()
+    assert (due["last_run"], due["next_due"]) == (None, schedule["consented_at"])
+    assert stored() == [("runbooks", "refused")]
+
+
+def test_run_rows_of_deleted_rules_do_not_hide_a_live_rules_run(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """The namespace holds the run rows of 101 rule ids no live rule holds, each sorted
+    before the live rule's id. A read cut by the namespace at 101 rows would not reach
+    the live rule's row."""
+    rule = _Rule(control_plane_url, ch_client)
+    started = utc(rule.listed()["created_at"]) + timedelta(milliseconds=1)
+    dead = [
+        run_of(rule.org, rule.team, f"a-dead-{n:03d}", rule.source, started, reason="rule_too_wide")
+        for n in range(101)
+    ]
+    live = run_of(rule.org, rule.team, "runbooks", rule.source, started)
+    store_runs(ch_client, [*dead, live])
+    [count] = ch_client.query(
+        "SELECT count() FROM loom.memory_copy_rule_runs FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": rule.org, "ns": rule.team},
+    ).result_rows
+    assert count == (102,)
+    for listed in (
+        rule.listed(),
+        ok(control_plane_url, rule.alice, "memory.copy_rule.list", rule.scope)["rules"][0],
+    ):
+        assert (listed["rule_id"], listed["last_run"]["reason"]) == ("runbooks", "restricted")
+
+
+async def test_the_store_replaces_a_rules_run_row_and_reads_it_back(
+    control_plane_url: str,
+) -> None:
+    """`insert`, `next_run_version`, `find` and `for_namespace` on the table: a rule's
+    second run replaces its first, and a read answers the rows of the ids it names."""
+    from server.core.ch import get_client
+    from server.memory.store import copy_rule_runs as store
+
+    org, tag = unique_org("copy-rule-runs"), uuid.uuid4().hex[:6]
+    team, source = f"team-{tag}", f"notes-{tag}"
+    started = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    ch = get_client()
+    await ch.connect()
+    try:
+        assert await store.find(org, team, "runbooks") is None
+        assert await store.for_namespace(org, team, ["runbooks", "other"]) == []
+        first = await store.next_run_version(org, team, "runbooks")
+        row = run_of(org, team, "runbooks", source, started, version=first, pending=25)
+        await store.insert(row)
+        assert await store.find(org, team, "runbooks") == row
+        version = await store.next_run_version(org, team, "runbooks")
+        assert version > first
+        later = started + timedelta(hours=1)
+        second = run_of(
+            org, team, "runbooks", source, later, version=version, outcome="ran", reason=""
+        )
+        await store.insert(second)
+        other = run_of(org, team, "other", source, started, version=first)
+        await store.insert(other)
+        assert await store.find(org, team, "runbooks") == second
+        assert await store.find(org, f"elsewhere-{tag}", "runbooks") is None
+        listed = await store.for_namespace(org, team, ["runbooks", "absent"])
+        assert listed == [second]
+        both = await store.for_namespace(org, team, ["other", "runbooks"])
+        assert sorted(both, key=lambda r: r["rule_id"]) == [other, second]
+    finally:
+        await ch.disconnect()

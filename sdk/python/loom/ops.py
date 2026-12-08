@@ -17223,6 +17223,8 @@ class CopyRule(TypedDict, total=False):
     readable: NotRequired[bool]
     schedule: NotRequired[Optional["CopyRuleSchedule"]]
     executed_as: NotRequired[str]
+    last_run: NotRequired[Optional["CopyRuleLastRun"]]
+    next_due: NotRequired[Optional[str]]
 
 
 class CopyRuleSchedule(TypedDict, total=False):
@@ -17230,6 +17232,18 @@ class CopyRuleSchedule(TypedDict, total=False):
     revision: Required[int]
     consented_at: Required[str]  # date-time as ISO-8601 text
     live: Required[bool]
+
+
+class CopyRuleLastRun(TypedDict, total=False):
+    revision: Required[int]
+    trigger: Required[str]
+    started_at: Required[str]  # date-time as ISO-8601 text
+    finished_at: Required[str]  # date-time as ISO-8601 text
+    outcome: Required[str]
+    reason: NotRequired[Optional[str]]
+    applied: Required[int]
+    failed: Required[int]
+    pending: Required[int]
 
 
 class MemoryCopyRuleRunInput(TypedDict, total=False):

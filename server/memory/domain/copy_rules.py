@@ -173,6 +173,77 @@ def schedule_live(row: Mapping[str, Any]) -> bool:
     )
 
 
+# What starts an unattended run: the rule's schedule, or a request for one run.
+RUN_TRIGGERS = ("schedule", "request")
+# The outcomes of an unattended run and the reason codes each one takes: the closed set
+# `loom.memory_copy_rule_runs` stores. `ran` evaluated the rule and proposed what its
+# bound allowed; `waiting` proposed nothing, the rule holding its bound of undecided
+# proposals; `refused` is a state the owner or an administrator changes; `failed` is
+# the server's, and is tried again.
+RUN_REASONS: dict[str, tuple[str, ...]] = {
+    "ran": ("",),
+    "waiting": ("deferred",),
+    "refused": (
+        # The owner no longer reads the source or writes the destination by a grant.
+        "owner_lost_access",
+        # The owner was revoked or deactivated after the consent.
+        "owner_revoked",
+        # The source or the destination is restricted.
+        "restricted",
+        # The rule selects more than `MAX_CANDIDATES` memories.
+        "rule_too_wide",
+        # A condition on recorded reads cannot be checked: read receipts are off.
+        "usage_unavailable",
+        # The stored conditions hold one this build does not know.
+        "conditions_unreadable",
+    ),
+    "failed": (
+        # The owner's access could not be read.
+        "standing_unverified",
+        # The read of recorded reads failed.
+        "usage_unavailable",
+        # Any other failure; the server log holds it.
+        "error",
+    ),
+}
+# A rule whose last unattended run failed is due again this long after that run's
+# start, whatever its interval.
+# not a setting: one retry an hour is the pace of the shortest interval a rule takes
+RETRY_AFTER_FAILED = timedelta(hours=1)
+
+
+def counted_run(
+    run: Mapping[str, Any] | None, rule_created_at: datetime
+) -> Mapping[str, Any] | None:
+    """`run`, a rule id's stored run row, when it is a run of the rule now stored under
+    that id. A rule saved again after a delete gets a new `created_at`, and a run that
+    started before it belongs to the deleted rule: None, as for an id that never ran."""
+    if run is None or run["started_at"] < rule_created_at:
+        return None
+    return run
+
+
+def next_due(
+    *,
+    live: bool,
+    every_hours: int,
+    consented_at: datetime | None,
+    last_started_at: datetime | None,
+    last_outcome: str,
+) -> datetime | None:
+    """When a rule is next due to run unattended; a time in the past means it is due.
+    None unless its schedule is live (`schedule_live`). A rule that never ran is due at
+    its owner's consent. After a run it is due one interval after that run's start, or
+    `RETRY_AFTER_FAILED` after it when the run failed."""
+    if not live or consented_at is None:
+        return None
+    if last_started_at is None:
+        return consented_at
+    if last_outcome == "failed":
+        return last_started_at + RETRY_AFTER_FAILED
+    return last_started_at + timedelta(hours=every_hours)
+
+
 def updated_since(conditions: CopyRuleConditions, now: datetime) -> datetime | None:
     """The oldest `updated_at` that `updated_within_days` selects, to the second as the
     column holds it; None when the rule does not state the condition. `now` is naive

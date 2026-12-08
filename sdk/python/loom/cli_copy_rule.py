@@ -26,7 +26,9 @@ revision the rule is not at is refused, a change of the rule's conditions ends t
 schedule, and a pause keeps it. Storing a schedule runs nothing.
 
 `list` prints one line a rule, by id: its revision, source, whether it is enabled, its
-owner and its schedule; `--json` prints the answer whole.
+owner, its schedule, its last unattended run and when it is next due; `--json` prints
+the answer whole. The reason of a last run is printed for the rule's owner and for a
+caller who reads the rule's source.
 """
 
 from __future__ import annotations
@@ -96,7 +98,7 @@ def add_parser(sub: Any) -> None:
     _add_target(schedule, namespace="the namespace that keeps the rule")
     listing = actions.add_parser(
         "list",
-        help="list a namespace's copy rules with their schedules",
+        help="list a namespace's copy rules with their schedules and last runs",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -227,6 +229,22 @@ def _schedule(args: argparse.Namespace, base_url: str | None) -> str:
     return f"copy rule {_line(rule.get('rule_id'))} revision {_line(rule.get('revision'))}: {words}"
 
 
+def _last_run(rule: Mapping[str, Any]) -> str:
+    """What a rule's line says of its last unattended run and of when it is next due.
+    The reason follows the outcome when the server served one."""
+    last = rule.get("last_run")
+    words = "; never run"
+    if isinstance(last, Mapping):
+        why = f" ({_line(last['reason'])})" if last.get("reason") else ""
+        words = (
+            f"; last run {_line(last.get('started_at'))} {_line(last.get('outcome'))}{why}: "
+            f"proposed {_line(last.get('applied', 0))}, failed {_line(last.get('failed', 0))}, "
+            f"{_line(last.get('pending', 0))} undecided"
+        )
+    due = rule.get("next_due")
+    return words + (f"; next due {_line(due)}" if due is not None else "")
+
+
 def render_list(answer: Mapping[str, Any]) -> str:
     """One line a rule, in the answer's order; "" for a namespace with no rule."""
     out = []
@@ -244,7 +262,7 @@ def render_list(answer: Mapping[str, Any]) -> str:
             f"{_line(rule.get('rule_id'))} revision {_line(rule.get('revision'))}, "
             f"from {_line(rule.get('from_namespace'))}, "
             f"{'enabled' if rule.get('enabled') else 'paused'}, "
-            f"owner {_line(rule.get('owner'))}; schedule: {words}"
+            f"owner {_line(rule.get('owner'))}; schedule: {words}" + _last_run(rule)
         )
     return "\n".join(out)
 

@@ -3739,6 +3739,8 @@ type CopyRule struct {
 	Readable      *bool                      `json:"readable,omitempty"`
 	Schedule      Optional[CopyRuleSchedule] `json:"schedule,omitempty"`
 	ExecutedAs    *string                    `json:"executed_as,omitempty"`
+	LastRun       Optional[CopyRuleLastRun]  `json:"last_run,omitempty"`
+	NextDue       Optional[string]           `json:"next_due,omitempty"`
 }
 
 // CopyRuleConditions is a model used by Loom operations.
@@ -3751,6 +3753,19 @@ type CopyRuleConditions struct {
 	Verified          Optional[bool]   `json:"verified,omitempty"`
 	UpdatedWithinDays Optional[int64]  `json:"updated_within_days,omitempty"`
 	Agent             Optional[string] `json:"agent,omitempty"`
+}
+
+// CopyRuleLastRun is a model used by Loom operations.
+type CopyRuleLastRun struct {
+	Revision   int64            `json:"revision"`
+	Trigger    string           `json:"trigger"`
+	StartedAt  string           `json:"started_at"`
+	FinishedAt string           `json:"finished_at"`
+	Outcome    string           `json:"outcome"`
+	Reason     Optional[string] `json:"reason,omitempty"`
+	Applied    int64            `json:"applied"`
+	Failed     int64            `json:"failed"`
+	Pending    int64            `json:"pending"`
 }
 
 // CopyRuleRow is a model used by Loom operations.
