@@ -408,12 +408,13 @@ entries out, writes the rest and reports each entry it left out:
   asks, for every entry that would be served, and applies the commit's check
   (`suite_gate.held`). It judges each entry against the head its key serves, not only
   the newest entry of a key: a batch that names a key twice gets an answer for each
-  entry, where the commit would refuse the batch for the earlier one. A bulk write
-  passes the live rows it already read, so the read is one selections statement a call
-  and one counts statement only when an entry's key is covered, with no read of memory
-  rows. A caller that holds no heads has the heads read for the entries the suites
-  would hold, so an entry that restates what its key serves is not held. A read that
-  fails ends the call with 503 before anything is written.
+  entry: were only the last one judged and left out, the earlier one would be the key's
+  newest row and the commit would refuse the batch for it. A bulk write passes the live
+  rows it already read, so the read is one selections statement a call and one counts
+  statement only when an entry's key is covered, with no read of memory rows. A caller
+  that holds no heads has the heads read for the entries the suites would hold, so an
+  entry that restates what its key serves is not held. A read that fails ends the call
+  with 503 before anything is written.
 - **The order.** In `memory.bulk_set` the suite's check is the last of the skip gate,
   after an unchanged restatement, an identity duplicate, a lock and a pin, so an entry
   is reported under the first refusal a point write would give it. The blacklist runs

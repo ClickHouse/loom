@@ -1099,7 +1099,8 @@ async def handle_memory_consolidate(
                 )
             except _Unmerged as e:  # the next pass merges what the rows hold then
                 log.warning("memory.consolidate: cluster %s not merged: %s", merged_keys, e.drop)
-                out.clusters_checks_required += isinstance(e, _ChecksRequired)
+                if isinstance(e, _ChecksRequired):
+                    out.clusters_checks_required += 1
                 await _failed(status="failed", reason=e.reason, drop=e.drop)
                 return
             canonical_key = str(canonical_row["memory_key"])  # the key written
@@ -1191,7 +1192,7 @@ def _shown_failure(reason: str) -> str:
         return reason
     # A parser reason may be stored after its kind (`ValueError: ...`): the same reason.
     own = reason.removeprefix("ValueError: ")
-    unmerged = {c.reason for c in (_HeldSince, _KeyTaken, _EmbedFailed, _ChecksRequired)}
+    unmerged = {c.reason for c in (_HeldSince, _KeyTaken, _EmbedFailed)}
     if own.startswith(_OWN_REASONS) or own in unmerged or _SUMMARY.fullmatch(reason):
         return own
     return stored_caller_text(reason) or _UNSHOWN_FAILURE

@@ -426,13 +426,13 @@ REJECTED = "rejected"
 # extraction skips it before the write (memory.set and memory.bulk_set answer 422
 # VALIDATION_FAILED with reason `forgotten`).
 FORGOTTEN = "forgotten"
-# The verdicts of an entry refused outright (version 0): the message produced no row,
-# so nothing it carries attaches to the stored one. A restatement of the stored value
-# is not among them.
 # The verdict of an entry whose text a required regression suite holds (memory.set
 # answers 409 CHECKS_REQUIRED): its key is covered and the suite holds no satisfied
 # checks for that text.
 CHECKS_REQUIRED = "checks_required"
+# The verdicts of an entry refused outright (version 0): the message produced no row,
+# so nothing it carries attaches to the stored one. A restatement of the stored value
+# is not among them.
 REFUSED = frozenset({BLACKLISTED, UNCHECKED, PINNED, LOCKED, REJECTED, CHECKS_REQUIRED})
 
 

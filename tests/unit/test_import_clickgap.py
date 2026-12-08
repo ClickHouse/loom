@@ -393,8 +393,9 @@ def test_a_run_with_a_held_lesson_exits_1_with_the_count_and_writes_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when the importer writes any row, or embeds anything, in a run one of whose
-    lessons a required regression suite of the destination holds, or when a run with no
-    held lesson is stopped too."""
+    lessons a required regression suite of the destination holds, when a run with no
+    held lesson is stopped too, or when the suites are read before the command connected
+    and verified its stores."""
     import json
     import sqlite3
     from types import SimpleNamespace
@@ -429,6 +430,8 @@ def test_a_run_with_a_held_lesson_exits_1_with_the_count_and_writes_nothing(
     asked: list[list[tuple[str, str]]] = []
 
     async def _required(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
+        if not _ch.connected:  # what the client answers a statement before `connect()`
+            raise RuntimeError("ClickHouse client not connected; call connect() first")
         asked.append(sorted(pairs))
         state = "satisfied" if held_sha in satisfied else "missing"
         return SuiteAnswer(
@@ -444,21 +447,26 @@ def test_a_run_with_a_held_lesson_exits_1_with_the_count_and_writes_nothing(
         """The run went on to its first write."""
 
     async def _enroll(*_a: Any, **_k: Any) -> Any:
+        ch.connected = True  # the one place the command connects and verifies its stores
+        return SimpleNamespace(model_name="m")
+
+    async def _first_write(*_a: Any, **_k: Any) -> None:
         raise _Reached
 
     async def _no_heads(keys: Any, **_k: Any) -> dict[Any, Any]:
         return {}
 
     async def _disconnect(_ch: Any) -> None:
-        return None
+        ch.connected = False
 
     inserts: list[str] = []
-    ch = SimpleNamespace(insert=lambda table, *_a, **_k: inserts.append(table))
+    ch = SimpleNamespace(connected=False, insert=lambda table, *_a, **_k: inserts.append(table))
     monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
     monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="m"))
     monkeypatch.setattr("server.cli._ch.disconnect", _disconnect)
     monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", _no_heads)
     monkeypatch.setattr(cli, "_clickgap_enroll", _enroll)
+    monkeypatch.setattr(cli, "_clickgap_write_categories", _first_write)
     args = SimpleNamespace(
         sqlite=str(path),
         org="o",

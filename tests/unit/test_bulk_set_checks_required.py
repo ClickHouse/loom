@@ -218,8 +218,9 @@ async def test_a_locked_or_pinned_key_is_reported_before_the_suite(
 async def test_every_entry_of_a_key_is_judged_not_only_its_last(
     monkeypatch: pytest.MonkeyPatch, suites: _Suites
 ) -> None:
-    """Fails when only the last entry of a key is judged: the commit would refuse the
-    whole batch for the earlier one, or the earlier text would go unreported."""
+    """Fails when only the last entry of a key is judged: with the last one left out the
+    earlier one is the key's newest row and the commit refuses the whole batch for it, or
+    the earlier text goes unreported."""
     first, last = "Mornings only.", "Any weekday before noon."
     out, ch, _ = await _bulk(
         monkeypatch,

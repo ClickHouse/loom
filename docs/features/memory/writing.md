@@ -102,9 +102,8 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   `memory_key`, `suite`, `revision`, `state`, the counts `passed`, `failed` and
   `unavailable`, and `content_sha256`. Once an administrator of the namespace records
   passing results for that hash with `knowledge.suites.submit_results`, the same entry is
-  written. A pinned or locked key is reported as such first, and a `dry_run` lists the
-  same entries. `memory.append_batch` leaves nothing out: it answers 409
-  `CHECKS_REQUIRED` for the whole call.
+  written. A pinned or locked key is reported as such first. `memory.append_batch`
+  leaves nothing out: it answers 409 `CHECKS_REQUIRED` for the whole call.
 
 ## The checks, in order
 

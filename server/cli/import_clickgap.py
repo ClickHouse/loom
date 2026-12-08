@@ -883,9 +883,10 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
             return 0
 
         ch = get_client()
+        # Enroll first: it is the one place the command connects and verifies its stores.
+        embedder = await _clickgap_enroll(command_stack, args.org)
         if await _clickgap_held(ch, sdb, org, ns, agent, lesson_rows):
             return 1
-        embedder = await _clickgap_enroll(command_stack, args.org)
         live_model = embedder.model_name
         now = datetime.now(UTC).replace(tzinfo=None)
         run_version = time.time_ns()
