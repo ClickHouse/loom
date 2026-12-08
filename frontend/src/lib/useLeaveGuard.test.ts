@@ -13,8 +13,8 @@ afterEach(() => {
 
 // A switch away from a page with unsent work asks first; the picker saves its pick before
 // the answer. Staying saves the namespace the tab is on again (`savePick`: server-side for a
-// platform admin only where list_mine has a row for it), unless a link opened it: then the
-// pick saved before the switch comes back.
+// platform admin only where list_mine has an active row for it), unless a link opened it:
+// then the pick saved before the switch comes back.
 it.each([
   ["a namespace its grant names", "PLATFORM_ADMIN", "joined", null, null, "joined", ["joined"]],
   ["a namespace only the role opens", "PLATFORM_ADMIN", "group-b", null, null, "group-b", []],

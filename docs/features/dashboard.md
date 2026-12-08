@@ -1230,20 +1230,22 @@ routes serve the dashboard; they are not an integration surface.
   namespace on their next call; a list token saves where its mint recorded
   ([tokens and grants](../guides/tokens-and-grants.md)). A link's namespace is never
   saved.
-- A platform admin's pick of a namespace no claim or active grant names is saved in this
-  browser only. The server-side default, which steers the person's agent calls that name
-  no namespace, keeps the last pick saved there. `namespace.list_mine`, read as the pick
-  is made, says whether a claim or active grant names it. When that read fails, the pick
-  stays in this browser only.
+- A platform admin's pick of a namespace no live claim or active grant names is saved in
+  this browser only. The server-side default, which steers the person's agent calls that
+  name no namespace, keeps the last pick saved there. `namespace.list_mine`, read as the
+  pick is made, says whether one does; a claim whose grant went does not count. When that
+  read fails, the pick stays in this browser only.
 - Staying on a link's namespace after the question about unsent work puts back the pick
   made before the switch, if any.
 - A pick that question or a tracker's Back puts back is saved as any pick is, server-side
   only where the rules above allow. When nothing is saved server-side (no earlier pick, or
-  a platform admin's pick no claim or active grant names), the default stays where the
-  switch left it.
+  a platform admin's pick no live claim or active grant names), the default stays where
+  the switch left it.
 - Boot trusts the token's claims, as for every account: a platform admin's link to a
   namespace a claim still names after its grant went opens without `namespace.get`, and
   its pages treat it as a memory namespace.
+- A namespace platform reach opened stays in the picker and Jump to, with its kind, until
+  a reload or the role goes, even if it is deleted or made restricted meanwhile.
 - A token whose namespaces claim is `*` reads namespaces the picker does not list; without
   the platform admin role, a link to one of those opens the page that says the account has
   no access. A platform admin's link reads `namespace.get` first (above).
