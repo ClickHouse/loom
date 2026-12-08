@@ -9,7 +9,9 @@ migration beat; a filtered, oversized or brute-force request sent to an index; a
 retired version sent to the keyed read; a short page served as whole; a failed or slow
 index read that fails the search or is tried again at once; two lists merged out of
 distance order; an answer that does not name the method or the reason; a fallback
-counted against a provider; and a distance that differs between the two tables.
+counted against a provider; a distance that differs between the two tables; an index
+that lost rows since its build counted them served as a whole page; a rescoring bound
+checked for fewer candidates than the read asks for; and a fleet read for every org.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_var
 from server.knowledge.app import search, vector_index_read, vector_index_state
 from server.knowledge.app.search import HybridSearchQuery, hybrid_search
 from server.knowledge.domain import vector_index as vi
@@ -167,11 +170,11 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
 def _hold(*states: vi.IndexState, below_age_ms: int = 10**12, read_ago_s: float = 0.0) -> None:
     """Put the org's state in the process's caches, as a read `read_ago_s` ago found it."""
     indexed = frozenset(s.namespace for s in states if s.method == vi.HNSW)
+    now = vector_index_read.time.monotonic()
     vector_index_state._cache[ORG] = (math.inf, vector_index_state._State([], indexed, WIDTH))
+    vector_index_state._fleet = (now, below_age_ms)
     vector_index_state._verified[ORG] = vector_index_state.Verified(
-        {s.namespace: s for s in states},
-        below_age_ms,
-        vector_index_read.time.monotonic() - read_ago_s,
+        {s.namespace: s for s in states}, below_age_ms, now - read_ago_s
     )
 
 
@@ -290,13 +293,20 @@ async def test_an_unreadable_fleet_is_a_scan_that_says_unverified(
     assert degradations.current() == [NOTE.format("unverified")]
 
 
-async def test_the_search_state_is_read_once_and_kept(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fleet and the org's state are read with the first search of a cache period,
-    the beat before the state, and a later search reads neither."""
-    vector_index_state._cache[ORG] = (
-        math.inf,
-        vector_index_state._State([], frozenset({"docs"}), WIDTH),
-    )
+async def test_the_search_state_is_read_once_and_kept(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    """The fleet is read once for the process and each org's state once, the beat
+    before the states, with the first searches of a cache period; a later search reads
+    neither. Once the period has passed the next search reads the fleet again, and each
+    org's state with its own next search: no state outlasts the beat it was read
+    beside."""
+    orgs = (ORG, "another-org")
+    for org in orgs:
+        vector_index_state._cache[org] = (
+            math.inf,
+            vector_index_state._State([], frozenset({"docs"}), WIDTH),
+        )
     reads: list[str] = []
 
     async def below(_ch: Any, migration: int) -> tuple[int, bool]:
@@ -304,15 +314,33 @@ async def test_the_search_state_is_read_once_and_kept(monkeypatch: pytest.Monkey
         return 10**12, False
 
     async def states(org: str) -> list[vi.IndexState]:
+        # a `building` row or a reset another replica just took is in the read
+        assert sequential_reads_var.get()
         reads.append(f"states {org}")
-        return [_state()]
+        return [_state(org=org)]
+
+    async def searched(org: str) -> None:
+        ch = _CH(candidates=[_candidate("doc://a", 0.1)])
+        _hits, report = await _search(_q(org=org), ch)
+        assert report.vector_methods() == ["hnsw"]
 
     monkeypatch.setattr(vector_index_state.instances, "read_below", below)
     monkeypatch.setattr(vector_index_state.vector_index_repo, "org_build_states", states)
+    fleet = f"below {vi.VECTOR_INDEX_MIGRATION}"
     for _ in range(2):
-        _hits, report = await _search(_q(), _CH(candidates=[_candidate("doc://a", 0.1)]))
-        assert report.vector_methods() == ["hnsw"]
-    assert reads == [f"below {vi.VECTOR_INDEX_MIGRATION}", f"states {ORG}"]
+        for org in orgs:
+            await searched(org)
+    assert reads == [fleet, f"states {ORG}", "states another-org"]
+
+    clock.advance(vi.STATE_CACHE_SECONDS - 1)
+    await searched(ORG)
+    assert len(reads) == 3
+    clock.advance(1)
+    await searched("another-org")
+    await searched("another-org")
+    assert reads[3:] == [fleet, "states another-org"]
+    await searched(ORG)
+    assert reads[5:] == [f"states {ORG}"]
 
 
 # Every field of the query: a filter on the chunks, or named here as none.
@@ -421,6 +449,33 @@ async def test_indexes_that_rescore_too_many_rows_are_scanned(clock: ManualClock
     assert ch.kinds() == ["candidates", "keyed"] and report.vector_index_skipped() == []
 
 
+@pytest.mark.parametrize(
+    ("top_k", "estimate", "read"),
+    [
+        (20, 39_999, True),  # 160 candidates: the estimate as the build recorded it
+        (45, 17_777, True),  # 360 candidates: 2.25 times the estimate, under the bound
+        (45, 17_778, False),
+        (125, 6_399, True),  # 1,000 candidates: 6.25 times the estimate
+        (125, 6_400, False),
+    ],
+)
+async def test_the_rescoring_bound_is_checked_for_the_reads_own_candidates(
+    clock: ManualClock, top_k: int, estimate: int, read: bool
+) -> None:
+    """The build records the rows a read of 160 candidates rescores, and ClickHouse
+    rescores a granule for each candidate: a read that asks for more candidates counts
+    the estimate that many times over before it is held against the bound."""
+    assert vi.candidate_count(20) == vi.CANDIDATE_COUNT
+    _hold(_state(detail={"estimate": estimate}))
+    ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.1)])
+
+    _hits, report = await _search(_q(top_k=top_k), ch)
+
+    assert ch.kinds() == (["candidates", "keyed"] if read else ["scan"])
+    assert report.vector_index_skipped() == ([] if read else [("docs", "merging")])
+    assert degradations.current() == []
+
+
 async def test_a_flagged_candidate_is_not_sent_to_the_keyed_read(clock: ManualClock) -> None:
     """A retired version and a key's second row are dropped before the keyed read."""
     _hold(_state())
@@ -477,9 +532,10 @@ async def test_a_short_page_runs_the_scan_and_says_failed(clock: ManualClock) ->
 
 
 async def test_a_page_the_whole_index_cannot_fill_is_whole(clock: ManualClock) -> None:
-    """Fewer candidates than asked for are the whole index: with every unflagged key
-    read, a page shorter than the limit is the namespace's and no scan runs."""
-    _hold(_state())
+    """Fewer candidates than asked for are the whole index when they are as many rows
+    as its build counted: with every unflagged key read, a page shorter than the limit
+    is the namespace's and no scan runs."""
+    _hold(_state(detail={"rows": 2}))
     near = [_candidate("doc://a", 0.1), _candidate("doc://gone", 0.2)]
     ch = _CH(candidates=near, live=[("docs", "doc://a", 0, 1)])
 
@@ -487,6 +543,36 @@ async def test_a_page_the_whole_index_cannot_fill_is_whole(clock: ManualClock) -
 
     assert ch.kinds() == ["candidates", "keyed"]
     assert [h.source_uri for h in hits] == ["doc://a"] and report.vector_methods() == ["hnsw"]
+
+
+@pytest.mark.parametrize("returned", [0, 59])
+async def test_an_index_that_lost_rows_runs_the_scan_and_says_failed(
+    clock: ManualClock, returned: int
+) -> None:
+    """The index table loses rows only by a partition drop. A read that returns fewer
+    candidates than it asked for, and fewer than the build counted when it vouched
+    for the index, is of a partition that was dropped since, empty or being filled
+    again: its rows are not the namespace's nearest, so the scan answers and no keyed
+    read runs. Across namespaces the counts add up."""
+    _hold(_state(detail={"rows": 5_000}), _state("notes", detail={"rows": 30}))
+    near = [_candidate(f"doc://{n:02d}", n / 100) for n in range(returned)]
+    scan = [_scanned("doc://00", 0.0), _scanned("doc://x", 0.6)]
+
+    ch = _CH(candidates=near, scan=scan)
+    hits, report = await _search(_q(top_k=3), ch)
+
+    assert ch.kinds() == ["candidates", "scan"]
+    assert [h.source_uri for h in hits] == ["doc://00", "doc://x"]
+    assert report.vector_methods() == ["brute_force"]
+    assert report.vector_index_skipped() == [("docs", "failed")]
+    assert degradations.current() == [NOTE.format("failed")]
+
+    # both namespaces of a request: fewer rows than the two builds counted together
+    vector_index_read.reset_skips()
+    ch = _CH(candidates=[_candidate("doc://n", 0.1, namespace="notes")] * 30 + near[:29], scan=scan)
+    _hits, report = await _search(_q(top_k=3, namespaces=("docs", "notes")), ch)
+    assert ch.kinds() == ["candidates", "scan"]
+    assert report.vector_index_skipped() == [("docs", "failed"), ("notes", "failed")]
 
 
 async def test_a_time_limit_runs_the_scan_and_skips_the_index_for_30_s(
@@ -632,6 +718,11 @@ def test_the_answer_carries_the_methods_and_the_skipped_namespaces(
         {"namespace": "docs", "reason": "requested"}
     ]
 
+    out = asyncio.run(
+        handler.handle_knowledge_search(asked.model_copy(update={"search_mode": "lexical"}))
+    )
+    assert out.vector_methods == [] and out.vector_index_skipped == []
+
 
 def test_the_reference_names_every_reason_and_method() -> None:
     """The reasons and methods an answer can carry are the ones its fields describe."""
@@ -641,7 +732,6 @@ def test_the_reference_names_every_reason_and_method() -> None:
     for word in (*vi.SKIP_REASONS, vi.BRUTE_FORCE, vi.HNSW):
         assert f"`{word}`" in page, word
     assert vi.NOTED_SKIPS < set(vi.SKIP_REASONS)
-    assert vi.candidate_count(20) == vi.CANDIDATE_COUNT
 
 
 # --- the two statements, on clickhouse-local ---

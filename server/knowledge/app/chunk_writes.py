@@ -145,11 +145,14 @@ async def _width_of_index(org: str, namespace: str) -> int:
     return await vector_index_state.index_width(org)
 
 
-async def _has_no_index(org: str, namespace: str) -> bool:
-    """Whether the state, read now, shows no `hnsw` method for the namespace. False
-    when it cannot be read: only a state that was read says a namespace has no index."""
+async def _state_without_index(org: str, namespace: str) -> list[dict[str, Any]] | None:
+    """The org's state rows, read now, when they show no `hnsw` method for the
+    namespace. None when they show one or cannot be read: only a state that was read
+    says a namespace has no index."""
     rows = await vector_index_state.state_rows(org, fresh=True)
-    return rows is not None and namespace not in vector_index.indexed_namespaces(rows)
+    if rows is None or namespace in vector_index.indexed_namespaces(rows):
+        return None
+    return rows
 
 
 async def reset_after_erasure(org: str, namespace: str) -> None:
@@ -157,16 +160,22 @@ async def reset_after_erasure(org: str, namespace: str) -> None:
     the erasure's own step may have run too early to remove. The state is read now,
     not from the cache the write used. A namespace whose method is `hnsw` is asked to
     build its index again, and so is one whose state cannot be read. A namespace with
-    no index (the erasure deleted its state, or its method was turned off) loses its
-    partitions of the index table: no search reads them, and no build would empty
-    them. The state is read once more after that drop: a method turned on while it ran
-    makes what it removed the rows of an index, which is then asked to be built
-    again. Never raises: the write it follows has its own answer, and the erasure's
-    step resets the index too."""
+    no index (the erasure deleted its state, or its method was turned off and the
+    build has dropped the index) loses its partitions of the index table: no search
+    reads them, and no build would empty them. The state is read once more after that
+    drop: a method turned on while it ran makes what it removed the rows of an index,
+    which is then asked to be built again. A namespace whose method was turned off and
+    whose index the build has still to drop keeps its rows for that drop: a search
+    that read the method as `hnsw` may still read the index, and the build drops it
+    once none does. Never raises: the write it follows has its own answer, and the
+    erasure's step resets the index too."""
     try:
-        if await _has_no_index(org, namespace):
+        rows = await _state_without_index(org, namespace)
+        if rows is not None:
+            if vector_index.drop_to_come(rows, namespace):
+                return
             await saga_steps.drop_chunk_vectors_without_index(org, namespace)
-            if await _has_no_index(org, namespace):
+            if await _state_without_index(org, namespace) is not None:
                 return
         await vector_index_state.request_reset(
             org,

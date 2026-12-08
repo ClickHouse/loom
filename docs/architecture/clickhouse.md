@@ -809,7 +809,12 @@ index, and a fill statement in flight may have read the user's chunks into a nam
 whose index holds none of them yet. So the wait is on the fill starts of every
 namespace of the org, before that read: a statement that began before the
 erasure reached `chunks` has then committed and its namespace is found, and one that
-began later copies no chunk of the user. That is the step's one wait, 120 s at most. A
+began later copies no chunk of the user. That is the step's one wait for a fill, 120 s
+at most. Between the first `reset` and the drop the step waits 31 s more, the state
+cache period and a candidate read's time limit: a search that read the state before
+that `reset` may still read the index, and a dropped partition would answer it with
+none of the other users' chunks. The user's own chunks are superseded by then, so no
+search returns one in that time. A
 fill statement that commits after the drop holds no vector of the user, and a build that
 overlapped the drop names an older `reset` than the newest, so it starts again from an
 empty partition. The first `reset` says the drop is to come and
@@ -822,11 +827,14 @@ deletes the namespace's state rows. A write, a move or a restore that an erasure
 overtook deletes or retires its chunks and then reads the state again, not from its
 cache, because its index rows went in first. Where the namespace's method is `hnsw` it
 writes a `reset`. Where the namespace has no index, because the erasure deleted its
-state rows or its method was turned off since the write began, it drops the namespace's
-partitions of `chunk_vectors`, which no search reads, without waiting for the index
-build's pass to drop them. It then
+state rows or its method was turned off and the build has written `off`, it drops the
+namespace's partitions of `chunk_vectors`, which no search reads and no build would
+empty. It then
 reads the state once more and writes a `reset` when the method was turned on while the
-drop ran, or when the state cannot be read: the drop removed rows of that index. A reset
+drop ran, or when the state cannot be read: the drop removed rows of that index. Where
+the method was turned off and the build has not written `off` yet, it drops nothing: a
+search that read the method as `hnsw` may still read the index, and the build's pass
+drops the partitions once none does. A reset
 removes nothing `chunks` does not still hold. The
 publication of an embedding rebuild writes a `reset` for every namespace whose method is
 `hnsw`, after it empties the table.
@@ -852,9 +860,12 @@ A reset whose drop is still to come belongs to an erasure: the build waits for t
 erasure's second `reset`. The steps, each resumed from the `build` row by whichever
 process runs the next pass:
 
-1. Write `building`.
-2. Once 120 s have passed since the last fill start the row holds, drop every partition
-   of the namespace.
+1. Write `building`, and nothing more in that turn.
+2. Once 31 s have passed since that write and 120 s since the last fill start the row
+   holds, drop every partition of the namespace. The 31 s are the state cache period
+   and a candidate read's time limit: a search that read the `ready` row the write
+   replaced may read the index that long, and a partition dropped sooner would answer
+   it empty or half filled.
 3. Fill: copy the namespace's live chunks of the serving model at the index's width, in
    batches of about 40,000 chunk rows along `source_uri`, with one
    `INSERT INTO loom.chunk_vectors SELECT … FROM loom.chunks` each that skips the keys
@@ -1004,7 +1015,9 @@ that finds nothing missing issues no insert.
 
 **Turning off, and partitions with no owner.** For a namespace whose method is
 `brute_force`, once the method row is 90 s old and no fill statement can still commit,
-the pass drops the namespace's partitions and writes `off`. Once an hour it drops the
+the pass drops the namespace's partitions and writes `off`. The 90 s are the state
+cache period and a write's time limit, and never less than the 31 s a search that read
+the method as `hnsw` may still read the index. Once an hour it drops the
 partitions of every namespace that holds index rows and no `method` row, and deletes a
 `build` row that has no `method` row beside it: what a build left that wrote after an
 erasure deleted the namespace's state.
@@ -1021,6 +1034,7 @@ both inserted fails the uniqueness check.
 | Bound                                          | Value                    | Where                                  |
 | ---------------------------------------------- | ------------------------ | -------------------------------------- |
 | the wait from a fill start to a drop           | 120 s                    | `FILL_TIME_LIMIT_SECONDS`              |
+| the wait from a build's begin to its drop      | 31 s                     | `SEARCH_HOLD_SECONDS`                  |
 | a fill statement's own time limit              | 100 s                    | `FILL_COMMIT_MARGIN_SECONDS`           |
 | rows one fill statement copies                 | at most 40,000           | `FILL_BATCH_ROWS`                      |
 | rescoring estimate under which a build goes on | 40,000 rows              | `RESCORING_BOUND_ROWS`                 |
@@ -1044,20 +1058,24 @@ answer what the scan would give, or say that it is not. The index proposes keys 
 exact distances, `chunks` decides what is returned, and a search the index cannot
 answer in full is answered by the scan, with the reason in the answer. The lexical and
 exact-key legs, the access-mirror passes and the Postgres authority's filter after the
-statement read `chunks` as before.
+statement read `chunks` and never the index.
 
 **Which index is read.** The state a search decides on is the org's state rows, each
 namespace's ages computed by ClickHouse's clock, and the age of the newest beat of a
-process below the state table's migration. A process reads them once per org and keeps
-them 30 s (`vector_index_state.verified_states`), and only for an org that has a
-namespace whose method is `hnsw`: any other search costs the state read a write already
-shares. The rule is one function, `IndexState.refusal`
+process below the state table's migration. A process reads the beat once for every org
+and each org's rows once beside it, and keeps them 30 s
+(`vector_index_state.verified_states`): the rows are dropped with the beat, so no
+search decides on a state older than that. The rows are read with sequential
+consistency, so a `building` row or a `reset` another replica took before the read is
+in it, which is what the 31 s wait before a drop relies on. The read is only for an org
+that has a namespace whose method is `hnsw`: any other search costs the state read a
+write already shares. The rule is one function, `IndexState.refusal`
 (`server/knowledge/domain/vector_index.py`): the method is `hnsw`; the `build` row says
 `ready` and names the newest reset, the request's model and the query vector's width,
 with no erasure's drop to come; and the row was written in the last ten minutes and
 after that beat. The ages grow with the time since the read, so a stamp that goes stale
-inside the cache period stops being trusted then. A state or a fleet that cannot be
-read is no index.
+inside the cache period stops being trusted then. A state or a fleet that the search
+cannot read is no index.
 
 **Which request reads one.** A request with a filter does not: `tags`,
 `since_seconds`, the document's date, `uri_prefix`, `session_ids`, `source_classes`,
@@ -1070,8 +1088,12 @@ whole `WHERE`, so a filter added later is scanned until this read is taught it. 
 request that sends `brute_force` scans. So does one whose candidate count,
 `max(60, 8 × LIMIT)` for the vector statement's `LIMIT`, passes 1,000: above it
 ClickHouse scans the partition and does not say so. And so does one whose indexes'
-rescoring estimates, as the build last recorded them, sum to the rescoring bound or
-more.
+rescoring estimates reach the rescoring bound. The build records each estimate for a
+read of 160 candidates, and ClickHouse rescores a granule for each candidate, so the
+search multiplies the sum by its own candidate count over 160: 2.25 times at the
+default hybrid leg of 360 candidates, 6.25 times at 1,000. The product is exact for a
+part whose graph caps the count and high for a part with no graph, so it errs towards
+the scan.
 
 **The read** is two statements for the request's indexed namespaces, beside the scan
 of its other namespaces:
@@ -1094,7 +1116,11 @@ The page is whole when it holds `LIMIT` rows, or when the candidate statement re
 fewer rows than it was asked for and every unflagged key was read. When `LIMIT` live
 rows are among the nearest candidates, every live chunk nearer than the last of them
 is among those candidates too, so an index row whose chunk was retired or deleted
-costs a spare key or a fallback and never a silent miss. Otherwise, and when either
+costs a spare key or a fallback and never a silent miss. A candidate statement that
+returns fewer rows than it was asked for, and fewer than the builds counted when they
+last vouched for the indexes (`rows` in each `build` row's `detail`), is no page:
+`chunk_vectors` loses rows only by a partition drop, so such an index is empty or being
+filled again. Otherwise, and when either
 statement fails or passes its limit, the scan runs for those namespaces and the process
 leaves their indexes alone for 30 s. The two lists merge by distance: both tables
 store a chunk's vector as `Array(BFloat16)`, so both statements compute the same
@@ -1113,10 +1139,14 @@ wrong or stale index row can cost recall or a fallback; it cannot add a row.
 | the vector statement's `LIMIT` is over 125                       | brute force | `page_size`            | no         |
 | the request sent `brute_force`                                   | brute force | `requested`            | no         |
 | the stamp is stale or older than a beat below the migration      | brute force | `unverified`           | note       |
-| the state or the fleet cannot be read                            | brute force | `unverified`           | note       |
+| the search's read of the state or of the fleet fails             | brute force | `unverified`           | note       |
 | a statement failed or passed its limit, or the page is not whole | brute force | `failed`               | note       |
 | this process saw such a failure in the last 30 s                 | brute force | `failed`               | note       |
 | both statements returned a whole page                            | the index   | none                   | no         |
+
+When the state read a write shares (`vector_index_state.indexed_namespaces`) fails, no
+namespace is known to have an index: the search scans and names none in
+`vector_index_skipped`.
 
 `knowledge.search` answers `vector_methods` (`brute_force`, `hnsw` or both across a
 request's namespaces) and `vector_index_skipped`, from a record the leg keeps for the

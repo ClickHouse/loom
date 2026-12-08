@@ -10,9 +10,10 @@ answer in full is answered by the scan of `loom.chunks`, and the answer says so.
 `ready` row vouches for it (`IndexState.refusal`), and this process saw no read of it
 fail in the last 30 s. **A request reads an index** when it carries no filter, does not
 ask for brute force, asks for no more candidates than ClickHouse searches a graph for,
-and the rows its indexes rescore stay under the bound. A filter is applied to the rows
-a graph returned, which gives short, wrong pages, and a source prefix is a sort-key
-range, which turns ClickHouse's index off: the scan filters before it ranks.
+and the rows its indexes rescore for that many candidates stay under the bound. A
+filter is applied to the rows a graph returned, which gives short, wrong pages, and a
+source prefix is a sort-key range, which turns ClickHouse's index off: the scan filters
+before it ranks.
 
 **The read.** The candidate statement returns the nearest index rows of the request's
 indexed namespaces with their exact distances, each flagged when its version is
@@ -23,6 +24,9 @@ page is whole when it is full, or when the index returned fewer rows than asked 
 and every unflagged key was read. When a full page of live rows is among the nearest
 candidates, every live chunk nearer than the last of them is among those candidates
 too: an index row whose chunk is gone costs a spare key or a fallback, never a miss.
+Fewer rows than asked for, and fewer than the builds counted when they vouched for the
+indexes, are no page: the index table loses rows only by a partition drop, so such an
+index is empty or being filled again, and the scan answers.
 
 A process keeps the namespaces it skips in memory and can lose them: the next read of
 a broken index fails again and is answered by the scan.
@@ -93,6 +97,8 @@ class Plan(NamedTuple):
     indexed: tuple[str, ...]
     # The namespaces whose method is `hnsw` that the scan ranks, each with the reason.
     skipped: dict[str, str]
+    # The index rows the builds counted when they vouched for the indexes read.
+    rows: int = 0
 
     def failed(self) -> Plan:
         """The plan once the read through the indexes failed: the scan ranks them."""
@@ -155,10 +161,13 @@ async def plan(q: search.HybridSearchQuery) -> Plan:
             skipped[namespace] = reason
         else:
             indexed.append(namespace)
-    if sum(verified.states[ns].rescored_rows() for ns in indexed) >= vi.RESCORING_BOUND_ROWS:
+    # The builds recorded the estimate for their own candidate count; this read's is larger.
+    estimate = sum(verified.states[ns].rescored_rows() for ns in indexed)
+    if vi.rescored_by(estimate, vi.candidate_count(int(q.top_k))) >= vi.RESCORING_BOUND_ROWS:
         skipped.update(dict.fromkeys(indexed, vi.SKIP_MERGING))
         indexed = []
-    return Plan(tuple(indexed), skipped)
+    rows = sum(verified.states[ns].counted_rows() for ns in indexed)
+    return Plan(tuple(indexed), skipped, rows)
 
 
 def record(plan: Plan, namespaces: tuple[str, ...]) -> None:
@@ -179,39 +188,60 @@ def record(plan: Plan, namespaces: tuple[str, ...]) -> None:
         degradations.partial("knowledge", "vector_index_fallback", reason)
 
 
-async def page(
-    q: search.HybridSearchQuery, namespaces: tuple[str, ...], ch: search._CHClient
+async def _whole_page(
+    q: search.HybridSearchQuery, namespaces: tuple[str, ...], ch: search._CHClient, rows: int
 ) -> list[search.ChunkHit] | None:
-    """The request's page over `namespaces`, read through their indexes: the top-K
-    live chunks by cosine distance, then by key. None when a statement failed or
-    passed its time limit, or the page is not whole; the process then skips those
-    namespaces' indexes for `INDEX_SKIP_SECONDS`, and the caller scans."""
+    """The two statements of `page`: the live chunks among the nearest candidates,
+    nearest first; None when they are not a whole page."""
     limit = int(q.top_k)
     count = vi.candidate_count(limit)
-    try:
-        candidates = await repo.candidates(
-            q.org,
-            namespaces,
-            model=q.embedding_model,
-            vector=q.query_vec,
-            count=count,
-            candidate_list=max(vi.SEARCH_CANDIDATE_LIST, count),
-            seconds=vi.SEARCH_READ_SECONDS,
-            ch=ch,
-        )
-        nearest, more = vi.nearest_unretired(candidates, limit + vi.CANDIDATE_SPARE_KEYS)
-        where, params = search._common_where(dataclasses.replace(q, namespaces=namespaces))
-        # The keyed read ranks nothing: it takes no query vector and no limit of the leg.
-        params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
-        keys = list(nearest)
-        batches = await asyncio.gather(
-            *(
-                source_candidates.chunks_at(
-                    keys[at : at + 64], source_candidates.HIT_FIELDS, where, params, ch=ch
-                )
-                for at in range(0, len(keys), 64)
+    candidates = await repo.candidates(
+        q.org,
+        namespaces,
+        model=q.embedding_model,
+        vector=q.query_vec,
+        count=count,
+        candidate_list=max(vi.SEARCH_CANDIDATE_LIST, count),
+        seconds=vi.SEARCH_READ_SECONDS,
+        ch=ch,
+    )
+    if len(candidates) < min(count, rows):
+        return None  # a partition was dropped since the builds counted `rows`
+    nearest, more = vi.nearest_unretired(candidates, limit + vi.CANDIDATE_SPARE_KEYS)
+    where, params = search._common_where(dataclasses.replace(q, namespaces=namespaces))
+    # The keyed read ranks nothing: it takes no query vector and no limit of the leg.
+    params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
+    keys = list(nearest)
+    batches = await asyncio.gather(
+        *(
+            source_candidates.chunks_at(
+                keys[at : at + 64], source_candidates.HIT_FIELDS, where, params, ch=ch
             )
+            for at in range(0, len(keys), 64)
         )
+    )
+    hits = [
+        search.vector_hit(row, nearest[source_candidates.chunk_key(row)[:4]])
+        for batch in batches
+        for row in batch
+    ]
+    hits.sort(key=lambda h: (h.distance, h.namespace, h.source_uri, h.chunk_idx, h.doc_version))
+    # Fewer candidates than asked for are the whole of the indexes.
+    if len(hits) < limit and (more or len(candidates) >= count):
+        return None
+    return hits
+
+
+async def page(
+    q: search.HybridSearchQuery, namespaces: tuple[str, ...], ch: search._CHClient, *, rows: int = 0
+) -> list[search.ChunkHit] | None:
+    """The request's page over `namespaces`, read through their indexes: the top-K
+    live chunks by cosine distance, then by key. `rows` is what the builds counted
+    when they vouched for those indexes. None when a statement failed or passed its
+    time limit, or the page is not whole; the process then skips those namespaces'
+    indexes for `INDEX_SKIP_SECONDS`, and the caller scans."""
+    try:
+        hits = await _whole_page(q, namespaces, ch, rows)
     except Exception as e:  # noqa: BLE001 — a failed index read is answered by the scan
         log.warning(
             "vector index read failed for org %s; its namespaces are scanned: %s",
@@ -219,19 +249,8 @@ async def page(
             error_summary(e),
         )
         hits = None
-    else:
-        hits = [
-            search.vector_hit(row, nearest[key])
-            for rows in batches
-            for row in rows
-            if (key := source_candidates.chunk_key(row)[:4]) in nearest
-        ]
-        hits.sort(key=lambda h: (h.distance, h.namespace, h.source_uri, h.chunk_idx, h.doc_version))
-        # Fewer candidates than asked for are the whole of the indexes.
-        if len(hits) < limit and (more or len(candidates) >= count):
-            hits = None
     if hits is None:
         until = time.monotonic() + vi.INDEX_SKIP_SECONDS
         _skip_until.update(dict.fromkeys(((q.org, ns) for ns in namespaces), until))
         return None
-    return hits[:limit]
+    return hits[: int(q.top_k)]

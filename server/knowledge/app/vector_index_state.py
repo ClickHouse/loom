@@ -16,8 +16,9 @@ dropped with the partition.
 
 A search asks more of an org that has such a namespace: each namespace's state with
 its ages by ClickHouse's clock, and the age of the newest beat of a process below the
-state table's migration (`verified_states`), kept as long. Fail closed here too: a
-search that cannot read them reads no index.
+state table's migration (`verified_states`), kept as long. The beat is the
+deployment's, so one read of it serves every org. Fail closed here too: a search that
+cannot read them reads no index.
 
 `request_reset` and `request_reset_every_index` are the writers of the `reset` slot.
 """
@@ -54,9 +55,10 @@ class Verified(NamedTuple):
     """What a search reads of an org's indexes, as one read found them."""
 
     states: dict[str, vector_index.IndexState]  # by namespace
-    # Milliseconds, at the read, since the newest beat of a process below the migration.
+    # Milliseconds since the newest beat of a process below the migration, as the read
+    # of the fleet before this one found it.
     below_age_ms: int
-    read_at: float  # this process's monotonic clock
+    read_at: float  # this process's monotonic clock, before the read began
 
     def indexed(self, namespace: str) -> bool:
         """Whether the namespace's method is `hnsw`."""
@@ -75,12 +77,17 @@ class Verified(NamedTuple):
 
 
 _cache: dict[str, tuple[float, _State]] = {}
+# The fleet's newest beat below the migration, with when this process read it, and the
+# state of each org read beside it.
+_fleet: tuple[float, int] | None = None
 _verified: dict[str, Verified] = {}
 
 
 def reset_cache() -> None:
     """Tests only."""
+    global _fleet
     _cache.clear()
+    _fleet = None
     _verified.clear()
 
 
@@ -135,21 +142,34 @@ async def index_width(org: str) -> int:
 
 
 async def verified_states(org: str) -> Verified | None:
-    """The state of the org's indexes for a search, kept `STATE_CACHE_SECONDS`; None
-    when the state or the fleet cannot be read, which no caller may take for an index
-    it may read. The beat is read first: its age is then the smaller beside a row's
+    """The state of the org's indexes for a search; None when the state or the fleet
+    cannot be read, which no caller may take for an index it may read. The fleet's
+    beat is one value for the deployment: it is read once for every org and kept
+    `STATE_CACHE_SECONDS`, and each org's state is read once beside it and dropped with
+    it, so no search decides on a state or a beat older than that period. The beat is
+    read first and passed as it was read: its age is then the smaller beside a row's
     by the time between the two reads, so that time never makes a row look newer than
-    the beat."""
-    hit = _verified.get(org)
-    if hit is not None and time.monotonic() - hit.read_at < vector_index.STATE_CACHE_SECONDS:
-        return hit
+    the beat. Each read is timed from before it began, and the state is read with
+    sequential consistency: a row written on another replica before the read is in it,
+    which is what a drop that waits `SEARCH_HOLD_SECONDS` after such a row relies on."""
+    global _fleet
     from server.core.ch import get_client
 
     try:
-        below_age_ms, _live = await instances.read_below(
-            get_client(), vector_index.VECTOR_INDEX_MIGRATION
-        )
-        states = await vector_index_repo.org_build_states(org)
+        now = time.monotonic()
+        fleet = _fleet
+        if fleet is None or now - fleet[0] >= vector_index.STATE_CACHE_SECONDS:
+            below_age_ms, _live = await instances.read_below(
+                get_client(), vector_index.VECTOR_INDEX_MIGRATION
+            )
+            fleet = _fleet = (now, below_age_ms)
+            _verified.clear()
+        hit = _verified.get(org)
+        if hit is not None:
+            return hit
+        now = time.monotonic()
+        with own_write_reads():
+            states = await vector_index_repo.org_build_states(org)
     except Exception as e:  # noqa: BLE001 — an unreadable state or fleet is "no index to read", never an error
         log.warning(
             "vector index state unreadable for org %s; searches scan: %s",
@@ -157,8 +177,9 @@ async def verified_states(org: str) -> Verified | None:
             error_summary(e),
         )
         return None
-    found = Verified({s.namespace: s for s in states}, below_age_ms, time.monotonic())
-    _verified[org] = found
+    found = Verified({s.namespace: s for s in states}, fleet[1], now)
+    if _fleet is fleet:  # a search that read the fleet again meanwhile keeps its own
+        _verified[org] = found
     return found
 
 

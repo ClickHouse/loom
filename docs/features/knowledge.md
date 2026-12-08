@@ -1502,7 +1502,7 @@ a request can only ask for the more exact method.
 | `reason`     | The search was ranked by brute force because                                                                   | In `degraded` |
 | ------------ | -------------------------------------------------------------------------------------------------------------- | ------------- |
 | `building`   | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model  | no            |
-| `merging`    | the index's parts hold too many rows outside a graph; ClickHouse's merges bring them in                        | no            |
+| `merging`    | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both | no            |
 | `filtered`   | the request carries a filter                                                                                   | no            |
 | `page_size`  | the request asks for more rows than an index read returns (a vector leg over 125 rows)                         | no            |
 | `requested`  | the request sent `brute_force`                                                                                 | no            |

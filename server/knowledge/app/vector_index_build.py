@@ -20,7 +20,8 @@ stopped, or whose process no longer holds a fresh lease, writes and drops nothin
 A namespace's turn, by its `build` row:
 
 - none, `off`, or one that names another reset, model or width: begin. The build
-  writes `building`, waits until no earlier fill statement can still commit, drops
+  writes `building`, waits in later turns until no search still reads the index
+  under the state it held and no earlier fill statement can still commit, drops
   the namespace's partitions, copies its live chunks in batches along `source_uri`,
   walks them again once every writer writes index rows, until a walk copies nothing,
   waits for the graphs, then checks: every key once, the graphs inside ClickHouse's
@@ -120,6 +121,13 @@ def whole_after_ms() -> int:
     return int((vi.STATE_CACHE_SECONDS + write_limit_s()) * 1000)
 
 
+def unread_after_ms() -> int:
+    """How long after a state row stops vouching for an index every search that read
+    the state before it has ended (`vi.SEARCH_HOLD_SECONDS`). A partition dropped
+    sooner is read, empty or half filled, by a search that still trusts the index."""
+    return int(vi.SEARCH_HOLD_SECONDS * 1000)
+
+
 async def read_pass(states: Sequence[IndexState]) -> Pass:
     """The pass's own reads: the fleet, the serving model and the declared width.
     Raises when one cannot be read, so the pass writes no stamp."""
@@ -189,8 +197,11 @@ class _Turn:
         return value
 
     async def begin(self) -> str:
-        """Start the build again from an empty partition. Of the held row's times only
-        the last fill start is kept: the drop waits it out."""
+        """Start the build again from an empty partition: write `building`, and leave
+        the drop to a later turn. A search that read the row this one replaces may
+        still read the index, so the drop waits `unread_after_ms()` from this write.
+        Of the held row's times only the last fill start is kept: the drop waits it
+        out too."""
         self.detail = {
             "reset": self.state.reset,
             "model": self.env.model,
@@ -198,8 +209,7 @@ class _Turn:
             "phase": vi.PHASE_DROP,
         }
         self.keep, self.fresh = (vi.FILL_STARTED_AT,), True
-        await self.write(vi.BUILDING, vi.STARTED_AT)
-        return await _build(self)
+        return await self.write(vi.BUILDING, vi.STARTED_AT)
 
     def restart_walk(self) -> None:
         """Send the walk back to the first address, with nothing counted, and record
@@ -315,6 +325,8 @@ async def _build(turn: _Turn) -> str:
     org, namespace = turn.scope
     dropped_ms = state.ages_ms.get(vi.DROPPED_AT)
     if d.get("phase") == vi.PHASE_DROP:
+        if state.ages_ms.get(vi.STARTED_AT, 0) < unread_after_ms():
+            return "waiting"  # a search may still read the index under the state it holds
         if await vector_index_state.fill_wait_seconds(org, [namespace]) > 0:
             return "waiting"  # a fill statement that read a chunk may still commit
         await _drop(org, namespace)
@@ -359,7 +371,7 @@ def _worn(turn: _Turn, counts: dict[str, int]) -> bool:
     twice (two fills inserted one row), or its dead rows, the rows whose chunk is no
     longer live, passed their bound: a share of the partition, or any at all in a
     build that has been ready for seven days."""
-    ready_ms = 0 if turn.fresh else turn.state.ages_ms.get(vi.READY_AT, 0)
+    ready_ms = turn.state.ages_ms.get(vi.READY_AT, 0)
     return (
         counts["n"] != counts["keys"]
         or counts["dead"] > vi.DEAD_ROWS_SHARE * counts["n"]
@@ -512,9 +524,9 @@ async def _verify(turn: _Turn) -> str:
 
 async def turn_off(state: IndexState) -> str:
     """Drop the partitions of a namespace whose method is `brute_force` and write
-    `off`, once every writer has read the method and no fill statement can still
-    commit."""
-    if state.method_age_ms < whole_after_ms():
+    `off`, once every writer and every search has read the method and no fill
+    statement can still commit."""
+    if state.method_age_ms < max(whole_after_ms(), unread_after_ms()):
         return "waiting"
     if await vector_index_state.fill_wait_seconds(state.org, [state.namespace]) > 0:
         return "waiting"

@@ -31,12 +31,14 @@ async def set_method(org: str, namespace: str, value: str = vi.HNSW) -> None:
 
 
 async def build_until_ready(org: str, namespace: str, *, model: str) -> vi.IndexState:
-    """The build's turns for the namespace until its index is `ready`: one for an index
-    of this size, and a few more for a merge or a second catch-up walk. The test is the
-    namespace's only writer, so the catch-up does not wait out a write in flight."""
+    """The build's turns for the namespace until its index is `ready`: one that begins
+    and one that builds an index of this size, and a few more for a merge or a second
+    catch-up walk. The test is the namespace's only writer and no search holds an
+    older state, so neither the drop nor the catch-up waits."""
     ch = get_client()
     await ch.connect()
     whole_after_ms, build.whole_after_ms = build.whole_after_ms, lambda: 0
+    unread_after_ms, build.unread_after_ms = build.unread_after_ms, lambda: 0
     try:
         outcomes: list[str] = []
         while vi.READY not in outcomes[-1:] and len(outcomes) < 8:
@@ -52,4 +54,5 @@ async def build_until_ready(org: str, namespace: str, *, model: str) -> vi.Index
         return await repo.build_state(org, namespace)
     finally:
         build.whole_after_ms = whole_after_ms
+        build.unread_after_ms = unread_after_ms
         await ch.disconnect()

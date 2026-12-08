@@ -136,6 +136,11 @@ CANDIDATE_CEILING: Final = 1000
 # The time limit of a search's candidate read.
 # not a setting: a search that passes it is answered by the scan.
 SEARCH_READ_SECONDS: Final = 1
+# How long after a state row stops vouching for an index a search may still read it:
+# the search's state can be one cache period old, and its candidate read runs its time
+# limit. A drop of partitions a search may trust waits this long after that row.
+# not a setting: the two bounds it is derived from give it.
+SEARCH_HOLD_SECONDS: Final = STATE_CACHE_SECONDS + SEARCH_READ_SECONDS
 # How long a process ranks a namespace by brute force after a read of its index failed.
 # not a setting: it bounds the searches a broken index slows.
 INDEX_SKIP_SECONDS: Final = 30.0
@@ -143,7 +148,7 @@ INDEX_SKIP_SECONDS: Final = 30.0
 # Why a search ranked a namespace whose method is `hnsw` by brute force. The build is
 # not ready, or is of another reset, model or width.
 SKIP_BUILDING: Final = "building"
-# The index's parts hold too many rows outside a graph.
+# The indexes' parts hold too many rows to rescore for the request's candidates.
 SKIP_MERGING: Final = "merging"
 # The request narrows the chunks, asks for more rows than a candidate read returns, or
 # asks for brute force.
@@ -237,13 +242,20 @@ class IndexState(NamedTuple):
         return ""
 
     def rescored_rows(self) -> int:
-        """The rows a candidate read of the index fetches at full precision, as the
-        build last recorded them; the bound itself where the row holds no count, so a
-        search of it scans."""
+        """The rows a candidate read of `CANDIDATE_COUNT` candidates fetches at full
+        precision, as the build last recorded them; the bound itself where the row
+        holds no count, so a search of it scans."""
         estimate = self.detail.get("estimate")
         if isinstance(estimate, int) and not isinstance(estimate, bool) and estimate >= 0:
             return estimate
         return RESCORING_BOUND_ROWS
+
+    def counted_rows(self) -> int:
+        """The index rows the build counted when it last wrote the row; 0 where the
+        row holds no count. The index table loses rows only by a partition drop, so an
+        index that returns fewer is not the one the row vouches for."""
+        rows = self.detail.get("rows")
+        return rows if isinstance(rows, int) and not isinstance(rows, bool) and rows > 0 else 0
 
 
 def index_state(row: Mapping[str, Any]) -> IndexState:
@@ -310,6 +322,25 @@ def neighbours_found(found: Mapping[Any, float], exact: Mapping[Any, float]) -> 
 def candidate_count(limit: int) -> int:
     """The candidates a search of `limit` rows asks the index for."""
     return max(CANDIDATE_FLOOR, CANDIDATES_PER_ROW * limit)
+
+
+def rescored_by(estimate: int, candidates: int) -> float:
+    """The rows a read of `candidates` candidates fetches at full precision, at most,
+    from indexes whose builds recorded `estimate` for `CANDIDATE_COUNT` candidates.
+    ClickHouse rescores a granule for each candidate, so the figure grows with the
+    count: exact for a part whose graph caps it, high for a part with no graph or with
+    fewer rows, which the estimate already counts in full."""
+    return estimate * max(1.0, candidates / CANDIDATE_COUNT)
+
+
+def drop_to_come(rows: Iterable[Mapping[str, Any]], namespace: str) -> bool:
+    """Whether the index build has still to drop the partitions of a namespace whose
+    method was turned off, from an org's state rows: a `method` row that is not `hnsw`
+    and no `build` row that says `off`. A search may read such an index for
+    `SEARCH_HOLD_SECONDS` after the method row, and the build drops it later than
+    that."""
+    held = {r.get("slot"): r.get("value") for r in rows if r.get("namespace") == namespace}
+    return held.get(METHOD) not in (None, HNSW) and held.get(BUILD) != OFF
 
 
 # A chunk's key across namespaces, as a search's keyed read takes it.

@@ -222,7 +222,7 @@ async def hybrid_search(
         return await _scan(q, ch)
     rest = tuple(ns for ns in q.namespaces if ns not in plan.indexed)
     through, scanned = await asyncio.gather(
-        vector_index_read.page(q, plan.indexed, ch),
+        vector_index_read.page(q, plan.indexed, ch, rows=plan.rows),
         _scan(dataclasses.replace(q, namespaces=rest), ch) if rest else _no_hits(),
     )
     if through is None:

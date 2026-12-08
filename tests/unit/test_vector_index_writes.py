@@ -6,7 +6,8 @@ is `hnsw`, a chunk written after its index insert failed, an index insert that b
 its graph inside the write, an index row for a vector the index cannot hold, an index
 row that drops a chunk's identity columns, an index turned on by a state nobody could
 read, the index rows of a write that an erasure overtook left in a namespace with no
-index, a drop that emptied an index turned on meanwhile with no reset after it, and a
+index, a drop that emptied an index turned on meanwhile with no reset after it, a drop
+of an index turned off that a search may still read, and a
 reset or an erased write's state read that misses a row another replica wrote. CH-free;
 the statements run on a real ClickHouse in tests/integration/test_vector_index_writes.py.
 """
@@ -402,11 +403,21 @@ async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
     # what it read is what the next write is served
     assert await vector_index_state.indexed_namespaces("o") == frozenset()
 
-    # a method that was turned off, the same; a namespace that holds no row, no statement
-    ch = install(_CH([_method("docs", vector_index.BRUTE_FORCE)]))
+    # a method that was turned off, once the build has dropped the index and written
+    # `off`, the same; a namespace that holds no row, no statement
+    turned_off = _method("docs", vector_index.BRUTE_FORCE)
+    ch = install(_CH([turned_off, {**turned_off, "slot": "build", "value": vector_index.OFF}]))
     await chunk_writes.reset_after_erasure("o", "docs")
     assert ch.writes() == []
     assert any("_partition_id" in c[1] for c in ch.calls)
+
+    # a method turned off whose index the build has still to drop: a search that read
+    # the method as `hnsw` may still read the index, so its rows stay for that drop
+    for build_row in ([], [{**turned_off, "slot": "build", "value": vector_index.READY}]):
+        ch = install(_CH([turned_off, *build_row]))
+        ch.partitions = ["0af3"]
+        await chunk_writes.reset_after_erasure("o", "docs")
+        assert ch.writes() == [] and not any("_partition_id" in c[1] for c in ch.calls)
 
     # the other way: a method the cache has not seen yet takes the reset, and no drop
     ch = install(_CH([]))

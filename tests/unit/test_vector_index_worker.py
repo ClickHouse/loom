@@ -5,7 +5,8 @@ rule lives in SQL, run on clickhouse-local against the tables as schemas/schema.
 them.
 
 A defect these fail on: a stamp written for an index a newer reset replaced, a
-partition dropped while a fill statement can still commit, a walk that goes on after an
+partition dropped while a fill statement can still commit or while a search may still
+read the index under the state it holds, a walk that goes on after an
 erasure's reset, an index called ready before a catch-up walk copied nothing, a part
 without a graph counted as if it had one, a duplicate key, a graph larger than
 ClickHouse's cache or a recall under the floor called ready, an index vouched for after
@@ -109,6 +110,16 @@ class _CH:
         self.times[scope] = {k: int(named.pop(k) * 1000) for k in list(named) if k in build._TIMES}
         self._row(scope).update(
             build=vi.READY, build_detail=json.dumps(named), build_age_ms=int(age_s * 1000)
+        )
+
+    def begun(self, *, scope: tuple[str, str] = SCOPE) -> None:
+        """A build a pass began long enough ago for its drop: the `building` row that
+        pass wrote, and no search left that reads the index under an older state."""
+        named = {"reset": 0, "model": MODEL, "width": WIDTH, "phase": vi.PHASE_DROP}
+        age_ms = int(vi.SEARCH_HOLD_SECONDS * 1000)
+        self.times[scope] = {vi.STARTED_AT: age_ms}
+        self._row(scope).update(
+            build=vi.BUILDING, build_detail=json.dumps(named), build_age_ms=age_ms
         )
 
     def settling(self, *, scope: tuple[str, str] = SCOPE) -> None:
@@ -466,13 +477,17 @@ async def test_a_method_turned_off_beside_a_ready_write_ends_in_a_new_build(
 
 
 async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> None:
-    """The whole life of a build: drop, fill, wait until every writer writes index
-    rows, a catch-up walk that copies nothing, the checks, `ready`."""
+    """The whole life of a build: begin, drop once no search reads an older state,
+    fill, wait until every writer writes index rows, a catch-up walk that copies
+    nothing, the checks, `ready`."""
     ch.add(1, 2, 3)
     ch.add(4, live=False)  # a retired document: not copied
     ch.method(vi.HNSW, age_s=0)
 
-    await build.run_once()  # begins, drops, fills; the catch-up waits out the writers
+    await build.run_once()  # begins: the drop and the fill are a later turn's
+    assert ch.written() == [vi.BUILDING] and ch.statements("INSERT INTO loom.chunk_vectors") == []
+    ch.elapse(60)
+    await build.run_once()  # drops, fills; the catch-up waits out the writers
     assert ch.written() == [vi.BUILDING, vi.BUILDING, vi.BUILDING]
     assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2) + _doc(3))
     assert ch.state().detail["phase"] == vi.PHASE_CATCH_UP
@@ -498,6 +513,29 @@ async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> N
         "upto": "doc://004",
         "rows": vi.FILL_BATCH_ROWS,
     }
+
+
+async def test_the_turn_that_writes_building_issues_no_drop(ch: _CH) -> None:
+    """A search keeps the state it read for a cache period, and its candidate read
+    runs a second: one that read the `ready` row just before the pass wrote `building`
+    still reads the index. The partitions stay until that time has passed since the
+    build began, and a turn that waits writes nothing."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready(reset=5)
+    ch.reset(9)
+
+    await build.run_once()
+    assert ch.written() == [vi.BUILDING] and _drops(ch) == 0
+    assert ch.builds[0][1]["phase"] == vi.PHASE_DROP
+    assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2))
+    ch.elapse(vi.SEARCH_HOLD_SECONDS - 1)
+    await build.run_once()
+    assert ch.written() == [vi.BUILDING] and _drops(ch) == 0
+    ch.elapse(1)
+    await build.run_once()
+    assert _drops(ch) == 1 and ch.builds[1][2][0] == vi.DROPPED_AT
+    assert vi.SEARCH_HOLD_SECONDS == vi.STATE_CACHE_SECONDS + vi.SEARCH_READ_SECONDS
 
 
 async def test_no_drop_inside_the_fill_time_limit(ch: _CH) -> None:
@@ -527,22 +565,23 @@ async def test_a_newer_reset_ends_the_walk_before_the_next_batch(
     monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 2)
     ch.add(1, 2, 3)
     ch.method(vi.HNSW)
+    ch.begun()
     ch.after_fill = lambda: ch.reset(7, pending=True)
 
     await build.run_once()
 
     fills = ch.statements("INSERT INTO loom.chunk_vectors")
     assert [(f["after"], f["upto"]) for f in fills] == [("", "doc://001")]
-    assert ch.written() == [vi.BUILDING, vi.BUILDING]  # the begin, and before the one batch
+    assert ch.written() == [vi.BUILDING]  # before the one batch
     assert ch.builds[-1][2] == [vi.DROPPED_AT, vi.FILL_STARTED_AT]
     # While the erasure's drop is to come the build does nothing; its second reset
     # is the one a build starts from.
     ch.after_fill = None
     await build.run_once()
-    assert len(ch.builds) == 2 and len(ch.statements("INSERT INTO loom.chunk_vectors")) == 1
+    assert len(ch.builds) == 1 and len(ch.statements("INSERT INTO loom.chunk_vectors")) == 1
     ch.reset(8)
     await build.run_once()
-    assert ch.builds[2][1]["reset"] == 8 and ch.builds[2][1]["phase"] == vi.PHASE_DROP
+    assert ch.builds[1][1]["reset"] == 8 and ch.builds[1][1]["phase"] == vi.PHASE_DROP
 
 
 async def test_the_walk_writes_the_cursor_and_the_fill_start_before_each_batch(
@@ -551,6 +590,7 @@ async def test_the_walk_writes_the_cursor_and_the_fill_start_before_each_batch(
     monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 4)
     ch.add(1, 2, 3, 4, 5)
     ch.method(vi.HNSW)
+    ch.begun()
 
     await build.run_once()
 
@@ -560,14 +600,14 @@ async def test_the_walk_writes_the_cursor_and_the_fill_start_before_each_batch(
         ("doc://002", "doc://004"),
         ("doc://004", "doc://005"),
     ]
-    before = [(d["cursor"], stamp) for _, d, stamp in ch.builds[1:4]]
+    before = [(d["cursor"], stamp) for _, d, stamp in ch.builds[:3]]
     assert before == [
         ("", [vi.DROPPED_AT, vi.FILL_STARTED_AT]),
         ("doc://002", [vi.FILL_STARTED_AT]),
         ("doc://004", [vi.FILL_STARTED_AT]),
     ]
     order = [sql for _, sql, _, _ in ch.calls if sql in (repo.WRITE_BUILD, repo.FILL)]
-    assert order[1:7] == [repo.WRITE_BUILD, repo.FILL] * 3
+    assert order[:6] == [repo.WRITE_BUILD, repo.FILL] * 3
 
 
 async def test_a_pass_out_of_budget_resumes_from_the_cursor(
@@ -576,6 +616,7 @@ async def test_a_pass_out_of_budget_resumes_from_the_cursor(
     monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 2)
     ch.add(1, 2, 3)
     ch.method(vi.HNSW)
+    ch.begun()
     clock = ManualClock()
     monkeypatch.setattr(build.time, "monotonic", clock.monotonic)
     ch.after_fill = lambda: clock.advance(1000)
@@ -598,6 +639,7 @@ async def test_an_address_with_more_chunks_than_a_batch_is_copied_in_several_sta
     monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 2)
     ch.chunks[SCOPE] = dict.fromkeys(_doc(1, chunks=5) + _doc(2), True)
     ch.method(vi.HNSW)
+    ch.begun()
     copied: list[int] = []
     ch.after_fill = lambda: copied.append(len(ch.index[SCOPE]))
 
@@ -625,6 +667,7 @@ async def test_no_fill_starts_once_the_method_row_is_gone(
     monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 2)
     ch.add(1, 2, 3)
     ch.method(vi.HNSW)
+    ch.begun()
     ch.after_fill = lambda: ch.rows[SCOPE].update(method="", method_age_ms=0)
 
     await build.run_once()
@@ -642,6 +685,7 @@ async def test_ready_needs_a_catch_up_pass_that_inserts_nothing(ch: _CH) -> None
     catch-up walk, and the build is ready only after a walk that copied nothing."""
     ch.add(1, 2)
     ch.method(vi.HNSW)
+    ch.begun()
     await build.run_once()
     ch.add(3)  # a write that had not read the method yet
     ch.elapse(120)
@@ -660,6 +704,7 @@ async def test_the_build_waits_for_the_graphs(ch: _CH) -> None:
     graphs to build, and the pass asks for none."""
     ch.add(1)
     ch.method(vi.HNSW)
+    ch.begun()
     ch.estimate = vi.RESCORING_BOUND_ROWS
     await build.run_once()
     ch.elapse(120)
@@ -674,9 +719,10 @@ async def test_the_build_waits_for_the_graphs(ch: _CH) -> None:
 
 async def test_a_duplicate_key_rebuilds(ch: _CH) -> None:
     """Two fills that both inserted a row leave a key twice: the uniqueness check
-    starts the build again from an empty partition."""
+    starts the build again from an empty partition, which a later turn drops."""
     ch.add(1, 2)
     ch.method(vi.HNSW)
+    ch.begun()
     ch.twice = True
     await build.run_once()
     assert len(ch.index[SCOPE]) == 8
@@ -684,7 +730,11 @@ async def test_a_duplicate_key_rebuilds(ch: _CH) -> None:
 
     await build.run_once()
 
-    assert _drops(ch) == 1 and ch.state().build == vi.BUILDING
+    assert _drops(ch) == 0 and ch.state().build == vi.BUILDING
+    assert ch.state().detail["phase"] == vi.PHASE_DROP
+    ch.elapse(vi.SEARCH_HOLD_SECONDS)
+    await build.run_once()
+    assert _drops(ch) == 1
     assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2))
     await _until(ch, vi.READY)
 
@@ -747,6 +797,7 @@ async def test_a_failed_build_is_left_as_it_is_by_a_pass_with_no_budget_for_the_
     assert (failed.build, failed.detail["reason"]) == (vi.FAILED, vi.CACHE_TOO_SMALL)
     ch.add(1, 2, scope=filling)
     ch.method(vi.HNSW, scope=filling)
+    ch.begun(scope=filling)
     clock = ManualClock()
     monkeypatch.setattr(build.time, "monotonic", clock.monotonic)
     ch.after_fill = lambda: clock.advance(1000)
@@ -1393,8 +1444,12 @@ async def test_dead_rows_over_the_bound_rebuild(ch: _CH) -> None:
     ch.audit_due()
     await build.run_once()
 
-    assert set(ch.written()[1:]) == {vi.BUILDING} and _drops(ch) == 1
+    # the index a search may still read keeps its rows until a later turn drops them
+    assert ch.written()[1:] == [vi.BUILDING] and _drops(ch) == 0
     assert ch.builds[1][1]["phase"] == vi.PHASE_DROP
+    ch.elapse(vi.SEARCH_HOLD_SECONDS)
+    await build.run_once()
+    assert _drops(ch) == 1
     await _until(ch, vi.READY)
     assert sorted(ch.index[SCOPE]) == sorted(_doc(3) + _doc(4) + _doc(5))
 
@@ -1436,6 +1491,24 @@ async def test_turning_off_drops_after_the_wait(ch: _CH) -> None:
     held = len(ch.calls)
     await build.run_once()
     assert [sql for _, sql, _, _ in ch.calls[held:]] == [repo.BUILD_STATES, repo.ORPHANS]
+
+
+async def test_turning_off_waits_out_the_searches_whatever_a_write_may_take(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search that read the method as `hnsw` reads the index for a cache period and
+    a candidate read more: the partitions stay that long after the method row, also
+    where a write's time limit is set shorter than that read's."""
+    monkeypatch.setattr(build, "whole_after_ms", lambda: 0)
+    ch.add(1)
+    ch.ready()
+    ch.method(vi.BRUTE_FORCE, age_s=vi.SEARCH_HOLD_SECONDS - 1)
+
+    assert await build.run_once() == {"waiting": 1, "swept": 0}
+    assert _drops(ch) == 0
+    ch.elapse(1)
+    await build.run_once()
+    assert _drops(ch) == 1 and ch.builds == [(vi.OFF, {}, [])]
 
 
 async def test_a_partition_with_no_method_row_is_dropped(ch: _CH) -> None:

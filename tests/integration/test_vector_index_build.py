@@ -127,8 +127,11 @@ async def _ch_connected():
 @pytest.fixture(autouse=True)
 def _every_writer_writes_index_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     """The test is the namespace's only writer, so no write is still in flight under
-    a state it read before the method row or the drop: the catch-up starts at once."""
+    a state it read before the method row or the drop: the catch-up starts at once.
+    No search holds a state older than a `building` row either: the drop is the turn
+    after the one that began the build."""
     monkeypatch.setattr(build, "whole_after_ms", lambda: 0)
+    monkeypatch.setattr(build, "unread_after_ms", lambda: 0)
 
 
 class _Namespace:
@@ -168,10 +171,10 @@ class _Namespace:
         return await build.advance(await self.state(), env)
 
     async def until_ready(self) -> vi.IndexState:
-        """Turns until the build is ready: a build of this size needs one, and a wait
-        for a merge or a second catch-up walk a few more."""
+        """Turns until the build is ready: one that begins and one that builds an index
+        of this size, and a wait for a merge or a second catch-up walk a few more."""
         outcomes = [await self.turn()]
-        while outcomes[-1] != vi.READY and len(outcomes) < 6:
+        while outcomes[-1] != vi.READY and len(outcomes) < 7:
             outcomes.append(await self.turn())
         assert outcomes[-1] == vi.READY, outcomes
         return await self.state()
@@ -520,6 +523,7 @@ async def test_a_recall_check_cut_between_two_vectors_scores_the_sample_it_began
         await ns.turn()
         return await ns.state()
 
+    assert await ns.turn() == vi.BUILDING  # the build begins; the drop is a later turn's
     state = await turn()
     sampled = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=3)
     assert state.build == vi.BUILDING and searched == sampled[:1]
