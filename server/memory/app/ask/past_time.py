@@ -3,9 +3,9 @@
 The ask answers from what a search at that time returns
 (`server.memory.app.search.past_time.search_at`) and from nothing else: no knowledge
 passage, whole-document or corpus route, record, precedent, cascade, reinforcement or
-response cache takes part, and none is written. With no hit it abstains without a model
-call. The model is given the hits served with their text and the instant asked as its
-now.
+response cache takes part, and none is written. With no hit, or no hit served with its
+text, it abstains without a model call. The model is given the hits served with their
+text and the instant asked as its now.
 """
 
 from __future__ import annotations
@@ -53,6 +53,15 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
         )
     if not input.allow_synthesis:
         return MemoryAskOutput(source="retrieval_only", **served)
+    memories = [h for h in found.results if h.withheld is None]
+    if not memories:
+        # Every hit's text is withheld: the model has nothing to answer from.
+        return MemoryAskOutput(
+            source="abstained",
+            abstain=True,
+            abstain_reason="no hit at the time asked is served with its text",
+            **served,
+        )
     # The response cache holds answers written from today's memory: it is neither read
     # nor written.
     llm, _, _, _, capped, _ = await _ask_clients(
@@ -61,7 +70,6 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
     if capped or llm is None:
         reason = "budget_capped" if capped else ""
         return MemoryAskOutput(source="retrieval_only", abstain_reason=reason, **served)
-    memories = [h for h in found.results if h.withheld is None]
     now = instants.world or bound_time(instants.record_ns)
     try:
         answer = await _synthesize(llm, input.query, memories, input.max_answer_chars, as_of=now)

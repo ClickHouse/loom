@@ -54,9 +54,9 @@ class SearchInput(BaseModel):
     # something other than rank), each group in rank order; empty = rank order.
     kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Memory, knowledge, profile and conversation scope: `this` reads the addressed
-    # namespace; `all_mine` adds readable memory-kind namespaces. Unset means `all_mine`,
-    # and `this` with a time field. Tracker search independently reads authorized
-    # tracker namespaces.
+    # namespace, `all_mine` adds readable memory-kind namespaces; unset is `all_mine`, or
+    # `this` with a time field. Tracker search independently reads authorized tracker
+    # namespaces.
     namespace_scope: Literal["this", "all_mine"] | None = None
     # ISO time: answer from what was recorded by then.
     known_as_of: datetime | None = None

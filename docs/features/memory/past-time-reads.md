@@ -323,8 +323,9 @@ The search reads the version history of the addressed namespace and nothing else
 1. **The set searched** is each key's newest version at the record time, in the
    request's scope, that today's search would serve in its status: one statement over
    `loom.memory_versions`, with the erasure fence applied in it. A key is left out when
-   it was deleted since, when a version at or above the one held was redacted or
-   anonymized, when any of its versions is `high`, and when a consolidation wrote it.
+   it was deleted since, when the version held was redacted, when an expiry anonymized
+   that version or a later one, when any of its versions is `high`, and when a
+   consolidation wrote it.
 2. **Two legs rank the set.** The vector leg orders the stored vectors of the keys
    whose text is unchanged since, by distance to the query: a vector is kept only for a
    key's current text, so a key edited since has none for its old text. The words leg
@@ -376,8 +377,8 @@ it scores today's vectors.
 
 **`memory.ask`** writes its answer from the hits of that search alone: no knowledge
 document, typed record, precedent or cached answer is read, and none is written. With
-no hit it abstains without calling a model. `source` is `synthesized`, `retrieval_only`
-or `abstained`.
+no hit, or with the text of every hit withheld, it abstains without calling a model.
+`source` is `synthesized`, `retrieval_only` or `abstained`.
 
 **`search.query`** returns the memory section alone; its other sections are empty and
 `coverage`, at the top of the answer, names them. The text of a `loom_search` result
@@ -390,6 +391,29 @@ each hit served with its text and one exposure-ledger row.
 `loom history search QUERY --namespace <ns> --known-as-of <time>` prints one line a hit
 and the coverage sentence last; `--answer` asks `memory.ask` and prints the answer above
 the hits.
+
+The budget of a search at another time is the 95th percentile of today's search of the
+same rows plus 1.5 s. Measured on 5,000 keys with ten versions each, 250 of the keys
+edited since the time asked, one server process and a machine shared with other work:
+
+| `memory.search`                                                   | Median | 95th percentile | Slowest  |
+| ----------------------------------------------------------------- | ------ | --------------- | -------- |
+| Today's search, alone (40 runs)                                   | 335 ms | 401 ms          |          |
+| A search with `known_as_of`, alone (20 runs)                      | 911 ms | 1,109 ms        |          |
+| Today's search beside 20 searches with `known_as_of` sent at once |        | 2,078 ms        |          |
+| Those 20 searches                                                 |        |                 | 7,026 ms |
+
+Alone, a search at another time is inside the budget (1,901 ms here). Twenty sent at once
+are over it: the slowest took 7,026 ms, and today's searches beside them had a 95th
+percentile of 2,078 ms against a bound of 441 ms (110% of the figure alone). Each of the
+two legs computes the set searched and reads every version row of the namespace at or
+before the time asked, about 50,000 rows here, and the legs run one after the other.
+`tests/integration/test_past_time_search_scale.py` asserts both bounds and prints the
+figures:
+
+```bash
+LOOM_PAST_TIME_KEYS=5000 pytest tests/integration/test_past_time_search_scale.py -m slow -s -p no:randomly
+```
 
 ## Changes between two times
 

@@ -94,7 +94,8 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         )
     # A cursor parked before the first page's scope was kept cannot prove its writer scope
     # or its first-page rows: it expires rather than count rows the caller may not read.
-    if payload is None or "first_page_scope" not in payload:
+    # A page marked `replay` holds today's rows filtered by a date, which no search serves.
+    if payload is None or "first_page_scope" not in payload or payload.get("replay"):
         return empty
     # The ranking's notes, and the note of a failed head read for the tail.
     _degradations.restore(payload.get("degraded"))
@@ -194,14 +195,6 @@ def _page_verdict(hits: list[_MemorySearchHit], nxt: int, offset: int) -> _PageV
 _REFILL_PER_MISSING_HIT = 4
 
 
-async def _stale_flags(
-    input: MemorySearchInput, payload: dict[str, Any], hits: list[_MemorySearchHit]
-) -> list[bool]:
-    if payload.get("replay"):
-        return [False] * len(hits)
-    return await pg_validation.stale_flags(input.org, input.namespace, hits)
-
-
 async def _parked_shared_flags(
     org: str, namespace: str, hits: list[_MemorySearchHit]
 ) -> list[bool]:
@@ -224,8 +217,7 @@ async def _parked_slice(
     """Up to `top_k` readable, still-served hits from `offset`; the next offset (-1 at the
     end) and how many were stale. Checked in two windows at most: `top_k` readable rows,
     then, when the page is still short, `_REFILL_PER_MISSING_HIT` for each hit missing.
-    A replay page does not adopt the current head's guidance. On every page the
-    current checks can withhold inaccessible content."""
+    On every page the current checks can withhold inaccessible content."""
     from server.memory.app import search_pages as _pages
 
     rows = list(payload.get("hits") or [])
@@ -250,7 +242,7 @@ async def _parked_slice(
         window_hits = [h for _, h in window]
         # A source relabelled or gone since page one withholds its definition here too.
         stale, definitions_withheld, refreshed = await asyncio.gather(
-            _stale_flags(input, payload, window_hits),
+            pg_validation.stale_flags(input.org, input.namespace, window_hits),
             _parked_shared_flags(input.org, input.namespace, window_hits),
             term_leg.refresh_parked(
                 input.org,
@@ -271,7 +263,6 @@ async def _parked_slice(
             ],
             parked=True,
             same_parked_scope=same_scope,
-            replay=bool(payload.get("replay")),
         )
         current_ids = {id(h) for h in current}
         for (at, _), is_stale, is_withheld, hit in zip(

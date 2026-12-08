@@ -23,7 +23,7 @@ Search every plane of the caller's Loom content in one call.
 | `top_k` | `int` | `5` | At most this many hits per section (1-100); tracker search caps it at 50, duplicate checks at 10. |
 | `tags` | `list[str]` | *(computed)* | Tag filter for the memory and knowledge legs; profile and conversations ignore it. |
 | `kinds_first` | `list[str]` | *(computed)* | The first page's memory rows whose `kind:<name>` tag names one of these come first, around the rows that keep their places (the home fact that leads, rows placed by something other than rank), each group in rank order; empty = rank order. |
-| `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | Memory, knowledge, profile and conversation scope: `this` reads the addressed namespace; `all_mine` adds readable memory-kind namespaces. |
+| `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | Memory, knowledge, profile and conversation scope: `this` reads the addressed namespace, `all_mine` adds readable memory-kind namespaces; unset is `all_mine`, or `this` with a time field. |
 | `known_as_of` | `datetime \| None` | `None` | ISO time: answer from what was recorded by then. |
 | `as_of` | `datetime \| None` | `None` | ISO date: answer about what held on that date. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...); empty = the server's defaults. |

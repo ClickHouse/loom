@@ -29,6 +29,8 @@ from tests.integration.test_past_time_get import (
     _wire,
     admin,  # noqa: F401 — the fixture of an org admin's client, used by name
 )
+from tests.unit.test_memory_search_service import StubCH, _q
+from tests.unit.test_past_time_search import _as_of
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -267,8 +269,13 @@ async def test_refused_text_withheld(client, me) -> None:
         assert r.status_code == 200, r.text
         out = r.json()
         assert secret not in str(out), op
+        assert _hits(op, out), op
         for hit in _hits(op, out):
             assert (hit["withheld"], hit["content_excerpt"]) == ("refused", ""), (op, hit)
+        if op == "memory.ask":
+            # No hit has a text to answer from: an abstention, and no model is called.
+            assert (out["source"], out["abstain"], out["answer"]) == ("abstained", True, "")
+            assert out["synth_model"] == "" and out["memory_keys"] == ["copy"]
 
 
 # ---------------------------------------------------------------- filters and the rule
@@ -597,6 +604,82 @@ async def test_search_without_time_field_shape_unchanged(client, me) -> None:
         hits = _hits(op, out)
         assert hits, op
         assert not PAST_HIT_FIELDS & set(hits[0]), op
+
+
+# ---------------------------------------------------------------- the vector leg's plan
+
+
+def _distance_read(ch: Any, sql: str, params: dict[str, Any]) -> list[str]:
+    """The steps of the plan of `sql` that read vectors for its distance order: the
+    shortlist ordered on the stored codes, then the full vectors of the shortlist."""
+    plan = [
+        str(row[0]).lstrip(" \u2502\u251c\u2514\u2500")
+        for row in ch.query(f"EXPLAIN {sql}", parameters=params).result_rows
+    ]
+    steps = [
+        line
+        for line in plan
+        if "quantized shortlist" in line or line.startswith(("JoinLazy", "LazilyRead"))
+    ]
+    for line in plan:
+        if line.startswith("Lazily read columns:") and "embedding" in line.split(": ")[1]:
+            steps.append("full vectors read for the shortlist alone")
+    return steps
+
+
+async def test_vector_leg_keeps_its_distance_read(ch_client) -> None:
+    """The plan of the vector leg keeps the read the fact leg of a search with no time
+    field has for its distance order: a shortlist ordered on the stored codes, then the
+    full vectors of the shortlist alone. Fails when the semi-join on the set searched,
+    or another change to the statement, makes the plan read every vector."""
+    from server.core.vectors import patch_parts
+    from server.core.vectors.quantized_setting import set_quantized_codes_supported
+    from server.memory.app.retrieval import vector_search
+    from server.memory.store import past_time_search as store
+
+    class _NoPatchParts(StubCH):
+        async def query_all(self, sql: str, params: Any = None) -> Any:
+            if "system.parts" in sql:
+                return [{"patch_parts": 0}]
+            return await super().query_all(sql, params)
+
+    # A server that does not know the setting has no codes-first read in either leg.
+    known = bool(
+        ch_client.query(
+            "SELECT count() FROM system.settings WHERE name = 'vector_search_use_quantized_codes'"
+        ).result_rows[0][0]
+    )
+    patch_parts.reset()
+    set_quantized_codes_supported(known)
+    try:
+        ch = _NoPatchParts()
+        q = _q(execution_planes=["fact"])
+        await vector_search(q, ch=ch)
+        today = next(
+            (sql, params)
+            for sql, params in ch.query_all_calls
+            if "FROM loom.memory_embeddings AS e FINAL" in sql
+        )
+        sql, params = store.vector_leg(
+            _as_of(), q.org, q.namespace, q.embedding_model, q.query_vec, 60
+        )
+        then = (sql + await store.codes_settings(ch), params)
+    finally:
+        set_quantized_codes_supported(None)
+        patch_parts.reset()
+    present = _distance_read(ch_client, *today)
+    assert _distance_read(ch_client, *then) == present
+    if known:
+        assert present == [
+            "JoinLazyColumnsStep",
+            "Limit (quantized shortlist limit)",
+            "Sorting (quantized shortlist sort)",
+            "LazilyReadFromMergeTree",
+            "full vectors read for the shortlist alone",
+        ]
+        # A statement that loses it: with a second sort key the plan sorts every vector.
+        lost = then[0].replace("ORDER BY value_distance ASC", "ORDER BY value_distance ASC, 1")
+        assert lost != then[0] and _distance_read(ch_client, lost, then[1]) == []
 
 
 # ---------------------------------------------------------------- guards

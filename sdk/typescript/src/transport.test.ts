@@ -463,7 +463,7 @@ describe("Transport answers for another time", () => {
     ["memory.get", { memory_key: "k", known_as_of: null, version: undefined }],
     // an op whose answer has no coverage block keeps its `as_of`
     ["memory.list", { prefix: "k" }],
-    ["memory.search", { query: "q", as_of: at }],
+    ["memory.search_trace", { query: "q", as_of: at }],
   ])("an op without coverage does not raise: %s", async (op, body) => {
     const { t } = transport([{ status: 200, body: { found: true } }]);
     expect(await t.post(op, body)).toEqual({ found: true });

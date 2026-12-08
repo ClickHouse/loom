@@ -1,6 +1,6 @@
 """A search at another time beside today's searches, over a namespace of
-`LOOM_PAST_TIME_KEYS` keys (5,000 unless set), against the server and a ClickHouse the
-run started.
+`LOOM_PAST_TIME_KEYS` keys (5,000 unless set) with ten versions each, against the server
+and a ClickHouse the run started.
 
 Run it alone for figures: it measures latencies, so a neighbour on the same machine
 moves them. It prints what it measured.
@@ -27,8 +27,11 @@ from tests.integration._resources import minted_identity
 pytestmark = [pytest.mark.usefixtures("ch_target_required"), pytest.mark.slow]
 
 KEYS = int(os.environ.get("LOOM_PAST_TIME_KEYS") or 5_000)
-# The most one search at another time may take while twenty run side by side.
-BUDGET_S = float(os.environ.get("LOOM_PAST_TIME_SEARCH_BUDGET_S") or 10.0)
+VERSIONS = 10
+# A search at another time may take this much longer than the p95 of today's search.
+OVER_TODAY_S = 1.5
+# Today's p95 beside the searches at another time may be this share of its figure alone.
+BESIDE = 1.10
 BATCH = 200
 AGENT = "writer"
 PLACES = ("Osaka", "Lisbon", "Berlin", "Madrid", "Dublin", "Lagos", "Quito", "Hanoi")
@@ -75,9 +78,26 @@ def _text(i: int) -> str:
     return f"{words}: the {thing} of the {place} office, entry {i}"
 
 
-async def _seed(client: httpx.AsyncClient, me: dict[str, str]) -> datetime:
-    """Write `KEYS` keys through the wire, so each has its vector, and edit one in
-    twenty after the instant returned: those are found by their words alone."""
+# The versions a key held before its head: the head's row an hour earlier a version,
+# with another text. They go to the history alone, as an edit leaves them.
+_OLDER = """
+    INSERT INTO loom.memory_versions
+        (org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type,
+         value, content_sha256, version, created_at, updated_at, actor, source_class)
+    SELECT org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type,
+           concat(value, ', draft ', toString(n)) AS text, lower(hex(SHA256(text))),
+           version - n * 3600000000000, created_at, updated_at - toIntervalHour(n),
+           actor, source_class
+    FROM loom.memory FINAL
+    ARRAY JOIN range(1, {versions:UInt8}) AS n
+    WHERE org = {org:String} AND namespace = {ns:String}
+"""
+
+
+async def _seed(client: httpx.AsyncClient, ch: Any, me: dict[str, str]) -> datetime:
+    """Write `KEYS` keys through the wire, so each has its vector, give each nine older
+    versions, and edit one key in twenty after the instant returned: those are found by
+    their words alone."""
     scope = {"org": me["org"], "namespace": me["namespace"], "agent": AGENT}
     for start in range(0, KEYS, BATCH):
         entries = [
@@ -86,6 +106,13 @@ async def _seed(client: httpx.AsyncClient, me: dict[str, str]) -> datetime:
         ]
         r = await client.post("/v1/memory.bulk_set", json={**scope, "entries": entries})
         assert r.status_code == 200, r.text
+    ch.command(_OLDER, parameters={"org": me["org"], "ns": me["namespace"], "versions": VERSIONS})
+    held_rows = ch.query(
+        "SELECT count(), uniqExact(memory_key) FROM loom.memory_versions"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": me["org"], "ns": me["namespace"]},
+    ).result_rows[0]
+    assert tuple(held_rows) == (KEYS * VERSIONS, KEYS), held_rows
     await asyncio.sleep(1)
     held = datetime.now(UTC)
     await asyncio.sleep(1)
@@ -110,11 +137,11 @@ def _p95(samples: list[float]) -> float:
     return statistics.quantiles(samples, n=20)[-1]
 
 
-async def test_past_time_searches_do_not_slow_present_ones(client, me) -> None:
-    """Twenty searches at another time beside a load of today's searches: today's p95
-    stays within 10% of its figure alone (and of 50 ms, the noise of a shared machine),
-    and no search at another time takes longer than its budget."""
-    held = await _seed(client, me)
+async def test_past_time_searches_do_not_slow_present_ones(client, me, ch_client) -> None:
+    """Twenty searches at another time beside a load of today's searches: no search at
+    another time takes longer than the p95 of today's search alone plus 1.5 s, and
+    today's p95 beside them stays within 10% of its figure alone."""
+    held = await _seed(client, ch_client, me)
     scope = {"org": me["org"], "namespace": me["namespace"], "agent": AGENT}
     today = {**scope, "query": "the lease of the Lisbon office", "auto_touch": False}
     then = {**scope, "query": "the runbook of the Osaka office", "known_as_of": held.isoformat()}
@@ -140,6 +167,7 @@ async def test_past_time_searches_do_not_slow_present_ones(client, me) -> None:
     beside, past = await asyncio.gather(present_load(), past_load())
     figures = {
         "keys": KEYS,
+        "versions_a_key": VERSIONS,
         "today_alone_p50_ms": round(statistics.median(alone) * 1000, 1),
         "today_alone_p95_ms": round(_p95(alone) * 1000, 1),
         "today_beside_p95_ms": round(_p95(beside) * 1000, 1),
@@ -148,5 +176,5 @@ async def test_past_time_searches_do_not_slow_present_ones(client, me) -> None:
         "then_20_concurrent_max_ms": round(max(past) * 1000, 1),
     }
     print(f"\npast-time search scale: {figures}")
-    assert max(past) <= BUDGET_S, figures
-    assert _p95(beside) <= max(_p95(alone) * 1.10, _p95(alone) + 0.050), figures
+    assert max(past) <= _p95(alone) + OVER_TODAY_S, figures
+    assert _p95(beside) <= _p95(alone) * BESIDE, figures

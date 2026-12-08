@@ -49,7 +49,7 @@ resume from.
 line a hit (the key, when its version was recorded, `vector` or `words` for what matched
 it, what happened to the key since, the start of its text) and the coverage sentence
 last. Only this namespace is searched, and the ranking and the vectors are today's. The
-default searches every agent's keys under no user and no session. `--answer` asks
+default searches every agent's, every user's and every session's keys. `--answer` asks
 `memory.ask` instead and prints the answer, or that it abstained, above the hits.
 
 `loom history changes` lists the keys that changed after `--since` and by `--until`
@@ -219,10 +219,8 @@ def _add_search(actions: Any) -> None:
     search.add_argument("query", metavar="QUERY", help="the words or the question")
     search.add_argument("--namespace", required=True, help="the namespace to search")
     search.add_argument("--agent", default="*", help="only this agent's keys (default: any)")
-    search.add_argument("--user-id", help="only this user's keys (default: keys under no user)")
-    search.add_argument(
-        "--session-id", help="only this session's keys (default: keys under no session)"
-    )
+    search.add_argument("--user-id", help="only this user's keys (default: every user's)")
+    search.add_argument("--session-id", help="only this session's keys (default: every session's)")
     search.add_argument("--type", dest="memory_type", help="only this memory type")
     search.add_argument(
         "--tag", action="append", default=[], help="only hits with this tag (repeatable)"

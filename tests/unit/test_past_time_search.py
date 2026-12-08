@@ -1,5 +1,5 @@
-"""The search at another time without a store: the fusion of its two legs, the query
-vector when the embedder fails, and the statements it builds."""
+"""The search at another time without a store: the fusion of its two legs, the search
+when the embedder fails or the history is behind, and the statements it builds."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from server.memory.store import past_time_search as store
 from server.memory.store.past_time import ScopeQuery
 from server.memory.store.past_time_search import Candidate, SearchSet
 from server.observability import degradations
+from tests.unit.test_past_time_read import INSTANTS, KEY, _stub
 
 A, B, C = (("a", "-", "-", key) for key in ("alpha", "beta", "gamma"))
 
@@ -51,9 +52,79 @@ def _input(**fields: Any) -> MemorySearchInput:
     return MemorySearchInput(org="o", namespace="n", query="when does it ship", **fields)
 
 
-async def test_embedder_down_words_leg_answers() -> None:
-    """With the embedder failing the search does not fail: it has no query vector, so
-    the words leg answers alone, and `degraded` names the provider."""
+def _one_key_held(monkeypatch: pytest.MonkeyPatch, embedder: _Embedder) -> list[str]:
+    """A namespace whose history holds one key, which each leg returns; the measure of
+    each leg the search sends is appended to the list returned."""
+    _stub(monkeypatch, "none", served=True)
+    sent: list[str] = []
+
+    async def _candidates(sql: str, params: dict[str, Any], measure: str) -> list[Candidate]:
+        sent.append(measure)
+        return [Candidate(KEY, "abc", 0.2 if measure == "value_distance" else 2.0)]
+
+    async def _no_codes() -> str:
+        return ""
+
+    monkeypatch.setattr(store, "candidates", _candidates)
+    monkeypatch.setattr(store, "codes_settings", _no_codes)
+    monkeypatch.setattr(past_time, "get_embedder", lambda: embedder)
+    monkeypatch.setattr(past_time, "_schedule_exposure", lambda *_a: None)
+    return sent
+
+
+async def test_embedder_down_words_leg_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the embedder failing the search does not fail: the vector leg is not sent,
+    the words leg answers, `degraded` names the provider, and the coverage lists `cut`,
+    so `complete` is false. With the embedder up the same search is complete."""
+    asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="when does it ship")
+    sent = _one_key_held(monkeypatch, _Embedder(fails=True))
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    assert sent == ["score"]
+    assert [(h.memory_key, h.matched_on, h.content_excerpt) for h in out.results] == [
+        ("k", "words", "v (#k)")
+    ]
+    assert [d for d in out.degraded if d.startswith("embedder: words_leg_only")]
+    assert out.coverage is not None and out.coverage.complete is False
+    assert [(g.kind, g.reason) for g in out.coverage.gaps] == [("memory", "cut")]
+
+    sent = _one_key_held(monkeypatch, _Embedder(fails=False))
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    assert sent == ["value_distance", "score"]
+    assert [h.matched_on for h in out.results] == ["vector"] and out.degraded == []
+    assert out.coverage is not None and out.coverage.complete is True
+
+
+async def test_search_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under the Postgres authority a search at another time waits until ClickHouse's
+    history holds the namespace's committed revisions; past the wait it answers 503
+    PROJECTION_BEHIND. Fails when the query is embedded or a leg is sent before the
+    wait is met: the history then lacks the write of a moment ago."""
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    embedder = _Embedder(fails=False)
+    sent = _one_key_held(monkeypatch, embedder)
+    asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="when does it ship")
+    waited: list[tuple[str, list[str], int]] = []
+
+    async def _behind(org: str, namespaces: list[str], *, owed: int) -> bool:
+        waited.append((org, namespaces, owed))
+        raise ProjectionBehindError("the namespace's rows are not in ClickHouse yet")
+
+    monkeypatch.setattr(pg_validation, "admit", _behind)
+    with pytest.raises(ProjectionBehindError) as refused:
+        await past_time.search_at(asked, INSTANTS)
+    assert (refused.value.status_code, refused.value.code) == (503, "PROJECTION_BEHIND")
+    assert waited == [("o", ["ns"], pg_memory.MEMORY_ROW)]
+    assert embedder.calls == 0 and sent == []
+
+
+async def test_the_query_vector_is_none_when_the_embedder_fails_or_words_are_asked() -> None:
+    """A failed embed leaves no query vector and notes the provider; `lexical` asks for
+    the words leg alone, with no embed and nothing to note."""
     with degradations.unit():
         down = _Embedder(fails=True)
         assert await past_time._query_vector(_input(), down) is None

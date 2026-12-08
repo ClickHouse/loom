@@ -123,12 +123,8 @@ async def fetch_session_summaries(
         SELECT agent, user_id, session_id, version,
                summary_text,
                cosineDistance(summary_embedding, {{q:Array(Float32)}}) AS distance,
-               -- NB: alias must NOT be `valid_at` — under the analyzer a
-               -- SELECT alias shadows the base column, so the as_of WHERE clause
-               -- (`valid_at <= {{as_of:DateTime}}`) would bind to this String
-               -- expression instead of the DateTime column and raise "no
-               -- supertype for String, DateTime" — silently swallowed by the
-               -- except below, killing the whole leg under any as_of.
+               -- The alias is not `valid_at`: under the analyzer a SELECT alias
+               -- shadows the base column in every other clause.
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at_iso,
                derived_from, key_facts
         FROM loom.session_summaries FINAL
@@ -291,10 +287,8 @@ async def fetch_entity_summaries(
         SELECT entity,
                substring(summary_text, 1, 1200) AS content_excerpt,
                cosineDistance(summary_embedding, {{q:Array(Float32)}}) AS distance,
-               -- alias must NOT be `valid_from`: it would shadow the base column
-               -- in the as_of WHERE clause and raise a String/DateTime supertype
-               -- error that the except below swallows, silently killing the leg
-               -- whenever as_of is set. See fetch_session_summaries.
+               -- The alias is not `valid_from`: it would shadow the base column.
+               -- See fetch_session_summaries.
                toString(coalesce(valid_from, toDateTime(0))) AS valid_from_iso
         FROM loom.entity_summaries FINAL
         WHERE {where_sql}
