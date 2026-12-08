@@ -138,20 +138,7 @@ def definitions_at_lines(
     return at
 
 
-async def definitions_by_file(
-    repo: CodeRepo, org: str, ns: str, paths: list[str]
-) -> dict[str, list[dict[str, Any]]]:
-    """Each file's definitions (`definitions_at_head`), one read per distinct file, at
-    most eight side by side; each file keeps the row bound of a read of it alone."""
-    paths = list(dict.fromkeys(paths))
-
-    async def read_file(path: str) -> list[dict[str, Any]]:
-        return await definitions_at_head(repo, org, ns, [path])
-
-    return dict(zip(paths, await gather_edit_reads(paths, read_file), strict=True))
-
-
-# Near misses a missed name or line lists, one count for every path that lists them.
+# How many near misses a not_found name or `path:line` lists.
 # not a setting: part of a not_found answer's shape, not an operator's knob
 _NEAR_LIMIT = 10
 
@@ -177,6 +164,31 @@ def near_line_candidates(
         nearest = _nearest([rows[i] for i in sorted(near)], line, limit=limit)
         candidates[line] = [_near_miss(row) for row in nearest]
     return candidates
+
+
+async def symbols_at_locations(
+    repo: CodeRepo, org: str, ns: str, locations: list[tuple[str, int]]
+) -> dict[tuple[str, int], tuple[list[dict[str, Any]], list[dict[str, Any]]]]:
+    """For each `(path, line)`, the rows `_symbols_at_location` gives it and, for a line
+    in no definition, the candidates `near_misses` gives it. One read per distinct file,
+    at most eight side by side, each keeping the row bound of a read of it alone; one
+    sweep of a file's rows places all its lines, as a diff can place hundreds."""
+    file_lines: dict[str, list[int]] = {}
+    for path, line in locations:
+        file_lines.setdefault(path, []).append(line)
+    paths = list(file_lines)
+
+    async def read_file(path: str) -> list[dict[str, Any]]:
+        return await definitions_at_head(repo, org, ns, [path])
+
+    at: dict[tuple[str, int], tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+    for path, rows in zip(paths, await gather_edit_reads(paths, read_file), strict=True):
+        lines = file_lines[path]
+        containing = definitions_at_lines(rows, lines)
+        near = near_line_candidates(rows, [line for line in lines if not containing[line]])
+        for line in lines:
+            at[path, line] = containing[line], near.get(line, [])
+    return at
 
 
 # Rows of both tiers per read statement; the parser tier sorts first, so a cut drops

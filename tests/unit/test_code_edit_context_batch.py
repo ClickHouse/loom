@@ -425,14 +425,14 @@ def test_a_line_and_a_name_with_the_same_rows_keep_each_its_own_read():
     inner = edit_row("cb", "jobs.publish::callback", "jobs/publish.py", start_line=20, end_line=25)
     repo = EditRepo([outer, inner])
 
-    async def definitions_by_file(r, org, ns, paths):
-        return {path: [dict(inner), dict(outer)] for path in paths}
+    async def at_lines(r, org, ns, locations):
+        return {loc: ([dict(inner), dict(outer)], []) for loc in locations}
 
     async def resolve(r, org, ns, *, symbol_id, name):
         return [dict(inner), dict(outer)]
 
     with (
-        patch.object(h, "definitions_by_file", new=definitions_by_file),
+        patch.object(h, "symbols_at_locations", new=at_lines),
         patch.object(h, "_resolve_symbols", new=resolve),
     ):
         out = run_edit_context(repo, names=["jobs/publish.py:22", "callback"])

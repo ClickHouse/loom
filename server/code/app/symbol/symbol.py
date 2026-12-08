@@ -58,11 +58,9 @@ from server.code.app.symbol.resolve import (
     _parse_location,
     _resolve_symbols,
     _seed_ids_of,
-    definitions_at_lines,
-    definitions_by_file,
-    near_line_candidates,
     near_misses,
     symbol_body,
+    symbols_at_locations,
 )
 from server.code.app.symbol.test_links import LINK_DEPTH, definition_gate, mirror_tests
 from server.code.app.symbol.uses import _mention_leg, _symbol_uses
@@ -1039,44 +1037,29 @@ async def _named_edit_targets(
 
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
-    # The changed lines of one hunk share a file: each file's definitions are read once.
+    # The changed lines of one hunk share a file: each file's rows are read once.
     lines = {name: loc for name in names if (loc := _parse_location(name))}
     named = [name for name in names if name not in lines]
     with code_span("edit_context.resolve", seeds=len(names)):
-        definitions, found = await asyncio.gather(
-            definitions_by_file(repo, org, ns, [path for path, _ in lines.values()]),
+        at_lines, found = await asyncio.gather(
+            symbols_at_locations(repo, org, ns, list(lines.values())),
             asyncio.gather(
                 *(_resolve_symbols(repo, org, ns, symbol_id="", name=name) for name in named)
             ),
         )
     named_rows = dict(zip(named, found, strict=True))
-    # One sweep of each file's rows places all its lines: a diff can place hundreds.
-    file_lines: dict[str, list[int]] = {}
-    for path, line in lines.values():
-        file_lines.setdefault(path, []).append(line)
-    containing: dict[str, dict[int, list[dict[str, Any]]]] = {}
-    # A line in no definition is answered with the definitions nearest it.
-    outside: dict[str, dict[int, list[dict[str, Any]]]] = {}
-    for path, path_lines in file_lines.items():
-        containing[path] = definitions_at_lines(definitions[path], path_lines)
-        missed = [line for line in path_lines if not containing[path][line]]
-        outside[path] = near_line_candidates(definitions[path], missed)
-    resolved: dict[str, list[dict[str, Any]]] = {}
-    for name in names:
-        if name in lines:
-            path, line = lines[name]
-            resolved[name] = containing[path][line]
-        else:
-            resolved[name] = named_rows[name]
+    resolved = {
+        name: at_lines[lines[name]][0] if name in lines else named_rows[name] for name in names
+    }
     # `path:line` and `path:symbol` name their file; every other name is bare.
     spelled = {name for name in names if name in lines or _parse_file_symbol(name)}
     near = _batch_near_paths(resolved, spelled)
     targets: dict[str, EditTarget] = {}
     for name, rows in resolved.items():
         target = targets[name] = EditTarget(name=name, rows=rows)
-        if name in lines and not rows:
-            path, line = lines[name]
-            target.candidates = outside[path][line]
+        if name in lines:
+            # a line in no definition is answered with the definitions nearest it
+            target.candidates = at_lines[lines[name]][1]
         if name in spelled:
             continue
         target.rows, others, target.picked_by = placed_definition(rows, near)
@@ -1237,8 +1220,8 @@ def _cut_to_reads(
     names: list[str], lookups: dict[str, EditTarget], limit: int
 ) -> tuple[list[str], list[str]]:
     """The names answered and the first name of each read left out, in diff order. Names
-    with one `_shared_read_key` share a read; runs in no definition take none of the
-    `limit` reads: the first `limit` are answered and each one past them is listed."""
+    with one `_shared_read_key` share a read. A run in no definition takes no read; the
+    first `limit` such runs are answered from their candidates and the rest are listed."""
     admitted: set[str] = set()
     outside_answered = 0
     read: list[str] = []
