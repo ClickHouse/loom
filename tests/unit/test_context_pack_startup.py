@@ -167,8 +167,8 @@ def _stored(
     ended: bool = False,
     anonymized: bool = False,
 ) -> str:
-    """One `loom.memory` row written `age_s` seconds ago; an `expired` one expired a day ago,
-    an `ended` one stopped being valid a day ago, an `anonymized` one is the shell an
+    """One `loom.memory` row written `age_s` seconds ago; an `expired` one expired a day
+    ago, an `ended` one stopped being valid a day ago, an `anonymized` one is the shell an
     `anonymize` expiry leaves."""
     from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 
@@ -277,8 +277,8 @@ def test_startup_listing_counts_only_rows_it_may_serve(
 def test_another_namespaces_pins_leave_out_what_the_home_listing_does(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Another namespace's pins are listed under the home recall's statement flags: a
-    lapsed pin, the shell an expiry left and a pin on trial take none of their places."""
+    """Another namespace's pins are listed under the home recall's statement flags: a lapsed
+    pin, the shell an expiry left and a pin on trial take none of their places."""
     from server.identity.app import namespace_guide
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import _read_other_namespace

@@ -616,10 +616,10 @@ class _OtherNamespace:
 
 
 async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _OtherNamespace:
-    """The guide and the newest pinned rows of `namespace`, listed as the home
-    namespace's startup recall lists its own (`_startup_listing`): no high-sensitivity
-    row, no transcript, no duplicate, superseded, proposed or lapsed row, inside the
-    request's read scope. The limit therefore counts `active` and `conflicted` rows only."""
+    """The guide and the newest pinned rows of `namespace`, listed as the home namespace's
+    startup recall lists its own (`_startup_listing`): no high-sensitivity row, no
+    transcript, no duplicate, superseded, proposed or lapsed row, inside the request's read
+    scope. The limit therefore counts `active` and `conflicted` rows only."""
     import server.memory.store as memory_repo
     from server.identity.app.namespace_guide import current_guide
 
@@ -711,16 +711,15 @@ def _more_namespaces(rest: list[str]) -> str:
 
 
 async def _pack_other_namespaces(st: _PackState) -> None:
-    """The guide and the pinned rows of the first three other memory namespaces the
-    caller took up (`_PackState.taken_up_others`) that have either
-    (`_other_namespaces_to_serve`): what a shared namespace's members agreed every
-    session starts with. Pins only, never the newest rows, so the bytes change only when
-    someone pins, unpins or edits a guide, or a pin lapses. The section's budget is split
-    evenly between the namespaces served, and a guide takes at most half of its
-    namespace's share; the namespaces whose pinned rows did not all fit are named in the
-    section's `pins_cut`. Nothing for a request narrowed to one user or session. A failed
-    guide or pin read raises, and the section is left out whole. A failed guidance read
-    leaves the pin's guidance `unknown` and is named in `degraded`."""
+    """The guide and the pinned rows of the first three other memory namespaces the caller
+    took up (`_PackState.taken_up_others`) that have either (`_other_namespaces_to_serve`):
+    what a shared namespace's members agreed every session starts with. Pins only, never the
+    newest rows, so the bytes change only when someone pins, unpins or edits a guide, or a
+    pin lapses. The section's budget is split evenly between the namespaces served, and a
+    guide takes at most half of its namespace's share; the namespaces whose pinned rows did
+    not all fit are named in the section's `pins_cut`. Nothing for a request narrowed to one
+    user or session. A failed guide or pin read raises, and the section is left out whole. A
+    failed guidance read leaves the pin's guidance `unknown` and is named in `degraded`."""
     from server.identity.app.request_scope import request_narrowed
 
     input = st.input

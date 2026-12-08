@@ -538,8 +538,7 @@ member's own namespace starts with the team's standing rules without asking for 
   exceptions).
 - **It changes only when its sources do.** Its bytes move when someone pins, unpins or
   rewrites a pinned row, a pinned row expires or passes its `valid_to`, someone saves a
-  guide, or the reader takes up another namespace, so it sits in the pack's stable
-  prefix.
+  guide, or the reader takes up another namespace, so it sits in the pack's stable prefix.
 - **A served row is recorded under its own namespace** in the served counters and the
   read receipts. A guide is no memory row and has neither.
 
