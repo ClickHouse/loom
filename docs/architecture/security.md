@@ -628,10 +628,11 @@ exist:
   approval or the caller holds a grant or a request there. The screen reads the
   directory row and the caller's rows only for a configured name the gate refused and
   the classification restricts, and for every such name while the classification
-  cannot be read. A namespace is passed over only on reads that all ran: where the
-  gate's check or one of these reads fails, no other name is tried, and the call gets
-  an unknown name's answer, or for a branch spelling the refusal of the name as given,
-  counted as the server's.
+  cannot be read. A namespace is passed over only on reads that all ran, and a branch
+  spelling reads for it only where another repository could take the name. So while
+  the gate's check or one of these reads fails, a name it shares with a readable
+  repository is refused rather than resolved, and the refusal is counted as the
+  server's.
 - A refusal suggests a restricted namespace only to a token whose claim names it, a
   tracker namespace being restricted by its source's flag or by its directory row, and
   the checkout's code scope (the client's `X-Loom-Code-Scope` header) only when it is a

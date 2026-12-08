@@ -417,6 +417,27 @@ def test_a_branch_name_is_refused_as_the_servers_when_a_read_failed_over_http(
     assert getattr(refused.value, "unverified", False), "the refusal is the server's"
 
 
+@pytest.mark.parametrize("failed", FAILED_READS)
+def test_a_branch_name_no_other_repository_takes_answers_as_a_missing_one_when_a_read_failed(
+    world: _World, monkeypatch: pytest.MonkeyPatch, failed: str
+) -> None:
+    """With no other repository of the name, kept from it or told of it, the answer is the
+    one a missing name gets: no read decides it, so none that fails can change it."""
+    from server.transport import mcp_auth
+
+    down, named = FAILED_READS[failed]
+    world.rows[HIDDEN] = _row("closed")
+    ledgered: list[dict[str, Any]] = []
+    monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *_a, **k: ledgered.append(k))
+    down(monkeypatch)
+    hidden = _dispatch("secret@main", _member(*named)), _over_http("secret@main", _member(*named))
+    world.without_the_repository()
+    absent = _dispatch("secret@main", _member(*named)), _over_http("secret@main", _member(*named))
+    assert hidden == absent
+    assert _body(hidden[0][0])["code"] == nr.UNKNOWN_NAMESPACE
+    assert [k["server_fault"] for k in ledgered] == [False, False]
+
+
 TOLD_OF: dict[str, Callable[[_World], None]] = {
     "approval": lambda w: w.rows.update({HIDDEN_OWNER: _row("approval")}),
     "grant holder": lambda w: w.grants.update({(HIDDEN_OWNER, "bob"): Role.VIEWER}),

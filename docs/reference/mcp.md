@@ -333,10 +333,12 @@ What a client gets with and without a plugin is in
   resolve to ([restricted namespaces](../architecture/security.md#restricted-namespaces)).
   That is the answer a name that does not exist gets, except for a token whose claim
   covers every namespace or names it: such a token is not refused on a name that does
-  not exist, so its call runs on that name and nothing is resolved. A call acting in no
-  org, or in one the token may not act in (a plane's org, when the call names none),
-  resolves nothing and suggests nothing: every name it gives is refused on the name as
-  given. Over HTTP a namespace is taken as given, but for a branch spelled
+  not exist, so its call runs on that name and nothing is resolved. While a read that
+  decides whether the caller is told of it fails, a name it shares with a readable
+  repository is refused instead of resolved, and the refusal is the server's failure.
+  A call acting in no org, or in one the token may not act in (a plane's org, when the
+  call names none), resolves nothing and suggests nothing: every name it gives is
+  refused on the name as given. Over HTTP a namespace is taken as given, but for a branch spelled
   `<repository or namespace>@<branch>`, which a code call resolves on both transports
   (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
 - **Implicit run.** One run per (org, token subject, session), begun in the

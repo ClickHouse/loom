@@ -144,9 +144,10 @@ async def resolve_branch(
 
     `hidden(namespace)` is `kept_from` for the caller, `(hidden, unverified)`: a
     repository the caller reads no branch of and is kept from on every entry takes no
-    part, and the name is matched again without it, as if it were not configured. Only
-    on reads that all ran: where one failed, the name is refused as unverified, never
-    resolved to another repository."""
+    part, and the name is matched again without it, as if it were not configured. That
+    is read for only where another repository would match: with none, both answers are
+    None. Only on reads that all ran: where one failed, the name is refused as
+    unverified, never resolved to another repository."""
     from server.code.domain.index.repos import RegistryUnread, repo_for_namespace
     from server.core.errors import UnknownBranchError
 
@@ -170,13 +171,16 @@ async def resolve_branch(
             unverified = any(u for _, (_, u) in checks)
             if readable or unverified:
                 break
+            drop = {via, *(m.namespace for m in members)}  # `via`: the loop ends whatever
+            rest = {k: v for k, v in known.items() if k not in drop}
+            after = match(repository, rest, default_branch=branches)
+            if not (after and repo_for_namespace(org, after)):
+                return None  # kept from it or told of it, the answer is this: nothing to read
             kept = await _kept_from_every(members, hidden)
             if not kept:
                 unverified = kept is None
                 break
-            for m in members:
-                known.pop(m.namespace, None)
-            known.pop(via, None)  # so the loop ends whatever the entries say
+            known = rest
     except RegistryUnread:
         return None
     hit = next((m for m in readable if m.git_branch == branch), None)
@@ -257,7 +261,8 @@ def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
     from server.tracker.domain.namespaces import configured_namespaces
 
     out: list[str] = []
-    with derived_once():  # each entry is asked for its classification
+    # Each classification asks every code entry for its own, so they derive once here.
+    with derived_once():
         for r in _listed():
             if org and r.org != org:
                 continue
@@ -267,12 +272,13 @@ def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
             )
             if names(org, r.namespace) or not restricted:
                 out.append(r.namespace)
-    for ns, t in configured_namespaces().items():
-        if org and t.org != org:
-            continue
-        # `restricted` is the source's credential flag; the row's classification outlives it.
-        if names(org, ns) or not (t.restricted or is_restricted_cached(t.org, ns)):
-            out.append(ns)
+        for ns, t in configured_namespaces().items():
+            if org and t.org != org:
+                continue
+            # `restricted` is the source's credential flag; the row's classification
+            # outlives it.
+            if names(org, ns) or not (t.restricted or is_restricted_cached(t.org, ns)):
+                out.append(ns)
     scope = current_code_scope()
     if scope and (not org or scope[0] == org) and scope[1] in out:
         out.insert(0, scope[1])
