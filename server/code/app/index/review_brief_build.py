@@ -114,8 +114,9 @@ async def build_brief(
     section. Returns the payload dict (canonicalise with `canonical`).
 
     The fan-outs start more statements at once than a process's pool holds, so they run in
-    the pool's share (`ch.bulk_share()`): a statement past it waits its turn instead of
-    being refused, and the rest of the pool stays free for other requests."""
+    the pool's share (`ch.bulk_share()`): a statement past it waits for a share slot up to
+    its class deadline instead of the pool's `ch_pool_wait_ms`, and the rest of the pool
+    stays free for other requests."""
     with ch.bulk_share():
         return await _assemble(inp, call=call, repo=repo, tracker_rows=tracker_rows, now=now)
 

@@ -1154,8 +1154,6 @@ class CHClient:
             limit = int(settings.ch_pool_maxsize)
             d["_slots"] = asyncio.Semaphore(limit) if limit > 0 else None
             d["_share_slots"] = asyncio.Semaphore(max(1, limit // 2)) if limit > 0 else None
-        # a client given a pool of its own has no share unless it is given one too
-        d.setdefault("_share_slots", None)
         d.setdefault("_stream_slots", asyncio.Semaphore(STREAM_SLOTS))
         d.setdefault("_heartbeat_slots", asyncio.Semaphore(HEARTBEAT_SLOTS))
         d.setdefault("_proof_slots", asyncio.Semaphore(PROOF_SLOTS))
