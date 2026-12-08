@@ -270,13 +270,12 @@ async def _bound_trackers() -> Any:
 
 
 def _unreadable_reason(auth: Any, cfg: Any, restricted: bool, role: str) -> str:
-    """Why the gate refused this row, in the vocabulary the
-    row's own Join / Request buttons already speak — never more. `role` is
-    the caller's role on the entry as the listing read it: its own ACTIVE grant, or
-    an inheriting account's creator's (empty = none). A restricted entry
-    (rule 2) is refused to its own grant holder when the
-    sign-in token does not name it: that is `token_scope`, the one case the
-    caller can fix alone (re-sign-in with a token naming the namespace)."""
+    """Why the gate refused this row, in the vocabulary the row's own Join / Request
+    buttons already speak — never more. `role` is the caller's role on the entry as the
+    listing read it: its own ACTIVE grant, a delegated token's creator's, or an inheriting
+    account's creator's (empty = none). A restricted entry (rule 2) is refused to its own
+    grant holder when the sign-in token does not name it: that is `token_scope`, the one
+    case the caller can fix alone (re-sign-in with a token naming the namespace)."""
     from server.auth.authz import names_namespace
 
     if not role:
@@ -362,9 +361,9 @@ def _known_grant_kw(
     roles: dict[tuple[str, str], str], key: tuple[str, str], *, grants_read: bool
 ) -> dict[str, Any]:
     """The `known_grant` argument for the gate: the principal's role on `key` as the
-    listing read it (its own active grant, or an inheriting account's creator's), or
-    None where it found none; nothing (the gate reads for itself) when the grants or
-    grant-map read failed."""
+    listing read it (its own active grant, a delegated token's creator's, or an inheriting
+    account's creator's), or None where it found none; nothing (the gate reads for itself)
+    when the grants or grant-map read failed."""
     from server.auth.authz import grant_role
 
     if not grants_read:
@@ -380,7 +379,8 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     in each org the token reaches, read together across orgs: its account row (cached once
     found), and where that account inherits, its creator's cached grant map. A failed
     policies or maintainers read lists only what the caller reads; a failed grants or
-    grant-map read leaves the gate its own read; the listing fails on none of them."""
+    grant-map read leaves the gate its own read; a failed account-row read reads as no
+    inheritance, as the gate's own does; the listing fails on none of them."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
