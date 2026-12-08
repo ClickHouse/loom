@@ -227,7 +227,13 @@ name such as `(anonymous namespace)::f`, reads the bare name, as does a form pas
 op's 300-character name bound; a record of another file's definition is `unknown`.
 A row whose counts make the section `regressions` carries that record's `regression_prs`,
 so the brief names the earlier fixes, reverts and culprit PRs with their test files; a
-brief stored by an earlier build has the counts without it. When a tracker namespace a
+brief stored by an earlier build has the counts without it. The rows are ordered by what
+the PR changed. A regression PR that last touched lines this PR changes in the row's file
+carries `lines_blamed`, the `blame` section's count, and comes first in its row, and a row
+with one comes first. A function called from at least `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN`
+sites outside tests is marked `hub`: its record holds fixes made for its callers, so its
+history is read after the other functions', and a hub row that traces no issue and shares
+no changed line comes last. When a tracker namespace a
 record may rest on, the one bound to the code namespace or the one the record says it
 read, is restricted, the brief carries the counts without `regression_prs`, as it leaves
 that tracker out of its `qa` section. When its classification cannot be read, the brief

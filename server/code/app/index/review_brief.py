@@ -790,6 +790,11 @@ DRIFT_PLACED = "drift_placed"
 # is `regressions` without it is built again on read (`_outdated`). Raising PAYLOAD_VERSION
 # deletes it and that clause.
 HISTORY_NAMED = "history_named"
+# Set on every merged brief this build makes; a brief of this version whose history verdict
+# is `regressions` without it is built again on read (`_outdated`), to rank its rows by the
+# changed lines and hubs (`review_brief_build._rank_history`). Raising PAYLOAD_VERSION
+# deletes it and that clause.
+HISTORY_RANKED = "history_ranked"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
 # A history or settings row that did not decide (`unknown:<n>`)
@@ -1320,6 +1325,7 @@ __all__ = [
     "FAILED",
     "GATE_ROWS",
     "HISTORY_NAMED",
+    "HISTORY_RANKED",
     "INDEX_ERROR",
     "NOT_BOUND",
     "NOT_BUILT",

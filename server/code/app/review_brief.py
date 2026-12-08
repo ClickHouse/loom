@@ -418,7 +418,7 @@ def _outdated(payload: dict[str, Any]) -> bool:
     """Whether a stored brief is built again on read: one of an older payload version, or a
     merged one of this version (no `overlay`) stored by a build that predates a rule it
     needs: drifted without `rb.DRIFT_PLACED`, or with history verdict `regressions` without
-    `rb.HISTORY_NAMED`."""
+    `rb.HISTORY_NAMED` or `rb.HISTORY_RANKED`."""
     version = int(payload.get("v") or 0)
     if version < rb.PAYLOAD_VERSION:
         return True
@@ -430,9 +430,8 @@ def _outdated(payload: dict[str, Any]) -> bool:
     causes = (sections.get("symbols") or {}).get("causes") or []
     drifted = any(str(c).startswith(f"{rb.DRIFTED}:") for c in causes)
     regressions = (sections.get("history") or {}).get("verdict") == "regressions"
-    return (drifted and not payload.get(rb.DRIFT_PLACED)) or (
-        regressions and not payload.get(rb.HISTORY_NAMED)
-    )
+    ranked = payload.get(rb.HISTORY_NAMED) and payload.get(rb.HISTORY_RANKED)
+    return (drifted and not payload.get(rb.DRIFT_PLACED)) or (regressions and not ranked)
 
 
 def _brief_paths(payload: dict[str, Any]) -> list[str] | None:

@@ -19,6 +19,7 @@ from server.code.app.index.review_brief import (
     FAILED,
     GATE_ROWS,
     HISTORY_NAMED,
+    HISTORY_RANKED,
     INDEX_ERROR,
     MAX_COVERAGE_SETTINGS,
     MAX_COVERAGE_SYMBOLS,
@@ -192,7 +193,10 @@ async def build_brief(
         moved=moved,
     )
     settings_t = _settings_section(call, inp, facts.settings[:MAX_SETTINGS])
+    hubs = _hubs(ranked)
     defs = list(dict.fromkeys((str(r["qualified_name"]), str(r["path"])) for r in ranked))
+    # a hub's record holds the fixes of everything that calls it: the others are read first
+    defs.sort(key=lambda d: d in hubs)
     history_t = _history_section(call, inp, defs[:MAX_HISTORY_SYMBOLS])
     blame_t = _blame_section(call, inp, ranges)
     qa_t = _tracker_section(inp, touched, tracker_rows)
@@ -200,6 +204,7 @@ async def build_brief(
     legs: list[Awaitable[dict[str, Any]]] = [tests_t, settings_t, history_t, blame_t, qa_t, risk_t]
     names_built = ["tests", "settings", "history", "blame", "tracker", "risk"]
     sections.update(zip(names_built, await asyncio.gather(*legs), strict=True))
+    _rank_history(sections["history"], sections["blame"], hubs)
     # What the fan-out caps left unchecked, so the verdict cannot settle without it
     claimed = min(len(names), MAX_COVERAGE_SYMBOLS) + min(
         len(facts.settings), MAX_COVERAGE_SETTINGS
@@ -1144,6 +1149,50 @@ async def _history_section(
     return out
 
 
+def _hubs(rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """The touched definitions called from at least `code_symbol_uses_hub_fan_in` sites
+    outside tests, as (qualified name, path)."""
+    from server.settings import settings
+
+    threshold = int(settings.code_symbol_uses_hub_fan_in)
+    return {
+        (str(r["qualified_name"]), str(r["path"]))
+        for r in rows
+        if threshold and int(r.get("fan_in_nontest") or 0) >= threshold
+    }
+
+
+def _rank_history(
+    history: dict[str, Any], blame: dict[str, Any], hubs: set[tuple[str, str]]
+) -> None:
+    """Order the history section by what the PR changed. A regression PR that last touched
+    lines this PR changes in the row's file carries `lines_blamed` (the blame section's
+    count) and comes first in its row, and a row with one comes first in the section. A
+    hub (`_hubs`) is marked `hub`; one whose record traces no issue and shares no changed
+    line comes last, as its fixes are mostly its callers'."""
+    blamed: dict[tuple[str, int], int] = {}
+    for b in blame.get("rows") or []:
+        for c in b.get("candidates") or []:
+            key = (str(b["path"]), int(c["pr_number"]))
+            blamed[key] = blamed.get(key, 0) + int(c.get("lines_blamed") or 0)
+    rows = history.get("rows") or []
+    for row in rows:
+        prs = row.get("regression_prs") or []
+        for pr in prs:
+            if lines := blamed.get((row["path"], int(pr["pr_number"]))):
+                pr["lines_blamed"] = lines
+        prs.sort(key=lambda pr: -int(pr.get("lines_blamed") or 0))
+        if (row["qualified_name"], row["path"]) in hubs:
+            row["hub"] = True
+
+    def order(row: dict[str, Any]) -> tuple[bool, bool]:
+        overlap = any(pr.get("lines_blamed") for pr in row.get("regression_prs") or [])
+        quiet_hub = bool(row.get("hub")) and not row["caused_issues"] and not overlap
+        return not overlap, quiet_hub
+
+    rows.sort(key=order)
+
+
 async def _blame_section(
     call: CallOp,
     inp: BriefInputs,
@@ -1432,6 +1481,7 @@ async def build_for_merge(
         payload = await build_brief(inp, call=call, repo=repo)
         payload[DRIFT_PLACED] = True
         payload[HISTORY_NAMED] = True
+        payload[HISTORY_RANKED] = True
         if provenance:
             payload["provenance"] = dict(provenance)
         # A PR that changed files but whose diff could not be read (no mirror here
