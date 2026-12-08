@@ -236,16 +236,17 @@ leaves them out too and is not stored, so the next read builds it again.
 The rows are ordered by what the PR changed. A regression PR that last touched replaced
 lines in the row's file carries `lines_blamed`, the lines the `blame` section blames on
 it in that file summed over its ranges, and comes first in its row, and a row with one
-comes first. That count is a floor: the `blame` section reads the largest replaced ranges
-only, up to three PRs per range, those that last touched the most of its lines, and no
-added line. It is file-level: a blamed line in another function of the file counts too. A
-function whose name is called from at least `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites
-outside tests, counting the busiest definition of the name, in this file or another (a
-symbols row carries that count as `fan_in_name` when it exceeds the row's
-`fan_in_nontest`), is marked `hub`. Its record holds fixes made for its callers, so its
-history is read after the other functions': a hub past the section's cap of touched
-functions is not read, its issues included, and is counted in `not_read`. A hub row that
-traces no issue and shares no changed line comes last.
+comes first. That count is a floor: it covers only the candidates the `blame` section
+keeps for its largest replaced ranges (`code.blame_range`, above), and no added line. It
+is file-level: a blamed line in another function of the file counts too. A function whose
+name is called from at least `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites outside tests,
+counting the busiest definition of the name, in this file or another (a symbols row
+carries that count as `fan_in_name` when it exceeds the row's `fan_in_nontest`), is
+marked `hub`. Its record holds fixes made for its callers, so its history is read after
+the other functions': a hub past the section's cap of touched functions is not read, its
+issues included, and is counted in `not_read`. A hub row that traces no issue and shares
+no changed line comes last. The other rows keep their order by the counts that make
+`regressions`.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
 holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict

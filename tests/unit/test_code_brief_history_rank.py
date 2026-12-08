@@ -64,6 +64,14 @@ def test_a_hub_that_shares_a_changed_line_keeps_its_place():
     assert [r["qualified_name"] for r in history["rows"]] == ["DB::Exception::Exception", "DB::f"]
 
 
+def test_a_candidate_that_blames_no_line_ranks_nothing():
+    row = _row("DB::f", "src/f.cpp", [31, 32])
+    history = {"rows": [row]}
+    review_brief_build._rank_history(history, _blame("src/f.cpp", {32: 0}), set())
+    assert [pr["pr_number"] for pr in row["regression_prs"]] == [31, 32]
+    assert not any("lines_blamed" in pr for pr in row["regression_prs"])
+
+
 def test_a_hub_that_traces_an_issue_keeps_its_place():
     hub = _row("DB::Exception::Exception", "src/Common/Exception.cpp", [11], caused=1)
     other = _row("DB::f", "src/f.cpp", [31])

@@ -81,7 +81,7 @@ logger = logging.getLogger(__name__)
 # `brief_verdict` answers over a stored brief: a read of a brief stored at a lower version
 # builds it again (`server.code.app.review_brief._rebuild`). A change that only some stored
 # briefs need rebuilt marks the builds that have it and lets `_outdated` rebuild the rest,
-# as `DRIFT_PLACED` and `HISTORY_NAMED` do. The previous release answers a brief of this
+# as `DRIFT_PLACED` and `HISTORY_RANKED` do. The previous release answers a brief of this
 # version by its own rules, so a new cause ships its reading there first (rolling-upgrades
 # rule 103).
 PAYLOAD_VERSION = 6
