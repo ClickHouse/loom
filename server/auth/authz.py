@@ -248,8 +248,8 @@ async def check_authorized(
 ) -> None:
     """Authorize an actual request principal with the common claim and live-grant rules.
     `member_write`: the op is one a repository's member may call there
-    (`member_writes.CODE_MEMBER_WRITE_OPS`), so a scoped token's refusal there can name the
-    join (`_scoped_refusal`)."""
+    (`member_writes.CODE_MEMBER_WRITE_OPS`), so a refusal there can name the join: a scoped
+    token's (`_scoped_refusal`), and a delegated token's ceiling refusal (`_check_delegated`)."""
     from server.auth.jwt import AuthInfo
 
     if auth is not None and not isinstance(auth, AuthInfo):
@@ -577,12 +577,15 @@ async def _check_delegated(
         if ceiling is None or ceiling.value < required_role.value:
             # A join lifts no ceiling, but the member rule admits a member's own write on a
             # repository at any ceiling that reaches it (`member_writes`), so where the
-            # creator holds no grant there, the creator's join is the remedy.
+            # creator holds no grant there, the creator's join is the remedy, if the member
+            # rule reads the creator's grant (`_lookup_grant`): a token minted from another
+            # token reads its parent's.
             if (
                 member_write
                 and ceiling is not None
                 and _is_code_namespace(org, namespace)
                 and await _grant() is None
+                and await _member_rule_reads_creator(org, auth)
             ):
                 raise _refused(denied, org, namespace, hint=_CREATOR_JOIN_HINT)
             raise PermissionError(denied)
@@ -600,6 +603,16 @@ async def _check_delegated(
         f"the account that created this token holds {grant.name} on {org}/{namespace}, "
         f"which does not allow {required_role.name}. {_RAISE_GRANT}"
     )
+
+
+async def _member_rule_reads_creator(org: str, auth: AuthorizationClaims) -> bool:
+    """Whether the member rule's grant read for this delegated token's subject reaches its
+    creator's grant: the subject is the creator, or inherits the creator's grants."""
+    from server.auth.service_accounts import inheriting_creator
+
+    if auth.subject == auth.creator:
+        return True
+    return await inheriting_creator(org, auth.subject) == auth.creator
 
 
 async def _creator_grant(org: str, namespace: str, creator: str) -> Role | None:
@@ -830,17 +843,17 @@ def _write_claim_refusal(
     live = rank_role(cap) if cap is not None else None
     held = "no write there"
     if cap is None or (live is not None and live >= required_role):
-        grant = "; a grant does not raise a scoped token"
+        remedy = "; a grant does not raise a scoped token"
     elif live is None:
         held = "no access there: its subject's grant there is no longer live"
-        grant = (
+        remedy = (
             ", and a live grant there" if member_repo else f", and a grant there that allows {role}"
         )
     else:
-        grant = f", and a grant there that allows {role}"
+        remedy = f", and a grant there that allows {role}"
     return PermissionError(
         f"scoped token: {role} required on {org}/{namespace}; token grants {held}. To hold "
-        f"it: a token minted with {role} on that namespace and in its write claim{grant}."
+        f"it: a token minted with {role} on that namespace and in its write claim{remedy}."
     )
 
 

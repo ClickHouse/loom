@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 import server.auth.authz as authz
+from server.auth import service_accounts
 from server.auth.jwt import AuthInfo
 from server.code.app import member_writes
 from server.operations.base import Role, grant_rank
@@ -218,9 +219,13 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
     async def _none(*_a: object, **_k: object) -> None:
         return None
 
+    async def _inherits(*_a: object, **_k: object) -> str:
+        return "ann"
+
     monkeypatch.setattr(authz, "_creator_grant", _grant)
     monkeypatch.setattr(authz, "_check_creator", _none)
     monkeypatch.setattr(authz, "_lookup_grant", _grant)
+    monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
     auth = AuthInfo(
         subject="sa:bot",
         org=ORG,
@@ -240,6 +245,53 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
     joined = True
     await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
     assert member_writes.admitted_as_code_member()
+
+
+def _delegated(namespaces: tuple[str, ...] = (CODE_NS,), subject: str = "sa:bot") -> AuthInfo:
+    return AuthInfo(
+        subject=subject,
+        org=ORG,
+        namespaces=namespaces,
+        roles=(Role.VIEWER,),
+        is_service_account=True,
+        creator="ann",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("auth", "member_op"),
+    [
+        pytest.param(_delegated(), False, id="any-other-op"),
+        pytest.param(_delegated(("personal",)), True, id="claim-leaves-it-out"),
+        pytest.param(_delegated(subject="sa:child"), True, id="minted-from-a-token"),
+    ],
+)
+async def test_a_delegated_token_s_ceiling_refusal_names_no_join_a_join_would_not_lift(
+    plane, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, member_op: bool
+) -> None:
+    """A viewer-ceiling delegated token whose creator holds no grant on the repository is
+    refused with no join hint where the creator's join would admit nothing: an op other
+    than a member's own write, which a join lifts no ceiling for; a member's write the
+    token's claim does not reach; and a member's write by a token minted from another
+    token, which the member rule reads through its parent's grants, not its creator's."""
+
+    async def _none(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _inherits(org: str, subject: str, **_k: object) -> str:
+        return "sa:parent" if subject == "sa:child" else "ann"
+
+    monkeypatch.setattr(authz, "_creator_grant", _none)
+    monkeypatch.setattr(authz, "_check_creator", _none)
+    monkeypatch.setattr(authz, "_lookup_grant", _none)
+    monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
+    with pytest.raises(PermissionError) as ei:
+        if member_op:
+            await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
+        else:
+            await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=CODE_NS)
+    assert str(ei.value) == f"principal {auth.subject!r} cannot access {ORG}/{CODE_NS}"
 
 
 @pytest.mark.asyncio
@@ -334,6 +386,14 @@ def test_hint_is_one_sentence_appended_to_the_original_text(plane) -> None:
             f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no write there. "
             f"{NO_WRITE_HOW.format(role='WRITER')}",
             id="no_write_claim_with_a_grant",
+        ),
+        pytest.param(
+            _scoped(MEMORY_NS, "writer", write=("other",)),
+            "",  # a grant row no longer live ranks no role
+            f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no access there: "
+            "its subject's grant there is no longer live. To hold it: a token minted with WRITER "
+            "on that namespace and in its write claim, and a grant there that allows WRITER.",
+            id="no_write_claim_with_a_grant_gone",
         ),
         pytest.param(
             _scoped(MEMORY_NS, "writer", write=("other",)),
