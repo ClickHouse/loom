@@ -76,6 +76,15 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A correction's id is `cor-`, 20 hex characters, a dash and the attempt in two digits.
     "knowledge.corrections.get": {"correction_id": "cor-0123456789abcdef0123-01"},
     "knowledge.corrections.cancel": {"correction_id": "cor-0123456789abcdef0123-01"},
+    "knowledge.corrections.checkpoint": {
+        "correction_id": "cor-0123456789abcdef0123-01",
+        "stage": "read-the-report",
+        "outcome": "completed",
+    },
+    "knowledge.corrections.close": {
+        "correction_id": "cor-0123456789abcdef0123-01",
+        "result": "no_correction_needed",
+    },
     # A rule's conditions state at least one selecting predicate.
     "memory.copy_rule.set": {"conditions": {"pinned": True}},
     # A snapshot id is a UUID, as the snapshot mints it.

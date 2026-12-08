@@ -314,7 +314,7 @@ rollback, an erasure the older build runs leaves the rows; the
 
 A build without the `reminder_inbox` column resets a namespace's inbox to none on a
 `namespace.register` it serves, does not reserve the reminder's kind and has no
-user-erasure step for it (rule 126).
+user-erasure step for it (rule 127).
 
 ## Source entry points
 

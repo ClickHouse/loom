@@ -1412,6 +1412,24 @@ class KnowledgeOps:
             await self._agent.call("knowledge.corrections.cancel", body, **options),
         )
 
+    async def corrections_checkpoint(
+        self, body: _ops.KnowledgeCorrectionsCheckpointBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCorrectionsCheckpointOutput:
+        """`knowledge.corrections.checkpoint`."""
+        return cast(
+            "_ops.KnowledgeCorrectionsCheckpointOutput",
+            await self._agent.call("knowledge.corrections.checkpoint", body, **options),
+        )
+
+    async def corrections_close(
+        self, body: _ops.KnowledgeCorrectionsCloseBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCorrectionsCloseOutput:
+        """`knowledge.corrections.close`."""
+        return cast(
+            "_ops.KnowledgeCorrectionsCloseOutput",
+            await self._agent.call("knowledge.corrections.close", body, **options),
+        )
+
     async def corrections_get(
         self, body: _ops.KnowledgeCorrectionsGetBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeCorrectionsGetOutput:

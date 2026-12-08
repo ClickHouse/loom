@@ -258,6 +258,12 @@ def test_the_report_counts_read_every_acknowledged_report(monkeypatch) -> None:
                 sequential.append(sequential_reads_active())
             return await super().query_one(sql, params)
 
+        async def query_all(self, sql, params=None):
+            # The read of the corrections that rest on the user decides what is deleted.
+            if "FROM loom.corrections" in sql:
+                sequential.append(sequential_reads_active())
+            return await super().query_all(sql, params)
+
     ch = _CH([])
     asyncio.run(steps_ledgers.delete_knowledge_reports_by_namespace("o", "ns", ch=ch))
     asyncio.run(steps_ledgers.delete_knowledge_reports_by_user("o", ["alice"], ch=ch))

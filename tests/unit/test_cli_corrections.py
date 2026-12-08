@@ -326,3 +326,61 @@ def test_a_refusal_prints_the_servers_message_and_exits_1(
     server.refusal = (404, {"code": "RESOURCE_NOT_FOUND", "message": "no such correction"})
     code, out, err = _run(capsys, "cancel", CID, "--reason", "The host stopped.", "--apply")
     assert (code, out) == (1, "") and "no such correction" in err
+
+
+def test_show_prints_one_line_a_stage_with_its_cost_and_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def inspected(ref: str, state: str) -> dict[str, Any]:
+        return {"ref": ref, "kind": ref.partition(":")[0], "state": state}
+
+    stages = [
+        {
+            "stage": "read.sources",
+            "outcome": "completed",
+            "inspected": [
+                inspected("report:r1", "read"),
+                inspected("document:docs/a.md", "missing"),
+                inspected("memory:m1", "unreadable"),
+            ],
+            "external": [{"label": "The vendor's page", "state": "read"}],
+            "cost": {"usd": 0.42, "input_tokens": 1200, "model": "model-1", "source": "reported"},
+            "at": AT,
+        },
+        {
+            "stage": "draft",
+            "outcome": "failed",
+            "reason": "The page\nwas down.",
+            "cost": {"usd": 1.5, "source": "metered"},
+            "at": AT,
+        },
+    ]
+    closed = _correction(
+        state="closed",
+        result="budget_exhausted",
+        reason="Reported spend is above the limit.",
+        cost_usd=1.92,
+        stages=stages,
+        actions=[],
+        action_reasons={"cancel": "state"},
+    )
+    _wired(monkeypatch, tmp_path, _Server(correction=closed))
+    code, out, err = _run(capsys, "show", CID)
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    assert lines[2:4] == [
+        "  result          budget_exhausted",
+        "  reason          Reported spend is above the limit.",
+    ]
+    # One line a stage, under the inputs: a gap is a reference that is missing or not
+    # readable, and a line break in a reason stays on the stage's line.
+    assert lines[10:16] == [
+        "  stages",
+        "    1. read.sources  completed  1 read, 2 gaps  1 external  $0.42 reported",
+        "    2. draft  failed  0 read, 0 gaps  0 external  $1.50 metered  The page\\nwas down.",
+        "  review calls",
+        "    cancel      not offered: state",
+        "",
+    ]
+    code, out, _ = _run(capsys, "show", CID, "--json")
+    assert code == 0 and json.loads(out)["correction"]["stages"][1]["cost"]["source"] == "metered"

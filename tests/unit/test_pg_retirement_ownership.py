@@ -14,12 +14,10 @@ import pytest
 
 from server.core import pg, provider_process, retirement
 from server.insights.app import provider_barrier as barrier
-from tests.unit import test_pg_close_owned as close_tests
 from tests.unit import test_pg_retirement_settlement as settlement
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 settlement_world = settlement.world
-pg_clock = close_tests.pg_clock
 TARGET = UUID(int=711)
 RAW_PROOF = "test-host|test-boot||test-pidns|711|10||"
 

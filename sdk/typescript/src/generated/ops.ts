@@ -4007,13 +4007,17 @@ export interface Correction {
   attempt: number;
   run_id?: string;
   state: "open" | "closed" | "cancelled";
+  /** How a closed correction ended: no_correction_needed, evidence_unavailable or budget_exhausted; empty while it is open or cancelled. */
   result?: string;
   reason?: string;
   /** The person who cancelled the correction, or the cancelling token's own subject when no person stands behind it; '-' with no token, empty while nobody has. */
   decided_by?: string;
+  /** The sum of the stages' cost.usd. */
   cost_usd?: number;
   limits: CorrectionLimits;
   inputs?: CorrectionInput[];
+  /** The stages the host recorded, in the order stored. */
+  stages?: CorrectionStage[];
   /** True when the correction is open and has had no write for longer than its max_idle_s: its host stopped. Open the same inputs again to resume it. */
   interrupted?: boolean;
   /** The review calls you may make on this correction now, each named by its op's last word. */
@@ -4036,17 +4040,116 @@ export interface CorrectionLimits {
 }
 
 export interface CorrectionInput {
-  /** The reference as it was opened; empty when you cannot read the input now. */
+  /** The reference as it was given; empty when you cannot read the record now. */
   ref: string;
   kind: "report" | "memory" | "document" | "gap" | "run" | "reflection";
-  /** The report or memory version, or the document revision, read at the open; 0 for a kind with no revision. */
+  /** The report or memory version, or the document revision, that was read; 0 for a kind with no revision. */
   revision?: number;
   revision_text?: string;
-  /** The content_sha256 read at the open, where the kind has one. */
+  /** The content_sha256 that was read, where the kind has one. */
   sha256?: string;
+  /** Whether the record has another revision now than the one kept, as you read it: true when it was written again, also by a write that left its text as it was. nul */
+  changed_since?: boolean | null;
+}
+
+export interface CorrectionStage {
+  stage: string;
+  outcome: "completed" | "skipped" | "failed";
+  reason?: string;
+  inspected?: CorrectionInspected[];
+  external?: CorrectionExternal[];
+  /** References the host named as the stage's outputs; Loom read none of them. */
+  outputs?: string[];
+  cost: CorrectionStoredCost;
+  at: string; // date-time
+}
+
+export interface CorrectionInspected {
+  /** The reference as it was given; empty when you cannot read the record now. */
+  ref: string;
+  kind: "report" | "memory" | "document" | "gap" | "run" | "reflection";
+  /** The report or memory version, or the document revision, that was read; 0 for a kind with no revision. */
+  revision?: number;
+  revision_text?: string;
+  /** The content_sha256 that was read, where the kind has one. */
+  sha256?: string;
+  /** Whether the record has another revision now than the one kept, as you read it: true when it was written again, also by a write that left its text as it was. nul */
+  changed_since?: boolean | null;
+  /** read: the host read it. missing: no run or document is there. unreadable: nothing was read for the host: the record is absent or not the host's to read, or its  */
+  state: "read" | "missing" | "unreadable";
+}
+
+export interface CorrectionExternal {
+  label: string;
+  /** The source's URL as scheme, host, port and path; empty with none. */
+  address?: string;
+  state: "read" | "unavailable" | "no_access";
+  /** Always false: Loom did not read the source. */
+  verified?: boolean;
+}
+
+export interface CorrectionStoredCost {
+  /** Spend in US dollars. */
+  usd?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  model?: string;
+  /** Who measured the cost: reported, by the host that recorded the stage, or metered, by a server job that made the model call itself. */
+  source: "reported" | "metered";
 }
 
 export interface KnowledgeCorrectionsCancelOutput {
+  correction: Correction;
+}
+
+export interface CorrectionExternalSource {
+  /** The source's name: 1 to 200 characters once trimmed, with no credential, card or identity number or PIN. */
+  label: string;
+  /** The source's URL. Its scheme, host, port and path are stored; userinfo, query and fragment are dropped. */
+  address?: string;
+  state: "read" | "unavailable" | "no_access";
+}
+
+export interface CorrectionStageCost {
+  /** Spend in US dollars. */
+  usd?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  model?: string;
+}
+
+export interface KnowledgeCorrectionsCheckpointInput {
+  org: string;
+  namespace: string;
+  correction_id: string;
+  /** The stage's name, unique in the correction: letters, digits, '.', '_', ':' and '-'. */
+  stage: string;
+  outcome: "completed" | "skipped" | "failed";
+  /** Why, required for skipped and failed: at most 500 characters once trimmed, with no credential, card or identity number or PIN. */
+  reason?: string;
+  /** References only, never copied text: report:<report_id>, memory:<memory_id>, document:<source URI>, gap:<id>, run:<id> or reflection:<id>. document:<source URI>@ */
+  inspected?: string[];
+  /** Sources you read under your own credentials; Loom does not read them. */
+  external?: CorrectionExternalSource[];
+  /** References to what the stage produced, in the form of inspected; stored as given and never read. */
+  outputs?: string[];
+  cost?: CorrectionStageCost;
+}
+
+export interface KnowledgeCorrectionsCheckpointOutput {
+  correction: Correction;
+}
+
+export interface KnowledgeCorrectionsCloseInput {
+  org: string;
+  namespace: string;
+  correction_id: string;
+  result: "no_correction_needed" | "evidence_unavailable" | "budget_exhausted";
+  /** Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. */
+  reason: string;
+}
+
+export interface KnowledgeCorrectionsCloseOutput {
   correction: Correction;
 }
 
@@ -13065,6 +13168,8 @@ export type OpName =
   | "knowledge.bulk_delete"
   | "knowledge.citations.check"
   | "knowledge.corrections.cancel"
+  | "knowledge.corrections.checkpoint"
+  | "knowledge.corrections.close"
   | "knowledge.corrections.get"
   | "knowledge.corrections.list"
   | "knowledge.corrections.open"
@@ -13503,6 +13608,8 @@ export interface OpMap {
   "knowledge.bulk_delete": { input: KnowledgeBulkDeleteInput; output: KnowledgeBulkDeleteOutput };
   "knowledge.citations.check": { input: KnowledgeCitationsCheckInput; output: KnowledgeCitationsCheckOutput };
   "knowledge.corrections.cancel": { input: KnowledgeCorrectionsCancelInput; output: KnowledgeCorrectionsCancelOutput };
+  "knowledge.corrections.checkpoint": { input: KnowledgeCorrectionsCheckpointInput; output: KnowledgeCorrectionsCheckpointOutput };
+  "knowledge.corrections.close": { input: KnowledgeCorrectionsCloseInput; output: KnowledgeCorrectionsCloseOutput };
   "knowledge.corrections.get": { input: KnowledgeCorrectionsGetInput; output: KnowledgeCorrectionsGetOutput };
   "knowledge.corrections.list": { input: KnowledgeCorrectionsListInput; output: KnowledgeCorrectionsListOutput };
   "knowledge.corrections.open": { input: KnowledgeCorrectionsOpenInput; output: KnowledgeCorrectionsOpenOutput };
@@ -13941,6 +14048,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "knowledge.corrections.cancel", group: "knowledge", method: "correctionsCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
+  { name: "knowledge.corrections.checkpoint", group: "knowledge", method: "correctionsCheckpoint", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "knowledge.corrections.close", group: "knowledge", method: "correctionsClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.corrections.get", group: "knowledge", method: "correctionsGet", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "knowledge.corrections.list", group: "knowledge", method: "correctionsList", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "knowledge.corrections.open", group: "knowledge", method: "correctionsOpen", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
@@ -14242,4 +14351,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 435;
+export const GENERATED_OP_COUNT = 437;

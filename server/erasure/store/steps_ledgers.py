@@ -30,6 +30,7 @@ from server.erasure.store.mutations import (
 from server.erasure.store.predicates import (
     COPY_RULE_NS_EQ,
     CORRECTION_DECIDED,
+    CORRECTION_IDS,
     CORRECTION_PEOPLE,
     LABEL_ACTOR,
     MISS_ASKER,
@@ -525,19 +526,38 @@ _CORRECTION_SCRUB = (
 async def delete_corrections_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every version of the corrections that rest on the user: opened by them, on a report
-    they filed or a row stored for them, or under their user id. On a correction the user
-    only decided, every version loses their name and their words; the rest stays. Runs
-    inside the corrections' write fence, after any write in flight, and counts in
-    sequence: a replica behind an acknowledged correction counts none."""
+    """Every version of the corrections that rest on the user in any version: opened by
+    them, on a report they filed or a row stored for them, or under their user id. A
+    stage adds the people of the records it read, so a version stored before it names
+    none of them: the corrections are read first and deleted by id, never by the names
+    on each version. On a correction the user only decided, every version loses their
+    name and their words; the rest stays. Runs inside the corrections' write fence,
+    after any write in flight, and reads in sequence: a replica behind an acknowledged
+    correction finds none."""
+    client = ch or _default_client()
     params = {"spellings": list(spellings)}
     where = f"org = {{org:String}} AND {CORRECTION_DECIDED}"
     async with lease_writes.fenced(correction_writer_lease_name(org), ch=ch) as uncertain:
         uncertain(True)
         with sequential_reads():
-            n = await delete_scoped(
-                "loom.corrections", org=org, scope_where=CORRECTION_PEOPLE, params=params, ch=ch
+            resting = await client.query_all(
+                "SELECT DISTINCT namespace, correction_id FROM loom.corrections"
+                f" WHERE org = {{org:String}} AND {CORRECTION_PEOPLE}",
+                params={"org": org, **params},
             )
+            # Sorted: the mutation's tag hashes the values bound, so a rerun over the
+            # same corrections matches its own pending mutation.
+            ids = sorted((str(r["namespace"]), str(r["correction_id"])) for r in resting)
+            n = 0
+            for pairs in chunks(ids):
+                # The ids are bound: a mutation takes no subquery.
+                n += await delete_scoped(
+                    "loom.corrections",
+                    org=org,
+                    scope_where=CORRECTION_IDS,
+                    params={"pairs": pairs},
+                    ch=ch,
+                )
             n += await count_then_mutate(
                 "loom.corrections",
                 count_where=where,

@@ -225,6 +225,39 @@ async def statuses_by_ids(
     ]
 
 
+# `_STATUSES_SQL`'s shape for the newest version alone. `lapsed` is a `high` row past
+# its retention, which a read by id serves to nobody.
+_LIVE_VERSIONS_SQL = """
+        SELECT toString(memory_id) AS id,
+               max(version) AS newest,
+               argMax(tombstoned_at IS NOT NULL, version) AS deleted,
+               argMax(sensitivity = 'high' AND ifNull(expires_at <= now(), 0), version) AS lapsed
+        FROM loom.memory
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+        WHERE memory_id IN {ids:Array(UUID)}%s
+        GROUP BY memory_id
+        SETTINGS select_sequential_consistency = 1
+        """
+
+
+async def versions_by_ids(
+    org: str, namespace: str, ids: list[str], *, scope: ReadFilters, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """The newest version of each id among `ids` whose row the namespace holds live
+    inside `scope`, read strongly: a tombstoned id, one outside the scope and a `high`
+    row past its retention are absent, as a read by id finds none of them. ClickHouse
+    answers under either storage authority, as `statuses_by_ids` does, so under the
+    Postgres authority a version not yet published reads as the one before it."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "ids": ids}
+    sql = _LIVE_VERSIONS_SQL % scope_and(scope, params)
+    return {
+        str(r["id"]): int(r["newest"])
+        for r in await query_all_sliced(ch, sql, params, "ids")
+        if not r["deleted"] and not r["lapsed"]
+    }
+
+
 # The rows a memory was derived from: the `derived_from` links under its key that name
 # it. A tombstoned link counts too: a source an erasure removed is a source not known.
 # Read-your-writes, as the history below: the row may have been written a moment ago.
