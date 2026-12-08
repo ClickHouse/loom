@@ -258,7 +258,8 @@ file clue matched carry neither. Both are read beside the body within one
 `LOOM_CODE_ENRICH_TIMEOUT_S` bound and counted in `tokens_returned`; a block
 whose read fails or runs past the bound is left out and named in `degraded`, and
 a callee has `signature: ""` when the index holds no readable signature for it
-or the read ran past the bound, which is also named in `degraded`.
+or the signature read failed or ran past the bound, which is also named in
+`degraded`.
 
 `at_commit` reads the `path:line` and `path:symbol` names of `code.edit_context`
 at an older commit, such as a merged PR's merge commit, and answers them at the

@@ -12,7 +12,8 @@ outgoing `calls` edges to the targets the namespace defines (`own_callees`), in 
 order, distinct by name, and each target's signature from its symbol row. Both are read
 for a name that resolved to one declaration only: an overload's or a set of definitions'
 calls would be several definitions' at once. Additive, never fatal: a read that does not
-answer is noted in `degradations` and its key is left out.
+answer is noted in `degradations` and its block is left out; a signature read that does
+not answer leaves `signature` ''.
 """
 
 from __future__ import annotations
