@@ -273,8 +273,9 @@ jobs:
                   if not next_page(link, endpoint, canonical_endpoint, page):
                       result = {"changes": total, "blocked_advisories": blocked, "findings": findings}
                       if head_snapshot_missing:
-                          # The pull request's own changes, from the merge base: what the
-                          # base branch changed since then passed its own review.
+                          # The compare reads from the merge base, so only the pull
+                          # request's own changes are checked; the base branch's changes
+                          # since then passed their own review.
                           check_snapshot_inputs(repository_url, base, head, token, opener)
                           result["snapshot_inputs"] = "unchanged"
                       return result
