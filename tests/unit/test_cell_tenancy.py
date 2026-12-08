@@ -468,6 +468,38 @@ def test_an_allowed_rate_limit_is_written_after_the_cells_check(
     assert [step for step, _ in order].count("put") == 1
 
 
+@pytest.mark.parametrize("first", [False, True])
+def test_a_rate_limit_for_a_configured_org_not_placed_yet_is_refused_as_any_unheld_org(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, first: bool
+) -> None:
+    """A platform admin places no org, configured or not: its rate limit for an org this
+    cell's configuration names, not placed yet in `enforced`, answers WRONG_CELL, or 503 on
+    a first cell whose directory answers `attaching`, not the 503 a call with no principal
+    gets until attach places the org. Nothing is written or placed."""
+    from unittest.mock import MagicMock
+
+    from server.auth import authz
+    from server.core import ratelimit, runtime_overrides
+    from server.insights.app import admin_routes
+
+    monkeypatch.setattr(settings, "oidc_jit_org", "acme-jit")
+    monkeypatch.setattr(cell, "is_first", lambda: first)
+    monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
+    put = AsyncMock()
+    monkeypatch.setattr(runtime_overrides, "put", put)
+    monkeypatch.setattr(ratelimit, "get_limiter", MagicMock())
+    calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
+    limit = admin_routes.RatelimitSetInput(org="acme-jit", op_class="read", capacity=1, rate=1)
+    call = admin_routes.admin_ratelimit_set(limit, _auth("ops", Role.PLATFORM_ADMIN))
+    if first:
+        with pytest.raises(errors.BackendUnavailableError, match="attach in progress"):
+            asyncio.run(call)
+    else:
+        with pytest.raises(errors.WrongCellError):
+            asyncio.run(call)
+    assert put.await_count == 0 and calls == [] and cell_pg.writes == []
+
+
 # Each platform-admin route that acts in, or reads, the org its body names: its module,
 # input model and body.
 _ACCOUNTS = "server.identity.app.admin_account_routes"
@@ -529,6 +561,58 @@ def test_an_admin_route_refuses_a_subject_the_gate_refuses_before_the_cells_chec
     assert refused.value.detail["code"] == "AUTH_INSUFFICIENT"
     assert "beta" in refused.value.detail["message"]
     assert "refused" in refused.value.detail["message"]
+
+
+_ADMIN_READS = (
+    "admin_audit_summary",
+    "admin_budget_violations",
+    "admin_consumers",
+    "admin_events_tail",
+)
+
+
+@pytest.mark.parametrize("mode", ["enforced", "recording"])
+@pytest.mark.parametrize("route", _ADMIN_READS)
+def test_an_allowed_admin_read_naming_an_org_checks_its_cell_before_it_reads(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, route: str, mode: str
+) -> None:
+    """A platform admin the gate allows reads an org through the cell's check: one placed
+    elsewhere answers WRONG_CELL and nothing is read, and on a first cell in `recording`
+    whose directory answers `attaching` a new org is recorded, as its first call there
+    would record it, and the read runs."""
+    import importlib
+
+    from server.auth import authz
+    from server.insights.store import admin as admin_repo
+
+    cell_pg.mode = mode
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
+    read = AsyncMock(return_value=[])
+    for name in (
+        "audit_summary",
+        "budget_violations",
+        "consumers",
+        "consumer_outcomes",
+        "consumer_tagging",
+        "events_tail",
+    ):
+        monkeypatch.setattr(admin_repo, name, read)
+    calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
+    org = "placed-elsewhere" if mode == "enforced" else "new"
+    module, model, body = _ADMIN_ROUTE_BODIES[route]
+    routes = importlib.import_module(module)
+    call = getattr(routes, route)(
+        getattr(routes, model)(**{**body, "org": org}), _auth("ops", Role.PLATFORM_ADMIN)
+    )
+    if mode == "enforced":
+        with pytest.raises(errors.WrongCellError, match="us-1"):
+            asyncio.run(call)
+        assert read.await_count == 0 and cell_pg.writes == []
+    else:
+        asyncio.run(call)
+        assert read.await_count > 0 and cell_pg.writes == ["new"]
+    assert calls == []
 
 
 def _acted_for_refused_in(monkeypatch: pytest.MonkeyPatch, refused_in: str) -> list[Any]:
