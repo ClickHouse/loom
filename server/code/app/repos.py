@@ -431,7 +431,7 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
             for g in grants:
                 key = (str(g["org"]), str(g["namespace"]))
                 status = str(g.get("status") or "active")
-                role = str(g.get("role") or "")
+                role = str(g.get("role") or "").strip().lower()  # as `authz.grant_role` reads it
                 if status == "active" and grant_rank(role) > grant_rank(roles.get(key)):
                     roles[key] = role
                 if status == "pending":
