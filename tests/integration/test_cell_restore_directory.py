@@ -404,8 +404,16 @@ async def test_full_restore_restarts_count_growth_without_losing_its_session(sto
 
 @pytest.fixture
 async def command_loop():
+    """The session's loop, with no graph-mark flush pending from an earlier test. A test
+    that writes in-process leaves its marks retrying every second while the process's
+    client is not connected; one that fires while these tests run the CLI on this loop
+    writes its raise through their `ch_module.get_client` stand-in, whose writes they
+    assert are none."""
     import asyncio
 
+    from server.memory.app import graph_write_marks
+
+    graph_write_marks._reset_for_tests()
     return asyncio.get_running_loop()
 
 
