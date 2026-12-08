@@ -37,6 +37,13 @@ export function tokenPayload(jwt: string | null | undefined): Record<string, unk
   }
 }
 
+/** Whether a token is delegated (it carries `creator`), read without verification: the server
+ *  decides such a token by its creator's live grant (`authz._check_delegated`), which no grant
+ *  row of the token's own subject caps. */
+export function isDelegatedToken(jwt: string | null | undefined): boolean {
+  return !!tokenPayload(jwt)?.creator;
+}
+
 /** The token's own org / namespaces / subject, read without verification —
  *  they steer which reads start early, never what the person may see; the
  *  server answers every read against the verified token. Null for a missing

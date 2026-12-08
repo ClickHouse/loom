@@ -53,14 +53,17 @@ export const roleWord = (kind: string | undefined, role: string) => (kind === "c
 
 /** How the caller's token stands to a grant row on `ns`, as the server's `authz.claim_cap`
  *  caps a claim. `claimed`: the token names `ns`, so a row there caps the claim (platform
- *  authority and a service account aside). `uncapped`: what the caller reaches there no row of
+ *  authority and a delegated token aside). `uncapped`: what the caller reaches there no row of
  *  theirs caps, and the dashboard cannot see: platform authority (a platform admin reads a
- *  restricted repository), a service account (a token made on the dashboard is decided by its
- *  creator's live grant, `authz._check_delegated`, and one that inherits reads through its
- *  creator's where its own row grants nothing live, `authz._grant_role`) or a `*` claim that
- *  does not name `ns` (none reads a restricted namespace). */
-export function claimStanding(whoami: WhoAmI | null, ns: string): { claimed: boolean; uncapped: boolean } {
-  const unseen = hasPlatformAdminClaim(whoami) || whoami?.is_service_account === true;
+ *  restricted repository), a delegated token (`delegated`, `isDelegatedToken`: the server
+ *  decides it by its creator's live grant) or a `*` claim that does not name `ns` (none reads
+ *  a restricted namespace). A service account's undelegated token is capped as a person's is. */
+export function claimStanding(
+  whoami: WhoAmI | null,
+  ns: string,
+  delegated: boolean,
+): { claimed: boolean; uncapped: boolean } {
+  const unseen = hasPlatformAdminClaim(whoami) || delegated;
   const named = whoami?.namespaces ?? [];
   const names = named.includes(ns);
   return { claimed: !unseen && names, uncapped: unseen || (!names && named.includes(WILDCARD_NAMESPACE)) };

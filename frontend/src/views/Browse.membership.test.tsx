@@ -1,7 +1,14 @@
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { browseNamespaces, type BrowseEntry, type JoinResponse, type MyNamespaceEntry } from "../api";
+import {
+  browseNamespaces,
+  clearToken,
+  setToken,
+  type BrowseEntry,
+  type JoinResponse,
+  type MyNamespaceEntry,
+} from "../api";
 import { useStore } from "../lib/state";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { toast } from "../components/Toast";
@@ -67,8 +74,15 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearToken();
   useStore.setState({ identity: null });
 });
+
+/** A token whose payload is `payload`, as the dashboard reads it (unsigned: only its claims count). */
+function jwt(payload: Record<string, unknown>): string {
+  const b64 = (s: string) => btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `${b64(JSON.stringify({ alg: "HS256" }))}.${b64(JSON.stringify(payload))}.sig`;
+}
 
 describe("Namespaces in your org: a membership change reads list_mine again", () => {
   it("a withdrawn request leaves the row", async () => {
@@ -337,8 +351,9 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
   it.each([
     ["a platform admin", { roles: ["platform_admin"] }],
     ["a token whose `*` claim no grant caps", { roles: ["writer"], namespaces: ["*"] }],
-    ["a service account, which may read through its creator's grants", { is_service_account: true }],
-  ])("says nothing of the access of %s with no row", async (_, claims) => {
+    ["a delegated token, which its creator's grant decides", { is_service_account: true }, { creator: "ann" }],
+  ])("says nothing of the access of %s with no row", async (_, claims, payload?: Record<string, unknown>) => {
+    if (payload) setToken(jwt(payload));
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...claims } });
     listMine.mockResolvedValue([]);
     const user = userEvent.setup();
@@ -380,35 +395,43 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
     expect(dialog).not.toHaveTextContent("The request itself gives no access");
   });
 
-  it("shows a service account beside its `jwt` row no cap notice, in the join dialog or on the Request access card", async () => {
-    // A service account may read through its creator's grants, which no row of its own caps.
-    useStore.setState({
-      whoami: {
-        authenticated: true,
-        subject: "sa:bot",
-        org: "acme",
-        roles: ["writer"],
-        namespaces: ["alpha", "secret-ops"],
-        is_service_account: true,
-      },
-    });
-    listMine.mockResolvedValue([
-      { ...entry("active"), role: "jwt" },
-      { ...entry("active"), namespace: "secret-ops", role: "jwt" },
-    ]);
-    const user = userEvent.setup();
-    render(<Browse />);
-    await user.click(await screen.findByRole("button", { name: "Join" }));
-    const dialog = screen.getByRole("dialog");
-    await user.click(await screen.findByRole("radio", { name: "Writer" }));
-    expect(dialog).toHaveTextContent("Your writer request waits in the admin queue");
-    expect(dialog).not.toHaveTextContent("a grant here caps it");
-    expect(dialog).not.toHaveTextContent("The request itself gives no access");
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-    await user.type(screen.getByLabelText("Search namespaces"), "secret-ops");
-    expect(await screen.findByRole("button", { name: "Request access" })).toBeEnabled();
-    expect(screen.queryByText(/a grant here caps it/)).toBeNull();
-  });
+  it.each([
+    // The server decides a delegated token by its creator's live grant, which no row of its own caps.
+    ["a delegated token", { creator: "ann" }, false],
+    // A service account's undelegated token is capped by its own row, as a person's is.
+    ["a service account's undelegated token", {}, true],
+  ])(
+    "shows %s beside its `jwt` row the cap notice only where a row caps it, in the join dialog and on the Request access card",
+    async (_, payload, capped) => {
+      setToken(jwt({ sub: "sa:bot", sa: true, ...payload }));
+      useStore.setState({
+        whoami: {
+          authenticated: true,
+          subject: "sa:bot",
+          org: "acme",
+          roles: ["writer"],
+          namespaces: ["alpha", "secret-ops"],
+          is_service_account: true,
+        },
+      });
+      listMine.mockResolvedValue([
+        { ...entry("active"), role: "jwt" },
+        { ...entry("active"), namespace: "secret-ops", role: "jwt" },
+      ]);
+      const user = userEvent.setup();
+      render(<Browse />);
+      await user.click(await screen.findByRole("button", { name: "Join" }));
+      const dialog = screen.getByRole("dialog");
+      await user.click(await screen.findByRole("radio", { name: "Writer" }));
+      expect(dialog).toHaveTextContent("Your writer request waits in the admin queue");
+      expect(dialog.textContent?.includes("a grant here caps it")).toBe(capped);
+      expect(dialog).not.toHaveTextContent("The request itself gives no access");
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await user.type(screen.getByLabelText("Search namespaces"), "secret-ops");
+      expect(await screen.findByRole("button", { name: "Request access" })).toBeEnabled();
+      expect(screen.queryByText(/a grant here caps it/) !== null).toBe(capped);
+    },
+  );
 
   it("offers no Leave where the caller's access is the token's claim", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", namespaces: ["alpha"] } });
