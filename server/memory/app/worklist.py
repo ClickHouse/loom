@@ -47,17 +47,20 @@ log = logging.getLogger(__name__)
 Lister = Callable[[str, str, int, Caller], Awaitable[tuple[int, bool, list[Entry]]]]
 
 
-def _waits_since(item: StewardshipItem, now: datetime) -> datetime:
+def _waits_since(item: StewardshipItem) -> datetime:
     """Since when an item's review waits: the time its confirmed review ran out when it
     is overdue, the assignment when no review is recorded or the item is unavailable,
-    else the last review."""
+    else the last review. An item with no such time fails the kind: the time of the
+    read would be served as a fact."""
     if item.state == "overdue":
         since = item.next_review_at
     elif item.state in ("missing", "never_reviewed") or item.last_review is None:
         since = item.assigned_at
     else:
         since = item.last_review.reviewed_at
-    return to_naive_utc(since) or now
+    if since is None:
+        raise LoomServerError(f"{item.target_key} is {item.state} with no time it waits since")
+    return to_naive_utc(since)
 
 
 async def _reviews(
@@ -83,7 +86,7 @@ async def _reviews(
             revision=None,
             state=str(i.state),
             label=i.target_key,
-            waiting_since=_waits_since(i, now),
+            waiting_since=_waits_since(i),
         )
         for i in waits[:limit]
     ]

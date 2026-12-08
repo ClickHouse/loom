@@ -453,6 +453,19 @@ describe("the Stewardship tab", () => {
     await waitFor(() => expect(screen.queryByText(GONE)).toBeNull());
   });
 
+  // Fails when a list that was cut before it reached the item is read as the item being gone.
+  it("says nothing about an item that a cut list does not hold", async () => {
+    vi.mocked(listStewardship).mockResolvedValue({ ...LIST, truncated: true });
+    window.history.replaceState(null, "", `${TAB}&target_kind=memory&target_key=past-the-cut&target_agent=-`);
+    seed("writer");
+    render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Stewardship" });
+    await waitFor(() => expect(table).not.toHaveAttribute("aria-busy"));
+    expect(screen.getByText("The first 500 are listed.")).toBeVisible();
+    expect(screen.queryByText(GONE)).toBeNull();
+    expect(drawn(table)).toEqual(ITEMS.map((i) => i.target_key));
+  });
+
   // Fails when the tab says an item is gone to an address that names none.
   it("marks nothing when the address names no item", async () => {
     window.history.replaceState(null, "", TAB);

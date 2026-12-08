@@ -235,8 +235,8 @@ export function StewardshipPanel() {
     if (sure) await change(item, { steward: "", review_every_days: 0 }, `Ended stewardship of ${item.target_key}`);
   };
   const filtered = mine || problemsOnly || states.length > 0;
-  // A filter may hide the item: only the whole list says that it is gone.
-  const gone = named && !selected && !filtered && answered === asked;
+  // A filter or a cut list may hide the item: only the whole list says that it is gone.
+  const gone = named && !selected && !filtered && !list.truncated && answered === asked;
   const toggleState = (state: string) =>
     setStates((on) => (on.includes(state) ? on.filter((s) => s !== state) : [...on, state]));
   const fallback = list.fallback_steward ?? "";

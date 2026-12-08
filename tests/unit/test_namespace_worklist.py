@@ -214,6 +214,9 @@ def _steward_item(key: str, state: str | None, **over: Any) -> StewardshipItem:
         "assigned_at": ASSIGNED,
         "state": state,
     }
+    if state == "overdue":
+        # Only a confirmed review that ran out makes an item overdue.
+        fields |= {"last_review": _reviewed(), "next_review_at": RAN_OUT}
     return StewardshipItem(**{**fields, **over})
 
 
@@ -299,6 +302,31 @@ def test_a_never_reviewed_target_waits_since_its_assignment(
         "unproven": reviewed,
         "late": ran_out,
     }
+
+
+def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
+    monkeypatch: pytest.MonkeyPatch, under_stewardship: list[StewardshipItem]
+) -> None:
+    """Fails when an entry is served with the time of the read as the time it waits
+    since: an overdue item whose review names no end has no such time."""
+    under_stewardship.extend(
+        [
+            _steward_item("never", "never_reviewed"),
+            _steward_item("late", "overdue", next_review_at=None),
+        ]
+    )
+    _ch([_row("conflict", 1)]).install(monkeypatch)
+    out = _run()
+    assert out.entries == []
+    assert [k.kind for k in out.kinds] == ["conflict", "stale_verification", "proposal"]
+    assert [n.model_dump() for n in out.not_listed] == [
+        {
+            "kind": "review",
+            "cause": "unavailable",
+            "listing_role": "viewer",
+            "code": "INTERNAL_ERROR",
+        }
+    ]
 
 
 def test_review_entries_keep_the_stewardship_lists_order(
