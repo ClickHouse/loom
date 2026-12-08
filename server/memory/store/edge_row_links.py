@@ -4,6 +4,7 @@ of entities). The entity projection inserts the links in its own module."""
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
+from itertools import combinations
 from typing import Any
 
 from server.core.ch_params import chunks
@@ -64,6 +65,20 @@ def _lists(kept: Collection[str], named: Collection[str]) -> tuple[list[str], li
     return sorted(first), sorted(second)
 
 
+def pairs_outside(
+    entities: Collection[str], kept: Collection[str], named: Collection[str]
+) -> list[tuple[str, str]]:
+    """The pairs of `entities` (entity_a < entity_b, as a link stores them) whose link
+    `delete_links_outside` matches for a row with the lists `kept` and `named`: the two
+    are in neither list together. With no list, every pair."""
+    first, second = set(kept), set(named)
+    return [
+        pair
+        for pair in combinations(sorted(set(entities)), 2)
+        if not first.issuperset(pair) and not second.issuperset(pair)
+    ]
+
+
 async def delete_links_outside(
     ch: Any,
     *,
@@ -82,9 +97,9 @@ async def delete_links_outside(
     rewrites every part holding a matching row, with its `by_fact` projection: a drop of
     hundreds of rows is one mutation where a list of its links is one per parameter
     batch. A link written to one of `values` after the caller read them is matched like
-    the ones it read. Each statement that names a row's values names that row's
-    entities. Parameters only: a mutation with a subquery is refused on a replicated
-    table."""
+    the ones it read (`pairs_outside` names the pairs it can be of). Each statement that
+    names a row's values names that row's entities. Parameters only: a mutation with a
+    subquery is refused on a replicated table."""
     by_row: dict[str, list[str]] = {}
     for memory_id, sha in values:
         by_row.setdefault(memory_id, []).append(sha)

@@ -172,3 +172,62 @@ async def test_no_value_sends_no_delete() -> None:
         ch, org="o", namespace="ns", values=[], kept={}, named={}
     )
     assert ch.calls == []
+
+
+def test_the_pairs_a_delete_takes_are_inside_neither_of_the_rows_lists() -> None:
+    # Fails when a pair inside one list counts as taken (the restore would write a link
+    # the delete left), and when a pair across the two lists or outside both does not:
+    # the delete matched its link, so the restore would leave it deleted.
+    pairs = edge_row_links.pairs_outside(
+        ["dave", "carol", "bob", "alice", "bob"], kept={"alice", "bob"}, named={"alice", "carol"}
+    )
+    assert ("alice", "bob") not in pairs  # inside the first list
+    assert ("alice", "carol") not in pairs  # inside the second
+    assert pairs == [
+        ("alice", "dave"),  # Dave is in neither list
+        ("bob", "carol"),  # each in a list, not the same one
+        ("bob", "dave"),
+        ("carol", "dave"),
+    ]
+
+
+def test_with_no_list_every_pair_of_the_entities_is_taken() -> None:
+    # Fails when the replay of a restore, which has no list of the delete, leaves a pair
+    # of the row's entities out, or pairs an entity with itself.
+    names = ["bob", "alice", "dave", "alice"]
+    assert edge_row_links.pairs_outside(names, (), ()) == [
+        ("alice", "bob"),
+        ("alice", "dave"),
+        ("bob", "dave"),
+    ]
+    assert edge_row_links.pairs_outside(["alice"], (), ()) == []
+
+
+def test_the_unread_links_of_a_row_are_those_of_the_value_it_holds_while_high() -> None:
+    # Fails when a row whose delete went in slices of values gets no link (the lists
+    # are the row's, whichever slice named the value it holds), when a row made plain
+    # or holding a value the delete did not name gets one, or when a pair the delete
+    # left is written.
+    from server.memory.app import edge_links
+
+    row, plain, revised = _ids(3)
+    held = f"{7:064x}"
+    deleted = {(row, f"{n:064x}", "alice", "carol") for n in range(2000)}
+    deleted.update({(plain, "a" * 64, "alice", "carol"), (revised, "a" * 64, "alice", "carol")})
+    names = ["alice", "bob", "erin"]
+    current = {
+        row: {"sha": held, "sensitivity": "high", "entities": names},
+        plain: {"sha": "a" * 64, "sensitivity": "low", "entities": names},
+        revised: {"sha": "b" * 64, "sensitivity": "high", "entities": names},
+    }
+    lists = dict.fromkeys(current, {"alice", "bob"})
+    assert edge_links._links_taken_unread(current, deleted, lists, lists) == {
+        (row, held, "alice", "erin"),
+        (row, held, "bob", "erin"),
+    }
+    # A replay has no list of the delete: every pair the high row names.
+    assert edge_links._links_taken_unread(current, deleted, {}, {}) == {
+        (row, held, "alice", "bob"),
+        (row, held, "alice", "erin"),
+        (row, held, "bob", "erin"),
+    }

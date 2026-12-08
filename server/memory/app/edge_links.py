@@ -5,7 +5,7 @@ entities a write declared again."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -212,7 +212,9 @@ async def _drop_links_of(
         if memory_id in high and not {a, b} <= high[memory_id]
     ]
     # Of the links read this matches `deleted` and no other: a link outside `drop` is of
-    # a pair in `keep`, and one its row names now is of a pair in `high`.
+    # a pair in `keep`, and one its row names now is of a pair in `high`. It also matches
+    # a link a write made since the last read to a pair in neither, which no read here
+    # saw: the restore writes those back from the two lists.
     await edge_row_links.delete_links_outside(
         ch,
         org=input.org,
@@ -222,7 +224,9 @@ async def _drop_links_of(
         named=high,
     )
     try:
-        await _restore_kept_links(input, drop, set(deleted), close_ids, ch=ch)
+        await _restore_kept_links(
+            input, drop, set(deleted), close_ids, ch=ch, kept=keep, named=high
+        )
     except Exception as e:  # noqa: BLE001 — recorded; the projection repair restores them
         log.warning(
             "%s: restore after dropping %d links failed (recorded): %s", op, len(deleted), e
@@ -257,7 +261,9 @@ async def restore_kept_links(payload: Mapping[str, Any], input: Any, *, ch: Any,
     """Replay the restore an EDGES_RESTORE `payload` records, against the rows as they are
     now. A row that holds the same value but was made 'high' again since gets back the
     links the DELETE took, and its drop runs again: that drop found none of them, so it
-    ended none of their edges."""
+    ended none of their edges. The payload holds no entity list of the DELETE, so a
+    'high' row that holds a value the DELETE named gets the link of every pair it names:
+    one that exists is written again and replaces itself."""
     links = [
         (str(m), str(sha), str(a), str(b), bool(gone)) for m, sha, a, b, gone in payload["links"]
     ]
@@ -277,13 +283,17 @@ async def _restore_kept_links(
     close_ids: list[str],
     *,
     ch: Any,
+    kept: Mapping[str, Collection[str]] | None = None,
+    named: Mapping[str, Collection[str]] | None = None,
     relink_high: bool = False,
 ) -> dict[str, int]:
     """After the DELETE, for the links of `drop` whose row holds them now (a write landed
     since the drop read them): write back those `deleted` took, and undo the ends this
-    drop's close (`close_ids`) stamped on their pairs. With `relink_high`, a 'high' row
-    holding the same value also gets back the `deleted` links to pairs it does not name;
-    returns those rows (memory_id -> version), whose drop is owed again."""
+    drop's close (`close_ids`) stamped on their pairs. The links the DELETE took that
+    the drop never read are written back too (`_links_taken_unread`, from the DELETE's
+    entity lists `kept` and `named`; a replay has neither). With `relink_high`, a 'high'
+    row holding the same value also gets back the `deleted` links to pairs it does not
+    name; returns those rows (memory_id -> version), whose drop is owed again."""
     rows = await query_all_sliced(
         ch,
         f"""
@@ -302,31 +312,72 @@ async def _restore_kept_links(
         "ids",
     )
     current = {str(r["id"]): r for r in rows}
-    links = []
+    back = _links_taken_unread(current, deleted, kept or {}, named or {})
     pairs = set()
     remade: dict[str, int] = {}
     for memory_id, sha, a, b in drop:
         row = current.get(memory_id)
         if row is None or str(row["sha"]) != sha:
             continue  # gone, or a later value: that write's own links and edges
-        named = set(set_entities.declared_entities(row["entities"]))
-        if row["sensitivity"] == "high" and not {a, b} <= named:
+        names = set(set_entities.declared_entities(row["entities"]))
+        if row["sensitivity"] == "high" and not {a, b} <= names:
             if not relink_high or (memory_id, sha, a, b) not in deleted:
                 continue
             remade[memory_id] = int(row["version"])
         else:
             pairs.add((a, b))
         if (memory_id, sha, a, b) in deleted:
-            writer = SimpleNamespace(
-                org=input.org, namespace=input.namespace, user_id=row["user_id"]
-            )
-            links.append(projections.edge_row_link(writer, memory_id, sha, (a, b)))
-    if links:
-        await ch.insert("loom.entity_edge_rows", links)
+            back.add((memory_id, sha, a, b))
+    if back:
+        await ch.insert(
+            "loom.entity_edge_rows",
+            [
+                projections.edge_row_link(
+                    SimpleNamespace(
+                        org=input.org,
+                        namespace=input.namespace,
+                        user_id=current[memory_id]["user_id"],
+                    ),
+                    memory_id,
+                    sha,
+                    (a, b),
+                )
+                for memory_id, sha, a, b in sorted(back)
+            ],
+        )
     await projections.reopen_closed_by(
         ch, org=input.org, namespace=input.namespace, close_ids=close_ids, pairs=sorted(pairs)
     )
     return remade
+
+
+def _links_taken_unread(
+    current: Mapping[str, Mapping[str, Any]],
+    deleted: Collection[edge_row_links.Link],
+    kept: Mapping[str, Collection[str]],
+    named: Mapping[str, Collection[str]],
+) -> set[edge_row_links.Link]:
+    """The links a drop's DELETE matched that the drop never read. The DELETE names
+    values and, for each row, two entity lists (`kept`, `named`: memory_id -> entities),
+    so of a write of one of those values that landed after the drop's last read it
+    takes each link to a pair in neither list. A 'high' row links the pairs of the
+    entities on it and no other, so for each 'high' row of `current` (memory_id -> the
+    row as it is now) that holds a value of `deleted`, those are the pairs of its
+    entities in neither list (`pairs_outside`). A row made plain is left out: the
+    entities on it may be the entity worker's tags, of which its writer linked no pair.
+    A row that holds another value is too: the DELETE did not name that value."""
+    values = {(memory_id, sha) for memory_id, sha, *_ in deleted}
+    taken: set[edge_row_links.Link] = set()
+    for memory_id, row in current.items():
+        sha = str(row["sha"])
+        if row["sensitivity"] != "high" or (memory_id, sha) not in values:
+            continue
+        entities = set_entities.declared_entities(row["entities"])
+        for a, b in edge_row_links.pairs_outside(
+            entities, kept.get(memory_id, ()), named.get(memory_id, ())
+        ):
+            taken.add((memory_id, sha, a, b))
+    return taken
 
 
 def drop_payload(versions: Mapping[str, int]) -> dict[str, Any]:
