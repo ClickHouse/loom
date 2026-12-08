@@ -411,7 +411,14 @@ async def _create_token(
             raise _invalid(
                 "captured credentials require auth, one named namespace and the writer role"
             )
-        if not await me_callers.caller_admin_of(org, explicit_names[0], subject):
+        from server.auth.authz import check_authorized
+
+        try:
+            await check_authorized(parent, Role.ADMIN, org=org, namespace=explicit_names[0])
+            admin_grant = await me_callers.caller_admin_of(org, explicit_names[0], subject)
+        except PermissionError:
+            admin_grant = False
+        if not admin_grant:
             raise HTTPException(
                 status_code=403,
                 detail={
