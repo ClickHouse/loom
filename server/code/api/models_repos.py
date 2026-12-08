@@ -83,8 +83,8 @@ class CodeRepoSummary(ProjectedRow):
     readable: bool = True
     # How the namespace is joined and where the caller stands, so the Code view can
     # render Join / Request access / Cancel without a second call. `my_status` is read
-    # from the caller's own rows: `member` when a live grant of its own exists, `pending`
-    # when a request is on file, else `none`.
+    # from the caller's own rows (a delegated token's creator's): `member` when a live
+    # grant exists there, `pending` when a request is on file, else `none`.
     join_policy: str = "approval"
     # The access class for this row: "restricted" where its entry (a registry
     # access row winning over the configuration), the classification snapshot or
@@ -93,10 +93,11 @@ class CodeRepoSummary(ProjectedRow):
     # repository is a member, and must still see "restricted".
     classification: str = ""
     my_status: str = "none"
-    # The caller's role on the entry (`admin` = maintainer), its own grant's or, for a
-    # service account that inherits its creator's grants, the creator's, so the card
-    # knows who may add a branch; where the entry came from (`config` = the operator's JSON,
-    # `registry` = added from the page); and a registry entry's first-index progress:
+    # The caller's role on the entry (`admin` = maintainer), its own grant's (a delegated
+    # token's creator's) or, for a service account that inherits its creator's grants,
+    # the creator's, so the card knows who may add a branch; where the entry came from
+    # (`config` = the operator's JSON, `registry` = added from the page); and a registry
+    # entry's first-index progress:
     # queued → cloning → indexing → embedding → ready | error, with a JSON detail
     # ({done, total, files_per_s, eta} while indexing, {chunks, embedded,
     # embedding_coverage} while embedding, {reason} on error) the card renders. Empty
