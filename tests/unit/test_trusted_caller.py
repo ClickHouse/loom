@@ -324,10 +324,9 @@ def test_an_acted_for_subject_is_checked_in_the_org_the_request_acts_in(
     with pytest.raises(PermissionError, match="token is for another org"):
         asyncio.run(authz.check_acted_for(acting, "acme"))
     assert read == ["clickhouse"]
-    # A caller that does reach another org is checked there, never in its own.
-    monkeypatch.setattr(authz, "acts_in_other_orgs", lambda auth: True)
+    # An org-wide (`*`) caller reaches every org and is checked in the one it acts in.
     read.clear()
-    asyncio.run(authz.check_acted_for(acting, "acme"))
+    asyncio.run(authz.check_acted_for(replace(acting, org="*"), "acme"))
     assert read == ["acme"]
 
 

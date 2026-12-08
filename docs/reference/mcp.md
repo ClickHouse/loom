@@ -279,8 +279,9 @@ What a client gets with and without a plugin is in
   instead, and on the `assistant` toolset a read that names no `namespace` or no `agent`
   follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
   argument the token may not act in is refused (`ORG_MISMATCH`): a token acts in its
-  own org, an org-wide (`*`) token or a platform admin in any org, the same rule as
-  over HTTP (`authz.may_act_in_org`). A restricted namespace still refuses every other
+  own org, an org-wide (`*`) token or a token that wields `platform_admin`
+  ([who wields platform_admin](../architecture/security.md#who-wields-platform_admin))
+  in any org, the same rule as over HTTP (`authz.may_act_in_org`). A restricted namespace still refuses every other
   org, platform admins included. `loom_search` takes no `namespace` argument: it
   searches the caller's home namespace and its other memory-kind namespaces, up to the
   fan-out cap. Naming another org, it searches the caller's namespaces of that org, the

@@ -431,7 +431,7 @@ async def _screen_tool_call(
         req_ns = None
     from server.auth.authz import may_act_in_org, with_unwielded_note
 
-    # The one cross-org rule (a platform admin may act in any org).
+    # The one cross-org rule (a token that wields platform_admin acts in any org).
     if req_org and not may_act_in_org(auth, req_org):
         # result-with-isError, not a JSON-RPC error frame (clients
         # drop conversation state on those) — so the agent reads

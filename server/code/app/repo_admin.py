@@ -18,8 +18,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.auth import authz
-from server.auth.context import current_caller
+from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import NotClaimed, account_change, admins_change
+from server.auth.jwt import AuthInfo
 from server.code.api.models_repos import (
     CodeRepoAddBranchInput,
     CodeRepoAddInput,
@@ -61,14 +62,11 @@ def _require_self_service() -> None:
         )
 
 
-def _is_platform_admin() -> bool:
+def _is_platform_admin(auth: AuthInfo | None) -> bool:
     """Whether the caller is a platform admin, for the two rules below: a token that
     wields the role (`AuthorizationClaims.wielded_roles`). A call without a principal
     counts only where auth is off: no transport then asks for a token, so there is
     no caller to refuse. Where auth is on such a call is no platform admin's."""
-    from server.auth.context import current_auth
-
-    auth = current_auth()
     if auth is None:
         return not settings.auth_actually_required()
     return auth.has_role(Role.PLATFORM_ADMIN)
@@ -77,16 +75,17 @@ def _is_platform_admin() -> bool:
 def _require_platform_admin() -> None:
     """With LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY, only a platform admin
     (`_is_platform_admin`) starts a remote job or adds an index."""
-    if settings.code_self_service_platform_admin_only and not _is_platform_admin():
-        from server.auth.authz import with_unwielded_note
-        from server.auth.context import current_auth
-
+    if not settings.code_self_service_platform_admin_only:
+        return
+    auth = current_auth()
+    if not _is_platform_admin(auth):
         message = (
             "only platform admins add repositories or branches on this deployment "
             "(LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY); ask the operator"
         )
-        auth = current_auth()
-        raise AuthInsufficientError(message if auth is None else with_unwielded_note(message, auth))
+        raise AuthInsufficientError(
+            message if auth is None else authz.with_unwielded_note(message, auth)
+        )
 
 
 async def _require_sandbox() -> None:
@@ -116,7 +115,6 @@ async def _require_sandbox() -> None:
 
 def _require_same_org(org: str) -> None:
     from server.auth.authz import may_act_in_org
-    from server.auth.context import current_auth
 
     auth = current_auth()
     if auth is not None and not may_act_in_org(auth, org):
@@ -128,7 +126,7 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
     repository with, so only a platform admin (`_is_platform_admin`) attaches one to an
     index or reads a remote under one, whatever LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY
     says. Anyone else is refused with `refusal`, before any remote job."""
-    if identity and not _is_platform_admin():
+    if identity and not _is_platform_admin(current_auth()):
         raise AuthInsufficientError(refusal)
 
 
@@ -771,7 +769,6 @@ async def _require_widening(input: Any, subject: str, ch: Any) -> None:
     """Widening a restricted branch, under the call's claims: `confirm` = namespace, and
     an admin grant of the caller's own there. A copy the next sync revokes, or one revoked
     since the gate passed, must not widen the branch and keep itself."""
-    from server.auth.context import current_auth
     from server.code.app.index import maintainers
 
     _require_confirm(input)

@@ -175,7 +175,7 @@ def test_a_platform_admin_it_does_not_wield_is_refused_on_both_saying_why(
     assert out["isError"] is True and out["structuredContent"]["code"] == "ORG_MISMATCH"
     assert out["structuredContent"]["error"].endswith(UNWIELDED_NOTE), out
     assert clients["ran"] == []
-    # Another org's admin learns the same as before: no sentence about a role it lacks.
+    # Another org's flat admin holds no platform_admin, so its refusal carries no note.
     assert UNWIELDED_NOTE not in _mcp(clients, "admin-p", "o")["structuredContent"]["error"]
 
 

@@ -9,6 +9,7 @@ reads `wielded_roles` too."""
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from types import SimpleNamespace
@@ -24,6 +25,7 @@ from server.code.app import repo_admin
 from server.code.domain.index import repos
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.grant_cache import GrantMap
+from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import handlers as erasure
 from server.identity.app import namespace_classification as classification
 from server.knowledge.app import sources
@@ -54,10 +56,9 @@ HOLDS_ONLY = {
     "third-party session": _person(session_id="family-1"),
     "impersonated subject": _person(impersonated_by="sa:gateway"),
     "scoped token": _person(ns_roles=(("personal", "admin"),)),
-    # The gate admits a delegated token on its creator's live account and grants, which top
-    # at admin, whatever role the token holds (`_check_creator`, `_check_delegated`), so it is
-    # refused at the four gate rows on `main` too: those rows keep that so. Its other rows
-    # read the token's role and test the rule.
+    # The gate refuses it at the four gate rows on its creator's live account and grants,
+    # which top at admin, whatever role it holds (`_check_creator`, `_check_delegated`).
+    # Its other rows read the token's role.
     "delegated token": _person(creator="ops@example.com", parents=("parent-token",)),
 }
 
@@ -77,11 +78,6 @@ async def _admits_as(auth: AuthInfo, check: Callable[[], None]) -> bool:
         except AuthInsufficientError:
             return False
     return True
-
-
-async def _bool_as(auth: AuthInfo, check: Callable[[], Any]) -> bool:
-    with acting_as(auth):
-        return bool(check())
 
 
 async def _no_collection_filter(auth: AuthInfo) -> bool:
@@ -125,7 +121,7 @@ SITES: dict[str, Callable[[AuthInfo], Awaitable[bool | None]]] = {
     "global blacklist pattern": lambda a: _admits_as(
         a, lambda: blacklist._require_scope_authority("global", "add")
     ),
-    "repository self-service": lambda a: _bool_as(a, repo_admin._is_platform_admin),
+    "repository self-service": lambda a: _ok(repo_admin._is_platform_admin(a)),
     "assigned source removal": lambda a: _admits_as(
         a, lambda: sources._require_registrant_or_operator(_ASSIGNED)
     ),
@@ -255,17 +251,43 @@ async def test_a_refusal_says_why_a_held_platform_admin_does_not_count() -> None
         assert str(refused.value).endswith(f". {authz.UNWIELDED_NOTE}")
 
 
-async def test_the_self_service_refusal_says_why_a_held_platform_admin_does_not_count(
-    monkeypatch: pytest.MonkeyPatch,
+def _erasure(scope_type: str, scope_value: str) -> Awaitable[Any]:
+    asked = ErasureRequestInput(
+        org=HOME, scope_type=scope_type, scope_value=scope_value, requester="ops@example.com"
+    )
+    return erasure.handle_erasure_request(asked)
+
+
+# Each refusal outside the gate that turns on the role, made as the current principal.
+NOTED: dict[str, Callable[[AuthInfo], Any]] = {
+    "global blacklist pattern": lambda a: blacklist._require_scope_authority("global", "add"),
+    "erasure of a mirror": lambda a: _erasure("namespace", "acl-" + "0" * 24),
+    "erasure of a namespace list": lambda a: _erasure("namespace_list", '["team-a", "team-b"]'),
+    "collection gate": lambda a: sharing.check(a, Role.ADMIN, OTHER, "col-team"),
+    "assigned source removal": lambda a: sources._require_registrant_or_operator(_ASSIGNED),
+    "self-service repository rule": lambda a: repo_admin._require_platform_admin(),
+}
+
+
+async def _refusal(auth: AuthInfo, check: Callable[[AuthInfo], Any]) -> str:
+    with acting_as(auth):
+        try:
+            made = check(auth)
+            if inspect.isawaitable(made):
+                await made
+        except PermissionError as refused:  # AuthInsufficientError included
+            return str(getattr(refused, "message", refused))
+    raise AssertionError("admitted")
+
+
+@pytest.mark.parametrize("site", list(NOTED))
+async def test_a_refusal_off_the_gate_says_why_a_held_platform_admin_does_not_count(
+    monkeypatch: pytest.MonkeyPatch, site: str
 ) -> None:
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_self_service_platform_admin_only", True)
     for auth in HOLDS_ONLY.values():
-        with acting_as(auth), pytest.raises(AuthInsufficientError) as refused:
-            repo_admin._require_platform_admin()
-        assert refused.value.message.endswith(f". {authz.UNWIELDED_NOTE}")
-    with acting_as(replace(WIELDS["password sign-in"], roles=(Role.WRITER,))):
-        with pytest.raises(AuthInsufficientError) as refused:
-            repo_admin._require_platform_admin()
-    assert authz.UNWIELDED_NOTE not in refused.value.message
+        assert (await _refusal(auth, NOTED[site])).endswith(f". {authz.UNWIELDED_NOTE}")
+    writer = replace(WIELDS["password sign-in"], roles=(Role.WRITER,))
+    assert authz.UNWIELDED_NOTE not in await _refusal(writer, NOTED[site])
