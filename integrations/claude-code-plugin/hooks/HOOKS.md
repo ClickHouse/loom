@@ -158,6 +158,7 @@ receives on stdout.
 | UserPromptSubmit, detached                                    | loom-run              | prompt, session_id                 | none                                                | run.begin on the first prompt; appends the turn journal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_RUN_LEDGER=off`              |
 | UserPromptSubmit, detached                                    | loom-namespace-health | cwd, session_id                    | none                                                | namespace.audit, once per session; the verdict goes to the session's state file                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `LOOM_NAMESPACE_HEALTH=off`        |
 | PreToolUse Read\|Grep, and Bash for a command that runs `gh`  | loom-code-shunt       | tool_name, tool_input, cwd         | JSON permission decision                            | code.repos; one code.outline, code.symbol or tracker.duplicate_check before a deny; deny text                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `LOOM_CODE_SHUNT=off`              |
+| PreToolUse Bash for a command that names `pytest`             | loom-test-limit       | tool_name, tool_input, cwd         | JSON updatedInput                                   | none: reads the test cost row the session's prompt kept; gives a call that runs that file whole the timeout the line names                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | PreToolUse Edit\|Write\|MultiEdit\|NotebookEdit               | loom-file-context     | tool_input, session_id, agent_id   | JSON additionalContext                              | memory.for_file, unless this agent context was shown the file in the last 30 min                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `LOOM_FILE_CONTEXT=off`            |
 | PostToolUse Read\|Grep\|Bash, in loom-record                  | loom-file-context     | tool_*, cwd, session_id, agent_id  | JSON additionalContext                              | memory.for_file for each file of the checkout the call read that this agent context has not been shown: at most three per call, 40 per session                                                                                                                                                                                                                                                                                                                                                                                                   | `LOOM_FILE_CONTEXT=off`            |
 | PostToolUse loom tools, in loom-record                        | loom-mentor-hint      | tool_name, tool_response           | JSON additionalContext                              | none                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `LOOM_MENTOR_HINTS=off`            |
@@ -280,6 +281,7 @@ record: the run and its usage counters.
 | loom-session-memory   | memory                                                                                                                      |
 | loom-session-start    | memory (pack, tag, task, brief, collections and recording lines, the command conventions state); code (scope, map)          |
 | loom-test-gate        | code                                                                                                                        |
+| loom-test-limit       | memory: reads the test cost row the session's prompt kept and sends nothing                                                 |
 | loom-test-report      | ledger: reads the session's own test report in every mode and sends nothing; memory: notes what a run of one test file cost |
 | loom-usage            | ledger                                                                                                                      |
 | loom-validate-gate    | memory                                                                                                                      |
@@ -663,6 +665,9 @@ in.
   search the agent chose, and a refusal of one costs the session a model
   request. The shell rules below apply under Codex, whose shell is its only
   way to read a file.
+  A second handler of the same group starts **loom-test-limit** before a
+  Bash call whose command names `pytest` (its `if`, `Bash(*pytest*)`): a
+  command that names both starts both scripts.
   In a loom-indexed repo, a whole-file Read or `cat` of
   a file longer than LOOM_SHUNT_MAX_LINES (default 800) is denied with the
   file's declarations (lines, qualified name, header) from one code.outline
@@ -1168,7 +1173,26 @@ than the default 120000 ms.` The sentence on a filtered run is printed
   longest a call can ask for by default (a run over 400 s), the sentence
   names that limit and ends
   `more than the longest a call can ask for, 600000 ms` in place of the
-  default (`renderCost` in lib/test-cost.mjs). namespace.audit leaves reads
+  default (`renderCost` in lib/test-cost.mjs).
+  **The timeout of a whole run.** A session that starts the whole run with
+  no timeout has the call moved to the background when the default is
+  reached, and then spends model requests waiting for the run and reading
+  its output. Under Claude Code, hooks/loom-test-limit.mjs gives such a
+  call the timeout the line named (`callLimit` in lib/test-cost.mjs): its
+  answer is the call's own input with `timeout` set, and no permission
+  decision. A call is changed when the session's prompt kept the row in
+  the checkout the session's folder is in, the row's timeout is over the
+  default and no more than a call can ask for, the command starts a pytest
+  run in the checkout that names the row's file with no node id and no
+  option that selects cases (`runsWhole` in lib/test-gate.mjs), the call
+  is not started in the background, and it asks for a shorter timeout or
+  for none. Other commands may stand before the run and after it, and the
+  run may name other files: such a call may still outlast the timeout,
+  and is then moved to the background as before. The hook reads the
+  session's state and sends nothing. It runs where the memory plane does,
+  as the script that reads the row, and `LOOM_TEST_REPORT=off` stops it
+  with the line. The Codex plugin and
+  `hooks.generic.json` do not wire it. namespace.audit leaves reads
   of the row's key out of its exact-key count (`exact_key_store` from rule
   version 3) and the mentor out of the agent's exact-key reads
   (`HOOK_READ_KEYS` in server/memory/domain/namespace_shapes.py), so the

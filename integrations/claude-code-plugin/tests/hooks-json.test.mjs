@@ -15,10 +15,11 @@ const manifest = JSON.parse(fs.readFileSync(path.join(here, "..", "hooks", "hook
 
 /** The script names hooks.json wires under `event`, for `tool` when it names
  *  one, and of those the ones the host starts for `input` when it is given. */
-function wired(event, tool, input) {
+function wired(event, tool, input, keep = () => true) {
   return manifest.hooks[event]
     .filter((g) => tool === undefined || !g.matcher || g.matcher === "*" || matchesTool(g.matcher, tool))
     .flatMap((g) => g.hooks)
+    .filter(keep)
     .filter((h) => input === undefined || hostStarts(h, tool, input))
     .map((h) => h.args[0].match(/hooks\/(loom-[a-z-]+)\.mjs$/)[1]);
 }
@@ -45,7 +46,10 @@ test("the host starts at most one process per event, and per tool call before an
   for (const event of Object.keys(manifest.hooks)) {
     const perTool = /ToolUse/.test(event);
     for (const tool of perTool ? TOOLS : [undefined]) {
-      assert.ok(wired(event, tool).length <= 1, `${event} ${tool || ""}: ${wired(event, tool)}`);
+      // A handler with an `if` starts for the commands its rule takes: the
+      // next test counts those.
+      const always = wired(event, tool, undefined, (h) => !h.if);
+      assert.ok(always.length <= 1, `${event} ${tool || ""}: ${always}`);
     }
   }
   for (const event of ["UserPromptSubmit", "PostToolUseFailure", "PreCompact", "Stop", "SessionEnd"]) {
@@ -54,22 +58,30 @@ test("the host starts at most one process per event, and per tool call before an
   for (const tool of TOOLS) assert.deepEqual(wired("PostToolUse", tool), ["loom-record"], tool);
 });
 
-test("before a shell command the host starts a process only for one that runs gh", () => {
+test("before a shell command the host starts a process only for one that runs gh or names pytest", () => {
   // The shunt reads a shell command for one thing under Claude Code, a GitHub
   // issue search the tracker record answers. Its reads and searches are the
   // Read and Grep tools': a shell command the agent chose is never refused,
-  // and waits for no process.
+  // and waits for no process. A command that names pytest starts the script
+  // that may give its call a longer timeout (loom-test-limit).
   const before = (command) => wired("PreToolUse", "Bash", { command });
   for (const command of [
     'grep -n "SerializedInstances" tests/db/test_writer.py',
     "sed -n '120,160p' app/db/models/base.py",
     "cat src/app.py",
     "cd /work/app && git diff --stat; ls",
-    "python -m pytest tests/test_app.py -q",
+    "python -m mypy --no-incremental src/app.py",
     "sed -i s/a/b/ src/app.py",
     "echo gh issue list",
   ]) {
     assert.deepEqual(before(command), [], command);
+  }
+  for (const command of [
+    "python -m pytest tests/test_app.py -q",
+    "cd /work/app && TZ=UTC .venv/bin/pytest -q tests 2>&1 | tail -3",
+    "sed -i s/a/b/ src/app.py; python -m pytest -q -n8 tests/test_big.py tests/test_app.py",
+  ]) {
+    assert.deepEqual(before(command), ["loom-test-limit"], command);
   }
   for (const command of [
     'gh issue list --search "crash on startup"',
@@ -81,12 +93,15 @@ test("before a shell command the host starts a process only for one that runs gh
   // The Read and Grep tools start it for every call: no `if` narrows them.
   assert.deepEqual(wired("PreToolUse", "Read", { file_path: "/repo/src/app.py" }), ["loom-code-shunt"]);
   assert.deepEqual(wired("PreToolUse", "Grep", { pattern: "x", path: "/repo" }), ["loom-code-shunt"]);
-  // The one `if` in the wiring, in the form the host reads: one permission rule.
+  // The two `if`s in the wiring, each in the form the host reads: one permission rule.
   const narrowed = Object.values(manifest.hooks)
     .flat()
     .flatMap((g) => g.hooks.map((h) => [g.matcher, h.if]))
     .filter(([, rule]) => rule !== undefined);
-  assert.deepEqual(narrowed, [["Bash", "Bash(gh *)"]]);
+  assert.deepEqual(narrowed, [
+    ["Bash", "Bash(gh *)"],
+    ["Bash", "Bash(*pytest*)"],
+  ]);
 });
 
 test("a script the launcher runs is never wired beside it", () => {
