@@ -32,7 +32,7 @@ ORG = "clickhouse"
 CODE_NS = "code-clickhouse"
 MEMORY_NS = "team-notes"
 # The hints a refusal on a repository ends with, word for word: the caller's own join, and
-# a scoped token's, whose subject joins with another token (it cannot call namespace.join).
+# a scoped token's, which cannot call namespace.join: a maintainer's grant to its subject.
 JOIN = (
     " This is a repository namespace: unless it is closed, join it from the dashboard's "
     "Repositories page or with namespace.join and role viewer, or call code.repos to see what "
@@ -59,7 +59,8 @@ NO_WRITE_HOW = (
 # A write that is not a member's own needs a maintainer's grant, which a reader's join does not give.
 MAINTAINER_HINT = (
     " This is a repository namespace: unless it is closed, ask the repository's maintainers for "
-    "maintainer access with namespace.join and role admin."
+    "maintainer access from the dashboard's Repositories page or with namespace.join and role "
+    "admin."
 )
 # A delegated token is admitted through its creator, whose join is the remedy: a reader's, or
 # where only a maintainer's grant admits the call, a request for maintainer access.
@@ -69,7 +70,8 @@ CREATOR_JOIN = (
 )
 CREATOR_ASK = (
     "unless it is closed, the account that created this token can ask the repository's "
-    "maintainers for maintainer access with namespace.join and role admin."
+    "maintainers for maintainer access from the dashboard's Repositories page or with "
+    "namespace.join and role admin."
 )
 # The grant read the plane fixture replaces, for a test that reads through inheritance.
 _LOOKUP_GRANT = authz._lookup_grant
@@ -143,25 +145,35 @@ def plane(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("auth", "hint"),
+    "auth",
     [
         # A bot's or an agent's scoped token: its subject holds no other token to join with.
-        pytest.param(_scoped(), SCOPED_JOIN, id="service-account"),
+        pytest.param(_scoped(), id="service-account"),
+        # grants.create takes a person's spelling too, whatever the token's `sa` claim says.
         pytest.param(
             replace(_scoped(), subject="alice@example.com", is_service_account=False),
-            SCOPED_JOIN.replace("grants.create", "grants.invite"),
             id="person",
         ),
     ],
 )
 async def test_scoped_token_refused_on_a_repository_names_the_grant(
-    plane, auth: AuthInfo, hint: str
+    plane, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo
 ) -> None:
+    """Refused a read of a repository its role map does not name, a scoped token is told of
+    a maintainer's viewer grant to its subject, and admitted once its subject holds one."""
+    granted = False
+
+    async def _grant(*_a: object) -> Role | None:
+        return Role.VIEWER if granted else None
+
+    monkeypatch.setattr(authz, "_lookup_grant", _grant)
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
     msg = str(ei.value)
     assert f"cannot access {ORG}/{CODE_NS}" in msg
-    assert msg.endswith(hint)
+    assert msg.endswith(SCOPED_JOIN)
+    granted = True
+    await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
 
 
 @pytest.mark.asyncio
@@ -200,12 +212,11 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_grant(
     op: SimpleNamespace,
 ) -> None:
     """A grant admits a repository member's own write (`member_writes`), so a scoped token's
-    memory.set, memory.update or memory.delete on the repository it names is refused with
-    a maintainer's grant to its subject, and admitted once it holds one, through the
-    transports' gate. Capped at a
-    grant that is gone, it holds no access there whatever role it was minted with, and so
-    would a token minted anew: only a token whose subject never held a grant there is told
-    to mint one."""
+    memory.set, memory.update or memory.delete on the repository it names is refused with a
+    hint that names a maintainer's grant to its subject, and admitted once the subject holds
+    one, through the transports' gate. Capped at a grant that is gone, it holds no access
+    there whatever role it was minted with, and so would a token minted anew: only a token
+    whose subject never held a grant there is told to mint one."""
     joined = False
 
     async def _cap(*_a: object) -> int | None:
@@ -860,21 +871,30 @@ async def test_a_scoped_token_with_no_live_grant_is_told_of_a_grant_only_if_its_
     plane, monkeypatch: pytest.MonkeyPatch, own: str, offered: bool
 ) -> None:
     """A scoped token whose subject's grant on the repository is gone holds nothing there.
-    A maintainer's grant helps only when the token's own role reaches the op: an approved
-    request gives at most the lower of the two."""
+    A maintainer's grant helps only when the token's own role reaches the op: a grant gives
+    it at most the lower of the two."""
+    cap = 0
 
-    async def _dead(*_a: object) -> int:
-        return 0
+    async def _cap(*_a: object) -> int:
+        return cap
 
-    monkeypatch.setattr(authz, "claim_cap", _dead)
+    monkeypatch.setattr(authz, "claim_cap", _cap)
+    auth = _scoped(CODE_NS, own)
     with pytest.raises(PermissionError) as ei:
-        await authz.check_authorized(_scoped(CODE_NS, own), Role.ADMIN, org=ORG, namespace=CODE_NS)
+        await authz.check_authorized(auth, Role.ADMIN, org=ORG, namespace=CODE_NS)
     capped = (
         f"this token's claim on {ORG}/{CODE_NS} goes no further than the grant held there, "
         "which does not allow ADMIN. To hold it, the grant held there and the token's own "
         "role must both allow ADMIN."
     )
     assert str(ei.value) == capped + (SCOPED_ASK if offered else "")
+    # The admin grant the hint names admits the call exactly where the hint was offered.
+    cap = grant_rank("admin")
+    if offered:
+        await authz.check_authorized(auth, Role.ADMIN, org=ORG, namespace=CODE_NS)
+    else:
+        with pytest.raises(PermissionError):
+            await authz.check_authorized(auth, Role.ADMIN, org=ORG, namespace=CODE_NS)
 
 
 @pytest.mark.asyncio

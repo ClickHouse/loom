@@ -853,9 +853,9 @@ def _scoped_refusal(
     grant row, `cap`) is below `required_role`."""
     own = _scoped_role(auth, required_role, org, namespace, cap=None)
     if member_write and own is not None and _is_code_namespace(org, namespace):
-        # A join admits a member's own write on a repository (`member_writes`); the hint goes
+        # A grant admits a member's own write on a repository (`member_writes`); the hint goes
         # only to a token whose own write claim reaches it. Under a grant row there, a token
-        # minted anew is capped as this one is, so only the join is named.
+        # minted anew is capped as this one is, so only the grant is named.
         minted = (
             f" To hold it: a token minted with {required_role.name} on that namespace."
             if cap is None
@@ -871,7 +871,7 @@ def _scoped_refusal(
     live = rank_role(cap) if cap is not None else None
     if cap is not None and own is not None and (live is None or live < required_role):
         # The grant is below the role or not live, and the token's own role may be below it
-        # too: raising one alone admits nothing while the other stays below. A join helps
+        # too: raising one alone admits nothing while the other stays below. A grant helps
         # only with no live grant there and a token whose own role reaches the op. Where
         # the grant allows the role, the token's own role is what refuses (the text below).
         return _refused(
@@ -1091,10 +1091,9 @@ _RAISE_GRANT = "An admin of the namespace can raise the grant."
 _JOIN_READER = (
     "join it from the dashboard's Repositories page or with namespace.join and role viewer"
 )
-# The request is named as namespace.join alone: on the dashboard a branch whose request waits
-# offers only Withdraw, and namespace.join replaces that request.
 _ASK_MAINTAINERS = (
-    "ask the repository's maintainers for maintainer access with namespace.join and role admin"
+    "ask the repository's maintainers for maintainer access from the dashboard's Repositories "
+    "page or with namespace.join and role admin"
 )
 
 
@@ -1104,15 +1103,14 @@ def _join_hint(auth: AuthorizationClaims, *, reader: bool) -> str:
     creator's grant, so its creator joins. A scoped token cannot call namespace.join, which
     names no namespace for its per-namespace roles (`_check_scoped_without_target`), and its
     subject is most often a bot's or an agent's, which holds no other token: a maintainer's
-    grant to the subject admits it, on a closed repository too. A closed repository takes
-    no join, and its rule is not read here (`_refused` reads nothing), so each join hint
-    says so."""
+    grant to the subject admits it, on a closed repository too. grants.create takes any
+    subject's spelling. A closed repository takes no join, and its rule is not read here
+    (`_refused` reads nothing), so each join hint says so."""
     if auth.has_ns_roles() and not auth.creator:
-        op = "grants.create" if auth.is_service_account else "grants.invite"
         role = "viewer" if reader else "admin"
         return (
             " This is a repository namespace: a maintainer of it can grant the token's "
-            f"subject {role} there with {op}."
+            f"subject {role} there with grants.create."
         )
     how = _JOIN_READER if reader else _ASK_MAINTAINERS
     if auth.creator:
