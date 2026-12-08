@@ -464,6 +464,7 @@ async def _loom_search_capture_levels_seen(
 
     monkeypatch.setattr(llm_client, "get_llm_client", lambda: _Client())
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: "o")
     monkeypatch.setattr("server.auth.fanout.resolve_fanout", _fanout)
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search_leg)
     monkeypatch.setattr(

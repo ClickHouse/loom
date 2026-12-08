@@ -180,21 +180,6 @@ test("transcriptTurns keeps the pointer to a pasted image and to an image a tool
   assert.ok(!JSON.stringify(turns).includes("AAAA"));
 });
 
-test("the session-memory body carries the keys the session recalled, deduped and capped", () => {
-  const scope = { org: "o", namespace: "jdoe-ns", agent: "claude-code", tags: [] };
-  const turns = [
-    { role: "user", content: "what is my coffee type?", timestamp: "2026-09-20T08:00:00Z" },
-    { role: "assistant", content: "Espresso, as you told me.", timestamp: "2026-09-20T08:00:05Z" },
-    { role: "user", content: "thanks", timestamp: "2026-09-20T08:00:09Z" },
-  ];
-  const b = sessionMemoryBody(scope, { session_id: "s1" }, turns, {
-    recalledKeys: ["coffee_type", "coffee_type", "", "where_i_live"],
-  });
-  assert.deepEqual(b.recalled_keys, ["coffee_type", "where_i_live"]);
-  const none = sessionMemoryBody(scope, { session_id: "s1" }, turns);
-  assert.equal(none.recalled_keys, undefined, "nothing recalled: no field");
-});
-
 // What the session's own Loom tool calls carried rides to the
 // extractor, so a fact restating it is dropped as an echo.
 const loomSession = [
@@ -264,7 +249,6 @@ test("sessionToolEchoes: loom tool args and results ride, asks and other tools d
     !e.values.some((v) => v.includes("drwxr-xr-x") || v.includes("/some/where")),
     "a non-loom tool is not an echo",
   );
-  assert.deepEqual(e.keys.sort(), ["test/loomcheck/pref", "user_merge"], "keys named or served; chunks excluded");
 });
 
 test("sessionToolEchoes reads a Codex rollout's McpToolCall items", () => {
@@ -333,7 +317,6 @@ test("sessionToolEchoes reads a Codex rollout's McpToolCall items", () => {
     !e.values.some((v) => v.includes("drwxr-xr-x") || v.includes("nothing here")),
     "another server is not an echo",
   );
-  assert.deepEqual(e.keys, ["test/loomcheck-cx/pref"]);
 });
 
 test("the primer attachment never becomes a turn the extractor reads", () => {
@@ -345,15 +328,12 @@ test("the primer attachment never becomes a turn the extractor reads", () => {
   );
 });
 
-test("the session-memory body carries session_values and merges the echoed keys into recalled_keys", () => {
+test("the session-memory body carries session_values and no recalled keys", () => {
   const scope = { org: "o", namespace: "n", agent: "claude-code", tags: [] };
   const turns = transcriptTurns(loomSession);
-  const b = sessionMemoryBody(scope, { session_id: "s1" }, turns, {
-    recalledKeys: ["k0"],
-    echoes: sessionToolEchoes(loomSession),
-  });
+  const b = sessionMemoryBody(scope, { session_id: "s1" }, turns, { echoes: sessionToolEchoes(loomSession) });
   assert.ok(b.session_values.includes("I prefer squash merges for small PRs"));
-  assert.deepEqual(b.recalled_keys.sort(), ["k0", "test/loomcheck/pref", "user_merge"]);
+  assert.equal(b.recalled_keys, undefined);
   const none = sessionMemoryBody(scope, { session_id: "s1" }, turns, {});
   assert.equal(none.session_values, undefined);
 });
@@ -377,7 +357,6 @@ test("sessionToolEchoes is bounded", () => {
   }
   const e = sessionToolEchoes(big);
   assert.ok(e.values.length <= 80 && e.values.join("").length <= 80000 && e.values.every((v) => v.length <= 8000));
-  assert.ok(e.keys.length <= 200);
 });
 
 // A Codex result whose text is a pointer to a stored result is read
@@ -1136,11 +1115,10 @@ test("the recalled stash survives a window and is removed at the end", async () 
     appendRecalledStash("stash", ["deploy/window"], w.tmp);
     w.say("stash", 2);
     await w.fire("PreCompact", "stash");
-    assert.deepEqual((await w.sent("stash"))[0].recalled_keys, ["deploy/window"]);
+    assert.equal((await w.sent("stash"))[0].recalled_keys, undefined);
     assert.deepEqual(readRecalledStash("stash", w.tmp), ["deploy/window"]);
     w.say("stash", 2);
     await w.fire("SessionEnd", "stash");
-    assert.deepEqual((await w.sent("stash"))[1].recalled_keys, ["deploy/window"]);
     assert.equal(fs.existsSync(recalledStashPath("stash", w.tmp)), false);
   } finally {
     await w.close();

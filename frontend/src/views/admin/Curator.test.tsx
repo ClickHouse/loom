@@ -11,6 +11,7 @@ import {
 } from "../../api";
 import {
   curatorStatus,
+  type CuratorDraft,
   type CuratorFinding,
   type CuratorLastPass,
   type CuratorSetup,
@@ -831,5 +832,57 @@ describe("CuratorPanel's Stewardship card", () => {
     cleanup();
     await show({ ...FULL, stewardship: null });
     expect(screen.queryByRole("region", { name: "Stewardship" })).toBeNull();
+  });
+});
+
+describe("CuratorPanel's Drafted answers card", () => {
+  const draft = (n: number): CuratorDraft => ({
+    candidate_id: `candidate-${n}`,
+    memory_key: `curator/gap/00${n}`,
+    content_sha256: "a".repeat(64),
+    question: "what is the refund window",
+    question_state: "current",
+    evidence: { verdict: "found", passage: "The refund window is thirty days.", quote_spans: [[4, 17]] },
+  });
+  const draftsCard = () => within(card("Drafted answers"));
+
+  // Fails when the open drafts are not counted against the cap, when a draft has no link to
+  // its review, when the link opens another tab or names no candidate, or when the card
+  // shows a passage or a question.
+  it("shows drafted answers against the cap", async () => {
+    const { container } = await show({
+      ...FULL,
+      drafts: { open: 2, cap: 20, items: [draft(1), draft(2)], unavailable: "" },
+    });
+    expect(cards()).toEqual(["Proposals", "Drafted answers", ...CARDS.slice(1)]);
+    const shown = draftsCard();
+    expect(shown.getByText(/^2 of 20 waiting for review\./)).toBeInTheDocument();
+    expect(shown.getAllByRole("button").map((b) => b.textContent)).toEqual(["curator/gap/001", "curator/gap/002"]);
+    expect(card("Drafted answers")).not.toHaveTextContent("thirty days");
+    expect(card("Drafted answers")).not.toHaveTextContent("what is the refund window");
+    expect(await axeViolations(container)).toEqual([]);
+
+    await userEvent.click(shown.getByRole("button", { name: "Review the draft curator/gap/002" }));
+    expect(useStore.getState().view).toBe("admin:review_queue");
+    const query = new URLSearchParams(window.location.search);
+    expect(query.get("tab")).toBe("learnings");
+    expect(query.get("candidate")).toBe("candidate-2");
+  });
+
+  // Fails when a namespace with no draft shows a count or a list, when a section that could
+  // not be read says no draft waits, or when a server without the section draws the card.
+  it("says when no draft waits, when the section was not read, and nothing without it", async () => {
+    await show({ drafts: { open: 0, cap: 20, items: [], unavailable: "" } });
+    expect(draftsCard().getByText("No drafts waiting")).toBeInTheDocument();
+    expect(draftsCard().queryByRole("button")).toBeNull();
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+    await show({ drafts: { open: 0, cap: 20, items: [], unavailable: "unreadable" } });
+    expect(draftsCard().getByText("The drafted answers could not be read just now.")).toBeInTheDocument();
+    expect(draftsCard().queryByText("No drafts waiting")).toBeNull();
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+    await show(FULL);
+    expect(screen.queryByRole("region", { name: "Drafted answers" })).toBeNull();
   });
 });

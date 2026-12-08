@@ -544,6 +544,16 @@ _WORKERS: tuple[_Worker, ...] = (
         # the retirement queue, which stops starting sources at three quarters
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Builds, verifies and drops the document vector index of each namespace whose
+    # method is `hnsw`; one read of the state table when there is none.
+    _Worker(
+        "knowledge_vector_index",
+        "server.knowledge.workers.vector_index",
+        None,
+        60,
+        # the work a pass starts inside its budget, and the statements that end it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     _Worker(
         "knowledge_source_push",
         "server.knowledge.workers.source_push",

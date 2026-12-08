@@ -934,7 +934,7 @@ def test_marked_fields_are_unlisted_but_still_accepted():
             "source_resource_id",
             "if_match_sha256",
         },
-        "memory.set_from_messages": {"defer", "recalled_keys", "record_schema"},
+        "memory.set_from_messages": {"defer", "record_schema"},
         "context.pack": {"include_runs", "only_sections", "token_budget"},
         "code.callers": {"edge_kinds", "include_ambiguous", "max_nodes"},
     }

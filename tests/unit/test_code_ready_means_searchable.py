@@ -471,7 +471,7 @@ async def test_code_repos_rows_carry_searchable_at_the_configured_threshold(
     monkeypatch.setattr(authz, "check_authorized", _allow)
 
     async def _state(auth: Any) -> Any:
-        return {}, {}, {}, None
+        return repos_mod._DirectoryState({}, {}, {}, {}, None)
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     index_status.reset_repo_status_cache()

@@ -31,7 +31,9 @@ import {
   proposeRevision,
   type RevisionSuggestion,
 } from "../../api";
+import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { CuratorPanel } from "./Curator";
+import { CuratorDraftPanel, DRAFT_NEEDS_PERSON, DRAFT_NOT_READ } from "./CuratorDraftReview";
 import { DefinitionsPanel } from "./Definitions";
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
@@ -364,6 +366,8 @@ export function ReviewQueue() {
           if (t !== "reports") setViewParam("report", null);
           // The item a link marked on the Stewardship tab: a later return marks nothing.
           if (t !== "stewardship") for (const key of STEWARDSHIP_ITEM_KEYS) setViewParam(key, null);
+          // A review candidate belongs to the Learnings tab, which opens its review.
+          if (t !== "learnings") setViewParam("candidate", null);
         }}
       >
         <Tabs.TriggersList className="mb-5" aria-label="Review queue">
@@ -957,6 +961,7 @@ const isAgentRule = (r: LearningEntry) => r.source_kind === "assistant_turn";
 const SOURCE_LABEL: Record<string, string> = {
   assistant_turn: "A bot's rule about itself",
   conversation_seeder: "Seen in conversations",
+  curator_draft: "Drafted by the curator from a shared document",
   knowledge_gap: "Drafted from a knowledge gap",
   memory_supporters: "Backed by several writers",
   query_history: "Drafted from query history",
@@ -988,6 +993,9 @@ function supportLabel(r: LearningEntry): string {
 
 const isDefinitionDraft = (r: LearningEntry) => r.source_kind === "query_history" || r.source_kind === "knowledge_gap";
 
+// An answer the curator drafted from a shared document: only an admin lists one.
+const isCuratorDraft = (r: LearningEntry) => r.source_kind === "curator_draft";
+
 function DefinitionDraftValue({ value }: { value: unknown }) {
   const [expanded, setExpanded] = useState(false);
   const text = formatValue(value);
@@ -1015,6 +1023,19 @@ function LearningsPanel({
   const [reason, setReason] = useState<Record<string, string>>({});
   const seeded = useRef(initialPending != null);
   const [reload, setReload] = useState(0);
+  // What the curator's report holds of each pending draft in the list: the question it
+  // answers and the passage it quotes. A draft the report does not hold, from a server
+  // without the section or a read that failed, stays an ordinary candidate.
+  const statusReason = useOpReason("curator.status", identity.namespace);
+  const whoami = useStore((s) => s.whoami);
+  const [drafts, setDrafts] = useState<Map<string, CuratorDraft>>(new Map());
+  // The draft whose review is open: the one the address names, until another is opened.
+  const [opened, setOpened] = useState<string | null>(() => urlParam("candidate"));
+  const draftIds = status === "pending" ? (rows ?? []).filter(isCuratorDraft).map((r) => r.candidate_id) : [];
+  const draftKey = draftIds.join(",");
+  // Accept stays in view for a caller who is no person, with the server's reason.
+  const personReason =
+    !whoami?.authenticated || !whoami.subject || whoami.is_service_account !== false ? DRAFT_NEEDS_PERSON : null;
   // A reload after a decision keeps the list on screen, marked busy; another namespace or
   // status is another list, so it starts from the skeleton.
   const [refreshing, setRefreshing] = useState(false);
@@ -1053,10 +1074,45 @@ function LearningsPanel({
     [identity.org, identity.namespace, status, reload],
   );
 
-  const decide = async (id: string, decision: "promote" | "reject") => {
+  useAbortableEffect(
+    (signal, live) => {
+      // What is held stays on screen while the report is read again: the rows of a list
+      // read again after a decision keep their reviews.
+      if (!draftKey || statusReason) {
+        setDrafts(new Map());
+        return;
+      }
+      curatorStatus(
+        { org: identity.org, namespace: identity.namespace },
+        { limit: 1, sections: ["drafts"], candidateIds: draftKey.split(","), signal },
+      )
+        .then((r) => {
+          if (live()) setDrafts(new Map((r.drafts?.items ?? []).map((d) => [d.candidate_id, d])));
+        })
+        // Without the report the drafts are listed as ordinary candidates.
+        .catch(() => {
+          if (live()) setDrafts(new Map());
+        });
+    },
+    [identity.org, identity.namespace, draftKey, statusReason, reload],
+  );
+
+  // A draft's review opens and closes in its row, and the address names the open one. Closing
+  // one whose evidence was read for other text reads the list and the report again.
+  const toggle = (r: LearningEntry) => {
+    const closing = opened === r.candidate_id;
+    setOpened(closing ? null : r.candidate_id);
+    setViewParam("candidate", closing ? null : r.candidate_id);
+    if (closing && drafts.get(r.candidate_id)?.content_sha256 !== r.content_sha256) setReload((n) => n + 1);
+  };
+
+  const decide = async (id: string, decision: "promote" | "reject", approvedSha256?: string) => {
     if (reviewReason) return;
     try {
-      await reviewLearning({ org: identity.org, namespace: identity.namespace }, id, decision, reason[id] || "");
+      const scope = { org: identity.org, namespace: identity.namespace };
+      // The hash goes only with a draft's acceptance: it names the text the reviewer read.
+      if (approvedSha256) await reviewLearning(scope, id, decision, reason[id] || "", approvedSha256);
+      else await reviewLearning(scope, id, decision, reason[id] || "");
       toast(decision === "promote" ? "Promoted" : "Rejected", "ok");
       setReload((n) => n + 1);
     } catch (e) {
@@ -1102,87 +1158,110 @@ function LearningsPanel({
       )}
       {!error && rows !== null && rows.length > 0 && (
         <div className="space-y-2" aria-busy={refreshing || undefined}>
-          {rows.map((r) => (
-            <Panel key={r.candidate_id}>
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
-                <span className="min-w-0 break-all font-mono text-sm text-text-muted">{r.memory_key}</span>
-                <span className="text-xs text-text-muted tabular">
-                  {supportLabel(r)} · conf {(r.confidence_avg ?? 0).toFixed(2)} ·{" "}
-                  <ListTime time={r.proposed_at} quiet />
-                </span>
-              </div>
-              <div className="text-xs text-text-muted mb-2">
-                {sourceLabel(r)}
-                {isAgentRule(r) && r.agent !== undefined && <> · {agentLabel(r)}</>}
-              </div>
-              {isAgentRule(r) && (r.proposed_value === null || r.proposed_value === "") ? (
-                // A user erasure took the rule's last supporter: only the decision is kept.
-                <div className="text-sm text-text-muted mb-2">Rule removed by a user erasure; the decision stands.</div>
-              ) : isDefinitionDraft(r) ? (
-                <DefinitionDraftValue value={r.proposed_value} />
-              ) : (
-                <div className="text-sm text-text mb-2">{truncate(formatValue(r.proposed_value), 240)}</div>
-              )}
-              {/* A bot rule's rationale quotes the user turn, then what the assistant said, one per line. */}
-              {r.rationale && (
-                <div className="text-sm text-text-muted mb-2 italic whitespace-pre-line">{r.rationale}</div>
-              )}
-              {status === "pending" && (
-                <>
-                  {isAgentRule(r) && r.agent !== undefined && (
-                    <div className="text-sm text-text-muted mb-2">{promoteNote(r)}</div>
-                  )}
-                  {isDefinitionDraft(r) && (
-                    <div className="text-sm text-text-muted mb-2">
-                      Promote publishes this entire definition, including all evidence, to everyone who can read this
-                      namespace.
-                    </div>
-                  )}
-                  <TextAreaField
-                    label="Reason for the decision"
-                    value={reason[r.candidate_id] || ""}
-                    onChange={(value) => setReason((m) => ({ ...m, [r.candidate_id]: value }))}
-                    placeholder="Optional — recorded in the audit trail"
-                    rows={2}
-                  />
-                  <div className="mt-2 flex items-center justify-end gap-2">
-                    <Unavailable reason={reviewReason}>
-                      <Button
-                        type="secondary"
-                        htmlType="button"
-                        iconLeft="cross"
-                        onClick={() => decide(r.candidate_id, "reject")}
-                      >
-                        Reject
-                      </Button>
-                    </Unavailable>
-                    <Unavailable reason={reviewReason}>
-                      <Button
-                        type="secondary"
-                        htmlType="button"
-                        iconLeft="check"
-                        onClick={() => decide(r.candidate_id, "promote")}
-                      >
-                        Promote
-                      </Button>
-                    </Unavailable>
-                  </div>
-                </>
-              )}
-              {status !== "pending" && (
-                <div className="mt-1 text-sm text-text-muted">
-                  {status === "promoted" ? "Promoted" : "Rejected"}
-                  {r.decided_at && (
-                    <>
-                      {" "}
-                      <ListTime time={r.decided_at} quiet />
-                    </>
-                  )}
-                  {r.decided_by && <> by {r.decided_by}</>}
+          {rows.map((r) => {
+            const draft = status === "pending" ? drafts.get(r.candidate_id) : undefined;
+            if (draft)
+              return (
+                <CuratorDraftPanel
+                  key={r.candidate_id}
+                  entry={r}
+                  draft={draft}
+                  open={opened === r.candidate_id}
+                  onToggle={() => toggle(r)}
+                  reason={reason[r.candidate_id] || ""}
+                  onReason={(value) => setReason((m) => ({ ...m, [r.candidate_id]: value }))}
+                  reviewReason={reviewReason}
+                  personReason={personReason}
+                  onDecide={(decision) =>
+                    void decide(r.candidate_id, decision, decision === "promote" ? r.content_sha256 : undefined)
+                  }
+                />
+              );
+            return (
+              <Panel key={r.candidate_id}>
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+                  <span className="min-w-0 break-all font-mono text-sm text-text-muted">{r.memory_key}</span>
+                  <span className="text-xs text-text-muted tabular">
+                    {supportLabel(r)} · conf {(r.confidence_avg ?? 0).toFixed(2)} ·{" "}
+                    <ListTime time={r.proposed_at} quiet />
+                  </span>
                 </div>
-              )}
-            </Panel>
-          ))}
+                <div className="text-xs text-text-muted mb-2">
+                  {sourceLabel(r)}
+                  {isAgentRule(r) && r.agent !== undefined && <> · {agentLabel(r)}</>}
+                </div>
+                {isAgentRule(r) && (r.proposed_value === null || r.proposed_value === "") ? (
+                  // A user erasure took the rule's last supporter: only the decision is kept.
+                  <div className="text-sm text-text-muted mb-2">
+                    Rule removed by a user erasure; the decision stands.
+                  </div>
+                ) : isDefinitionDraft(r) ? (
+                  <DefinitionDraftValue value={r.proposed_value} />
+                ) : (
+                  <div className="text-sm text-text mb-2">{truncate(formatValue(r.proposed_value), 240)}</div>
+                )}
+                {/* A bot rule's rationale quotes the user turn, then what the assistant said, one per line. */}
+                {r.rationale && (
+                  <div className="text-sm text-text-muted mb-2 italic whitespace-pre-line">{r.rationale}</div>
+                )}
+                {status === "pending" && (
+                  <>
+                    {isAgentRule(r) && r.agent !== undefined && (
+                      <div className="text-sm text-text-muted mb-2">{promoteNote(r)}</div>
+                    )}
+                    {isDefinitionDraft(r) && (
+                      <div className="text-sm text-text-muted mb-2">
+                        Promote publishes this entire definition, including all evidence, to everyone who can read this
+                        namespace.
+                      </div>
+                    )}
+                    <TextAreaField
+                      label="Reason for the decision"
+                      value={reason[r.candidate_id] || ""}
+                      onChange={(value) => setReason((m) => ({ ...m, [r.candidate_id]: value }))}
+                      placeholder="Optional — recorded in the audit trail"
+                      rows={2}
+                    />
+                    <div className="mt-2 flex items-center justify-end gap-2">
+                      <Unavailable reason={reviewReason}>
+                        <Button
+                          type="secondary"
+                          htmlType="button"
+                          iconLeft="cross"
+                          onClick={() => decide(r.candidate_id, "reject")}
+                        >
+                          Reject
+                        </Button>
+                      </Unavailable>
+                      {/* A draft is accepted by the hash of the text read in its review. */}
+                      <Unavailable reason={reviewReason ?? (isCuratorDraft(r) ? DRAFT_NOT_READ : null)}>
+                        <Button
+                          type="secondary"
+                          htmlType="button"
+                          iconLeft="check"
+                          onClick={() => decide(r.candidate_id, "promote")}
+                        >
+                          Promote
+                        </Button>
+                      </Unavailable>
+                    </div>
+                  </>
+                )}
+                {status !== "pending" && (
+                  <div className="mt-1 text-sm text-text-muted">
+                    {status === "promoted" ? "Promoted" : "Rejected"}
+                    {r.decided_at && (
+                      <>
+                        {" "}
+                        <ListTime time={r.decided_at} quiet />
+                      </>
+                    )}
+                    {r.decided_by && <> by {r.decided_by}</>}
+                  </div>
+                )}
+              </Panel>
+            );
+          })}
         </div>
       )}
     </div>

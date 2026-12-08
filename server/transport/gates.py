@@ -174,9 +174,9 @@ def with_resolved_org(op: Operation, args: dict[str, Any], auth: AuthInfo | None
     The handler, and a validator that reads the org (an inbox's webhook secret
     names it), then see the tenant the gate authorizes, never the literal "-"
     every token reaches or a padded name an erasure of the org would miss. The
-    gate checks no namespace for a blank one, so a required namespace fails
-    validation naming it; where it is optional, it is omitted: a `code.*` op
-    takes the code namespace (`with_target`), any other runs without one. A copy:
+    gate checks no namespace for a blank one, so an op that requires one answers
+    VALIDATION_FAILED naming it; one where it is optional runs without it, except
+    a `code.*` op, which takes the code namespace (`with_target`). A copy:
     validation, and its own refusal row, read it; every later refusal's ledger
     row reads the arguments as admitted (over HTTP, after the single-user fill
     and the `@me` mapping). A missing, null or non-string value is left for

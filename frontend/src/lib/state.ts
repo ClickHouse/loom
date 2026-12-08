@@ -310,6 +310,7 @@ export const SWITCH_CLEARS = [
   "suite",
   "agent",
   ...STEWARDSHIP_ITEM_KEYS,
+  "candidate",
   ...HANDOFF_QUERY_KEYS,
 ];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
