@@ -13,7 +13,7 @@ from server.memory.domain.suite_gate import Check, SuiteAnswer
 
 
 async def read_required(
-    org: str, namespace: str, pairs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+    org: str, namespace: str, pairs: Sequence[tuple[str, str]], *, ch: _CHClient | None
 ) -> SuiteAnswer:
     """What the required suites of `(org, namespace)` say about each `(memory_key,
     content hash)` of `pairs`, read through `ch` (the process's client when None): every
