@@ -305,9 +305,12 @@ of a part of it (`--keep-index`, a path).
 A command whose every runner follows a stash that put the change away lists no command and
 is no run. One with a runner on the change and another off it
 (`pytest -q; git stash; pytest -q`, or a runner on each side of a `git stash pop`) has no
-verdict, like a run whose result was not seen. A command that names no runner may have run
-its tests before or after any of its stash commands, so it has no verdict where one of
-them puts the change away.
+verdict, like a run whose result was not seen. Neither has one with a part that does more
+than show text after the stash is brought back, which may be a run of the change that
+names no runner (`git stash; pytest -q; git stash pop; bin/test core`). Such a part before
+the stash is not read: `bin/test core; git stash; pytest -q; git stash pop` is no run. A
+command that names no runner may have run its tests before or after any of its stash
+commands, so it has no verdict where one of them puts the change away.
 
 Where the client reports the changed files, `git stash pop` writes them again: a pass seen
 before that command is then before the last change, and only a run after the pop bears a

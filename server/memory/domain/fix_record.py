@@ -320,15 +320,16 @@ def _shows_only(command: str) -> bool:
 
 
 def _stashed(command: str) -> bool | None:
-    """Whether `command` runs its tests with the session's change put away (`git stash
-    -q; pytest -q; git stash pop`): True when each runner it names follows a stash that
-    nothing in between brought back, None when only some do, False when none does. The
-    last stash command before a runner decides (`_STASH_BACK`, `_STASH_IDLE`), in a
-    script a shell is handed too. A command that names no runner outside quoted text is
-    read with its quoted text, where its run may be (`echo "$(git stash; pytest -q; git
-    stash pop)"`); one that names none there either may have run its tests before or
-    after any of its stash commands, so it is None where one of them puts the change
-    away. A run with the change put away says how the tree was without it."""
+    """Whether `command` runs its tests with the session's change put away (`git stash -q;
+    pytest -q; git stash pop`): True when each runner it names follows a stash that
+    nothing in between brought back, None when only some do or a part after the stash is
+    brought back does more than show text, False when none does. The last stash command
+    before a runner decides (`_STASH_BACK`, `_STASH_IDLE`), in a script a shell is handed
+    too. A command that names no runner outside quoted text is read with its quoted text,
+    where its run may be (`echo "$(git stash; pytest -q; git stash pop)"`); one that names
+    none there either may have run its tests before or after any of its stash commands, so
+    it is None where one of them puts the change away. A run with the change put away says
+    how the tree was without it."""
     handed = _run_script(command)
     script = _QUOTED.sub("''", handed)
     script = script if _TEST_RUNNER.search(script) else handed
@@ -343,7 +344,11 @@ def _stashed(command: str) -> bool | None:
     away = [next((put for at, put in reversed(moves) if at < run), False) for run in runs]
     if not any(away):
         return False
-    return True if all(away) else None
+    # After the stash is brought back, a part that does more than show text may be a run
+    # on the change that names no runner (`...; git stash pop; bin/test core`).
+    back = next((at for at, put in moves if at > runs[-1] and not put), len(script))
+    after = any(part.strip() and not _SHOWS.match(part) for part in _PART.split(script[back:]))
+    return True if all(away) and not after else None
 
 
 def _runs_again(command: str, named: bool) -> bool:

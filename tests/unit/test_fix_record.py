@@ -285,6 +285,16 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
             ]
             for before in ([], [_run(_PASS)])
         ),
+        # A part that does more than show text, after the stash is brought back, may be a
+        # run on the change that names no runner: the command has no verdict, and its
+        # failing summary takes the earlier pass away.
+        *(
+            [_edit(), _run(_PASS), _run(_FAIL, command)]
+            for command in (
+                "git stash -q; pytest -q tests; git stash pop -q; bin/test core",
+                'bash -lc "git stash -q; pytest -q tests; git stash pop -q; bin/test core"',
+            )
+        ),
         # Nor did a command that shows a file it wrote from a here-document: that text is
         # no part of the command.
         [
