@@ -116,8 +116,9 @@ rows.
 
 On an `open` namespace a `viewer` join is active at once and a `writer` or `admin` join is
 pending until an admin approves it; on `approval` every join is pending; `closed` refuses
-joins. A namespace whose directory row is restricted admits nobody at once: unless its
-rule is `closed`, a join for more than a caller holds there is pending, as on `approval`,
+joins. A restricted namespace (by its directory row or, for a repository, its config)
+admits nobody at once: unless its rule is `closed`, a join for more than a caller holds
+there is pending, as on `approval`,
 and to a caller with no grant or request there `namespace.join` answers as for an absent
 name, except on a repository whose rule resolves to `approval`, where their join is
 pending too.
@@ -126,10 +127,11 @@ A **restricted** namespace (`classification=restricted` on its directory row, or
 entry in `LOOM_CODE_REPOS_JSON`) admits a call only when the token belongs to the
 namespace's org, names the namespace literally (not through `*`), holds a role there that
 reaches the operation's role, and the token's own subject holds a live direct grant.
-An authenticated platform administrator using its own unscoped authority can also read
-registered repositories, including restricted ones, subject to deployment tenancy and
-the restricted serving kill switch. This does not extend to scoped or delegated tokens,
-impersonation, writes or restricted namespaces that are not repositories
+A token that wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)) can
+also read registered repositories, including restricted ones, subject to deployment
+tenancy and the restricted serving kill switch. This does not extend to writes or
+restricted namespaces that are not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)). No
 org-readable rule, public visibility, wildcard, inherited service-account grant or
 `org_admin` bypasses restriction, and a refusal does not reveal whether the namespace exists. Fan-outs, context packs and rollups skip restricted namespaces the
@@ -159,13 +161,15 @@ carry away. Code namespaces have readers (`viewer`) and maintainers (`admin`) an
 
 A call on `(org, namespace)` is allowed when the namespace is not restricted (or passes
 the restricted checks) and either the token's own role for that namespace reaches the
-operation's role, or a live grant does. A platform administrator's own unscoped
-authority reaches every namespace of every org but a restricted one or a repository,
+operation's role, or a live grant does. A token that wields `platform_admin` reaches
+every namespace of every org but a restricted one or a repository,
 whatever its token names, though an `ns_write` claim still bounds its checks at writer
-or above. A third-party client's sign-in session has none of it: it keeps its claim
-and grants, and, holding the role, still passes every other check that admits the
-role, though it changes no person's sign-in and registers no platform-admin bot
-([the gate](../architecture/security.md#the-gate), step 8).
+or above ([the gate](../architecture/security.md#the-gate), step 8). Only Loom's own
+sign-in (the dashboard, `loom login`) and an operator's or a platform-admin bot's token
+wield the role. A third-party client's sign-in session, a scoped or delegated token and
+a subject a trusted caller acts for count it as `writer` at every check: they keep their
+claim and grants and nothing more
+([who wields the role](../architecture/security.md#who-wields-platform_admin)).
 
 - **The token** (`sub`, `org`, `namespaces`, `roles`, optional `ns_roles` and `ns_write`)
   says which namespaces the caller reads, in priority order, and with what role. A

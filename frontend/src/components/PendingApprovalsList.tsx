@@ -16,6 +16,8 @@ export interface AdminPending {
   requested_role: GrantRole;
   current_role: GrantRole;
   pending_since: string | null;
+  /** False on a namespace with no admin, whose requests wait on the org's admins. */
+  has_admin?: boolean;
 }
 
 /** The pending-approvals popover's list, and the members dialog a row opens. */
@@ -94,8 +96,8 @@ export function PendingApprovalsList({
           <div className="py-6 text-sm text-text-muted text-center">
             No one's waiting for your approval.
             <div className="text-xs text-text-muted mt-1.5">
-              Join requests on namespaces you admin show up here. To invite someone proactively, head to Namespaces in
-              your org → Namespaces you manage.
+              Join requests on namespaces you admin show up here, and for an org admin those on namespaces nobody
+              administers. To invite someone proactively, head to Namespaces in your org → Namespaces you manage.
             </div>
             <Button
               type="secondary"
@@ -168,6 +170,9 @@ export function PendingApprovalsList({
                 <div className="text-xs font-mono text-text-muted break-all">{it.namespace}</div>
               )}
               <div className="text-xs text-text-muted mt-0.5">
+                {it.has_admin === false && (
+                  <>{it.kind === "code" ? "no maintainer" : "no admin"}: org admins decide · </>
+                )}
                 {it.current_role !== it.requested_role && <>currently {it.current_role} · </>}
                 {it.pending_since && <>requested {relativeTime(it.pending_since)}</>}
               </div>

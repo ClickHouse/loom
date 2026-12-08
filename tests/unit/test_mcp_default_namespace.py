@@ -1179,7 +1179,7 @@ def test_a_platform_admin_token_without_platform_reach_is_not_told_to_name_any_n
     _inputs, monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]
 ) -> None:
     """A third-party client's sign-in session, or a scoped token, holds the role without
-    platform reach (`authz.wields_platform_reach`): the gate refuses a name its claims
+    wielding it (`AuthorizationClaims.wielded_roles`): the gate refuses a name its claims
     and grants do not open, so with no default it is not told to name any namespace."""
     import dataclasses
 
@@ -1196,9 +1196,9 @@ def test_a_platform_admin_token_without_platform_reach_is_not_told_to_name_any_n
 def test_a_platform_admins_third_party_session_is_lowered_too(
     _inputs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Such a session has no platform reach, but the gate still admits it to every
-    collection by the role (`sharing.check`): its default is asked with the role
-    lowered too, so a saved collection no share of theirs opens is passed over."""
+    """Such a session does not wield the role (`AuthorizationClaims.wielded_roles`), so
+    every check counts it as writer: a saved collection no share of theirs opens is
+    passed over for their own namespace."""
     import dataclasses
 
     _collections(monkeypatch, {})

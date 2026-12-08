@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from server.auth import tenancy
-from server.auth.authz import acts_in_other_orgs, wields_platform_reach
+from server.auth.authz import acts_in_other_orgs
 from server.core import cell, cell_router
 from server.core.naming import slugify
 from server.identity.app.caller_home import (
@@ -21,6 +21,7 @@ from server.identity.app.caller_home import (
     default_and_readable,
     home_subject,
 )
+from server.operations.base import Role
 from server.transport.assistant_call import assistant_call
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT, _MCP_SESSION_AGENT_CAP
 
@@ -175,7 +176,7 @@ async def _caller_defaults(
     if not namespace:
         # What a token with no default names on its calls, and searches.
         defaults["readable"] = readable
-        if here and auth is not None and wields_platform_reach(auth):
+        if here and not readable and auth is not None and auth.has_role(Role.PLATFORM_ADMIN):
             # Its own claims and grants open none here, and the gate admits it by name.
             defaults["names_any"] = True
     return defaults

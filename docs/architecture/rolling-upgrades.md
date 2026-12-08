@@ -2356,10 +2356,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      claim it lists when there is none, and for every claim the assistant toolset reads
      from, without platform reach (`authz.CachedGate.admits_without_platform_reach`, the
      same token with `platform_admin` lowered to `writer`), where N-1 asks the whole
-     gate. Only a token that holds the platform admin role gets another answer, so while
-     both builds serve, the same call from such a token that names no namespace can land
-     in different namespaces on N-1 and N, read from different claims on the assistant
-     toolset, and with no default be told different names, for:
+     gate. Only a token that wields the platform admin role
+     (`AuthorizationClaims.wielded_roles`) gets another answer, so while both builds
+     serve, the same call from such a token that names no namespace can land in different
+     namespaces on N-1 and N, read from different claims on the assistant toolset, and
+     with no default be told different names, for:
      - a saved pick, a claim, a ranked grant or the personal namespace that no claim or
        grant of theirs lets them write: one they hold no grant on and the token does not
        claim, one whose grant was revoked (a claim of it too, which N-1 admits by
@@ -2372,10 +2373,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      An unaddressed `all_mine` search from such a token stays on N's default unless the
      same check admits the caller's own namespace among its fan-out, where N-1 moves it
      there (the page park and the ledger row follow it). Where its claims and grants open
-     nothing in an org this cell holds and it wields platform reach
-     (`authz.wields_platform_reach`: no third-party client's session, no scoped token),
-     N tells it to name a namespace on each call, which the gate admits by name, and N-1
-     that it reads no namespace of its org here.
+     nothing in an org this cell holds, N tells it to name a namespace on each call, which
+     the gate admits by name, and N-1 that it reads no namespace of its org here.
 
      N-1 also answers such a token's default with a 503 when the repository registry
      cannot be read for a candidate only platform reach admits; N does not read it for
@@ -2415,6 +2414,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - the second page of that search, read with a `next_cursor` this build issued, holds the
   older of two documents alone from a build that knows `cursor` and is named in
   `ignored_args` by one that does not (rule 123);
+- `memory.changes` on this build lists the keys both builds wrote, with a coverage
+  block and no text, and a base build that has no such op answers 404;
+  `memory.history` with `since` and `until` lists the period's revisions on this build,
+  and a base build that does not read the two fields names them in `ignored_args`;
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);
