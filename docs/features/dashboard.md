@@ -635,8 +635,11 @@ is opened. It lists the previews and runs of the namespace's rules in the last 9
 from the namespace's [audit log](observability/audit.md), newest first, 50 at a time with
 **Load more**: when, the rule and its revision, who asked, whether it was a preview or a
 run, and how many memories were proposed, held back and failed. A preview's count reads as
-what it would have proposed. A record the dashboard cannot read shows when and by whom
-alone. The list covers every rule of the namespace, a deleted rule's included, and has no
+what it would have proposed. The counts of a rule's source namespace go only to a reader
+of that namespace: for anyone else the Held back cell reads "withheld", and so does the
+Proposed cell of a preview, while a run's Proposed and Failed cells keep their counts,
+which record what was written into this namespace. A record the dashboard cannot read
+shows when and by whom alone. The list covers every rule of the namespace, a deleted rule's included, and has no
 filter by rule. A namespace that holds no rule shows it under the empty state.
 
 A repository index and a tracker namespace hold no copy rule: with one in the header the
@@ -1007,7 +1010,7 @@ entry that would answer 403.
 | Review     | **Guardrails**          | `/admin/guardrails` | Blacklist patterns: content Loom should never store, each added as text to find or as a regular expression, with a sweep that deletes the stored memories it already matches; for an org admin, the org's and the namespace's extraction rules and the org's model-call switch, and with no namespace selected only the org's rules and the switch.                                                                          |
 | Review     | **Policies**            | `/admin/policies`   | History policy rules, a dry run of a hypothetical call, and the decision ledger.                                                                                                                                                                                                                                                                                                                                             |
 | Review     | **Regression suites**   | `/admin/suites`     | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes and cases and publishes the changes as one revision; Retire leaves a suite covering no key. See [Regression suites](#regression-suites).                                                                                  |
-| Observe    | **Health**              | `/admin/health`     | Worker status and how agents in the namespace spend their calls; the namespace's memory report over a window of 7, 30, 90 or 365 days (it counts the memories older than the window that were not recalled in it), search gates and recent extractions; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore); an org admin's projection failures, retried or dismissed. |
+| Observe    | **Health**              | `/admin/health`     | A platform admin's worker status; how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not recalled in it), search gates and recent extractions; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore); an org admin's projection failures, retried or dismissed. |
 | Observe    | **Audit log**           | `/admin/activity`   | The audit feed, one readable line per event; the Erasures tab lists erasures with each one's details and, by role, erases or exports one namespace or one user; the Exposure tab shows which readers read the namespace's memories and one user's owner report.                                                                                                                                                              |
 | Observe    | **Flow**                | `/flow`             | Read-only: where memories flow — writes and recalls, cross-namespace reach, producer and consumer agents, memberships; collections and repositories are listed apart from the namespaces.                                                                                                                                                                                                                                    |
 | Observe    | **Usage**               | `/admin/usage`      | LLM and embedding cost by day, operation, agent or user, the namespace's daily cap, and on **Coding agents** the coding agents' own model spend.                                                                                                                                                                                                                                                                             |
@@ -1335,8 +1338,8 @@ it replaces stop counting, and sends the whole suite as one revision, made from 
 revision the page read. The switch **Require passing results for new text under these
 keys** is one of those changes: under it the page says **Every write of new text under
 these keys is refused until passing results are recorded for that text: a direct write,
-an update, a restore, a copy and an accepted proposal. A promotion to shared memory is
-not checked yet.**, the confirmation of a publish of a required suite adds that every
+an update, a restore, a copy, an accepted proposal and a promotion to shared memory.**,
+the confirmation of a publish of a required suite adds that every
 write of new text under these keys is refused until results are recorded for the
 revision being published, and after the publish the page says when a server a release
 behind did not turn the requirement on, or off. After **Publish**:

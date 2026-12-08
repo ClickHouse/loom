@@ -50,6 +50,7 @@ from server.identity.app.reviewers import person
 from server.memory.api.models_copy_rules import (
     CopyRule,
     CopyRuleRow,
+    CopyRuleSchedule,
     MemoryCopyRuleDeleteInput,
     MemoryCopyRuleDeleteOutput,
     MemoryCopyRuleListInput,
@@ -71,6 +72,7 @@ from server.memory.domain.copy_rules import (
     CopyRuleConditions,
     canonical,
     matches,
+    schedule_live,
     stored_conditions,
 )
 from server.memory.domain.delete_marks import copy_rule_trace
@@ -104,7 +106,8 @@ def _run_claim(org: str, namespace: str, rule_id: str) -> str:
 
 
 async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleSetOutput:
-    """Store the rule, or replace the caller's own. A refusal stores nothing."""
+    """Store the rule, or replace the caller's own, with the schedule the save leaves
+    (`_schedule_left`). A refusal stores nothing."""
     if input.from_namespace == input.namespace:
         raise ValidationError("a copy rule reads another namespace than the one it writes into")
     for name in (input.namespace, input.from_namespace):
@@ -140,9 +143,11 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
             if stored["from_namespace"] != input.from_namespace:
                 raise PreconditionFailedError("a rule keeps its source: delete it and save another")
             revised = stored["conditions"] != conditions
-            if not revised and bool(stored["enabled"]) == input.enabled:
-                return MemoryCopyRuleSetOutput(rule=_view(stored), revised=False)
             revision, created_at = int(stored["revision"]) + int(revised), stored["created_at"]
+            kept = _Schedule() if revised else _stored_schedule(stored)
+            schedule = _schedule_left(input, kept, revised=revised, revision=revision, now=now)
+            if not revised and bool(stored["enabled"]) == input.enabled and schedule == kept:
+                return MemoryCopyRuleSetOutput(rule=_view(stored), revised=False)
         else:
             if await repo.live_count(input.org, input.namespace) >= MAX_RULES:
                 raise PreconditionFailedError(
@@ -151,6 +156,9 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
             # Above a deleted rule's revision: a number names one body for the id's life.
             revised = True
             revision, created_at = (int(stored["revision"]) if stored else 0) + 1, now
+            schedule = _schedule_left(
+                input, _Schedule(), revised=revised, revision=revision, now=now
+            )
         await repo.insert(
             repo.rule_row(
                 org=input.org,
@@ -165,12 +173,60 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
                 updated_at=now,
                 tombstoned_at=None,
                 version=await repo.next_rule_version(input.org, input.namespace, input.rule_id),
+                schedule_hours=schedule.hours,
+                schedule_revision=schedule.revision,
+                schedule_consented_at=schedule.consented_at,
             )
         )
         saved = await repo.find(input.org, input.namespace, input.rule_id)
     if saved is None or saved["tombstoned_at"] is not None:
         raise OverloadedError("the rule was removed while it was being saved; save it again")
     return MemoryCopyRuleSetOutput(rule=_view(saved), revised=revised)
+
+
+class _Schedule(NamedTuple):
+    """The three schedule columns of a rule row; the defaults are no schedule."""
+
+    hours: int = 0
+    revision: int = 0
+    consented_at: datetime | None = None
+
+
+def _stored_schedule(row: dict[str, Any]) -> _Schedule:
+    return _Schedule(
+        int(row["schedule_hours"]), int(row["schedule_revision"]), row["schedule_consented_at"]
+    )
+
+
+def _schedule_left(
+    input: MemoryCopyRuleSetInput, kept: _Schedule, *, revised: bool, revision: int, now: datetime
+) -> _Schedule:
+    """The schedule a save leaves on a rule that it leaves at `revision`. `kept` is the
+    stored schedule of a live rule whose conditions the save does not change, and none
+    otherwise. A consent is stored only for a revision that existed before the call: a
+    save that stores a new revision carries none, so the owner saves the revision,
+    previews it, then consents to it."""
+    if input.schedule_hours is None:
+        return kept
+    if input.schedule_hours == 0:
+        return _Schedule()
+    if revised:
+        # The refusal stores nothing, so the revision it names does not exist yet.
+        raise PreconditionFailedError(
+            f"revision {revision} is not stored: save the rule without a schedule, "
+            f"preview revision {revision}, then consent to it"
+        )
+    if input.schedule_revision != revision:
+        raise PreconditionFailedError(
+            f"the rule is at revision {revision}: preview that revision and consent to it"
+        )
+    # The same consent sent again keeps the time it was given.
+    same = (kept.hours, kept.revision) == (input.schedule_hours, revision)
+    return (
+        kept
+        if same and kept.consented_at is not None
+        else _Schedule(input.schedule_hours, revision, now)
+    )
 
 
 async def handle_copy_rule_list(input: MemoryCopyRuleListInput) -> MemoryCopyRuleListOutput:
@@ -522,6 +578,18 @@ def run_audit_subject(input: MemoryCopyRuleRunInput, response: dict[str, Any]) -
 
 def _view(row: dict[str, Any]) -> CopyRule:
     conditions, readable = stored_conditions(str(row["conditions"]))
+    stored = _stored_schedule(row)
+    # Hours without a consent time are no schedule.
+    schedule = (
+        CopyRuleSchedule(
+            every_hours=stored.hours,
+            revision=stored.revision,
+            consented_at=stored.consented_at,
+            live=schedule_live(row),
+        )
+        if stored.hours > 0 and stored.consented_at is not None
+        else None
+    )
     return CopyRule(
         rule_id=str(row["rule_id"]),
         from_namespace=str(row["from_namespace"]),
@@ -532,4 +600,6 @@ def _view(row: dict[str, Any]) -> CopyRule:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         readable=readable,
+        schedule=schedule,
+        executed_as=copy_rule_trace(str(row["rule_id"]), int(row["revision"])),
     )

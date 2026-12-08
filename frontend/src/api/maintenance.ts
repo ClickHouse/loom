@@ -116,11 +116,27 @@ export async function expireAdapterFacts(
   return post("/v1/facts.expire_by_adapter", { org: id.org, namespace: id.namespace, adapter_name: adapter });
 }
 
-/** Mirrors `server/identity/api/models.py::NamespaceRollbackOutput` (the counts). */
+/** A memory a required regression suite holds. Mirrors
+ *  `server/memory/api/models_common.py::ChecksHeld` (what the panel shows). */
+export interface ChecksHeld {
+  memory_key: string;
+  suite: string;
+  revision: number;
+  /** "" for a token narrowed below the namespace. */
+  state?: string;
+  /** "" for a memory graded `high`. */
+  content_sha256?: string;
+}
+
+/** Mirrors `server/identity/api/models.py::NamespaceRollbackOutput` (the counts, and
+ *  the reinstated memories a required regression suite holds). A server that answers
+ *  no `held` holds none. */
 export interface Rollback {
   reinstate: number;
   remove: number;
   truncated: boolean;
+  held?: ChecksHeld[];
+  held_total?: number;
 }
 
 /** POST /v1/namespace.rollback: every memory head back to its version at `asOf` (ISO). */

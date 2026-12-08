@@ -1625,6 +1625,31 @@ export function fileRun(command, output = "") {
   };
 }
 
+/** True when `command` starts a pytest run in this checkout that names `file`,
+ *  a path in the checkout, and runs all of it: no node id after the path, no
+ *  option of `PARTIAL` and no cluster of short flags that may hold one.
+ *  Unlike `fileRun`, other commands may stand before the run and after it,
+ *  and the run may name other files too: the answer says what the command
+ *  starts, not whose output it shows. */
+export function runsWhole(command, file) {
+  // `2>&1` is dropped first, as `fileRun` drops it: its `&` would end the run's words.
+  const text = String(command || "")
+    .replace(/\\\n/g, "")
+    .replace(/\d?>&\d/g, " ");
+  return [...text.matchAll(PYTEST)].some((run) => {
+    const words = (run[1].replace(/\d?>>?\s*\S*/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) || []).map(unquoted);
+    return (
+      ranHere(text.slice(0, run.index)) &&
+      // The value of `--ignore` (`--ignore=<path>`, `--ignore <path>`) is not a file the run names.
+      words.some(
+        (word, i) =>
+          (word === file || word.endsWith(`/${file}`)) && !word.startsWith("-") && words[i - 1] !== "--ignore",
+      ) &&
+      !words.some((word) => PARTIAL.test(word) || CLUSTER.test(word))
+    );
+  });
+}
+
 /**
  * The repo-relative files and directories pytest ran to its summary on the
  * tree as it stands, read in transcript order (Claude Code rows; sidechains

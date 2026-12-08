@@ -23,8 +23,8 @@ SDK_COMMANDS = {
     "skill": "List and read the server's skills, check a skill folder, save one as a draft, "
     "publish, reject, archive or delete it, write a published skill to a folder, and "
     "report which revisions were fetched (`loom skill --help`).",
-    "copy-rule": "Preview a namespace's copy rule, or run it to propose each new match "
-    "(`loom copy-rule --help`).",
+    "copy-rule": "Preview a namespace's copy rule or run it to propose each new match, "
+    "consent to its schedule, and list a namespace's rules (`loom copy-rule --help`).",
     "proposals": "List a namespace's pending proposals, read one whole, and accept or reject "
     "by the hash of the text that was read (`loom proposals --help`).",
     "history": "Read what a memory key or a namespace held at another time, with what the "

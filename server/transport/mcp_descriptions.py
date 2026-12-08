@@ -993,7 +993,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "into it from another namespace of the org. Each carries its source "
         "(`from_namespace`), `conditions`, `owner`, `revision` and whether it "
         "is `enabled`; `readable: false` marks conditions this server cannot "
-        "evaluate. `rule_id` reads one. Only a person saves or deletes a rule."
+        "evaluate. `schedule` is the interval its owner consented to (null: "
+        "none; `live` false: not in force) and `executed_as` the `source_trace` "
+        "of its proposals. `rule_id` reads one. Only a person saves or deletes "
+        "a rule."
     ),
     "memory.copy_rule.run": (
         "Preview what a copy rule (`rule_id`, from memory.copy_rule.list) would "
@@ -2097,6 +2100,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "item under stewardship and its state. `not_listed` names a kind that was not read, "
         "by role or by a failed read, with no total. `served_recorded: false`: the namespace "
         "recorded no served read, so the order is by last write."
+    ),
+    "namespace.findings_history": (
+        "A namespace's stored finding counts by day, newest first, read-only: what the "
+        "curator's scheduled pass counted once a day for each rule of namespace.audit, "
+        "namespace.validate and namespace.worklist, each at its report's default inputs. "
+        "`codes` lists each `<source>.<code>` key once with its meaning. A day holds its "
+        "`counts` above zero, the keys that `rose` against the previous stored day, those "
+        "whose `rule_changed`, and those `not_run`. A day with no stored row is absent, "
+        "never zero. `not_shown` names worklist kinds above the caller's role. "
+        "`scheduled: false`: no count is stored from now on."
     ),
     "namespace.summary": (
         "One namespace at a glance: memory counts by type, top entities, "

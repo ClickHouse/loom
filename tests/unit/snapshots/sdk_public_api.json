@@ -1650,6 +1650,10 @@
               "body",
               "options"
             ],
+            "findings_history": [
+              "body",
+              "options"
+            ],
             "get": [
               "body",
               "options"

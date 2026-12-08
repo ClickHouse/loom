@@ -16,8 +16,11 @@ function respond(body: unknown) {
 
 const recent = new Date(Date.now() - 20_000).toISOString();
 
+const NEEDS_PLATFORM_ADMIN =
+  "Needs platform admin: the workers serve every org on this Loom. An operator of it can grant that.";
+
 describe("WorkersPanel", () => {
-  // workers.status is claim-gated: auth off is the operator, so the panel reads it.
+  // workers.status admits a platform admin alone: auth off is the operator, so the panel reads it.
   beforeEach(() => {
     useStore.setState({ whoami: { authenticated: false } });
   });
@@ -26,12 +29,14 @@ describe("WorkersPanel", () => {
     useStore.setState({ whoami: null });
   });
 
-  it("makes no request without an admin claim and reads 'no workers reporting'", async () => {
+  it("makes no request without a platform admin claim and says what it needs", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "v@example.com", org: "dev", roles: ["VIEWER"] } });
     respond({ workers: {} });
     render(<WorkersPanel />);
-    await waitFor(() => expect(screen.getByText("No workers reporting")).toBeInTheDocument());
+    expect(await screen.findByText(NEEDS_PLATFORM_ADMIN)).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 20));
     expect(fetch).not.toHaveBeenCalled();
+    expect(screen.queryByText("No workers reporting")).toBeNull();
   });
 
   it("renders registry and store rows with their pass verdict, duration and colour", async () => {
@@ -365,7 +370,8 @@ describe("WorkersPanel", () => {
 
 describe("Health tabs", () => {
   // Each operator tab follows its endpoint's gate: Workers reads /v1/admin/workers.status
-  // (an ADMIN claim), Operation mix reads ops.health (ORG_ADMIN).
+  // (PLATFORM_ADMIN), Operation mix reads ops.health (ORG_ADMIN). A tab for the org or the
+  // platform is hidden from a role that cannot read it.
   const as = (roles: string[]) =>
     useStore.setState({
       identity: { org: "dev", namespace: "team-a", agent: "loom-ui" },
@@ -402,18 +408,44 @@ describe("Health tabs", () => {
     useStore.setState({ myNamespaces: null });
   });
 
-  it("an ADMIN claim sees Workers but not Operation mix", () => {
+  it("an ADMIN claim sees neither Workers nor Operation mix", () => {
     as(["ADMIN"]);
     render(<Health />);
-    expect(screen.getByRole("tab", { name: /Workers/ })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Workers/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: /Operation mix/ })).not.toBeInTheDocument();
   });
 
-  it("an ORG_ADMIN claim sees both", () => {
+  it("an ORG_ADMIN claim sees Operation mix but not Workers", () => {
     as(["ORG_ADMIN"]);
     render(<Health />);
-    expect(screen.getByRole("tab", { name: /Workers/ })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Workers/ })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /Operation mix/ })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["an org admin", "ORG_ADMIN"],
+    ["a flat admin token", "ADMIN"],
+  ])("%s opens on Extraction quality and never reads workers.status", async (_, role) => {
+    as([role]);
+    render(<Health />);
+    expect(screen.getByRole("tab", { name: /Extraction quality/ })).toHaveAttribute("aria-selected", "true");
+    await new Promise((r) => setTimeout(r, 20));
+    const paths = vi.mocked(fetch).mock.calls.map((c) => String(c[0]));
+    expect(paths.some((u) => u.includes("workers.status"))).toBe(false);
+  });
+
+  it("a platform admin opens on Workers and reads them", async () => {
+    as(["PLATFORM_ADMIN"]);
+    respond({
+      rows: [],
+      workers: { embedding_worker: { enabled: true, effective: true, interval_seconds: 30, last_run_at: recent } },
+    });
+    render(<Health />);
+    expect(screen.getByRole("tab", { name: /Workers/ })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("Memory indexing")).toBeInTheDocument();
+    const paths = vi.mocked(fetch).mock.calls.map((c) => String(c[0]));
+    expect(paths.some((u) => u.endsWith("/v1/admin/workers.status"))).toBe(true);
+    expect(screen.queryByText(NEEDS_PLATFORM_ADMIN)).toBeNull();
   });
 
   it("keeps the open Repairs tab across a switch to a namespace the role cannot repair, each repair unavailable", async () => {
@@ -455,6 +487,39 @@ describe("Health tabs", () => {
         ),
       ),
     ).toBe(false);
+    useStore.setState({ myNamespaces: null });
+  });
+
+  it("the keys a rollback of one namespace holds leave the Repairs tab when the namespace is switched", async () => {
+    as(["VIEWER"]);
+    useStore.setState({
+      myNamespaces: [
+        { namespace: "team-a", role: "admin", visibility: "private", description: "", joined_at: "", is_new: false },
+        { namespace: "team-b", role: "admin", visibility: "private", description: "", joined_at: "", is_new: false },
+      ],
+    });
+    const plan = {
+      reinstate: 1,
+      remove: 0,
+      truncated: false,
+      held: [{ memory_key: "metric/net_revenue/definition", suite: "finance", revision: 3 }],
+      held_total: 1,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) => ({
+        ok: true,
+        json: async () => (String(url).includes("namespace.rollback") ? plan : { rows: [], workers: {} }),
+      })),
+    );
+    render(<Health />);
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /Repairs/ }));
+    fireEvent.change(screen.getByLabelText("As of"), { target: { value: "2000-01-02T03:04" } });
+    fireEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("holds 1 of these memories");
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "team-b", agent: "loom-ui" } }));
+    expect(screen.getByRole("tab", { name: /Repairs/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     useStore.setState({ myNamespaces: null });
   });
 });
