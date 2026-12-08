@@ -7,6 +7,7 @@ import asyncio
 import functools
 import logging
 import re
+from collections.abc import Collection
 from typing import Any, NamedTuple
 
 from server.code.api.models_repos import CodeReposInput, CodeReposOutput, CodeRepoSummary
@@ -180,7 +181,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         key = (cfg.org, cfg.namespace)
         # the class rides every row (readable or not): the view's pill and
         # request copy read it, never the viewer's own standing
-        restricted = _is_restricted(state, cfg)
+        restricted = _is_restricted(state.restricted_rows, cfg.org, cfg.namespace)
         # Fail-open — a failed grants read (maintained is
         # None) says "maintained" so the page never offers adopt on a guess.
         has_maintainer = state.maintained is None or key in state.maintained
@@ -303,14 +304,12 @@ class _DirectoryState(NamedTuple):
     restricted_rows: frozenset[tuple[str, str]] = frozenset()
 
 
-def _is_restricted(state: _DirectoryState, cfg: Any) -> bool:
+def _is_restricted(restricted_rows: Collection[tuple[str, str]], org: str, ns: str) -> bool:
     """Restricted by its entry or the classification snapshot (`is_restricted_cached`), or by
     the directory row this listing read, which the snapshot may lag or not hold yet."""
     from server.identity.app.namespace_classification import is_restricted_cached
 
-    return (cfg.org, cfg.namespace) in state.restricted_rows or is_restricted_cached(
-        cfg.org, cfg.namespace
-    )
+    return (org, ns) in restricted_rows or is_restricted_cached(org, ns)
 
 
 async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | None:
@@ -350,7 +349,7 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
         # A restricted entry, only where its row is a repository's and its rule is
         # approval: namespace.browse lists it and the join takes a stranger's request
         # there, both deciding from the row's kind.
-        if _is_restricted(state, cfg):
+        if _is_restricted(state.restricted_rows, cfg.org, cfg.namespace):
             return False if listed_when_restricted(state.kinds[key], policy) else None
         # A closed one only to a flat admin, flagged unreadable (the adopt path).
         if policy == "closed" and not auth.has_role(Role.ADMIN):
@@ -376,10 +375,11 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     """The `_DirectoryState` of every configured code namespace, from the directory rows
     still active (a deleted namespace's row reads as none). Up to four statements: the
     policies, the maintainers and, on a cache miss, the caller's aliases together, then the
-    caller's grants; for a service account that inherits, its creator's account row and
-    grant map, each cached, after them. A failed policies or maintainers read lists only
-    what the caller reads; a failed grants or grant-map read leaves the gate its own read;
-    the listing fails on none of them."""
+    caller's grants. After them, for an `sa:` subject of a token with no creator claim, its
+    account row (cached once found), and where that account inherits, its creator's cached
+    grant map. A failed policies or maintainers read lists only what the caller reads; a
+    failed grants or grant-map read leaves the gate its own read; the listing fails on none
+    of them."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
@@ -463,7 +463,10 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
                     standing.setdefault(key, "pending")
                 elif status == "active":
                     standing[key] = "member"
-            await _read_inherited(auth, org, subject, keys, restricted_rows, roles, standing)
+            # A delegated token reads as its creator already, whose gate reads no further
+            # inheritance (`authz._check_delegated`).
+            if org and not str(getattr(auth, "creator", "") or ""):
+                await _read_inherited(org, subject, keys, restricted_rows, roles, standing)
         # Set only once the grants are read: a non-None `maintained` tells the
         # gate the listing read them, so a failed read must leave it None and
         # the gate reads each grant for itself.
@@ -474,7 +477,6 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
 
 
 async def _read_inherited(
-    auth: Any,
     org: str,
     subject: str,
     keys: list[tuple[str, str]],
@@ -482,23 +484,21 @@ async def _read_inherited(
     roles: _Keyed,
     standing: _Keyed,
 ) -> None:
-    """Fill `roles` and `standing` for each entry where a service account that inherits its
-    creator's grants holds no grant of its own, from the creator's live one, as the gate's
-    grant read does (`authz._lookup_grant`). Not on a restricted entry, whose check reads
-    no inheritance (`authz._check_restricted`), as `_is_restricted` reads it. A delegated
-    token already reads as its creator, whose gate reads no further inheritance."""
+    """Fill `roles` and `standing` for each entry of `org` where a service account that
+    inherits its creator's grants (`service_accounts.inheriting_creator`) holds no grant of
+    its own, from the creator's live one, as the other listings' gate (`CachedGate`) reads
+    it: from the creator's cached grant map, which the gate's own read
+    (`authz._lookup_grant`) reads fresh. Not on a restricted entry (`_is_restricted`), whose
+    check reads no inheritance (`authz._check_restricted`)."""
     from server.auth.service_accounts import inheriting_creator
     from server.core import grant_cache
-    from server.identity.app.namespace_classification import is_restricted_cached
 
-    if not org or str(getattr(auth, "creator", "") or ""):
-        return
     creator = await inheriting_creator(org, subject)
     if creator is None:
         return
     held = await grant_cache.grant_map(org, creator)
     for key in keys:
-        if key in roles or key[0] != org or key in restricted_rows or is_restricted_cached(*key):
+        if key in roles or key[0] != org or _is_restricted(restricted_rows, *key):
             continue
         role = rank_role(held.rank(key[1]) or 0)
         if role is not None:
