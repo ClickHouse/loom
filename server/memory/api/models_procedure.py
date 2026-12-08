@@ -338,6 +338,9 @@ class ProcedureReviseInput(BaseModel):
     # by the accept of a correction plan. A private attribute is no field, so no
     # transport sets it.
     _trace: str = PrivateAttr(default="")
+    # Not on the wire, and set by the same accept: the digest of the graph the revision
+    # was written against. The revision is refused when the procedure serves another.
+    _if_digest: str = PrivateAttr(default="")
 
 
 class ProcedureReviseOutput(BaseModel):

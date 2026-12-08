@@ -338,20 +338,12 @@ async def _revise(row: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
     and answer its outcome. The revision's reason and the row version's trace name the
     correction and the item. The revision serves at once and stays under test until the
     procedure's own evaluation accepts it or restores the graph before it; a graph that
-    withdraws the revision under test leaves none. A procedure that serves another graph
-    than the recheck read is refused: the next accept finds the moved target."""
+    withdraws the revision under test leaves none. The revision compares the item's
+    digest on the read its write is conditioned on, so a procedure that serves another
+    graph by then is refused `target_changed`: the next accept finds the moved target."""
     from server.memory.app.procedure_evolve import handle_procedure_revise
 
     target = item["target"]
-    if plans.serving_digest(await plans.exact_row(row, target)) != target["graph_digest"]:
-        raise _Refused(
-            plan_rules.outcome(
-                item["item"],
-                plan_rules.ITEM_REFUSED,
-                code=PreconditionFailedError.code,
-                reason="target_changed",
-            )
-        )
     revision = ProcedureReviseInput(
         org=row["org"],
         namespace=row["namespace"],
@@ -363,6 +355,7 @@ async def _revise(row: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
         reason=correction_trace(row["correction_id"], item["item"]),
     )
     revision._trace = revision.reason
+    revision._if_digest = target["graph_digest"]
     with _refusals(item):
         out = await handle_procedure_revise(revision)
     return _revised(

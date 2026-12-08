@@ -8,7 +8,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core.errors import NotFoundError, ValidationError
+from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_procedure import (
     ProcedureEvolveInput,
@@ -193,6 +193,25 @@ def _restore_accepted(
     served = _baseline_revisions(pend)[:MAX_REVISIONS_KEPT]
     value["baseline_revision"] = {"serving": revision, "revisions": served}
     value.pop("pending_revision", None)
+
+
+def _at_digest(
+    mutate: Callable[[dict[str, Any]], dict[str, Any]], digest: str
+) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """`mutate`, refused when the procedure it is handed serves a graph of another
+    digest than `digest`; '' admits any. The check runs on the read the write is
+    conditioned on, so no revision lands between the two."""
+    from server.memory.domain.procedure_graph import ProcedureGraph, graph_digest
+
+    def checked(value: dict[str, Any]) -> dict[str, Any]:
+        if graph_digest(ProcedureGraph.model_validate(value.get("graph") or {})) != digest:
+            raise PreconditionFailedError(
+                "the procedure serves another graph than the one this revision was written against",
+                reason="target_changed",
+            )
+        return mutate(value)
+
+    return checked if digest else mutate
 
 
 async def _rmw_procedure(
@@ -666,7 +685,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         input.user_id,
         input.session_id,
         input.memory_key,
-        mutate,
+        _at_digest(mutate, input._if_digest),
         trace=input._trace,
     )
     return ProcedureReviseOutput(

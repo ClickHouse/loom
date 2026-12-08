@@ -509,13 +509,15 @@ A promotion refused after the row was written (a name taken or the ceiling reach
 between) records the item `refused` with the promotion's code. The row stays, carrying
 the trace, and the next accept promotes it.
 
-**A procedure item.** The digest of the serving graph is compared once more, then the
-procedure is revised as `procedure.revise` revises it, never with `force`, with the
-trace as the revision's `reason`. The row version the revision writes carries the trace
-as its `source_trace` and the reviewer as its `actor`; a later write of the procedure
-carries no trace, so only that version names the plan. A procedure that serves another
-graph by then, and any refusal of the revision, records the item `refused` with the
-code; the next accept finds the moved target and stores the plan `stale`.
+**A procedure item.** The procedure is revised as `procedure.revise` revises it, never
+with `force`, with the trace as the revision's `reason`. The revision compares the
+item's `graph_digest` with the graph of the row it reads, and its write holds only
+while that row is the newest, so another writer's revision that lands after the recheck
+is never revised over. The row version the revision writes carries the trace as its
+`source_trace` and the reviewer as its `actor`; a later write of the procedure carries
+no trace, so only that version names the plan. A procedure that serves another graph by
+then, and any refusal of the revision, records the item `refused` with the code; the
+next accept finds the moved target and stores the plan `stale`.
 
 A revision serves at once and stays under test until the procedure's own evaluation
 accepts it or restores the graph before it. The outcome says so with `under_test: true`,

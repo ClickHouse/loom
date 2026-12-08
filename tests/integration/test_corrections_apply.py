@@ -42,7 +42,11 @@ from server.knowledge.app import corrections as corrections_app  # noqa: E402
 from server.knowledge.app import corrections_apply, record_writes  # noqa: E402
 from server.memory.api.models_crud import MemoryGetInput, MemorySetInput  # noqa: E402
 from server.memory.api.models_lifecycle import MemoryProvenanceInput  # noqa: E402
-from server.memory.api.models_procedure import ProcedureAddInput  # noqa: E402
+from server.memory.api.models_procedure import (  # noqa: E402
+    ProcedureAddInput,
+    ProcedureReviseInput,
+)
+from server.memory.app import procedure_evolve  # noqa: E402
 from server.memory.app import promote as memory_promote  # noqa: E402
 from server.memory.app import write as memory_write  # noqa: E402
 from server.memory.app.evidence_reads import handle_memory_provenance  # noqa: E402
@@ -1598,6 +1602,48 @@ async def test_a_procedure_item_killed_after_its_revision_is_found_by_its_digest
     assert written["version"] == outcome.version
     key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": PROCEDURE}
     value = (await handle_memory_get(MemoryGetInput(**key))).value
+    assert [r["revision"] for r in value["revisions"]] == [2]
+
+
+@pytest.mark.usefixtures("rolled_out")
+@pytest.mark.parametrize("lands", ["before the read", "after the read"])
+async def test_a_procedure_revised_while_the_accept_revises_it_is_refused(
+    monkeypatch: pytest.MonkeyPatch, lands: str
+) -> None:
+    """Fails when a revision that lands after the accept's recheck is revised over, or
+    the item is stored `applied`: one that lands before the accept's own revision reads
+    the row, and one that lands between that read and the write conditioned on it."""
+    org = unique_org("corrm")
+    cid, sha = await _kinds_in_process(monkeypatch, org)
+    _as(monkeypatch, org, "bob", Role.ADMIN)
+    key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": PROCEDURE}
+    other = _graph(STEPS[0], "Tell the customer", STEPS[1])
+    load = procedure_evolve._load_procedure_value
+    moved: list[str] = []
+
+    async def moves_once(*args: Any) -> Any:
+        """The accept's first read of the row, with another writer's revision landing
+        before it or after it; every later read is the plain one."""
+        if moved:
+            return await load(*args)
+        moved.append("another writer")
+        read = await load(*args) if lands == "after the read" else None
+        await procedure_evolve.handle_procedure_revise(ProcedureReviseInput(**key, graph=other))
+        return read or await load(*args)
+
+    monkeypatch.setattr(procedure_evolve, "_load_procedure_value", moves_once)
+    answered = await _apply(org, cid, sha)
+    (outcome,) = answered.outcomes
+    assert moved and answered.correction.plan_state == "awaiting_review"
+    assert (outcome.state, outcome.code, outcome.reason) == (
+        "refused",
+        "PRECONDITION_FAILED",
+        "target_changed",
+    )
+    # No version carries the plan's trace, and the procedure serves the other revision.
+    assert await _history(org, PROCEDURE) == []
+    value = (await handle_memory_get(MemoryGetInput(**key))).value
+    assert _digest(value["graph"]) == _digest(other)
     assert [r["revision"] for r in value["revisions"]] == [2]
 
 
