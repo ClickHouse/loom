@@ -709,20 +709,24 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     """Platform authority covers a check at writer or above only where the repository
     registry holds no active row for the namespace that is not a maintainer's access row
-    (`repo_registry.registered`, read at the check). Unit fakes answer statements by
-    shape, so the registry holds no row beyond the configured entries unless a test is
-    marked `registry_rows`."""
+    (`repo_registry.registered`, read at the check, or `registered_namespaces` once per
+    org for a rollup). Unit fakes answer statements by shape, so the registry holds no
+    row beyond the configured entries unless a test is marked `registry_rows`."""
     from server.code.app.index import repo_registry
 
-    before = repo_registry.registered
+    before = repo_registry.registered, repo_registry.registered_namespaces
     if not request.node.get_closest_marker("registry_rows"):
 
         async def _none(org: str, namespace: str) -> bool:
             return False
 
+        async def _no_namespaces(org: str) -> frozenset[str]:
+            return frozenset()
+
         repo_registry.registered = _none  # type: ignore[assignment]
+        repo_registry.registered_namespaces = _no_namespaces  # type: ignore[assignment]
     yield
-    repo_registry.registered = before  # type: ignore[assignment]
+    repo_registry.registered, repo_registry.registered_namespaces = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
