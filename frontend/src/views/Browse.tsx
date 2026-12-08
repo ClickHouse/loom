@@ -1100,7 +1100,9 @@ function JoinDialog({
           className="mt-3"
           state="warning"
           size="small"
-          text="This namespace requires admin approval for every join, including read-only. Your request will sit in the admin queue until reviewed."
+          text={`This namespace requires admin approval for every join, including read-only. Your request will sit in the admin queue until reviewed.${
+            capped || uncapped ? "" : " The request itself gives no access until an admin approves it."
+          }`}
         />
       )}
       {capped && <ClaimCapNotice />}
@@ -1154,6 +1156,7 @@ function RequestAccessCard({
     setError(null);
   }, [typedName]);
 
+  const standing = claimStanding(whoami, typedName);
   // A token's claim (jwt) is no grant: its holder asks as a newcomer.
   const alreadyHasIt = existingRole !== undefined && existingRole !== "jwt" && RANK[existingRole] >= RANK[role];
 
@@ -1235,7 +1238,15 @@ function RequestAccessCard({
               }
             />
           )}
-          {existingRole === "jwt" && claimStanding(whoami, typedName).claimed && <ClaimCapNotice />}
+          {existingRole === "jwt" && standing.claimed && <ClaimCapNotice />}
+          {/* With no row there, a claim capped at an ended grant or request included (list_mine
+              lists none for it), a request that waits leaves nothing meanwhile. The card cannot
+              see the namespace's rule, so it does not say the request waits. */}
+          {existingRole === undefined && !standing.uncapped && (
+            <div className="text-xs text-text-muted mt-3">
+              A request that waits for an admin gives no access until one approves it.
+            </div>
+          )}
           {error && <div className="text-xs text-danger mt-3">{error}</div>}
         </div>
       </div>

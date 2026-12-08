@@ -449,6 +449,50 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
     expect(screen.getByText(/Your access here comes from your token, and a grant here caps it/)).toBeInTheDocument();
   });
 
+  it.each([
+    ["a token whose claim names it, capped at an ended request", { namespaces: ["secret-ops"] }, true],
+    ["a caller with no claim there", {}, true],
+    // A platform admin is offered no card: their reach admins every namespace.
+    ["a token whose `*` claim no grant caps", { roles: ["writer"], namespaces: ["*"] }, false],
+  ])("tells %s, with no row on a typed name, that a request that waits gives no access", async (_, claims, told) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...claims } });
+    // list_mine lists no row for a claim capped at a grant that is no longer live.
+    listMine.mockResolvedValue([]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await screen.findByRole("button", { name: "Join" });
+    await user.type(screen.getByLabelText("Search namespaces"), "secret-ops");
+    expect(await screen.findByRole("button", { name: "Request access" })).toBeEnabled();
+    expect(
+      screen.queryByText("A request that waits for an admin gives no access until one approves it.") !== null,
+    ).toBe(told);
+    expect(screen.queryByText(/a grant here caps it/)).toBeNull();
+  });
+
+  it.each([
+    ["a newcomer", { whoami: {}, rows: [] }, true],
+    [
+      "a token's claim beside its `jwt` row, which reads the cap notice",
+      { whoami: { namespaces: ["alpha"] }, rows: [{ role: "jwt" }] },
+      false,
+    ],
+    ["a platform admin", { whoami: { roles: ["platform_admin"] }, rows: [] }, false],
+  ])(
+    "tells %s asking for viewer where every join needs approval whether the request gives access",
+    async (_, at, told) => {
+      browse[0].requires_approval = true;
+      useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...at.whoami } });
+      listMine.mockResolvedValue(at.rows.map((r) => ({ ...entry("active"), ...r }) as MyNamespaceEntry));
+      const user = userEvent.setup();
+      render(<Browse />);
+      await user.click(await screen.findByRole("button", { name: "Join" }));
+      const dialog = screen.getByRole("dialog");
+      await user.click(await screen.findByRole("radio", { name: "Viewer" }));
+      expect(dialog).toHaveTextContent("This namespace requires admin approval for every join");
+      expect(dialog.textContent?.includes("The request itself gives no access until an admin approves it.")).toBe(told);
+    },
+  );
+
   it("offers no guide on a row whose request is all the caller has there", async () => {
     listMine.mockResolvedValue([{ ...entry("pending"), role: "writer" }]);
     const user = userEvent.setup();
