@@ -502,18 +502,23 @@ async def revoke_grant(
 ) -> GrantsRevokeOutput:
     """`grants.revoke`; `may_take` raises for a row this caller must not
     revoke, checked before any change and again on the row read under the
-    grant's claim. Every live row of the person's (`_live_grant_rows`) goes."""
-    rows, unheld = await _live_grant_rows(input.org, input.namespace, input.subject)
-    if may_take is not None:
-        for _, row in rows:
-            may_take(row)
-    # Refused before any write when the person holds every admin row there. Each
-    # row's write checks again under the admins claim, so an admin revoked
-    # meanwhile can still stop a later row: the earlier ones stay revoked, and
-    # the namespace keeps an admin.
-    admins = sum(_active_admin(row) for _, row in rows)
-    if admins:
-        await _refuse_last_admin(input, also_going=admins - 1)
+    grant's claim. Every live row of the person's (`_live_grant_rows`) goes. The
+    rows and the admin count are read before any claim, past a write another
+    replica just made, as the reads under the claims are."""
+    from server.core.ch import own_write_reads
+
+    with own_write_reads():
+        rows, unheld = await _live_grant_rows(input.org, input.namespace, input.subject)
+        if may_take is not None:
+            for _, row in rows:
+                may_take(row)
+        # Refused before any write when the person holds every admin row there. Each
+        # row's write checks again under the admins claim, so an admin revoked
+        # meanwhile can still stop a later row: the earlier ones stay revoked, and
+        # the namespace keeps an admin.
+        admins = sum(_active_admin(row) for _, row in rows)
+        if admins:
+            await _refuse_last_admin(input, also_going=admins - 1)
     revoked_at = None
     taken: list[str] = []
     try:
@@ -534,24 +539,25 @@ async def revoke_grant(
     return GrantsRevokeOutput(revoked=True, revoked_at=revoked_at)
 
 
-async def _audit_stored_row(
-    input: GrantsRevokeInput, subject: str, *, unconfirmed: bool = False
+async def audit_stored_row(
+    op: str, org: str, namespace: str, subject: str, *, named: str, unconfirmed: bool = False
 ) -> None:
-    """The op's own audit row names the subject asked for; a row taken under
-    another spelling, or one of several, gets one of its own, so the log shows
-    whose grant went. `unconfirmed`: its insert raised, and it may not have landed."""
+    """The op's own audit row names the subject asked for (`named`); a row an op
+    takes under another spelling, or one of several, gets one of its own as its
+    write lands, so the log shows whose grant went. `unconfirmed`: its insert
+    raised, and it may not have landed."""
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
     from server.observability import audit
 
     auth = current_auth()
-    taken = {"namespace": input.namespace, "subject": subject, "named": input.subject}
+    taken = {"namespace": namespace, "subject": subject, "named": named}
     if unconfirmed:
         taken["landed"] = "unknown"
     await audit.emit(
-        "grants.revoke",
-        org=input.org,
-        namespace=input.namespace,
+        op,
+        org=org,
+        namespace=namespace,
         actor=auth.subject if auth is not None and auth.subject else "anonymous",
         subject=taken,
         request_id=request_id_var.get() or "",
@@ -700,7 +706,14 @@ async def _write_revoke(
         landed = True
     finally:
         if audited:
-            await _audit_stored_row(input, subject, unconfirmed=not landed)
+            await audit_stored_row(
+                "grants.revoke",
+                input.org,
+                input.namespace,
+                subject,
+                named=input.subject,
+                unconfirmed=not landed,
+            )
     return now
 
 
