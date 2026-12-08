@@ -3,8 +3,9 @@
 Every code row is private and the join is the read, so a principal holding no grant on a
 code namespace is one click from access — the refusal text must say so, and so must the
 refusal of a member's own write on a repository that a scoped token's write claim or a
-delegated token's claim reaches, which a join admits at any ceiling (a delegated token's
-where its creator's join would make its subject a member). A caller whose live grant there
+delegated token's claim reaches, which membership admits at any ceiling: a grant to a scoped
+token's subject, or a delegated token's creator's join where it would make its subject a
+member. A caller whose live grant there
 is below the role is a member already, whose remedy is a raised grant; for a delegated
 token, the grant is its creator's. A scoped token whose grant allows the role is refused
 by its own role, whose remedy is a token minted with it. A join does not help a scoped
@@ -34,15 +35,15 @@ MEMORY_NS = "team-notes"
 # The hints a refusal on a repository ends with, word for word: the caller's own join, and
 # a scoped token's, which cannot call namespace.join: a maintainer's grant to its subject.
 JOIN = (
-    " This is a repository namespace: unless it is closed, join it from the dashboard's "
-    "Repositories page or with namespace.join and role viewer, or call code.repos to see what "
-    "you can join."
+    " This is a repository namespace: unless it is closed, join it with namespace.join and role "
+    "viewer, or from the dashboard's Repositories page while no request waits on it, or call "
+    "code.repos to see what you can join."
 )
-SCOPED_JOIN = (
+SCOPED_GRANT = (
     " This is a repository namespace: a maintainer of it can grant the token's subject viewer "
     "there with grants.create."
 )
-SCOPED_ASK = (
+SCOPED_ADMIN_GRANT = (
     " This is a repository namespace: a maintainer of it can grant the token's subject admin "
     "there with grants.create."
 )
@@ -59,19 +60,19 @@ NO_WRITE_HOW = (
 # A write that is not a member's own needs a maintainer's grant, which a reader's join does not give.
 MAINTAINER_HINT = (
     " This is a repository namespace: unless it is closed, ask the repository's maintainers for "
-    "maintainer access from the dashboard's Repositories page or with namespace.join and role "
-    "admin."
+    "maintainer access with namespace.join and role admin, or from the dashboard's Repositories "
+    "page while no request waits on any of its branches."
 )
 # A delegated token is admitted through its creator, whose join is the remedy: a reader's, or
 # where only a maintainer's grant admits the call, a request for maintainer access.
 CREATOR_JOIN = (
-    "unless it is closed, the account that created this token can join it from the "
-    "dashboard's Repositories page or with namespace.join and role viewer."
+    "unless it is closed, the account that created this token can join it with namespace.join "
+    "and role viewer, or from the dashboard's Repositories page while no request waits on it."
 )
 CREATOR_ASK = (
     "unless it is closed, the account that created this token can ask the repository's "
-    "maintainers for maintainer access from the dashboard's Repositories page or with "
-    "namespace.join and role admin."
+    "maintainers for maintainer access with namespace.join and role admin, or from the "
+    "dashboard's Repositories page while no request waits on any of its branches."
 )
 # The grant read the plane fixture replaces, for a test that reads through inheritance.
 _LOOKUP_GRANT = authz._lookup_grant
@@ -171,8 +172,32 @@ async def test_scoped_token_refused_on_a_repository_names_the_grant(
         await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
     msg = str(ei.value)
     assert f"cannot access {ORG}/{CODE_NS}" in msg
-    assert msg.endswith(SCOPED_JOIN)
+    assert msg.endswith(SCOPED_GRANT)
     granted = True
+    await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
+
+
+@pytest.mark.asyncio
+async def test_scoped_token_capped_on_a_repository_it_names_names_the_grant(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scoped token whose role map names the repository, capped at a grant row that is not
+    live (a pending request), is refused a read with the capped text and told of a
+    maintainer's viewer grant to its subject, and admitted once its subject holds one."""
+    held: str | None = None
+
+    async def _cap(*_a: object) -> int:
+        return grant_rank(held) if held else 0
+
+    monkeypatch.setattr(authz, "claim_cap", _cap)
+    auth = _scoped(CODE_NS, "viewer")
+    with pytest.raises(PermissionError) as ei:
+        await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
+    assert str(ei.value) == (
+        f"this token's claim on {ORG}/{CODE_NS} goes no further than the grant held there, "
+        f"which does not allow VIEWER. An admin of the namespace can raise the grant.{SCOPED_GRANT}"
+    )
+    held = "viewer"
     await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
 
 
@@ -230,7 +255,7 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_grant(
     with pytest.raises(PermissionError) as ei:
         await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants {said}{SCOPED_JOIN}"
+        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants {said}{SCOPED_GRANT}"
     )
 
     joined = True
@@ -252,9 +277,8 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_grant(
         pytest.param(
             _scoped(CODE_NS, "writer", write=("shared-notes",)),
             0,
-            "no access there: its subject holds no live grant there. To hold it: a "
-            "token minted with {role} on that namespace and in its write claim, and a live "
-            "grant there.",
+            "no access there: its subject's grant is not live. To hold it: a token minted "
+            "with {role} on that namespace and in its write claim, and a live grant.",
             id="no-write-claim-grant-gone",
         ),
     ],
@@ -524,12 +548,24 @@ async def test_a_scoped_token_s_member_write_on_a_memory_namespace_names_no_join
 
 
 @pytest.mark.asyncio
-async def test_flat_viewer_refused_on_a_repository_names_the_join(plane) -> None:
+async def test_flat_viewer_refused_on_a_repository_names_the_join(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refused a read of a repository its claim does not name, a flat token is told to join,
+    and admitted once its subject holds the viewer grant the join gives."""
+    joined = False
+
+    async def _grant(*_a: object) -> Role | None:
+        return Role.VIEWER if joined else None
+
+    monkeypatch.setattr(authz, "_lookup_grant", _grant)
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(_flat_viewer(), Role.VIEWER, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
         f"principal 'someone@x' cannot access {ORG}/{CODE_NS} (JWT namespaces + no grant).{JOIN}"
     )
+    joined = True
+    await authz.check_authorized(_flat_viewer(), Role.VIEWER, org=ORG, namespace=CODE_NS)
 
 
 _UNCOVERED = f"principal 'someone@x' cannot access {ORG}/{CODE_NS} (JWT namespaces + no grant)."
@@ -714,8 +750,8 @@ def test_hint_is_one_sentence_appended_to_the_original_text(plane) -> None:
             _scoped(MEMORY_NS, "writer", write=("other",)),
             "",  # a grant row that is not live ranks no role
             f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no access there: "
-            "its subject holds no live grant there. To hold it: a token minted with WRITER "
-            "on that namespace and in its write claim, and a grant there that allows WRITER.",
+            "its subject's grant is not live. To hold it: a token minted with WRITER on that "
+            "namespace and in its write claim, and a grant that allows WRITER.",
             id="no_write_claim_with_a_grant_gone",
         ),
         pytest.param(
@@ -723,7 +759,7 @@ def test_hint_is_one_sentence_appended_to_the_original_text(plane) -> None:
             "viewer",
             f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no write there. "
             "To hold it: a token minted with WRITER on that namespace and in its write claim, "
-            "and a grant there that allows WRITER.",
+            "and a grant that allows WRITER.",
             id="no_write_claim_with_a_lower_grant",
         ),
     ],
@@ -887,7 +923,7 @@ async def test_a_scoped_token_with_no_live_grant_is_told_of_a_grant_only_if_its_
         "which does not allow ADMIN. To hold it, the grant held there and the token's own "
         "role must both allow ADMIN."
     )
-    assert str(ei.value) == capped + (SCOPED_ASK if offered else "")
+    assert str(ei.value) == capped + (SCOPED_ADMIN_GRANT if offered else "")
     # The admin grant the hint names admits the call exactly where the hint was offered.
     cap = grant_rank("admin")
     if offered:
@@ -981,23 +1017,30 @@ async def test_a_caller_with_no_grant_on_a_repository_is_told_to_join(
     maintainer's grant, which a reader's join does not give, so the refusal names a request
     for maintainer access; a delegated token is admitted through its creator, so the hint
     names the creator. A token minted naming the namespace holds nothing while its
-    subject has a pending request or a revoked grant there."""
+    subject has a pending request or a revoked grant there. The maintainer's grant (the
+    creator's, for a delegated token) then admits the call."""
+    held: Role | None = None
 
     async def _cap(auth: AuthInfo, org: str, ns: str) -> int | None:
-        return 0 if auth.namespaces == (CODE_NS,) else None
+        if auth.namespaces != (CODE_NS,):
+            return None
+        return grant_rank(held.name.lower()) if held else 0
 
-    async def _none(*_a: object) -> None:
-        return None
+    async def _grant(*_a: object) -> Role | None:
+        return held
 
     async def _creator_stands(*_a: object, **_k: object) -> None:
         return None
 
     monkeypatch.setattr(authz, "claim_cap", _cap)
-    monkeypatch.setattr(authz, "_creator_grant", _none)
+    monkeypatch.setattr(authz, "_lookup_grant", _grant)
+    monkeypatch.setattr(authz, "_creator_grant", _grant)
     monkeypatch.setattr(authz, "_check_creator", _creator_stands)
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == said
+    held = Role.ADMIN
+    await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=CODE_NS)
 
 
 @pytest.mark.asyncio
