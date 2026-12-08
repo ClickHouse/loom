@@ -227,10 +227,18 @@ class _TwoTierRepo:
 GET_HEAD = [{**edit_row("get", "pkg.a.x::Reader::get", "pkg/a/x.py"), "symbol_id": "get-x"}]
 
 
+async def _callees(repo: Any, org: str, ns: str, head: list[dict[str, Any]]) -> Any:
+    """The callee read and the signature fill as `edit_calls` runs them, unbounded."""
+    from server.code.app.symbol.edit_calls import _callee_read, _with_signatures
+
+    read = await _callee_read(repo, org, ns, head)
+    if read is None:
+        return None
+    return await _with_signatures(repo, org, ns, read, seconds=5), read.truncated
+
+
 @pytest.mark.asyncio
 async def test_a_callee_whose_compiler_row_has_no_signature_reads_the_parsers():
-    from server.code.app.symbol.edit_calls import _callees
-
     answered = await _callees(_TwoTierRepo(), "o", "n", GET_HEAD)
     assert answered == (
         [
@@ -247,8 +255,6 @@ async def test_a_callee_whose_compiler_row_has_no_signature_reads_the_parsers():
 
 @pytest.mark.asyncio
 async def test_a_failed_parser_read_serves_the_callee_without_its_signature():
-    from server.code.app.symbol.edit_calls import _callees
-
     with degradations.scoped():
         answered = await _callees(_TwoTierRepo(fail=True), "o", "n", GET_HEAD)
         notes = degradations.current()
@@ -263,7 +269,7 @@ async def test_a_failed_parser_read_serves_the_callee_without_its_signature():
     ids=["more own callees than listed", "a full read of library calls after the own ones"],
 )
 async def test_callees_truncated_says_the_body_calls_more_of_its_own(own, library, truncated):
-    from server.code.app.symbol.edit_calls import CALLEE_READ_CAP, _callees
+    from server.code.app.symbol.edit_calls import CALLEE_READ_CAP
 
     assert own + library <= CALLEE_READ_CAP
     answered = await _callees(_TwoTierRepo(own_callees=own, library=library), "o", "n", GET_HEAD)
@@ -396,3 +402,34 @@ async def test_a_slow_signature_read_keeps_the_callees(monkeypatch):
         {"name": "pkg.a.p::parse", "signature": "", "path": "pkg/a/x.py", "line": 12}
     ]
     assert "callers" in out and any("enrichment_skipped" in n for n in notes), notes
+
+
+@pytest.mark.asyncio
+async def test_the_calls_leg_ends_within_one_bound(monkeypatch):
+    import asyncio
+    import time
+
+    from server.code.app.symbol.edit_calls import edit_calls
+
+    class Slow(_TwoTierRepo):
+        async def edges_for_symbols(self, org, ns, ids, **kw):
+            await asyncio.sleep(0.15)
+            return await super().edges_for_symbols(org, ns, ids, **kw)
+
+        async def parser_definitions(self, org, ns, **kw):
+            await asyncio.sleep(1)
+            return []
+
+        async def symbol_stats(self, org, ns, ids):
+            return {}
+
+        async def live_call_misses_for_names(self, org, ns, names, **kw):
+            return []
+
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.3)
+    started = time.monotonic()
+    with degradations.scoped():
+        out = await edit_calls(Slow(), "o", "n", GET_HEAD)
+    # a slow callee read and a slow signature read share the one bound
+    assert time.monotonic() - started < 0.5
+    assert [c["signature"] for c in out["callees"]] == [""]

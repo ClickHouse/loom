@@ -151,6 +151,12 @@ def _candidate_sites(
     return out, declined
 
 
+def one_declaration(head: list[dict[str, Any]]) -> bool:
+    """The rows are one declaration and not an overload, whose lent compiler ids are
+    every overload's of its file, so its callers would be theirs too."""
+    return single_declaration(head) and not any(r.get("overload_ids") for r in head)
+
+
 def is_type(rows: list[dict[str, Any]]) -> bool:
     return bool(rows) and all(str(r.get("kind") or "").lower() in TYPE_KINDS for r in rows)
 

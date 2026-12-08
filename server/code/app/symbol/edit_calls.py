@@ -28,6 +28,7 @@ from server.code.app.symbol.resolve import walk_ids
 from server.code.domain.units import readable_signature, symbol_signature
 from server.code.store.index import CodeRepo
 from server.observability import degradations
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.domain.units import CodeUnit
@@ -45,23 +46,20 @@ CALLEE_READ_CAP = 8 * CALLEES_TOP_N
 CALLEE_MIN_CONFIDENCE = 0.8
 
 
-def one_declaration(head: list[dict[str, Any]]) -> bool:
-    """The rows are one declaration and not an overload, whose lent compiler ids are
-    every overload's of its file (the `uses_brief` gate)."""
-    return symbol_uses.single_declaration(head) and not any(r.get("overload_ids") for r in head)
-
-
 async def edit_calls(
     repo: CodeRepo, org: str, ns: str, head: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """`{callers, callees, callees_truncated}` for the one declaration in `head`, each
-    left out when its read did not answer or ran past `code_enrich_timeout_s` (each read
-    has its own bound, so a slow one keeps the other); {} for anything else."""
+    """`{callers, callees, callees_truncated}` for the one declaration in `head`, all of
+    it within one `code_enrich_timeout_s`: a block whose read did not answer in it is
+    left out (the other kept), and a callee signature the parser read did not give in
+    time is ''. {} for anything else."""
     # A type's callers are the lines that name it, a chunk grep of the whole namespace
     # (about 90 MB read a type): a diff's batch would pay it per class it touches, so
     # `code.symbol`'s `uses_brief` lists them, one type at a time.
-    if not one_declaration(head) or symbol_uses.is_type(head):
+    if not symbol_uses.one_declaration(head) or symbol_uses.is_type(head):
         return {}
+    loop = asyncio.get_running_loop()
+    until = loop.time() + settings.code_enrich_timeout_s
     callers, read = await asyncio.gather(
         bounded(_callers(repo, org, ns, head), None),
         bounded(_callee_read(repo, org, ns, head), None),
@@ -70,9 +68,11 @@ async def edit_calls(
     if callers is not None:
         out["callers"] = callers
     if read is not None:
-        # the signature fill runs after the callee read's bound, under one of its own: a
-        # slow one keeps the callees, without signatures
-        out["callees"], out["callees_truncated"] = await _with_signatures(repo, org, ns, read)
+        # the signature fill takes what is left of the one bound: a slow one keeps the
+        # callees, their signatures ''
+        left = max(0.0, until - loop.time())
+        out["callees"] = await _with_signatures(repo, org, ns, read, seconds=left)
+        out["callees_truncated"] = read.truncated
     return out
 
 
@@ -88,15 +88,6 @@ class _CalleeRead(NamedTuple):
     picked: list[dict[str, Any]]  # callee edges in call order, one per name
     definitions: list[dict[str, Any]]  # the callees' symbol rows
     truncated: bool
-
-
-async def _callees(
-    repo: CodeRepo, org: str, ns: str, head: list[dict[str, Any]]
-) -> tuple[list[dict[str, Any]], bool] | None:
-    """(callees in call order with their signatures, truncated), or None when a read
-    failed."""
-    read = await _callee_read(repo, org, ns, head)
-    return None if read is None else await _with_signatures(repo, org, ns, read)
 
 
 async def _callee_read(
@@ -134,15 +125,18 @@ async def _callee_read(
 
 
 async def _with_signatures(
-    repo: CodeRepo, org: str, ns: str, read: _CalleeRead
-) -> tuple[list[dict[str, Any]], bool]:
+    repo: CodeRepo, org: str, ns: str, read: _CalleeRead, *, seconds: float
+) -> list[dict[str, Any]]:
+    """The callees with their signatures; one the parser read could not give within
+    `seconds` (or at all) is ''."""
     signatures: dict[str, str] = {}
     for d in read.definitions:
         if sig := symbol_signature(d):
             signatures.setdefault(str(d["symbol_id"]), sig)
     missing = [d for d in read.definitions if str(d["symbol_id"]) not in signatures]
     if missing:
-        await bounded(_parser_signatures(repo, org, ns, missing, signatures), None)
+        fill = _parser_signatures(repo, org, ns, missing, signatures)
+        await bounded(fill, None, seconds, cut_noted=True)
     callees = [
         {
             "name": str(r["to_qualified_name"]),
@@ -152,7 +146,7 @@ async def _with_signatures(
         }
         for r in read.picked
     ]
-    return callees, read.truncated
+    return callees
 
 
 async def _parser_signatures(

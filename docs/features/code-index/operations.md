@@ -251,9 +251,10 @@ repository defines that the body calls, in call order, each with its `name`,
 body calls more. A type carries neither: the lines that name it are a grep of
 the whole index, which `code.symbol` lists for one type. An overload, a name
 with several definitions and several members a file clue matched carry neither.
-Each is read beside the body under its own `LOOM_CODE_ENRICH_TIMEOUT_S` bound
-and counted in `tokens_returned`; a read that fails or runs past the bound
-leaves its key out and is named in `degraded`. A recursive call is listed in
+Both are read beside the body within one `LOOM_CODE_ENRICH_TIMEOUT_S` bound
+and counted in `tokens_returned`; a block whose read fails or runs past the
+bound is left out and named in `degraded`, and a callee whose signature could
+not be read in time has `signature: ""`, also named in `degraded`. A recursive call is listed in
 `callers`, as a call site into the definition, and left out of `callees`.
 
 `at_commit` reads the `path:line` and `path:symbol` names of `code.edit_context`

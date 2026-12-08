@@ -40,7 +40,7 @@ from server.code.app.spans import (
     span_attrs,
     start_stage_wall,
 )
-from server.code.app.symbol.edit_calls import edit_calls, merge_calls, one_declaration
+from server.code.app.symbol.edit_calls import edit_calls, merge_calls
 from server.code.app.symbol.edit_lessons import attach_verified_caller_lessons
 from server.code.app.symbol.edit_reads import read_sources_for_definitions
 from server.code.app.symbol.edit_reads_gate import gather_edit_reads
@@ -251,7 +251,7 @@ class _SymbolLegs:
         # (the full list) wins. An overload row's lent compiler ids are every
         # overload's of its file, so its callers would be theirs too.
         want_brief = input.uses_brief and not input.uses
-        self.brief_declined = want_brief and not one_declaration(head)
+        self.brief_declined = want_brief and not _uses_brief.one_declaration(head)
         self.brief = (
             asyncio.ensure_future(
                 _uses_brief.uses_brief(
