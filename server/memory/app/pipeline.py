@@ -48,7 +48,7 @@ from server.memory.domain.forget_requests import (
 )
 from server.memory.domain.ownership import ownership_of, user_names_in
 from server.memory.domain.premise_facts import premise_facts_from_messages
-from server.memory.domain.recall_echoes import key_tokens, recall_echoes
+from server.memory.domain.recall_echoes import key_tokens, recall_echoes, same_subject
 from server.observability import degradations
 from server.settings import settings
 
@@ -490,16 +490,15 @@ async def _plan_segments(state: WorkflowState) -> list[Any]:
     return [Segment(idx=0, start=0, end=len(state.messages), turns=0)]
 
 
-async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> dict[str, list[str]]:
-    """The live keys of the namespace among `tokens`, each with its stored
-    values: the fetched neighbours first, then one bounded lookup for the rest
-    (fail-open)."""
-    found: dict[str, list[str]] = {}
-    for m in state.existing_memories or []:
-        k = str(m.get("memory_key") or "")
-        if k in tokens:
-            found.setdefault(k, []).append(str(m.get("value") or ""))
-    rest = sorted(t for t in tokens if t not in found)
+async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> set[str]:
+    """Which of `tokens` are live keys of the namespace: the fetched
+    neighbours first, then one bounded lookup for the rest (fail-open)."""
+    known = {str(m.get("memory_key") or "") for m in state.existing_memories or []}
+    found = {t for t in tokens if t in known}
+    # The served keys first: a coding session's turns name more identifiers than the
+    # lookup takes.
+    served = {str(k).strip() for k in state.recalled_keys or []}
+    rest = sorted((t for t in tokens if t not in found), key=lambda t: (t not in served, t))
     if not rest:
         return found
     try:
@@ -512,20 +511,48 @@ async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> dict[s
         in_scope = scope_and(request_scope(), params)
         rows = await get_client().query_all(
             f"""
-            SELECT memory_key, substring(value, 1, 600) AS value
+            SELECT DISTINCT memory_key
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
-            LIMIT 256
             """,
             params=params,
         )
-        for r in rows or []:
-            found.setdefault(str(r.get("memory_key") or ""), []).append(str(r.get("value") or ""))
+        found |= {str(r.get("memory_key") or "") for r in rows or []}
     except Exception as e:  # noqa: BLE001 — fail open: an unknown key is not an echo
         degradations.partial("memory.set_from_messages", "echo_check_skipped", e)
         log.warning("recall-echo key lookup failed (non-fatal): %s", e)
     return found
+
+
+async def _served_values(state: WorkflowState, keys: list[str]) -> dict[str, str]:
+    """The value reads serve under each of `keys` to the capture's agent and user: the
+    key's newest row in any session, when it is served and has no end. No read without
+    a key. Fail-open: a key with no value here is no echo."""
+    if not keys:
+        return {}
+    try:
+        import server.memory.store as memory_repo
+        from server.identity.app.request_scope import request_scope
+        from server.memory.app.restore import served_now
+
+        any_session = memory_repo.Identity(
+            org=state.org,
+            namespace=state.namespace,
+            agent=state.agent,
+            user_id=state.user_id,
+            session_id="*",
+        )
+        rows = await memory_repo.get_many_by_keys(any_session, keys[:64], scope=request_scope())
+        return {
+            r.memory_key: str(r.value or "")
+            for r in rows
+            if served_now(r) and r.valid_to is None and r.expires_at is None
+        }
+    except Exception as e:  # noqa: BLE001 — fail open: an unread value is not an echo
+        degradations.partial("memory.set_from_messages", "echo_check_skipped", e)
+        log.warning("recall-echo value read failed (non-fatal): %s", e)
+        return {}
 
 
 async def _step_drop_recall_echoes(
@@ -540,8 +567,8 @@ async def _step_drop_recall_echoes(
     for fact in facts:
         tokens.update(key_tokens(str(fact.get("value") or "")))
     # The keys the session itself named ("saved under `coffee_type`"): a fact
-    # that states the same value under the key with a generic word added is the
-    # same recall echoed.
+    # that only states that key's value under the key with a generic word added
+    # is the same recall echoed.
     said: set[str] = set()
     for m in [*(state.messages or []), *(state.last_messages or [])]:
         if str(m.get("role") or "") == "assistant":
@@ -556,7 +583,8 @@ async def _step_drop_recall_echoes(
     existing = await _existing_keys_named(state, tokens)
     if not existing:
         return state
-    drop = set(recall_echoes(facts, existing, recalled_keys=existing.keys() & said))
+    served = await _served_values(state, same_subject(facts, sorted(existing & said)))
+    drop = set(recall_echoes(facts, existing, served=served))
     if drop:
         state.extracted_facts = [f for i, f in enumerate(facts) if i not in drop]
         state.skipped_recall_echo = len(drop)

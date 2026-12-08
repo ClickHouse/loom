@@ -724,15 +724,18 @@ fields let the pipeline drop it:
 
 | Field            | Limit | Content                                                                                                                         |
 | ---------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `recalled_keys`  | 200   | Keys the session's Loom tools served. A fact that states a served key's stored value under that key's subject words is an echo. |
+| `recalled_keys`  | 200   | Keys the session's Loom tools served. A fact that only repeats a served key's value under that key's subject words is an echo.  |
 | `session_values` | 100   | Text the session's Loom calls carried (values written, queries, results). Not in the MCP schema. A fact quoting one is an echo. |
 
 The Claude Code and Codex plugins send both at `SessionEnd`. A custom client should too;
 otherwise a session that asked "what do I drink?" writes the answer back as a new fact.
-The key rule reads the value: `user_coffee_type` = "User's coffee type is Espresso." after
-`coffee_type` = "espresso" was served is an echo, the same key over another value is a
-change and is written, and a key that adds a word (`user_mom_coffee_type`) is another
-attribute. Words such as `user` and `my` are not subject words.
+The key rule reads the value the key now serves to the capture's agent and user:
+`user_coffee_type` = "User's coffee type is Espresso." after `coffee_type` = "espresso"
+was served is an echo. A fact whose value adds or changes anything ("User drinks espresso
+with oat milk", "switched to filter coffee") is written, and so are a fact with a validity
+window and a key that adds a word (`user_mom_coffee_type`), which is another attribute.
+Words such as `user` and `my` are not subject words. The step confirms at most 64 of the
+keys the session named or was served, the served ones first.
 See [Claude Code](../integrations/claude-code.md).
 
 ## Fact quality on the read side

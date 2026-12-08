@@ -39,26 +39,54 @@ def key_words(key: str) -> set[str]:
     return {w for w in words if w and w not in _GENERIC_KEY_WORDS}
 
 
-def _plain(text: object) -> str:
-    """The words of `text`, lowercased and single-spaced."""
-    return " ".join(re.findall(r"[a-z0-9]+", str(text or "").lower()))
+def _words(text: str) -> list[str]:
+    """The words of `text`, in any script, lowercased."""
+    return re.findall(r"[^\W_]+", text.lower())
+
+
+def same_subject(facts: list[dict[str, Any]], keys: Collection[str]) -> list[str]:
+    """Those of `keys` whose subject words are exactly those of some fact's key, the
+    fact's own key aside: the keys whose served value `recall_echoes` compares."""
+    subjects = [(own, key_words(own)) for f in facts if (own := str(f.get("key") or ""))]
+    return [
+        k
+        for k in keys
+        if (words := key_words(k)) and any(own != k and w == words for own, w in subjects)
+    ]
+
+
+def _restates(value: str, stored: str, key: str) -> bool:
+    """Whether `value` says `stored` and nothing more: the stored value's words as one
+    run, with only the words of `key` and words that say nothing of a subject around it."""
+    said, was = _words(value), _words(stored)
+    filler = _GENERIC_KEY_WORDS | set(_words(key))
+    n = len(was)
+    return n > 0 and any(
+        said[i : i + n] == was and all(w in filler for w in said[:i] + said[i + n :])
+        for i in range(len(said) - n + 1)
+    )
+
+
+# A fact with a validity window says when its claim holds, which a value comparison
+# does not see.
+_DATED = ("valid_at", "valid_to", "foresight")
 
 
 def recall_echoes(
     facts: list[dict[str, Any]],
-    existing: Mapping[str, Collection[str]],
+    existing: Collection[str],
     *,
-    recalled_keys: Collection[str] = (),
+    served: Mapping[str, str] | None = None,
 ) -> list[int]:
-    """Indices of `facts` that echo a recall. `existing` maps each live key the
-    session named or was served to its stored values. A fact is an echo when
-    its value names one of those keys, or when its key has the subject words
-    of a key in `recalled_keys` and no other and its value states a value
-    stored under that key: `user_coffee_type` = "User's coffee type is
-    Espresso." after `coffee_type` = "espresso" was served. The same key words
-    over another value are a change ("switched to filter coffee") and are
-    kept; so is a key that adds a word (`user_mom_coffee_type`). A fact that
-    IS the key is a rewrite, not an echo, and is kept."""
+    """Indices of `facts` that echo a recall. `existing` are the live keys the session
+    named or was served. A fact is an echo when its value names one of them, or when
+    its key has the subject words of a key in `served` and no other and its value is
+    that key's served value and nothing more: `user_coffee_type` = "User's coffee type
+    is espresso." after `coffee_type` = "espresso" was served. Anything the value adds
+    or changes ("User drinks espresso with oat milk", "switched to filter coffee") is
+    a claim of its own and is kept; so are a key that adds a word
+    (`user_mom_coffee_type`) and a fact with a validity window. A fact that IS the key
+    is a rewrite, not an echo, and is kept."""
     hits: list[int] = []
     for i, fact in enumerate(facts):
         own = str(fact.get("key") or "")
@@ -67,11 +95,11 @@ def recall_echoes(
             hits.append(i)
             continue
         words = key_words(own)
-        said = f" {_plain(value)} "
-        for k in recalled_keys:
-            if k == own or not words or key_words(k) != words:
-                continue
-            if any((v := _plain(stored)) and f" {v} " in said for stored in existing.get(k, ())):
-                hits.append(i)
-                break
+        if not words or any(fact.get(k) for k in _DATED):
+            continue
+        if any(
+            k != own and key_words(k) == words and _restates(value, stored, own)
+            for k, stored in (served or {}).items()
+        ):
+            hits.append(i)
     return hits

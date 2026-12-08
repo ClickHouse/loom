@@ -204,8 +204,8 @@ class MemorySetFromMessagesInput(_Identity):
     extra_tags: list[str] = Field(default_factory=list)
     # The memory keys the session's Loom tools SERVED (the plugin's hooks
     # stash them). An extracted fact whose key has a served key's subject words
-    # and no other, and whose value states that key's stored value, is a recall
-    # echo even when the session's text never named the key.
+    # and no other, and whose value is that key's served value and nothing more,
+    # is a recall echo even when the session's text never named the key.
     recalled_keys: list[str] = Field(default_factory=list, max_length=200)
     # The text the session's own Loom tool calls carried —
     # the values they wrote, the queries they asked, the results they got
