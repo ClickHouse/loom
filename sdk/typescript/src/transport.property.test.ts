@@ -186,6 +186,7 @@ describe("Transport properties", () => {
           releaseToken = resolve;
         });
         const sent: Array<{ key: string; authorization: string }> = [];
+        const responded = new Set<string>();
         // Like a real fetch, a pending request rejects once its signal aborts; the
         // scheduler decides when its response arrives.
         const fetch: FetchLike = (_url, init) => {
@@ -196,9 +197,10 @@ describe("Transport properties", () => {
             const abort = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
             if (init.signal?.aborted) return abort();
             init.signal?.addEventListener("abort", abort, { once: true });
-            void scheduler
-              .schedule(Promise.resolve(), `response ${key}`)
-              .then(() => resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })));
+            void scheduler.schedule(Promise.resolve(), `response ${key}`).then(() => {
+              responded.add(key);
+              resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+            });
           });
         };
         const transport = new Transport({
@@ -223,10 +225,14 @@ describe("Transport properties", () => {
           released = true;
           releaseToken("shared");
         });
+        // A cancel before the token sends nothing; a cancel before the response must
+        // abort; after the response, the caller may answer or abort.
         const early = new Set<number>();
+        const unanswered = new Set<number>();
         const cancels = cancelled.map((index) =>
           scheduler.schedule(Promise.resolve(), `cancel ${index}`).then(() => {
             if (!released) early.add(index);
+            if (!responded.has(`key-${index}`)) unanswered.add(index);
             controllers[index].abort();
           }),
         );
@@ -242,9 +248,9 @@ describe("Transport properties", () => {
           if (!cancelled.includes(index)) {
             expect(error).toBeUndefined();
             expect(keys).toContain(`key-${index}`);
-          } else if (early.has(index)) {
+          } else if (unanswered.has(index)) {
             expect(error).toBeDefined();
-            expect(keys).not.toContain(`key-${index}`);
+            if (early.has(index)) expect(keys).not.toContain(`key-${index}`);
           }
         }
         expect(sent.map(({ authorization }) => authorization)).toEqual(sent.map(() => "Bearer shared"));
