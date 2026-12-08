@@ -256,12 +256,12 @@ def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(
     is saved in an `auth.machine_created` row marked moved. Each org's admins read its own
     rows, so neither names the other org or tells one org the other's bot. Once the save has
     returned the old tokens are cut off and the rows written whatever comes after it: the
-    cutoff waiting on another revocation, the change's bound expiring as a claim is
-    released, or the request cancelled then. The resend that failure asks for finds the bot
-    moved already, with no move left to record. The old tokens are cut off first, never left
-    waiting behind the audit's inserts, and the rows go in before the wait for every
-    replica's clock, which a stop may cut; a create that answers waits it out, so the key it
-    hands back works at once."""
+    cutoff waiting on another revocation, or the request cancelled then; the change's bound
+    expiring as a claim is released is no failure at all. The resend a failure asks for
+    finds the bot moved already, with no move left to record. The old tokens are cut off
+    first, never left waiting behind the audit's inserts, and the rows go in before the wait
+    for every replica's clock, which a stop may cut; a create that answers waits it out, so
+    the key it hands back works at once."""
     asyncio.run(
         account_admin.create_bot(
             {**_bot(["triage=writer"]), "org": "beta"}, by="ops", replace=False
@@ -313,7 +313,7 @@ def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(
             return task.cancelled()
 
         assert asyncio.run(cancelled_as_its_claim_is_released())
-    elif failing:
+    elif failing == "cutoff":
         with pytest.raises(account_admin.SaveUnfinished):
             asyncio.run(create())
     else:
@@ -329,10 +329,13 @@ def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(
     assert order == (["cutoff", *rows, "wait"] if waited else ["cutoff", *rows])
 
 
-def test_a_cutoff_refused_after_the_save_says_the_bot_may_be_saved(world, monkeypatch) -> None:
+def test_a_cutoff_refused_after_the_save_says_the_bot_may_be_saved(
+    world, monkeypatch, caplog
+) -> None:
     """The cutoff a replace takes once its bot is saved can find another revocation of the
     bot's subject running: that is no refusal of the create, whose bot stands, so it is
-    raised as an unfinished save carrying the busy claim, never as the claim itself."""
+    raised as an unfinished save carrying the busy claim, never as the claim itself. Its
+    caller logs it (the route) or says it (the CLI), so it is not logged here too."""
     asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
 
     async def busy(subject: str, **kw: Any) -> None:
@@ -344,6 +347,7 @@ def test_a_cutoff_refused_after_the_save_says_the_bot_may_be_saved(world, monkey
     assert isinstance(unfinished.value.__cause__, GrantBusyError)
     assert unfinished.value.tokens_left
     assert world["bots"]["triage"]["ns_roles"] == [("triage", "viewer")]
+    assert "its old tokens are not cut off" not in caplog.text
 
 
 def _trust_bot() -> machines.Machine:
@@ -357,8 +361,8 @@ def _trust_bot() -> machines.Machine:
     )
 
 
-def _bot_claim_released_slowly(monkeypatch) -> asyncio.Event:
-    """Claims as the unit fakes take them, the bot's taking 5 s to release; the event
+def _bot_claim_released_slowly(monkeypatch, seconds: float = 5) -> asyncio.Event:
+    """Claims as the unit fakes take them, the bot's taking `seconds` to release; the event
     returned is set once that release has begun."""
     from server.auth import grant_claims
     from tests.unit.claims_fake import MemoryClaims
@@ -371,7 +375,7 @@ def _bot_claim_released_slowly(monkeypatch) -> asyncio.Event:
 
             async def release() -> None:
                 releasing.set()
-                await asyncio.sleep(5)
+                await asyncio.sleep(seconds)
                 claims.held.discard(name)
 
             claim.release = release
@@ -398,9 +402,9 @@ def _save_outlives_its_claim(world, monkeypatch) -> None:
 
     async def slow(m: machines.Machine, *, by: str, active: bool = True) -> None:
         world["bots"][m["name"]] = {**m, "active": active}
-        await asyncio.sleep(1)
+        await asyncio.sleep(0.1)
 
-    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.5)
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.05)
     monkeypatch.setattr(machines, "save", slow)
 
 
@@ -412,56 +416,157 @@ def _save_raises(world, monkeypatch) -> None:
     monkeypatch.setattr(machines, "save", lost)
 
 
-def _release_outlives_the_bound_cutoff_refused(world, monkeypatch) -> None:
-    """`_release_outlives_the_bound`, and the cutoff then finds another revocation of the
-    bot's subject running."""
+@pytest.mark.parametrize("refused", [False, True])
+@pytest.mark.parametrize("existed", [False, True])
+def test_a_save_that_raised_says_the_bot_may_be_saved_and_fails_closed(
+    world, monkeypatch, caplog, refused: bool, existed: bool
+) -> None:
+    """A save that raised may have landed: never a failure that reads as a refusal, the
+    failure itself its cause, and nothing of it audited. The tokens of a bot it may have
+    replaced are cut off all the same, failing closed, which costs that bot one token
+    exchange when it did not land. A cutoff refused then is logged, and raised as the
+    unfinished save, never as itself: the CLI drops the key file of a bot whose create
+    raised anything else."""
+    if existed:
+        asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+    before = len(world["audited"])
+    _save_raises(world, monkeypatch)
 
     async def busy(subject: str, **kw: Any) -> None:
         raise GrantBusyError("another revocation of this subject is running; retry shortly")
 
-    _release_outlives_the_bound(world, monkeypatch)
-    monkeypatch.setattr(revocation, "cut_off", busy)
-
-
-@pytest.mark.parametrize(
-    ("fail", "cause", "finished", "refused"),
-    [
-        (_save_raises, "ClickHouse away after the insert", False, False),
-        (_save_outlives_its_claim, "did not finish in time", True, False),
-        (_release_outlives_the_bound, "did not finish in time", True, False),
-        (_release_outlives_the_bound_cutoff_refused, "did not finish in time", True, True),
-    ],
-)
-@pytest.mark.parametrize("existed", [False, True])
-def test_a_failure_from_the_save_on_says_the_bot_may_be_saved(
-    world, monkeypatch, caplog, fail: Any, cause: str, finished: bool, refused: bool, existed: bool
-) -> None:
-    """The save itself, the bound on the change running out as the save answers late or as
-    the bot's claim is released after it: each leaves a bot that may be saved, never a
-    failure that reads as a refusal, the failure itself its cause. A save that answered is
-    finished: the tokens of a bot that existed are cut off and the create audited, so only
-    an unfinished one, or one whose cutoff was refused, says the old tokens are left. A
-    refused cutoff is logged and raised as the unfinished save, never as itself: the CLI
-    drops the key file of a bot whose create raised anything else."""
-    if existed:
-        asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
-    before = len(world["audited"])
-    fail(world, monkeypatch)
+    if refused:
+        monkeypatch.setattr(revocation, "cut_off", busy)
     with pytest.raises(account_admin.SaveUnfinished, match="may be saved") as unfinished:
         asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
-    assert cause in str(unfinished.value.__cause__)
-    left = existed and (refused or not finished)
+    assert "ClickHouse away after the insert" in str(unfinished.value.__cause__)
+    left = existed and refused
     assert unfinished.value.tokens_left is left
     assert ("old tokens not yet cut off" in str(unfinished.value)) is left
     assert world["bots"]["triage"]["ns_roles"] == [("triage", "viewer")]
-    made = [e for e, _ in world["audited"][before:]]
-    assert made == (["auth.machine_created"] if finished else [])
-    cut = existed and finished and not refused
+    assert world["audited"][before:] == []
+    cut = existed and not refused
     assert world["revoked"] == ([("sa:triage", "bot replaced")] if cut else [])
-    assert ("bot triage: its old tokens are not cut off" in caplog.text) is (existed and refused)
+    assert ("bot triage: its old tokens are not cut off" in caplog.text) is left
 
 
-@pytest.mark.parametrize("cancelled_in", ["save", "release", "cutoff", "refused cutoff"])
+@pytest.mark.parametrize("late", [_save_outlives_its_claim, _release_outlives_the_bound])
+@pytest.mark.parametrize("existed", [False, True])
+def test_a_create_whose_bound_ran_out_once_its_save_answered_is_done(
+    world, monkeypatch, late: Any, existed: bool
+) -> None:
+    """The change's bound running out as the save answers late, or as the bot's claim is
+    released after it, leaves the bot saved and nothing undone: the old tokens are cut off,
+    the create audited and the cutoff waited out, so it answers as done. Answered as
+    unfinished, the route would hand back no key and the CLI ask for another one."""
+    waited: list[Any] = []
+
+    async def wait(cutoff: Any) -> None:
+        waited.append(cutoff)
+
+    if existed:
+        asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+    before = len(world["audited"])
+    late(world, monkeypatch)
+    monkeypatch.setattr(revocation, "wait_out", wait)
+    asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
+    assert world["bots"]["triage"]["ns_roles"] == [("triage", "viewer")]
+    assert [e for e, _ in world["audited"][before:]] == ["auth.machine_created"]
+    assert world["revoked"] == ([("sa:triage", "bot replaced")] if existed else [])
+    assert waited == ([world["cutoff"]] if existed else [])
+
+
+def test_a_save_never_runs_past_its_claims(world, monkeypatch) -> None:
+    """Run on past its change's bound, so its answer is heard, a save still ends two
+    statement bounds before the first of its claims may be taken over: landing after a
+    later create of the bot, on another replica that holds them by then, it would undo
+    that one. Cut off, its bot may be saved, and the old tokens are cut off all the same."""
+    from server.auth import grant_claims
+    from server.core import shielded
+
+    answered: list[str] = []
+
+    async def slow(m: machines.Machine, *, by: str, active: bool = True) -> None:
+        world["bots"][m["name"]] = {**m, "active": active}
+        await asyncio.sleep(5)
+        answered.append(m["name"])
+
+    asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+    monkeypatch.setattr(grant_claims, "TTL_S", 2 * grant_claims._STATEMENT_S + 0.2)
+    monkeypatch.setattr(machines, "save", slow)
+
+    async def create() -> list[str]:
+        with pytest.raises(account_admin.SaveUnfinished, match="may be saved"):
+            await account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True)
+        return await shielded.drain(timeout_s=1)
+
+    assert asyncio.run(create()) == []
+    assert answered == []
+    assert world["revoked"] == [("sa:triage", "bot replaced")]
+
+
+def test_the_shutdown_drain_waits_for_a_replace_cancelled_in_its_save(world, monkeypatch) -> None:
+    """At shutdown the server cancels its requests and the drain waits for their shielded
+    writes. A replace cancelled while its save's answer is on its way releases its claims
+    once the save has answered, and only then cuts off the old tokens: the drain waits for
+    the create, not only for its save, as closing the client under the cutoff would leave
+    those tokens valid until they expire."""
+    from server.core import shielded
+
+    asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+    _bot_claim_released_slowly(monkeypatch, 0.2)
+
+    async def scenario() -> tuple[list[str], list[Any]]:
+        landed, answer = asyncio.Event(), asyncio.Event()
+
+        async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
+            world["bots"][m["name"]] = {**m, "active": active}
+            landed.set()
+            await answer.wait()  # committed; its answer is on its way
+
+        monkeypatch.setattr(machines, "save", save)
+        task = asyncio.create_task(
+            account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True)
+        )
+        await landed.wait()
+        task.cancel()  # the server's, once its graceful wait is over
+        drained = asyncio.create_task(shielded.drain(timeout_s=5))
+        await asyncio.sleep(0.01)  # the drain has looked
+        answer.set()
+        left = await drained
+        revoked = list(world["revoked"])
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        return left, revoked
+
+    assert asyncio.run(scenario()) == ([], [("sa:triage", "bot replaced")])
+
+
+def test_a_cutoff_the_loop_closing_cuts_short_is_logged(world, monkeypatch, caplog) -> None:
+    """A loop that closes (a CLI run's, or a server's past its drain) cancels the cutoff
+    left on it, which leaves the old tokens valid: a line names the bot."""
+    asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+
+    async def stopped() -> None:
+        cutting = asyncio.Event()
+
+        async def held(subject: str, **kw: Any) -> None:
+            cutting.set()
+            await asyncio.Event().wait()  # behind another revocation's claim
+
+        monkeypatch.setattr(revocation, "cut_off", held)
+        asyncio.get_running_loop().create_task(
+            account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True)
+        )
+        await cutting.wait()  # returning, the loop cancels every task left
+
+    asyncio.run(stopped())
+    assert "bot triage: stopped before its cutoff and audit ended" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "cancelled_in", ["save", "lost save", "release", "cutoff", "refused cutoff"]
+)
 def test_a_replace_cancelled_again_and_again_once_saved_cuts_off_and_audits(
     world, monkeypatch, caplog, cancelled_in: str
 ) -> None:
@@ -470,8 +575,9 @@ def test_a_replace_cancelled_again_and_again_once_saved_cuts_off_and_audits(
     bot's claim is released or while the old tokens are cut off, still cuts them off and
     writes both rows, the request waiting for them while it is cancelled again and again.
     Authz checks only that an active bot holds the name, so the old tokens would live on
-    until they expire, in the org the bot left too. A cutoff refused then, which no caller
-    is left to hear of, is logged."""
+    until they expire, in the org the bot left too. A save whose answer is an error then
+    may have landed: the old tokens are cut off all the same, and nothing is audited. A
+    cutoff refused then, which no caller is left to hear of, is logged."""
     import anyio
 
     from server.core import shielded
@@ -500,6 +606,8 @@ def test_a_replace_cancelled_again_and_again_once_saved_cuts_off_and_audits(
             world["bots"][m["name"]] = {**m, "active": active}
             landed.set()
             await held.wait()  # committed; its answer is on its way
+            if cancelled_in == "lost save":
+                raise RuntimeError("ClickHouse away after the insert")
 
         async def emit(event_type: str, **kw: Any) -> str:
             await held.wait()
@@ -514,13 +622,14 @@ def test_a_replace_cancelled_again_and_again_once_saved_cuts_off_and_audits(
                 raise GrantBusyError("another revocation of this subject is running")
             world["revoked"].append((subject, kw["reason"]))
 
-        if cancelled_in == "save":
+        if cancelled_in in ("save", "lost save"):
             monkeypatch.setattr(machines, "save", save)
         monkeypatch.setattr(account_admin.audit, "emit", emit)
         monkeypatch.setattr(revocation, "cut_off", cut_off)
         async with anyio.create_task_group() as tg:
             tg.start_soon(create)
-            await {"save": landed, "release": releasing}.get(cancelled_in, cutting).wait()
+            started = {"save": landed, "lost save": landed, "release": releasing}
+            await started.get(cancelled_in, cutting).wait()
             # Let go once the scope has cancelled the request again and again.
             asyncio.get_running_loop().call_later(0.05, held.set)
             tg.cancel_scope.cancel()
@@ -530,7 +639,8 @@ def test_a_replace_cancelled_again_and_again_once_saved_cuts_off_and_audits(
     refused = cancelled_in == "refused cutoff"
     assert world["revoked"] == ([] if refused else [("sa:triage", "bot replaced")])
     assert ("bot triage: its old tokens are not cut off" in caplog.text) is refused
-    assert rows == [("auth.machine_created", "acme"), ("auth.machine_moved", "beta")]
+    audited = [("auth.machine_created", "acme"), ("auth.machine_moved", "beta")]
+    assert rows == ([] if cancelled_in == "lost save" else audited)
 
 
 def test_a_failure_under_the_claims_before_the_save_is_raised_as_itself(world, monkeypatch) -> None:
@@ -725,8 +835,9 @@ def test_the_wait_covers_a_replica_whose_clock_runs_behind(monkeypatch) -> None:
 def test_a_disable_audits_whatever_its_cutoff_did_then_waits_it_out(
     world, monkeypatch, refused: bool
 ) -> None:
-    """The bot is disabled once it is saved so, so the row goes in whether its cutoff
-    passed or not, and before the wait for every replica's clock, which a stop may cut."""
+    """A disable is done once its row is saved inactive, so its audit row goes in whether
+    the cutoff passed or not, and before the wait for every replica's clock, which a stop
+    may cut."""
     order: list[Any] = []
 
     async def wait(cutoff: Any) -> None:
@@ -747,6 +858,38 @@ def test_a_disable_audits_whatever_its_cutoff_did_then_waits_it_out(
         asyncio.run(account_admin.disable_bot("triage", by="ops"))
     waited = [] if refused else [world["cutoff"]]
     assert order == ["auth.machine_disabled", *waited]
+
+
+def test_a_disable_cancelled_while_its_save_answers_is_audited(world, monkeypatch) -> None:
+    """A disable cancelled while its save's answer is on its way runs the save to its end,
+    so a save that landed gets its row: authz already refuses the disabled bot."""
+    asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+
+    async def scenario() -> list[str]:
+        landed, answer = asyncio.Event(), asyncio.Event()
+        rows: list[str] = []
+
+        async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
+            world["bots"][m["name"]] = {**m, "active": active}
+            landed.set()
+            await answer.wait()  # committed; its answer is on its way
+
+        async def emit(event_type: str, **kw: Any) -> str:
+            rows.append(event_type)
+            return ""
+
+        monkeypatch.setattr(machines, "save", save)
+        monkeypatch.setattr(account_admin.audit, "emit", emit)
+        task = asyncio.create_task(account_admin.disable_bot("triage", by="ops"))
+        await landed.wait()
+        task.cancel()
+        answer.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        return rows
+
+    assert asyncio.run(scenario()) == ["auth.machine_disabled"]
+    assert world["bots"]["triage"]["active"] is False
 
 
 def test_adopting_ends_tokens_from_any_replica_but_not_the_next_sign_in(world, monkeypatch) -> None:

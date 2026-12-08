@@ -443,9 +443,18 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   bot out of that org: the org left gets an `auth.machine_moved` row with the
   bot's name, the bot's org an `auth.machine_created` row marked `moved`, and
   neither row names the other org. A `bots.create` whose save returned is audited
-  even when what follows fails or the request is cancelled, and a cancelled one
-  still cuts off the tokens of the bot it replaced; one whose save raised writes
-  no row. Without a generated key, a create that failed
+  even when what follows fails or the request is cancelled; one whose save raised
+  writes no row. Either way it cuts off the tokens of the bot it replaced, or may
+  have replaced, a cancelled request too. When another revocation of that bot
+  holds the cutoff up, the answer says the old tokens are not yet cut off, or, for
+  a request cancelled by then, the server logs
+  `bot <name>: its old tokens are not cut off`; `loom bot create --replace` or
+  `loom revoke-token --subject sa:<name>` then cuts them off. At shutdown the
+  server waits up to 5 s for these cutoffs, and one queued behind another
+  revocation of the same bot can wait 10 s for it: a cutoff still running then is
+  named in the `shutdown: writes left running` warning and logged as
+  `bot <name>: stopped before its cutoff and audit ended`, and those tokens stay
+  valid until they expire. Without a generated key, a create that failed
   once its save may have begun answers 503 `BACKEND_UNAVAILABLE` with
   `outcome_unknown`: send it again with `replace`. Sent again as it was, a create
   without `replace` that did save answers 422, so its 503 says `retryable` false;

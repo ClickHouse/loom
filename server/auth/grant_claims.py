@@ -28,12 +28,15 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextvars import ContextVar
+from typing import Any
 
 from server.core.ch import own_write_reads, statement_timeout
 from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.leases import Lease, LeaseUnavailable, release_shielded, take, work_left
+from server.core.shielded import to_its_end
 
 # A change reads and writes one grant row, so a live one is done in seconds; the
 # rest is margin for a slow insert and the replicas' clocks.
@@ -48,6 +51,25 @@ _STATEMENT_S = 10
 
 class NotClaimed(BackendUnavailableError):
     """The claim could not be taken: the change did not start."""
+
+
+# The monotonic time by which a write the change runs on past its bound must end: the
+# first of its claims may be taken over soon after (`_claimed_all`).
+_claims_end: ContextVar[float | None] = ContextVar("grant_claims_end", default=None)
+
+
+async def to_its_end_within_claims[T](write: Coroutine[Any, Any, T], *, name: str) -> T:
+    """`to_its_end` past the change's bound, so the caller learns whether `write` landed even
+    then, but not past the claims it holds: cut off there (TimeoutError), it never lands
+    after a later holder's write."""
+    end = _claims_end.get()
+    left = None if end is None else end - time.monotonic()
+
+    async def capped() -> T:
+        async with asyncio.timeout(left):
+            return await write
+
+    return await to_its_end(capped(), name=name)
 
 
 def grant_change(org: str, namespace: str, subject: str) -> AbstractAsyncContextManager[None]:
@@ -176,8 +198,16 @@ async def _claimed_all(
             if lease is None:
                 raise GrantBusyError(f"another change to {guarded} is running; retry shortly")
             held.append(lease)
-        async with _bounded(what, statement_s, min(CHANGE_S, work_left(held[0], TTL_S))):
-            yield
+        # An insert sent just before this may still commit for its statement's bound, and
+        # the replicas' clocks differ by less than another.
+        end = held[0].renewed_at + TTL_S - 2 * statement_s
+        outer = _claims_end.get()
+        token = _claims_end.set(end if outer is None else min(outer, end))
+        try:
+            async with _bounded(what, statement_s, min(CHANGE_S, work_left(held[0], TTL_S))):
+                yield
+        finally:
+            _claims_end.reset(token)
     finally:
         for lease in reversed(held):
             await release_shielded(lease)

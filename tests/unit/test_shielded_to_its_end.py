@@ -9,7 +9,7 @@ import anyio
 import pytest
 
 from server.core import shielded as shielded_module
-from server.core.shielded import shielded, to_its_end
+from server.core.shielded import drain_waits_for, shielded, to_its_end
 
 
 async def test_a_shielded_write_ends_after_its_caller_is_cancelled() -> None:
@@ -35,6 +35,44 @@ async def test_a_shielded_write_ends_after_its_caller_is_cancelled() -> None:
     gate.set()
     assert await shielded_module.drain(timeout_s=1) == []
     assert done == [1]
+
+
+async def test_the_drain_waits_for_a_write_a_write_starts() -> None:
+    # The first write starts the second as it ends: the drain looks again, its one
+    # deadline counting for both.
+    gate = asyncio.Event()
+    done: list[str] = []
+
+    async def second() -> None:
+        await gate.wait()
+        done.append("second")
+
+    async def first() -> None:
+        asyncio.ensure_future(shielded(second(), name="second"))
+        await asyncio.sleep(0)  # the second is running
+
+    started = asyncio.ensure_future(shielded(first(), name="first"))
+    await asyncio.sleep(0)
+    asyncio.get_running_loop().call_later(0.05, gate.set)
+    assert await shielded_module.drain(timeout_s=1) == []
+    assert done == ["second"]
+    await started
+
+
+async def test_the_drain_waits_for_a_block_whose_write_follows() -> None:
+    # A request whose write starts only once something it awaits first has ended.
+    gate = asyncio.Event()
+
+    async def request() -> None:
+        with drain_waits_for("request"):
+            await gate.wait()
+
+    task = asyncio.ensure_future(request())
+    await asyncio.sleep(0)
+    assert await shielded_module.drain(timeout_s=0.05) == ["request"]
+    gate.set()
+    await task
+    assert await shielded_module.drain(timeout_s=1) == []
 
 
 async def test_a_shielded_write_answers_what_it_returns() -> None:
