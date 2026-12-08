@@ -23,15 +23,18 @@ class _WaveStore:
     """The lock table as the batched path sees it: which names are held, and the kind
     of every statement sent (`holders`, `insert`, `release`)."""
 
-    def __init__(self, held: Iterable[str] = (), insert_error: str = "") -> None:
+    def __init__(
+        self, held: Iterable[str] = (), insert_error: str = "", stale: Iterable[str] = ()
+    ) -> None:
         self.held = set(held)
+        self.stale = set(stale)  # held keys whose holder stopped renewing
         self.insert_error = insert_error
         self.sent: list[str] = []
 
     async def query_one(self, sql: str, params: dict) -> dict | None:
         self.sent.append("holders")
-        held = self.held & set(params["names"])
-        return {"name": min(held)} if held else None
+        held = sorted(self.held & set(params["names"]), key=lambda n: (n in self.stale, n))
+        return {"name": held[0], "stale": held[0] in self.stale} if held else None
 
     async def execute(self, sql: str, params: dict) -> None:
         if sql.startswith("INSERT"):
@@ -66,12 +69,12 @@ async def test_a_wave_of_free_keys_is_taken_and_released_in_three_statements(mon
         ({"memory_insert/3"}, "", ["holders"]),
         (set(), "Node exists", ["holders", "insert", "release"]),
     ],
-    ids=["a key is held", "the insert's retry found its own keys"],
+    ids=["a key is stale", "the insert's retry found its own keys"],
 )
 async def test_a_wave_the_batched_insert_cannot_take_goes_key_by_key(
     monkeypatch, held, insert_error, statements
 ):
-    store = _WaveStore(held=held, insert_error=insert_error)
+    store = _WaveStore(held=held, insert_error=insert_error, stale=held)
     taken: list[str] = []
 
     async def take(name: str, **kw):
@@ -89,6 +92,22 @@ async def test_a_wave_the_batched_insert_cannot_take_goes_key_by_key(
     # every key goes through take; keys the wave's insert may have landed are deleted
     assert sorted(taken) == names and store.sent == statements
     assert store.held == held
+
+
+@pytest.mark.asyncio
+async def test_a_wave_over_a_live_key_is_refused_without_taking_a_key(monkeypatch):
+    store = _WaveStore(held={"memory_insert/3"})
+    take = AsyncMock()
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes.rmt_carry, "send_bound_s", lambda: 30)
+    _waves_of_16(monkeypatch)
+    names = [f"memory_insert/{n}" for n in range(4)]
+    with pytest.raises(writes.FenceUnavailableError):
+        async with writes.fenced_many(names, ch=store):
+            pytest.fail("the fence was entered")
+    # one read answers it: no key is taken only to be released
+    assert store.sent == ["holders"] and store.held == {"memory_insert/3"}
+    take.assert_not_awaited()
 
 
 class _SecondWaveFails(_WaveStore):

@@ -78,7 +78,11 @@ LOCK_RELEASE = (
 )
 # A wave of names one holder takes together: a strict multi-row insert lands every key
 # or none, so the wave is taken only when no key is held.
-LOCK_ANY_HELD = f"SELECT name FROM {LOCK_TABLE} WHERE name IN {{names:Array(String)}} LIMIT 1"
+# A live holder of any of the names sorts first: one is enough to refuse the wave.
+LOCK_ANY_HELD = (
+    f"SELECT name, (renewed_at + toIntervalSecond(ttl_s)) < now64(3) AS stale FROM {LOCK_TABLE} "
+    "WHERE name IN {names:Array(String)} ORDER BY stale LIMIT 1"
+)
 LOCK_INSERT_WAVE = (
     f"INSERT INTO {LOCK_TABLE} (name, holder, acquired_at, renewed_at, ttl_s, build_commit) "
     f"{_STRICT}, async_insert = 0 "
@@ -381,16 +385,25 @@ async def take(
 
 
 async def take_free(names: list[str], *, ttl_s: float, ch: Any = None) -> list[Lease] | None:
-    """The leases on `names`, taken together by one holder in one insert, or None when
-    any is held: the caller takes those one by one. Never renewed, as a claim; the first
+    """The leases on `names`, taken together by one holder in one insert. LeaseBusy,
+    naming the key, when another holder keeps one live: the wave cannot be taken whole,
+    and key by key it would take the free keys only to release them. None when a held
+    key is stale or the insert found one taken since the read: the caller takes those
+    one by one, which takes a stale key over. Never renewed, as a claim; the first
     `release` of one releases them all. Raises LeaseUnavailable when the store cannot
     answer."""
     client = _client(ch)
     holder = default_holder()
     wave = [Lease(n, ttl_s=ttl_s, ch=client, holder=holder) for n in names]
     try:
-        if await client.query_one(LOCK_ANY_HELD, {"names": names}) is not None:
-            return None
+        row = await client.query_one(LOCK_ANY_HELD, {"names": names})
+    except Exception as e:
+        raise LeaseUnavailable("the lease store did not answer", operation=names[0]) from e
+    if row is not None:
+        if not row["stale"]:
+            raise LeaseBusy(str(row["name"]))
+        return None
+    try:
         sent = time.monotonic()
         for lease in wave:
             lease._sent = True
