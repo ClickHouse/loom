@@ -136,6 +136,13 @@ upgrade does not make older writers participate in those fences
    runs the strict dry run in its preflight and swaps only after the new colour is
    ready.
 5. Run the release's backfills, if any ([maintenance](./maintenance.md#backfills-and-repairs)).
+   Where `LOOM_CH_USER` cannot manage access entities, also run
+   `loom ch-setup --apply-analyst-sql` in the environment of a server running the new
+   build, with `LOOM_CH_USER` and `LOOM_CH_PASSWORD` set to a user with access
+   management, so the new build's entities and its `insights.query` caps are written:
+   that server never writes the analyst user, and the probe does not flag an older
+   stored version, so an upgrade can need it with no finding
+   ([provisioning](../architecture/assistant.md#provisioning)).
 6. Update client plugins when the release mentions a plugin change: hooks run on the
    client machine and change only through the client's plugin manager
    (`claude plugin update loom@loom` for Claude Code), never through a server deploy.

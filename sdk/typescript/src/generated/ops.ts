@@ -10754,6 +10754,7 @@ export interface NamespaceWorklistInput {
   namespace: string;
   window_days?: number;
   limit?: number;
+  kinds?: string[] | null;
 }
 
 export interface WorklistKind {
@@ -10763,6 +10764,8 @@ export interface WorklistKind {
   reason: string;
   settle_op: string;
   settle_role: string;
+  listing_role?: string;
+  capped?: boolean;
 }
 
 export interface WorklistItem {
@@ -10785,6 +10788,25 @@ export interface WorklistItem {
   verified_at?: string | null;
 }
 
+export interface WorklistEntry {
+  kind: string;
+  target_kind: string;
+  target_key: string;
+  agent: string;
+  ref: string;
+  revision: number | null;
+  state: string;
+  label: string;
+  waiting_since: string; // date-time
+}
+
+export interface WorklistNotListed {
+  kind: string;
+  cause: string;
+  listing_role: string;
+  code: string;
+}
+
 export interface NamespaceWorklistOutput {
   org: string;
   namespace: string;
@@ -10792,6 +10814,9 @@ export interface NamespaceWorklistOutput {
   window_days: number;
   kinds: WorklistKind[];
   items: WorklistItem[];
+  entries?: WorklistEntry[];
+  not_listed?: WorklistNotListed[];
+  unknown_kinds?: string[];
   served_recorded: boolean;
   served_covers: string;
 }
