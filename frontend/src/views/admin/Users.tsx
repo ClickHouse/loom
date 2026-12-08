@@ -39,7 +39,7 @@ import {
 type Filter = "all" | "pending" | "active7d";
 
 /**
- * Users — platform-admin-only view. Aggregates every subject in the
+ * Users — org-admin view. Aggregates every subject in the
  * org with the set of namespaces they hold + role on each + last
  * activity. Service accounts hidden by default; toggle to surface.
  *

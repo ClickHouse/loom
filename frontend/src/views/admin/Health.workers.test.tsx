@@ -370,8 +370,8 @@ describe("WorkersPanel", () => {
 
 describe("Health tabs", () => {
   // Each operator tab follows its endpoint's gate: Workers reads /v1/admin/workers.status
-  // (PLATFORM_ADMIN), Operation mix reads ops.health (ORG_ADMIN). An admin claim short of
-  // platform admin sees the Workers tab with what it needs.
+  // (PLATFORM_ADMIN), Operation mix reads ops.health (ORG_ADMIN). A tab for the org or the
+  // platform is hidden from a role that cannot read it.
   const as = (roles: string[]) =>
     useStore.setState({
       identity: { org: "dev", namespace: "team-a", agent: "loom-ui" },
@@ -408,29 +408,27 @@ describe("Health tabs", () => {
     useStore.setState({ myNamespaces: null });
   });
 
-  it("an ADMIN claim sees Workers but not Operation mix", () => {
+  it("an ADMIN claim sees neither Workers nor Operation mix", () => {
     as(["ADMIN"]);
     render(<Health />);
-    expect(screen.getByRole("tab", { name: /Workers/ })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Workers/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: /Operation mix/ })).not.toBeInTheDocument();
   });
 
-  it("an ORG_ADMIN claim sees both", () => {
+  it("an ORG_ADMIN claim sees Operation mix but not Workers", () => {
     as(["ORG_ADMIN"]);
     render(<Health />);
-    expect(screen.getByRole("tab", { name: /Workers/ })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Workers/ })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /Operation mix/ })).toBeInTheDocument();
   });
 
   it.each([
     ["an org admin", "ORG_ADMIN"],
     ["a flat admin token", "ADMIN"],
-  ])("%s opens on Extraction quality; its Workers tab says what it needs and reads nothing", async (_, role) => {
+  ])("%s opens on Extraction quality and never reads workers.status", async (_, role) => {
     as([role]);
     render(<Health />);
     expect(screen.getByRole("tab", { name: /Extraction quality/ })).toHaveAttribute("aria-selected", "true");
-    fireEvent.mouseDown(screen.getByRole("tab", { name: /Workers/ }));
-    expect(await screen.findByText(NEEDS_PLATFORM_ADMIN)).toBeInTheDocument();
     await new Promise((r) => setTimeout(r, 20));
     const paths = vi.mocked(fetch).mock.calls.map((c) => String(c[0]));
     expect(paths.some((u) => u.includes("workers.status"))).toBe(false);

@@ -5,7 +5,7 @@ import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Table } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { useStore, useIdentity } from "../../lib/state";
-import { hasAdminClaim, hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
+import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import {
   getJson,
   listConsolidations,
@@ -172,11 +172,8 @@ export function Health() {
   const [hasConsolidations, setHasConsolidations] = useState(false);
   // Each operator tab follows the gate of the endpoint it reads: Workers is
   // /v1/admin/workers.status (PLATFORM_ADMIN), Operation mix is ops.health (ORG_ADMIN).
-  // Workers shows for any admin claim; short of platform admin it says what it needs, so
-  // the page opens on it only for a platform admin.
   const whoami = useStore((s) => s.whoami);
-  const seesWorkers = hasAdminClaim(whoami);
-  const readsWorkers = hasPlatformAdminClaim(whoami);
+  const seesWorkers = hasPlatformAdminClaim(whoami);
   const seesOpMix = hasOrgAdminClaim(whoami);
   // Namespace reads memory.health (VIEWER); every repair is ADMIN, as memory.sweep_expired
   // is, and none reads on open; Projection failures is ORG_ADMIN, like Operation mix.
@@ -187,7 +184,7 @@ export function Health() {
   const noNamespace = identity.namespace ? null : NO_NAMESPACE_PICKED;
   const namespaceReason = noNamespace ?? callReason("memory.health", roleRead, whoami, identity.namespace);
   const repairsReason = noNamespace ?? callReason("memory.sweep_expired", roleRead, whoami, identity.namespace);
-  const [tab, setTab] = useState<HealthTab>(readsWorkers ? "workers" : "extraction");
+  const [tab, setTab] = useState<HealthTab>(seesWorkers ? "workers" : "extraction");
 
   // Drop the consolidations sub-tab entirely until a run has landed, and with no namespace.
   useAbortableEffect(
