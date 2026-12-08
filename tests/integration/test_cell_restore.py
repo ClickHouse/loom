@@ -389,7 +389,7 @@ async def test_restore_owns_raw_backend_before_initialization(
         return await asyncio.wait(tasks, **options)
 
     if ending == "deadline":
-        # Keep fixture setup time outside the deadline under test.
+        # The deadline starts once the stand-in query is blocked, so a slow connect cannot spend it.
         monkeypatch.setattr(
             cell_restore,
             "asyncio",
