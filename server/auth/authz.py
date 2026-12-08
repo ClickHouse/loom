@@ -1087,30 +1087,26 @@ async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
 _RAISE_GRANT = "An admin of the namespace can raise the grant."
 # A repository's join as a refusal's remedy: a reader's, or where only a maintainer's grant
 # admits the call, a request for it, which waits for a maintainer. A closed repository takes
-# neither, and its rule is not read here (`_refused` reads nothing), so each says so.
+# neither, and its rule is not read here (`_refused` reads nothing), so each says so. Each
+# names the role: namespace.join asks for writer unless told, which a repository refuses.
+_JOIN_READER = (
+    "join it from the dashboard's Repositories page or with namespace.join and role viewer"
+)
+# The request is named as namespace.join alone, which replaces a request waiting there: the
+# dashboard does not offer one for every namespace (none on a branch it joins at once, nor
+# beside a request waiting).
+_ASK_MAINTAINERS = "ask its maintainers for maintainer access with namespace.join and role admin"
 _JOIN_HINT = (
-    " This is a repository namespace: unless it is closed, join it from the dashboard's "
-    "Repositories page, or call code.repos to see what you can join."
+    f" This is a repository namespace: unless it is closed, {_JOIN_READER}, or call code.repos "
+    "to see what you can join."
 )
-# namespace.join asks for writer unless told, which a repository refuses: the role is named.
-_MAINTAINER_HINT = (
-    " This is a repository namespace: unless it is closed, ask its maintainers for maintainer "
-    "access from the dashboard's Repositories page or with namespace.join and role admin."
-)
+_MAINTAINER_HINT = f" This is a repository namespace: unless it is closed, {_ASK_MAINTAINERS}."
 
 
 def _creator_join_hint(reader: bool) -> str:
     """The join that admits a delegated token through its creator: a reader's, else a request
-    for maintainer access. The creator can be a service account, with no dashboard sign-in,
-    and namespace.join asks for writer unless told, which a repository refuses."""
-    how = (
-        "join it from the dashboard's Repositories page or with namespace.join and role viewer"
-        if reader
-        else (
-            "ask its maintainers for maintainer access from the dashboard's Repositories page "
-            "or with namespace.join and role admin"
-        )
-    )
+    for maintainer access."""
+    how = _JOIN_READER if reader else _ASK_MAINTAINERS
     return (
         " This is a repository namespace: unless it is closed, the account that created this "
         f"token can {how}."

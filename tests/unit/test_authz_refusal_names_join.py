@@ -32,7 +32,7 @@ CODE_NS = "code-clickhouse"
 MEMORY_NS = "team-notes"
 JOIN = (
     "This is a repository namespace: unless it is closed, join it from the dashboard's "
-    "Repositories page, or call code.repos"
+    "Repositories page or with namespace.join and role viewer, or call code.repos"
 )
 SCOPED_HOW = "To hold it: a token minted with {role} on that namespace; a grant does not raise a scoped token."
 # Where the token does not name the namespace, it never read the grant that caps a new one.
@@ -47,7 +47,7 @@ NO_WRITE_HOW = (
 # A write that is not a member's own needs a maintainer's grant, which a reader's join does not give.
 MAINTAINER_HINT = (
     " This is a repository namespace: unless it is closed, ask its maintainers for maintainer "
-    "access from the dashboard's Repositories page or with namespace.join and role admin."
+    "access with namespace.join and role admin."
 )
 # A delegated token is admitted through its creator, whose join is the remedy: a reader's, or
 # where only a maintainer's grant admits the call, a request for maintainer access.
@@ -57,8 +57,7 @@ CREATOR_JOIN = (
 )
 CREATOR_ASK = (
     "unless it is closed, the account that created this token can ask its maintainers for "
-    "maintainer access from the dashboard's Repositories page or with namespace.join and role "
-    "admin."
+    "maintainer access with namespace.join and role admin."
 )
 # The grant read the plane fixture replaces, for a test that reads through inheritance.
 _LOOKUP_GRANT = authz._lookup_grant
