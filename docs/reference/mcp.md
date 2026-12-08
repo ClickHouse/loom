@@ -277,9 +277,10 @@ What a client gets with and without a plugin is in
   on a single-user server, takes the install's namespace whatever org it names, as over
   HTTP. `code.*` calls resolve to the code plane instead. A `tracker.*` call whose `org`
   is optional and that names none acts in the tracker org, as over HTTP:
-  `LOOM_TRACKER_ORG`, else `LOOM_CODE_ORG`, else the token's own org. It takes the
-  default namespace only when that org is the caller's. A `tracker.*` op whose `org` is
-  required (`tracker.source.*`, `tracker.contract`) gets the caller's org, as other ops
+  `LOOM_TRACKER_ORG`, else `LOOM_CODE_ORG`. The pre-dispatch namespace check reads its
+  `namespace` there too, and it takes the default namespace only when that org is the
+  caller's. With neither setting, and on a `tracker.*` op whose `org` is required
+  (`tracker.source.*`, `tracker.contract`), the call gets the caller's org, as other ops
   do. On the `assistant` toolset a read that names no `namespace` or no `agent`
   follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
   argument the token may not act in is refused (`ORG_MISMATCH`): a token acts in its

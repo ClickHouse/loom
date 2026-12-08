@@ -1,9 +1,10 @@
 """MCP transport — caller identity / provenance resolution.
 
-Leaf module: client-name slugification, the session→agent cache, and the
-caller's default workspace (its namespace from `server.identity.app.caller_home`,
-which the token mint also asks for its `saves_to`). No imports back into
-``server.transport.mcp``; constants come from ``mcp_config``.
+Leaf module: client-name slugification, the session→agent cache, the org a call
+acts in (`acting_org`, read by the pre-dispatch screen, the cell pre-check and the
+defaults fill alike), and the caller's default workspace (its namespace from
+`server.identity.app.caller_home`, which the token mint also asks for its `saves_to`).
+No imports back into ``server.transport.mcp``; constants come from ``mcp_config``.
 """
 
 from __future__ import annotations
@@ -14,13 +15,16 @@ from typing import Any
 
 from server.auth import tenancy
 from server.auth.authz import acts_in_other_orgs
-from server.core.naming import slugify
+from server.code.app.common import plane_org_for
+from server.core.naming import present, slugify
 from server.identity.app.caller_home import (
     caller_org,
     default_and_readable,
     home_subject,
 )
-from server.operations.base import Role
+from server.operations.base import Operation, Role
+from server.transport import access_refusal as ar
+from server.transport import gates
 from server.transport.assistant_call import assistant_call
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT, _MCP_SESSION_AGENT_CAP
 
@@ -106,6 +110,31 @@ def _resolve_client_name(payload: Any, session_id: str | None) -> str | None:
 # says where it landed, so a model does not read a team plane's rows as
 # "yours". The common case (home, or an explicit namespace) adds nothing.
 _DEFAULT_NOTE: ContextVar[str] = ContextVar("loom_default_namespace_note", default="")
+
+
+def fills_caller_org(op: Operation) -> bool:
+    """Whether a call of `op` naming no org gets the caller's (`mcp_call`'s defaults fill):
+    every op that takes an org but code.* and a tracker op whose org is optional, which
+    act in their plane's org (`gates.org_for_op`), as over HTTP. A tracker op gets the
+    caller's where its org is required (`tracker.source.*`, `tracker.contract`: MCP hides
+    `org` from the schema, `mcp_schemas._HIDDEN_IDENTITY_PROPS`, so the call cannot name
+    one) and where the deployment sets no tracker or code org (`plane_org_for`), where the
+    gate would read only the token's own org, which an org-wide token does not have."""
+    org = op.input_model.model_fields.get("org")
+    if org is None or op.name.startswith("code."):
+        return False
+    if not ar.is_plane_op(op.name):
+        return True
+    return org.is_required() or not plane_org_for(op.name)
+
+
+def acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
+    """The org a call acts in: the one it names, else the caller's where the defaults fill
+    it in (`fills_caller_org`), else the op gate's (a plane's own org, the token's own)."""
+    named_org = present(arguments.get("org"))
+    if not named_org and fills_caller_org(op) and (filled := caller_org(auth)):
+        return filled
+    return gates.resolve_org(op, named_org, auth)
 
 
 def note_default_namespace(filled: bool, namespace: str, auth: Any) -> None:

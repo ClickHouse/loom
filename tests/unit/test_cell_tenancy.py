@@ -2011,13 +2011,13 @@ def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     monkeypatch.setattr(tenancy, "_held", {"o", "acme"})
     RecordingCH(strict=False).install(monkeypatch)
     checked: list[str | None] = []
-    acting_org = mcp_call._acting_org
+    acting_org = mcp_call.acting_org
 
     def _acting(*a: Any) -> str | None:
         checked.append(acting_org(*a))
         return checked[-1]
 
-    monkeypatch.setattr(mcp_call, "_acting_org", _acting)
+    monkeypatch.setattr(mcp_call, "acting_org", _acting)
     op = OPERATIONS_BY_NAME["tracker.item"]
     ran: list[str] = []
 

@@ -4,7 +4,8 @@ The gate (`check_authorized`) lets every principal of the org read a code
 namespace the deployment marks org-readable, with no grant and no claim.
 The MCP pre-dispatch screen must not refuse what the gate admits: it asks
 the gate whether the namespace is readable instead of testing the claim and
-the grant itself.
+the grant itself, in the org the call acts in (a tracker question naming no
+org acts in the tracker org).
 """
 
 from __future__ import annotations
@@ -103,3 +104,84 @@ def test_the_mcp_screen_refuses_another_orgs_token(wired: None) -> None:
     req["params"]["arguments"]["org"] = ORG
     out = asyncio.run(_screen_tool_call(req, other))
     assert out is not None and out["result"]["structuredContent"]["code"] == "ORG_MISMATCH"
+
+
+def _org_wide() -> AuthInfo:
+    return AuthInfo(
+        subject="bob",
+        org="*",
+        namespaces=("personal-bob",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+    )
+
+
+def _tracker_question(namespace: str) -> dict[str, Any]:
+    arguments = {"namespace": namespace, "numbers": [1]}
+    return {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "loom_tracker_item", "arguments": arguments},
+    }
+
+
+@pytest.fixture
+def tracker_org(wired: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`acme` is the tracker org, with `tracker-acme` and `tracker-other`; `bob` holds a
+    viewer grant on `acme/tracker-acme` and nothing anywhere else."""
+    import server.tracker.domain.namespaces as tracker_ns
+    from server.settings import settings
+
+    async def _grant(org: str, namespace: str, subject: str) -> Role | None:
+        return Role.VIEWER if (org, namespace, subject) == (ORG, "tracker-acme", "bob") else None
+
+    names = ("tracker-acme", "tracker-other")
+    configured = {ns: tracker_ns.TrackerNamespace(org=ORG, namespace=ns) for ns in names}
+    monkeypatch.setattr(settings, "tracker_org", ORG)
+    monkeypatch.setattr(tracker_ns, "configured_namespaces", lambda: configured)
+    monkeypatch.setattr("server.auth.authz.grant_role_for", _grant)
+
+
+def test_the_mcp_screen_reads_a_tracker_namespace_in_the_tracker_org(
+    tracker_org: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tracker question naming no org acts in the tracker org, so the screen reads its
+    namespace there, as the gate does: one the token reads only there passes and runs
+    there, and one it cannot read there is refused on that org's index."""
+    import dataclasses
+
+    from server.settings import settings
+    from server.transport import mcp_call
+    from tests.unit.ch_fake import RecordingCH
+
+    token = _org_wide()
+    req = _tracker_question("tracker-acme")
+    assert asyncio.run(_screen_tool_call(req, token)) is None
+
+    op = mcp_call.TOOLS_BY_NAME["loom_tracker_item"]
+    ran: list[tuple[str, str]] = []
+
+    async def _handler(inp: Any) -> Any:
+        ran.append((inp.org, inp.namespace))
+        return op.output_model(items=[], unknown=[])
+
+    async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
+        return {"org": "o", "namespace": "personal-bob", "agent": "a"}
+
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_handler)
+    )
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    RecordingCH(strict=False).install(monkeypatch)
+    result = asyncio.run(mcp_call._call_tool(1, req["params"], auth=token))["result"]
+    assert result["isError"] is False, result
+    assert ran == [(ORG, "tracker-acme")]
+
+    refused = asyncio.run(_screen_tool_call(_tracker_question("tracker-other"), token))
+    assert refused is not None
+    body = refused["result"]["structuredContent"]
+    assert (body["code"], body["namespace"]) == ("AUTH_INSUFFICIENT", "tracker-other")
+    assert f"{ORG}/tracker-other" in body["error"]

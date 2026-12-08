@@ -79,7 +79,12 @@ from server.transport.mcp_config import (
     _ok,
 )
 from server.transport.mcp_defaults import coerce_search_arguments, mcp_default_arguments
-from server.transport.mcp_identity import _caller_defaults, note_default_namespace
+from server.transport.mcp_identity import (
+    _caller_defaults,
+    acting_org,
+    fills_caller_org,
+    note_default_namespace,
+)
 from server.transport.mcp_ledger import batch_allows_row, emit_token_refusal
 from server.transport.mcp_op import TOOLS_BY_NAME, UNKNOWN_OP, hidden_refusal, is_hidden
 from server.transport.mcp_outcome import (
@@ -277,7 +282,7 @@ def _in_home_org(
     op: Operation, arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any
 ) -> bool:
     """Whether the call acts in the caller's own org: the org it names, else, where no
-    default fills it (`_fills_caller_org`), the op gate's (a plane's own org), is none or
+    default fills it (`fills_caller_org`), the op gate's (a plane's own org), is none or
     the defaults'. The default namespace is one of that org's, so a call acting in
     another org gets none.
     A call with no token (a single-user server) is always home: no platform authority
@@ -286,7 +291,7 @@ def _in_home_org(
     if auth is None:
         return True
     org = present(arguments.get("org"))
-    if org is None and not _fills_caller_org(op):
+    if org is None and not fills_caller_org(op):
         org = gates.resolve_org(op, None, auth)
     return org in (None, (defaults or {}).get("org"))
 
@@ -711,27 +716,6 @@ async def _resolve_tool(
     return op
 
 
-def _fills_caller_org(op: Operation) -> bool:
-    """Whether a call of `op` naming no org gets the caller's (`_fill_identity_defaults`):
-    every op that takes an org but code.* and a tracker op whose org is optional, which
-    act in their plane's org (`gates.org_for_op`), as over HTTP. A tracker op whose org is
-    required (`tracker.source.*`, `tracker.contract`) gets the caller's: MCP hides `org`
-    from its schema (`mcp_schemas._HIDDEN_IDENTITY_PROPS`), so the call cannot name one."""
-    org = op.input_model.model_fields.get("org")
-    if org is None or op.name.startswith("code."):
-        return False
-    return org.is_required() or not ar.is_plane_op(op.name)
-
-
-def _acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
-    """The org a call acts in: the one it names, else the caller's where the defaults fill
-    it in (`_fills_caller_org`), else the op gate's (a plane's own org, the token's own)."""
-    named_org = present(arguments.get("org"))
-    if not named_org and _fills_caller_org(op) and (filled := caller_org(auth)):
-        return filled
-    return gates.resolve_org(op, named_org, auth)
-
-
 async def _another_cells_org(
     req_id: Any, op: Operation, arguments: dict[str, Any], auth: Any
 ) -> dict[str, Any] | None:
@@ -749,7 +733,7 @@ async def _another_cells_org(
         return None
     from server.auth import tenancy
 
-    org = _acting_org(op, arguments, auth)
+    org = acting_org(op, arguments, auth)
     if not org or org != caller_org(auth):
         return None
     try:
@@ -804,7 +788,8 @@ async def _bind_caller_identity(
     # one, the handler a missing org), whereas the caller's MEMORY namespace
     # here would point every chat-surface code.search at personal-<user>: an
     # empty index, so the tool would always abstain. A tracker.* call whose org
-    # is optional gets no org either: it acts in the tracker org (`_fills_caller_org`).
+    # is optional gets no org either where the deployment sets a tracker or code
+    # org: it acts in that org (`fills_caller_org`).
     try:
         defaults = await _caller_defaults(auth, client_name)
     except LoomServerError as e:
@@ -876,11 +861,11 @@ def _fill_identity_defaults(
     op: Operation, arguments: dict[str, Any], defaults: dict[str, Any], takes_default_ns: bool
 ) -> None:
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
-    place): the org where `_fills_caller_org`, the org the cell pre-check checks
-    (`_acting_org`); on every op but code.* the namespace, only where the call takes the
+    place): the org where `fills_caller_org`, the org the cell pre-check checks
+    (`acting_org`); on every op but code.* the namespace, only where the call takes the
     default one, and the rest."""
     # A blank or "-" org names none, as the gates read it.
-    if defaults["org"] and _fills_caller_org(op) and not present(arguments.get("org")):
+    if defaults["org"] and fills_caller_org(op) and not present(arguments.get("org")):
         arguments["org"] = defaults["org"]
     if op.name.startswith("code."):
         return
