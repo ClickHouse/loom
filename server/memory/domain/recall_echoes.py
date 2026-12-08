@@ -51,7 +51,7 @@ def recall_echoes(
     A fact that IS the key is a rewrite, not an echo, and is kept."""
     hits: list[int] = []
     for i, fact in enumerate(facts):
-        own = str(fact.get("memory_key") or "")
+        own = str(fact.get("key") or fact.get("memory_key") or "")
         named = [
             t for t in key_tokens(str(fact.get("value") or "")) if t in existing_keys and t != own
         ]

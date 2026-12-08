@@ -71,10 +71,10 @@ def test_step_drops_echoes_and_counts_them(monkeypatch: pytest.MonkeyPatch) -> N
     state.existing_memories = [{"memory_key": "where_i_live", "content_sha256": "x"}]
     state.extracted_facts = [
         {
-            "memory_key": "user_home_location",
+            "key": "user_home_location",
             "value": "User lives in Ujjain, saved in Loom as `where_i_live`.",
         },
-        {"memory_key": "user_city", "value": "User lives in Indore."},
+        {"key": "user_city", "value": "User lives in Indore."},
     ]
 
     async def _no_lookup(state_, tokens):  # the fetched neighbours already name the key
@@ -82,7 +82,7 @@ def test_step_drops_echoes_and_counts_them(monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setattr(mp, "_existing_keys_named", _no_lookup)
     out = asyncio.run(mp._step_drop_recall_echoes(state, {}))
-    assert [f["memory_key"] for f in out.extracted_facts] == ["user_city"]
+    assert [f["key"] for f in out.extracted_facts] == ["user_city"]
     assert out.skipped_recall_echo == 1
 
 
@@ -139,8 +139,8 @@ def test_step_reads_the_keys_the_session_named(monkeypatch: pytest.MonkeyPatch) 
         },
     ]
     state.extracted_facts = [
-        {"memory_key": "user_coffee_type", "value": "User's coffee type is Espresso."},
-        {"memory_key": "user_city", "value": "User lives in Indore."},
+        {"key": "user_coffee_type", "value": "User's coffee type is Espresso."},
+        {"key": "user_city", "value": "User lives in Indore."},
     ]
 
     async def _lookup(state_, tokens):
@@ -149,7 +149,7 @@ def test_step_reads_the_keys_the_session_named(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(mp, "_existing_keys_named", _lookup)
     out = asyncio.run(mp._step_drop_recall_echoes(state, {}))
-    assert [f["memory_key"] for f in out.extracted_facts] == ["user_city"]
+    assert [f["key"] for f in out.extracted_facts] == ["user_city"]
     assert out.skipped_recall_echo == 1
 
 
@@ -172,8 +172,8 @@ def test_served_keys_count_as_named_even_when_the_text_never_said_them(
         {"role": "assistant", "content": "Espresso."},
     ]
     state.extracted_facts = [
-        {"memory_key": "user_coffee_type", "value": "User's coffee type is Espresso."},
-        {"memory_key": "user_city", "value": "User lives in Indore."},
+        {"key": "user_coffee_type", "value": "User's coffee type is Espresso."},
+        {"key": "user_city", "value": "User lives in Indore."},
     ]
 
     async def _lookup(state_, tokens):
@@ -182,7 +182,7 @@ def test_served_keys_count_as_named_even_when_the_text_never_said_them(
 
     monkeypatch.setattr(mp, "_existing_keys_named", _lookup)
     out = asyncio.run(mp._step_drop_recall_echoes(state, {}))
-    assert [f["memory_key"] for f in out.extracted_facts] == ["user_city"]
+    assert [f["key"] for f in out.extracted_facts] == ["user_city"]
     assert out.skipped_recall_echo == 1
 
 

@@ -618,7 +618,7 @@ async def _step_drop_activity_narration(
         log.info(
             "set_from_messages: dropped %d activity-narration fact(s) %s",
             len(dropped),
-            [str(f.get("memory_key") or "") for f in dropped][:6],
+            [str(f.get("key") or f.get("memory_key") or "") for f in dropped][:6],
         )
     return state
 
