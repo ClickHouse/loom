@@ -244,16 +244,25 @@ def test_a_saved_bot_stands_when_its_audit_row_fails(world, monkeypatch) -> None
     assert "triage" in world["bots"]
 
 
+def _cutoff_read_at(monkeypatch, microsecond: int) -> float:
+    """Pins the clock the cutoff reads, so the test compares against that same instant."""
+    sample = datetime.fromtimestamp(1_000, UTC).replace(microsecond=microsecond)
+
+    class Pinned(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return sample.astimezone(tz)
+
+    monkeypatch.setattr(revocation, "datetime", Pinned)
+    return sample.timestamp()
+
+
 @pytest.mark.parametrize("microsecond", [0, 999_999])
 def test_a_cutoff_covers_a_replica_whose_clock_runs_ahead(world, monkeypatch, microsecond) -> None:
-    cutoff_sample = datetime.fromtimestamp(1_000, UTC).replace(microsecond=microsecond)
-    monkeypatch.setattr(
-        revocation, "datetime", SimpleNamespace(now=lambda tz: cutoff_sample.astimezone(tz))
-    )
+    now = _cutoff_read_at(monkeypatch, microsecond)
     asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
     asyncio.run(account_admin.disable_bot("triage", by="ops"))
-    ahead = cutoff_sample.timestamp() + revocation.CLOCK_SKEW_S
-    assert world["cutoff"].timestamp() > ahead
+    assert world["cutoff"].timestamp() > now + revocation.CLOCK_SKEW_S  # `since` on that replica
 
 
 def test_the_wait_covers_a_replica_whose_clock_runs_behind(monkeypatch) -> None:
@@ -281,7 +290,12 @@ def test_a_disable_waits_out_its_cutoff(world, monkeypatch) -> None:
     assert waited == [world["cutoff"]]
 
 
-def test_adopting_ends_tokens_from_any_replica_but_not_the_next_sign_in(world, monkeypatch) -> None:
+@pytest.mark.parametrize("microsecond", [0, 999_999])
+def test_adopting_ends_tokens_from_any_replica_but_not_the_next_sign_in(
+    world, monkeypatch, microsecond
+) -> None:
+    now = _cutoff_read_at(monkeypatch, microsecond)
+
     async def link(email: str, accounts: list[tuple[str, str]], by: str) -> list[tuple[str, str]]:
         return accounts
 
@@ -297,7 +311,7 @@ def test_adopting_ends_tokens_from_any_replica_but_not_the_next_sign_in(world, m
     asyncio.run(account_admin.adopt(plan, by="ops", keep_tokens=False))
     # Past every token issued so far, a replica's clock ahead included, as a
     # bot's cutoff is; and waited out, so a sign-in once adopt returns is past it.
-    assert world["cutoff"].timestamp() >= time.time() + revocation.CLOCK_SKEW_S
+    assert world["cutoff"].timestamp() > now + revocation.CLOCK_SKEW_S
     assert waited == [world["cutoff"]]
 
 
