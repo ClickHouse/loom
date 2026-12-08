@@ -2041,7 +2041,7 @@ test("the prompt's context off stops the cost line, with the code pointers on or
   ]) {
     assert.deepEqual(await ask(box, { extra }), QUIET, JSON.stringify(extra));
   }
-  // The row script reads the switch itself, as a hook of its own does.
+  // The row hook reads the switch itself, as a hook of its own does.
   for (const extra of [{ LOOM_PROMPT_CONTEXT: "off" }, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }]) {
     assert.deepEqual(await ask(box, { script: "loom-prompt-rows", extra }), QUIET, JSON.stringify(extra));
   }
@@ -2051,7 +2051,7 @@ test("the prompt's context off stops the cost line, with the code pointers on or
   assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
 });
 
-test("the row script started alone reads no row in code mode: the rows are the memory plane's", {
+test("the row hook started alone reads no row in code mode: the rows are the memory plane's", {
   skip: WINDOWS,
 }, async (t) => {
   const server = await loom(t, { get: row() });

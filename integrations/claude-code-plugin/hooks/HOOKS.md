@@ -1130,8 +1130,8 @@ in.
   names, where one is cached for the checkout, before `upstream`, `origin`
   and the first remote, so a session with a cached match and one without can
   read different rows in one checkout (a fork whose parent is the indexed
-  repository). The two reads are sent together, and each is waited for
-  2,500 ms at most, the default bound of a prompt that asks for no pick, or
+  repository). The two reads are sent together, and each is waited for at
+  most 2,500 ms, the default bound of a prompt that asks for no pick, or
   `LOOM_HOOK_TIMEOUT_MS` where that is lower: an answer that has not come by
   then, an error and a miss print nothing. Before the first read is sent the
   script resolves the checkout's scope in its own thread: where no script of
