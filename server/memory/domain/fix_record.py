@@ -244,20 +244,23 @@ def _command(payload: str) -> str:
     return ""
 
 
-def _script(command: str) -> tuple[list[str], bool]:
+def _script(command: str, unended: bool = False) -> list[str]:
     """The lines of `command` that the shell runs: without the text of a here-document,
-    and a line a backslash continues as one. And whether the command ends inside a
-    here-document: no line after the last one opened is the word that ends it."""
+    and a line a backslash continues as one. With `unended`, the lines passed over
+    after a here-document sign that no later line ends are among them."""
     lines: list[str] = []
-    until = ""  # the word that ends the here-document being passed over
+    passed: list[str] = []  # the lines of the here-document being passed over
+    until = ""  # the word that ends it
     for line in command.replace("\\\n", " ").splitlines():
         if until:
-            until = "" if line.strip() == until else until
+            passed.append(line)
+            if line.strip() == until:
+                until, passed = "", []
             continue
         opened = _HEREDOC.search(line)
         until = opened[1] if opened else ""
         lines.append(line)
-    return lines, bool(until)
+    return lines + passed if unended else lines
 
 
 def _listed(command: str, named: bool = True) -> str:
@@ -270,7 +273,7 @@ def _listed(command: str, named: bool = True) -> str:
     inside the last word, which is then no path that was run. The rest of the line, and
     a cut line of a run known by its summary alone, is not the command that ran."""
     lines: list[str] = []
-    for line in _script(command)[0]:
+    for line in _script(command):
         whole, *cut = _CUT.split(line, maxsplit=1)
         if cut and not whole[-1:].isspace():
             whole = whole[: whole.rfind(" ") + 1]
@@ -288,7 +291,7 @@ def _printed(narrative: str, failed: bool) -> str:
     return _COLOUR.sub("", "\n".join(text for text in streams if text) or payload)
 
 
-def _handed(command: str) -> str:
+def _handed(command: str, unended: bool = False) -> str:
     """The script `command` runs: its lines (`_script`), with each script a shell is
     handed (`_HANDED`) in the place of the call, a double-quoted one without its escapes.
     A handed script loses the space it opens with, so its first command follows the
@@ -297,19 +300,16 @@ def _handed(command: str) -> str:
     def script(call: re.Match[str]) -> str:
         return (call[1] or _ESCAPED.sub(r"\1", call[2] or "")).lstrip()
 
-    return _HANDED.sub(script, "\n".join(_script(command)[0]))
+    return _HANDED.sub(script, "\n".join(_script(command, unended)))
 
 
 def _shows_only(command: str) -> bool:
     """Whether `command` ran nothing: each part of it only shows text or waits (`tail -3
     /tmp/t.log`, `cd repo && git diff`), the parts of a script a shell is handed among
     them. Its lines are the ones the shell runs (`_handed`): the text of a here-document
-    is no part. A command that ends inside a here-document is not such a command: the
-    lines passed over after a `<<` in quoted text may hold a run (`grep -c "<<EOF"
-    run.sh` above `./run_tests.sh`)."""
-    if _script(command)[1]:
-        return False
-    parts = _PART.split(_QUOTED.sub("''", _handed(command)))
+    is no part, but where no line ends it: the lines after a `<<` in quoted text may
+    hold a run (`grep -c "<<EOF" run.sh` above `./run_tests.sh`)."""
+    parts = _PART.split(_QUOTED.sub("''", _handed(command, unended=True)))
     return all(_SHOWS.match(part) for part in parts if part.strip())
 
 

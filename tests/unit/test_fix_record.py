@@ -321,8 +321,8 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 ),
             )
         ),
-        # A script in a here-document that stashes the change itself is read as any run
-        # that names no runner: one that fails takes the pass before it away.
+        # A script in a here-document is not read for a stash: one that names the runner
+        # and fails takes the pass before it away.
         [
             _edit(),
             _run(_PASS),
@@ -1412,7 +1412,7 @@ def test_a_long_output_that_keeps_its_end_shows_the_verdict() -> None:
         assert fix_record.session_activity([_edit(), _ended(long + _PASS, once)])
     # a part that only waits, or a comment line, is no second run of a command, named or
     # not
-    for command in (
+    for single in (
         "[ -f .env ]; bin/test core",
         "if [ -x ./runtests.py ]; then ./runtests.py; fi",
         "# core tests\nbin/test core",
@@ -1420,8 +1420,8 @@ def test_a_long_output_that_keeps_its_end_shows_the_verdict() -> None:
         # nor is a part that shows text in a script handed to a shell named by its path
         "/bin/sh -c 'cat t.log; ./run.sh'",
     ):
-        waited = _ended(_SECOND_PASSED, command)
-        assert fix_record.session_activity([_edit(), waited]) is not None, command
+        waited = _ended(_SECOND_PASSED, single)
+        assert fix_record.session_activity([_edit(), waited]) is not None, single
     # nor is a runner named in the quoted text of a script a shell is handed, whose
     # escaped quotes are the script's own
     handed = _ended(
@@ -1457,8 +1457,8 @@ def test_a_long_output_that_keeps_its_end_shows_the_verdict() -> None:
         ("12 runs, 30 assertions, 0 failures, 0 errors, 0 skips", "bin/rails t", None),
         # A brace group is a command, not a tool input that names none.
         ("Ran 3 tests in 0.093s\n\nOK", "{ ./run_tests.sh; } 2>&1 | tail -5", None),
-        # A command that ends inside a here-document is a run by its summary: the lines
-        # passed over after a `<<` in quoted text may hold the run.
+        # A command with a `<<` that no line ends is a run by its summary where a line
+        # after that sign is no part that shows text.
         (
             "Ran 3 tests in 0.093s\n\nOK",
             'grep -c "<<EOF" run.sh\n./run_tests.sh',
@@ -1480,6 +1480,8 @@ def test_a_command_that_names_no_runner_is_a_test_run_by_its_closing_summary(
         _run(_SYMPY_BROKEN, _SYMPY_TEST + " 2>&1 | tail -20"),
         _run(_UNITTEST_BROKEN, "python -m django test migrations.test_writer -v 1 2>&1 | tail -20"),
         _run("5 tests, 1 failure", "mix check"),
+        # The run stands on a line after a `<<` that no line ends.
+        _run(_UNITTEST_BROKEN, 'grep -c "<<EOF" run.sh\n./run_tests.sh'),
         # The call itself failed, and its error text closes with the summary.
         {
             "kind": "error",
@@ -1506,10 +1508,21 @@ def test_a_script_that_prints_no_runner_summary_is_no_test_run() -> None:
     shown = _run(_FAIL, "cat /tmp/earlier.log")
     assert fix_record.session_activity([_edit(), _run(_PASS), shown]) == _ACTIVITY
     # Nor does a loop that waits for a background run and shows its log, passed or failed.
-    for said in (_PASS, _FAIL):
-        loop = "until grep -q passed /tmp/t.out; do sleep 5; done; tail -8 /tmp/t.out"
-        waited = _run(said, loop)
-        assert fix_record.session_activity([_edit(), _run(_PASS), waited]) == _ACTIVITY, said
+    loop = "until grep -q passed /tmp/t.out; do sleep 5; done; tail -8 /tmp/t.out"
+    for printed in (_PASS, _FAIL):
+        waited = _run(printed, loop)
+        assert fix_record.session_activity([_edit(), _run(_PASS), waited]) == _ACTIVITY, printed
+    # Nor does a command whose every part shows text and that holds a `<<` no line ends,
+    # in quoted text or in arithmetic, alone or with a line after it. Its pass is no run
+    # either.
+    for shows in (
+        'grep -c "<<EOF" run.sh; tail -3 /tmp/t.log',
+        'grep -c "<<EOF" run.sh\ntail -3 /tmp/t.log',
+        "echo $((1<<4)); tail -3 /tmp/t.log",
+    ):
+        assert fix_record.session_activity([_edit(), _run(_PASS, shows)]) is None, shows
+        failed = _run(_FAIL, shows)
+        assert fix_record.session_activity([_edit(), _run(_PASS), failed]) == _ACTIVITY, shows
     # Nor does a run made with the change stashed, which fails where the change is the fix.
     # A comment line that names the runner is no run on the change.
     for stashed in (
@@ -1558,6 +1571,8 @@ def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> 
         "git --work-tree .. stash; pytest -q tests",
         # a runner inside a substitution is run by a command that shows its output
         'echo "$(pytest -q tests 2>&1 | tail -3)"',
+        # a loop that waits on the runner's name names the runner
+        "while pgrep -f pytest >/dev/null; do sleep 5; done; tail out.log",
     ):
         activity = fix_record.session_activity([_edit(), _run(_PASS, command)])
         assert activity is not None and activity.commands == (command,), command
