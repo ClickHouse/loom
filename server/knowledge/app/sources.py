@@ -1479,7 +1479,7 @@ def _require_registrant_or_operator(src: KnowledgeSource) -> None:
     if auth is None:
         if not settings.auth_actually_required():
             return
-    elif auth.subject == src.registrant_subject or authz.is_own_platform_admin(auth):
+    elif auth.subject == src.registrant_subject or auth.has_role(Role.PLATFORM_ADMIN):
         return
     raise AuthInsufficientError(
         f"source {src.name!r} is managed where it was turned on; remove it there",

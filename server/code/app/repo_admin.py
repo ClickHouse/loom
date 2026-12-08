@@ -46,6 +46,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.observability import degradations
+from server.operations.base import Role
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -61,18 +62,16 @@ def _require_self_service() -> None:
 
 
 def _is_platform_admin() -> bool:
-    """Whether the caller is a platform admin, for the two rules below. The role
-    counts on a flat token used by its own subject: a scoped token's authority is
-    its namespaces, and a trusted caller's role is not the subject's it acts for.
-    A call without a principal counts only where auth is off: no transport then
-    asks for a token, so there is no caller to refuse. Where auth is on such a
-    call is no platform admin's."""
+    """Whether the caller is a platform admin, for the two rules below: a token that
+    wields the role (`AuthorizationClaims.held_roles`). A call without a principal
+    counts only where auth is off: no transport then asks for a token, so there is
+    no caller to refuse. Where auth is on such a call is no platform admin's."""
     from server.auth.context import current_auth
 
     auth = current_auth()
     if auth is None:
         return not settings.auth_actually_required()
-    return authz.is_own_platform_admin(auth)
+    return auth.has_role(Role.PLATFORM_ADMIN)
 
 
 def _require_platform_admin() -> None:
@@ -970,7 +969,6 @@ async def _tracker_or_refuse(org: str, qa: str, *, new: bool) -> Any:
     read by every reader of the repository. A reader of it gets 403; anyone else gets
     NOT_A_TRACKER_NAMESPACE."""
     from server.auth.authz import row_in_scope
-    from server.operations.base import Role
     from server.tracker.domain.namespaces import tracker_namespace
 
     if tracker_namespace(org, qa) is None:

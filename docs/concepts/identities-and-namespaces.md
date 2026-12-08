@@ -129,7 +129,8 @@ reaches the operation's role, and the token's own subject holds a live direct gr
 An authenticated platform administrator using its own unscoped authority can also read
 registered repositories, including restricted ones, subject to deployment tenancy and
 the restricted serving kill switch. This does not extend to scoped or delegated tokens,
-impersonation, writes or restricted namespaces that are not repositories
+impersonation, a third-party client's session, writes or restricted namespaces that are
+not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)). No
 org-readable rule, public visibility, wildcard, inherited service-account grant or
 `org_admin` bypasses restriction, and a refusal does not reveal whether the namespace exists. Fan-outs, context packs and rollups skip restricted namespaces the
@@ -162,10 +163,12 @@ the restricted checks) and either the token's own role for that namespace reache
 operation's role, or a live grant does. A platform administrator's own unscoped
 authority reaches every namespace of every org but a restricted one or a repository,
 whatever its token names, though an `ns_write` claim still bounds its checks at writer
-or above. A third-party client's sign-in session has none of it: it keeps its claim
-and grants, and, holding the role, still passes every other check that admits the
-role, though it changes no person's sign-in and registers no platform-admin bot
-([the gate](../architecture/security.md#the-gate), step 8).
+or above ([the gate](../architecture/security.md#the-gate), step 8). Only Loom's own
+sign-in (the dashboard, `loom login`) and an operator's or a platform-admin bot's token
+wield the role. A third-party client's sign-in session, a scoped or delegated token and
+a subject a trusted caller acts for hold it as `writer` at every check: they keep their
+claim and grants and nothing more
+([who wields the role](../architecture/security.md#who-wields-platform_admin)).
 
 - **The token** (`sub`, `org`, `namespaces`, `roles`, optional `ns_roles` and `ns_write`)
   says which namespaces the caller reads, in priority order, and with what role. A

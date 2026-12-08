@@ -49,10 +49,10 @@ from server.settings import settings
 
 
 def _is_flat_platform_admin(auth: AuthInfo | None) -> bool:
-    """A flat platform-admin token: the only caller that names a mirror in an erasure or
-    sees a saga naming mirrors only. A scoped token's authority is its namespaces, so its
-    flat platform-admin role confers nothing here."""
-    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN) and not auth.has_ns_roles()
+    """A token that wields platform_admin (`AuthorizationClaims.held_roles`, never a scoped
+    token): the only caller that names a mirror in an erasure or sees a saga naming
+    mirrors only."""
+    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN)
 
 
 def _scope_for_reader(auth: AuthInfo | None, scope_type: str, scope_value: str) -> str:

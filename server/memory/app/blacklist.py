@@ -81,7 +81,7 @@ def _require_scope_authority(scope: str, verb: str, row_org: str | None = None) 
     if not auth.has_role(needed):
         raise AuthInsufficientError(
             f"blacklist.{verb} scope={scope!r} requires role {needed.name}; "
-            f"principal has {[r.name for r in auth.roles]} "
+            f"principal has {[r.name for r in auth.held_roles]} "
             "(namespace-scoped patterns need only the op's own role)"
         )
     if scope == "org" and row_org is not None and not may_act_in_org(auth, row_org):

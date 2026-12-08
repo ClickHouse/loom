@@ -46,7 +46,7 @@ def _flat_platform_admin() -> bool:
     from server.operations.base import Role
 
     auth = current_auth()
-    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN) and not auth.has_ns_roles()
+    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN)
 
 
 def _marked_costs_allowed(input: CostSummaryInput) -> bool:

@@ -210,7 +210,7 @@ def _claim_limits(
             )
         )
     else:
-        own = max(auth.roles, key=lambda r: r.value, default=None)
+        own = max(auth.held_roles, key=lambda r: r.value, default=None)
         limits.append((own, "this token's claim must carry at least {role}"))
     return limits
 

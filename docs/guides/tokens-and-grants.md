@@ -178,14 +178,15 @@ A call on `(org, namespace)` is allowed when:
    ([resolving conflicts](../features/memory/conflicts-and-refusal.md#resolving-conflicts));
 3. for a **flat** token: the token covers the namespace (`namespaces` for reads, `ns_write`
    for writes) and a role in `roles` reaches the op's role, or a live grant on the
-   namespace does. A platform admin's own authority (a flat token that is not delegated
-   and acts for no other subject) covers every namespace of every org but a repository
-   (a namespace with a repository entry), whatever `namespaces` names and whatever grant
-   its subject holds there, as a `*` claim covers its own org's; `ns_write` still bounds
-   its checks at writer or above. A third-party MCP client's OAuth session gets none of
-   this authority: it keeps its claim and grants, and, holding the role, still passes
-   every other check that admits the role, though it changes no person's sign-in and
-   registers no platform-admin bot ([the gate](../architecture/security.md#the-gate)).
+   namespace does. A token that wields `platform_admin` covers every namespace of every
+   org but a repository (a namespace with a repository entry), whatever `namespaces`
+   names and whatever grant its subject holds there, as a `*` claim covers its own org's;
+   `ns_write` still bounds its checks at writer or above. A token wields the role when it
+   is flat, not delegated, acts for no other subject and comes from no sign-in session or
+   from Loom's own (the dashboard, `loom login`). On any other token, a third-party MCP
+   client's OAuth session included, the role counts as `writer` at every check: the token
+   keeps its claim and grants and nothing more
+   ([who wields the role](../architecture/security.md#who-wields-platform_admin)).
 
 A repository's members also write its team rows with a viewer grant: `memory.set`, and
 `memory.update` and `memory.delete` of their own rows. The token's own claim must reach
@@ -512,8 +513,8 @@ read or write passes only when **all** hold:
 An authenticated platform administrator using its own unscoped authority can read every
 registered repository, including restricted entries. This authority remains subject to
 deployment tenancy, token validity, classification availability and `LOOM_RESTRICTED_SERVE`.
-It does not extend to scoped or delegated tokens, impersonated subjects, writes or
-restricted namespaces that are not repositories
+It does not extend to scoped or delegated tokens, impersonated subjects, a third-party
+client's session, writes or restricted namespaces that are not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)).
 No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A refusal is
 the generic "cannot access" message, so it does not reveal whether the namespace exists.

@@ -266,9 +266,9 @@ Each op declares `required_role`.
   every namespace (`_machine_tokens` in `server/auth/oauth.py`); such a bot names no
   namespace, tells no agents apart and, as a trust, matches every claim exactly.
   Only a person signed in as a platform admin, or an operator on the host, registers one:
-  `/v1/admin/bots.create` refuses the flag to every service account's token and to a
-  third-party client's session, so a token holding the role cannot mint itself a lasting
-  successor.
+  `/v1/admin/bots.create` refuses the flag to every service account's token, so a token
+  holding the role cannot mint itself a lasting successor, and a third-party client's
+  session reaches no admin route ([who wields the role](#who-wields-platform_admin)).
   `loom mint-token --platform-admin` mints it only for a non-agent `sa:` subject, for at
   most 90 days, and audits each mint.
   Both token issuance paths require a fresh fleet view with every replica protecting
@@ -277,6 +277,30 @@ Each op declares `required_role`.
   ClickHouse directly and leave the kind-filtered replica cache unchanged.
   Before a rollback starts an older replica, disable admin bots and revoke standalone
   CLI-minted admin subjects or tokens.
+
+#### Who wields platform_admin
+
+`platform_admin` spans every org, so a token holds it only where its principal wields it
+itself (`AuthorizationClaims.held_roles` in `server/auth/jwt.py`): the token has no
+`ns_roles`, acts for no other subject (`X-Loom-On-Behalf-Of`), was made from no other
+token (no `creator` or `parents`), and was minted outside a sign-in session or in one of
+Loom's own (`first_party`: the dashboard, and the device grant `loom login` uses). An
+operator's `loom mint-token --platform-admin`, a platform-admin bot's machine token and
+a password sign-in's token qualify. On any other token the role counts as `writer`, the
+role a sign-in carries without it: a third-party client's OAuth session
+(`oauth.issue_tokens` gives it the grant's roles with `first_party` false), a scoped or
+delegated token, and a subject a trusted caller acts for.
+
+`has_role` reads `held_roles`, so every check that admits `platform_admin`, or a role
+below it such as `org_admin`, applies this one rule: the gate and its org check
+(`authz.may_act_in_org`), the repository read authority, the `/v1/admin` routes
+(`namespace.adopt` and `bots.create` included), the collection gate (`sharing.check`),
+the org-wide rollups (`context.reads_every_namespace`), the erasure handlers and a
+blacklist pattern of `org` or `global` scope. Such a token keeps its claim, at `writer`,
+and its subject's grants: through a third-party client a person reads and writes their
+own namespaces and administers what their grants let them administer. An admin reach
+over every org would let a client the person approved for their own memory grant lasting
+access anywhere, adopt an orphaned namespace or erase another org's data.
 
 ### The gate
 
@@ -296,21 +320,18 @@ authenticated call, from `gates.authorize` in both transports:
    admits it, as the join is the read. Nothing below applies to it.
 3. A restricted namespace goes to the restricted gate, including its repository read
    exception below.
-4. An authenticated platform administrator using its own unscoped authority reads every
+4. A token that wields `platform_admin` ([above](#who-wields-platform_admin)) reads every
    configured or registered repository, including closed and restricted entries. Deployment
    tenancy still applies. This authority admits no repository write.
 5. A viewer read of an org-readable code namespace (`LOOM_CODE_ORG_READABLE` or the
    entry's `org_readable`) passes for any principal of that org.
 6. A scoped token's `ns_roles` decide for the namespaces they name, in the token's org
    only. Grants are not consulted for them, except viewer reads of a code namespace.
-7. A token acts in its own org only (or `*`, or as platform admin).
-8. A flat token's roles apply to every namespace its claims cover. A platform
-   administrator's own unscoped authority (`authz.is_own_platform_admin`) covers every
-   namespace of every org that reaches this step but a repository, whatever its claims
-   name, as a `*` claim covers its own org's; an `ns_write` claim still bounds its checks
-   at writer or above.
-   A third-party client's sign-in session (an OAuth session that is not Loom's own,
-   `first_party` false) has none of this authority.
+7. A token acts in its own org only (or `*`, or wielding `platform_admin`).
+8. A flat token's roles apply to every namespace its claims cover. A token that wields
+   `platform_admin` covers every namespace of every org that reaches this step but a
+   repository, whatever its claims name, as a `*` claim covers its own org's; an
+   `ns_write` claim still bounds its checks at writer or above.
    For a viewer check, a repository is an entry this process's configuration or registry
    snapshot holds (`NamespaceDirectory.code_entry`). At writer or above (a write, or a
    read's admin check), it is also a namespace with an active registry row that is not
@@ -346,10 +367,7 @@ which settles no conflict: that branch (`server/memory/app/definition_allow.py`)
 nothing.
 
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
-exceed the gate, except for a token holding `platform_admin` that step 8 gives no
-platform authority (a third-party client's session, or a scoped, impersonated or
-delegated token): the rollups test the role alone (see the paragraph on platform
-authority below).
+exceed the gate.
 
 **Why platform authority covers every namespace but a repository.** The role spans every
 org: the platform-admin routes, the org-wide rollups (`context.reads_every_namespace`)
@@ -360,33 +378,13 @@ read the role only through the claim would refuse the person the namespace ops t
 stands for, and refuse every platform administrator another org's namespaces. Covering
 by authority gives the person, the bot and the minted token the same platform reach; a
 `*` claim still adds what it covers as a claim, its own org's repositories at the
-token's role. At this gate, scoped, delegated and impersonated tokens keep their claims:
-their authority is what a principal handed on, not the principal's own. A restricted
+token's role. Scoped, delegated and impersonated tokens and third-party clients'
+sessions keep their claims: their authority is what a principal handed on, not the
+principal's own ([who wields the role](#who-wields-platform_admin)). A restricted
 namespace (step 3), a repository's writes, a collection and a mirror or code store keep
 their own rules, which run before step 8 or exclude it. Every other namespace is in
 reach, a tracker namespace and its sources' administration included, as they are for a
-`*` claim in its own org. A third-party client's session gets none of it: such a session
-registers no platform-admin bot (`bots.create` with `platform_admin`), changes no
-person's sign-in (`sso.adopt`, `sso.link`, `sso.unlink`, `sso.password_link`) and passes
-no cell automation route (`/v1/admin/cell.*`, which take a cell's key-proof bot only),
-and an admin reach over every org would let it grant lasting access anywhere. That holds
-for this step and those routes only. Every other check that admits `platform_admin` by
-its role still admits such a session holding it. Examples:
-
-- the gate itself, for an op that names no namespace, in any org
-  (`authz.may_act_in_org`), including `code.repo.add` and `tracker.source.add`, which
-  make their caller admin;
-- a blacklist pattern of `org` or `global` scope;
-- the collection gate (`sharing.check`);
-- the org-wide rollups (`reads_every_namespace`);
-- the erasure handlers;
-- the other `/v1/admin` routes behind `_verified_admin` but the cell automation routes,
-  including `namespace.adopt` (an org-admin route a platform admin passes in any org)
-  and `bots.create` without `platform_admin` (a bot with namespace roles up to admin,
-  in any org).
-
-The repository read authority above and `repo_admin._is_platform_admin` have no session
-check either.
+`*` claim in its own org.
 
 A first-party session (the dashboard, `loom login`) keeps the reach whichever program
 sends its token, a coding agent included. Loom tells callers apart only by credential,
@@ -482,12 +480,13 @@ read authority below, a call passes only when all of these hold:
 - a live direct grant for the token's own subject reaches it (a service account does not
   inherit its creator's grant).
 
-An authenticated `platform_admin` using its own unscoped authority reads every repository
-that `NamespaceDirectory.code_entry` recognizes in the current configuration or registry
+A token that wields `platform_admin` reads every repository that
+`NamespaceDirectory.code_entry` recognizes in the current configuration or registry
 snapshot. This includes restricted, approval and closed repositories across the orgs the
-deployment holds. `authz.is_own_platform_admin` excludes scoped tokens, delegated tokens
-and impersonated subjects, even when their flat roles contain `platform_admin`. Namespace
-`admin` and `org_admin` confer no such authority. A name beginning with `code-` is no
+deployment holds. A scoped or delegated token, an impersonated subject and a third-party
+client's session hold no such authority, even when their flat roles contain
+`platform_admin` ([who wields the role](#who-wields-platform_admin)). Namespace `admin`
+and `org_admin` confer none either. A name beginning with `code-` is no
 repository without a repository entry: it is an ordinary namespace
 ([the gate](#the-gate), step 8).
 

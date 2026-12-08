@@ -11,11 +11,11 @@ A namespace classified `restricted` is the one exception to
 "additive": every default that widens a read — the org-readable code rule,
 `visibility=public`, a wildcard claim, a service account inheriting its
 creator's grant — is switched off there, and a read needs BOTH a token that
-names the namespace AND a live direct grant. A platform administrator using
-its own unscoped authority may also read a configured repository, subject to
-the restricted serving kill switch and classification availability, and covers
-every standard namespace of every tenant org but a repository, with no grant
-capping it (`_platform_covers`).
+names the namespace AND a live direct grant. A token that wields
+`platform_admin` (`AuthorizationClaims.held_roles`) may also read a configured
+repository, subject to the restricted serving kill switch and classification
+availability, and covers every standard namespace of every tenant org but a
+repository, with no grant capping it (`_platform_covers`).
 """
 
 from __future__ import annotations
@@ -70,18 +70,6 @@ class _Unknown(Enum):
 
 
 _UNKNOWN_GRANT = _Unknown.GRANT
-
-
-def is_own_platform_admin(auth: AuthorizationClaims) -> bool:
-    """Platform authority belongs to the unscoped principal itself, never a
-    delegated token or the subject a trusted caller acts for."""
-    return (
-        not auth.has_ns_roles()
-        and not auth.impersonated_by
-        and not auth.creator
-        and not auth.parents
-        and auth.has_role(Role.PLATFORM_ADMIN)
-    )
 
 
 def acts_in_other_orgs(auth: AuthorizationClaims) -> bool:
@@ -389,9 +377,8 @@ async def _check_authorized_claims(
     # surface the original failure.
     if org is None or namespace is None:
         if not auth.has_role(required_role):
-            raise PermissionError(
-                f"role {required_role.name} required; principal has {[r.name for r in auth.roles]}"
-            )
+            held = [r.name for r in auth.held_roles]
+            raise PermissionError(f"role {required_role.name} required; principal has {held}")
         raise PermissionError(f"principal {auth.subject!r} cannot access {org}/{namespace}")
 
     # A caller that already read the principal's
@@ -428,7 +415,7 @@ async def _check_authorized_claims(
         )
     raise _refused(
         f"role {required_role.name} required; "
-        f"principal has {[r.name for r in auth.roles]} "
+        f"principal has {[r.name for r in auth.held_roles]} "
         f"(no per-namespace grant elevates). To hold it: a grant from an admin of "
         f"{org}/{namespace}, or a token minted with {required_role.name} on it.",
         org,
@@ -643,7 +630,7 @@ def _platform_repository_read(
     """Repository read authority, independent of claims and membership. The
     caller checks tenancy and restricted safety guards before admitting it."""
     return (
-        is_own_platform_admin(auth)
+        auth.has_role(Role.PLATFORM_ADMIN)
         and not is_reserved_name(namespace)
         and _code_namespace_read(required_role, org, namespace)
     )
@@ -700,12 +687,9 @@ async def _platform_covers(
     above (a write, or a read's admin check), a check outside the token's `ns_write` claim
     is not covered, and the registry row is read at the call; when that registry read
     fails it raises `ClassificationUnavailable`, which the gate answers with a 503 unless
-    a grant admits the call. A blank, `-` or `*` org is no tenant. A third-party client's
-    sign-in session gets none of it: an admin reach over every org would let it grant
-    lasting access anywhere."""
-    if org in ORG_FREE or not is_own_platform_admin(auth):
-        return False
-    if auth.session_id and not auth.first_party:
+    a grant admits the call. A blank, `-` or `*` org is no tenant. Only a token that
+    wields the role holds this authority (`AuthorizationClaims.held_roles`)."""
+    if org in ORG_FREE or not auth.has_role(Role.PLATFORM_ADMIN):
         return False
     if required_role.value < Role.WRITER.value:
         return not _is_code_namespace(org, namespace)
@@ -788,7 +772,7 @@ async def _check_restricted(
     2. the token names `namespace` (claim or ns_roles; no wildcard), and a
        write also needs it in the token's `ns_write` set when it has one;
     3. the token's own role there — the scoped `ns_roles` entry, else the
-       flat `roles` — reaches `required_role`;
+       flat roles it holds (`held_roles`) — reaches `required_role`;
     4. a live DIRECT grant for the token's subject reaches `required_role`
        (no service-account → creator inheritance).
 
@@ -824,7 +808,7 @@ async def _check_restricted(
         raise refusal
     own = auth.effective_role(org, namespace) if auth.has_ns_roles() else None
     if own is None and not auth.has_ns_roles():
-        own = max(auth.roles, default=None)
+        own = max(auth.held_roles, default=None)
     if own is None or own.value < required_role.value:
         raise refusal
     if grants is not None:

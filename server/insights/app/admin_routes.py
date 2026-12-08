@@ -123,7 +123,7 @@ org_admin_router = APIRouter(dependencies=[Depends(require_org_admin)])
 
 def _raw_event_diagnostics(auth: AuthInfo | None) -> bool:
     """Missing auth, including auth-off admin routes, grants no raw private evidence."""
-    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN) and not auth.has_ns_roles()
+    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN)
 
 
 @admin_router.get("/v1/admin/schema.status")
