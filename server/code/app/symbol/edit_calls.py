@@ -53,25 +53,30 @@ async def edit_calls(
     repo: CodeRepo, org: str, ns: str, head: list[dict[str, Any]]
 ) -> dict[str, Any]:
     """`{callers, callees, callees_truncated}` for the one declaration in `head`, each
-    left out when its read did not answer; {} for anything else, and when the reads run
-    past `code_enrich_timeout_s` like the examples and lessons beside them."""
+    left out when its read did not answer or ran past `code_enrich_timeout_s` (each read
+    has its own bound, so a slow one keeps the other); {} for anything else."""
     if not one_declaration(head):
         return {}
-    return await bounded(_read(repo, org, ns, head), {})
-
-
-async def _read(repo: CodeRepo, org: str, ns: str, head: list[dict[str, Any]]) -> dict[str, Any]:
-    (callers, _stats), callees = await asyncio.gather(
-        symbol_uses.uses_brief(repo, org, ns, head, mention_leg=_mention_leg, production_only=True),
-        _callees(repo, org, ns, head),
+    callers, callees = await asyncio.gather(
+        bounded(_callers(repo, org, ns, head), None),
+        bounded(_callees(repo, org, ns, head), None),
     )
     out: dict[str, Any] = {}
-    # a block with a `note` is a read that gave no sites; `uses_brief` noted why
-    if "note" not in callers:
+    if callers is not None:
         out["callers"] = callers
     if callees is not None:
         out["callees"], out["callees_truncated"] = callees
     return out
+
+
+async def _callers(
+    repo: CodeRepo, org: str, ns: str, head: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    block, _stats = await symbol_uses.uses_brief(
+        repo, org, ns, head, mention_leg=_mention_leg, production_only=True
+    )
+    # a block with a `note` is a read that gave no sites; `uses_brief` noted why
+    return None if "note" in block else block
 
 
 async def _callees(
@@ -111,9 +116,9 @@ async def _callees(
         for sid in walk_ids(d):
             if sig := symbol_signature(d):
                 signatures.setdefault(sid, sig)
-    missing = [r for r in picked if str(r["to_symbol_id"]) not in signatures]
+    missing = [d for d in definitions if str(d["symbol_id"]) not in signatures]
     if missing:
-        await _parser_signatures(repo, org, ns, missing, definitions, signatures)
+        await _parser_signatures(repo, org, ns, missing, signatures)
     callees = [
         {
             "name": str(r["to_qualified_name"]),
@@ -123,7 +128,10 @@ async def _callees(
         }
         for r in picked
     ]
-    return callees, len(first) > len(picked) or len(rows) >= CALLEE_READ_CAP
+    # a full read cut own rows only when its last row is own: `own_first` reads a tier's
+    # own callees before its library ones
+    cut = len(rows) >= CALLEE_READ_CAP and bool(rows[-1].get("own"))
+    return callees, len(first) > len(picked) or cut
 
 
 async def _parser_signatures(
@@ -131,37 +139,32 @@ async def _parser_signatures(
     org: str,
     ns: str,
     missing: list[dict[str, Any]],
-    definitions: list[dict[str, Any]],
     signatures: dict[str, str],
 ) -> None:
-    """Fill `signatures` for the callees whose row carries none. A Python edge of the
-    compiler tier points at its own row, whose signature is the `()` placeholder; the
-    parser's row of the same definition has the parameters. The name read joins the two
-    (`tier_ids`, one keyed read per callee), and one id read takes the parser rows.
-    A read that fails leaves the signature ''."""
-    where = {str(d["symbol_id"]): d for d in definitions}
-    targets = [where[sid] for r in missing if (sid := str(r["to_symbol_id"])) in where]
+    """Fill `signatures` for the callees whose row carries none. A Python callee's
+    compiler row has the `()` placeholder under an id of its own; the parser's row of the
+    same definition, same qualified name and file, its span around the compiler's line,
+    has the parameters. One keyed read for all of them; one that fails leaves ''."""
     try:
-        joined = await asyncio.gather(
-            *(
-                repo.symbols_by_name(
-                    org, ns, str(t["qualified_name"]), path=str(t["path"]), limit=5
-                )
-                for t in targets
-            )
+        parsers = await repo.parser_definitions(
+            org, ns, qualified_names=[str(d["qualified_name"]) for d in missing]
         )
-        twin_of: dict[str, str] = {}
-        for target, rows in zip(targets, joined, strict=True):
-            sid = str(target["symbol_id"])
-            for r in rows:
-                if sid in (r.get("tier_ids") or ()):
-                    twin_of.update({t: sid for t in r["tier_ids"] if t != sid})
-        parsers = await repo.symbols_by_ids(org, ns, list(twin_of)) if twin_of else []
     except Exception as e:  # noqa: BLE001 — the callees are served without these signatures
         degradations.partial("code_index", "edit_callee_signatures_dropped", e)
         return
-    for p in parsers:
-        owner = twin_of.get(str(p["symbol_id"]))
-        sig = readable_signature(p.get("signature"))
-        if owner and str(p.get("tier")) != "scip" and sig:
-            signatures.setdefault(owner, sig)
+    for d in missing:
+        line = int(d.get("start_line") or 0)
+        for p in parsers:
+            same = p["qualified_name"] == d["qualified_name"] and p["path"] == d["path"]
+            inside = int(p["start_line"] or 0) <= line <= int(p["end_line"] or 0)
+            if same and inside and (sig := readable_signature(p.get("signature"))):
+                signatures[str(d["symbol_id"])] = sig
+                break
+
+
+def merge_calls(target: Any, repeated: Any) -> None:
+    """Keep the calls blocks from either spelling of one definition in a batch."""
+    if not target.callers and repeated.callers:
+        target.callers = repeated.callers
+    if not target.callees and repeated.callees:
+        target.callees, target.callees_truncated = repeated.callees, repeated.callees_truncated

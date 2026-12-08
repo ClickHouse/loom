@@ -156,79 +156,156 @@ def test_a_batch_reads_each_names_calls():
 
 
 class _TwoTierRepo:
-    """A Python callee the compiler tier names with the `()` placeholder and the parser
-    tier, under its own id, with its parameters."""
+    """A Python callee the compiler tier names with the `()` placeholder under its own
+    id; the parser tier's row of it has the parameters. `fail` makes the parser read
+    raise; `own_callees` and `library` set the callee edges the read returns."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, fail: bool = False, own_callees: int = 1, library: int = 0) -> None:
+        self.fail = fail
+        self.own_callees = own_callees
+        self.library = library
         self.compiler = {
             "symbol_id": "scip-parse",
             "tier": "scip",
             "kind": "function",
             "qualified_name": "pkg.a.p::parse",
             "path": "pkg/a/p.py",
-            "start_line": 4,
+            "start_line": 5,
+            "end_line": 5,
             "signature": "()",
         }
         self.parser = {
             **self.compiler,
             "symbol_id": "ts-parse",
             "tier": "treesitter",
+            "start_line": 4,
+            "end_line": 9,
             "signature": "(text: str, *, strict: bool = False)",
         }
 
     async def edges_for_symbols(self, org: str, ns: str, ids: list[str], **_: Any) -> list:
-        return [
+        own = [
             {
                 **_edge(
                     "get-x",
                     "pkg.a.x::Reader::get",
                     "scip-parse",
-                    "pkg.a.p::parse",
+                    f"pkg.a.p::parse{i or ''}",
                     "pkg/a/x.py",
-                    12,
+                    12 + i,
                 ),
                 "tier": "scip",
             }
+            for i in range(self.own_callees)
         ]
+        lib = [
+            {
+                **_edge(
+                    "get-x",
+                    "pkg.a.x::Reader::get",
+                    f"lib{i}",
+                    f"builtins::f{i}",
+                    "pkg/a/x.py",
+                    40 + i,
+                ),
+                "tier": "scip",
+                "own": 0,
+            }
+            for i in range(self.library)
+        ]
+        return own + lib
 
     async def symbols_by_ids(self, org: str, ns: str, ids: list[str]) -> list[dict[str, Any]]:
-        return [dict(r) for r in (self.compiler, self.parser) if r["symbol_id"] in ids]
+        return [dict(self.compiler)] if "scip-parse" in ids else []
 
-    async def symbols_by_name(self, org: str, ns: str, name: str, **_: Any) -> list:
-        return [{**self.compiler, "tier_ids": ["scip-parse", "ts-parse"]}]
+    async def parser_definitions(self, org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
+        if self.fail:
+            raise RuntimeError("parser read failed")
+        return [dict(self.parser)] if "pkg.a.p::parse" in kw["qualified_names"] else []
+
+
+GET_HEAD = [{**edit_row("get", "pkg.a.x::Reader::get", "pkg/a/x.py"), "symbol_id": "get-x"}]
 
 
 @pytest.mark.asyncio
 async def test_a_callee_whose_compiler_row_has_no_signature_reads_the_parsers():
     from server.code.app.symbol.edit_calls import _callees
 
-    head = [{**edit_row("get", "pkg.a.x::Reader::get", "pkg/a/x.py"), "symbol_id": "get-x"}]
-    answered = await _callees(_TwoTierRepo(), "o", "n", head)
-    assert answered is not None
-    callees, truncated = answered
-    assert callees == [
-        {
-            "name": "pkg.a.p::parse",
-            "signature": "(text: str, *, strict: bool = False)",
-            "path": "pkg/a/x.py",
-            "line": 12,
-        }
-    ]
-    assert truncated is False
+    answered = await _callees(_TwoTierRepo(), "o", "n", GET_HEAD)
+    assert answered == (
+        [
+            {
+                "name": "pkg.a.p::parse",
+                "signature": "(text: str, *, strict: bool = False)",
+                "path": "pkg/a/x.py",
+                "line": 12,
+            }
+        ],
+        False,
+    )
 
 
-def test_a_shared_id_join_keeps_the_parsers_signature_over_the_placeholder():
+@pytest.mark.asyncio
+async def test_a_failed_parser_read_serves_the_callee_without_its_signature():
+    from server.code.app.symbol.edit_calls import _callees
+
+    with degradations.scoped():
+        answered = await _callees(_TwoTierRepo(fail=True), "o", "n", GET_HEAD)
+        notes = degradations.current()
+    assert answered is not None and answered[0][0]["signature"] == ""
+    assert any("edit_callee_signatures_dropped" in n for n in notes), notes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("own", "library", "truncated"),
+    [(9, 0, True), (2, 62, False)],
+    ids=["more own callees than listed", "a full read of library calls after the own ones"],
+)
+async def test_callees_truncated_says_the_body_calls_more_of_its_own(own, library, truncated):
+    from server.code.app.symbol.edit_calls import CALLEE_READ_CAP, _callees
+
+    assert own + library <= CALLEE_READ_CAP
+    answered = await _callees(_TwoTierRepo(own_callees=own, library=library), "o", "n", GET_HEAD)
+    assert answered is not None and answered[1] is truncated
+
+
+def test_a_shared_id_join_marks_a_real_empty_parameter_list():
+    from server.code.domain.units import symbol_signature
     from server.code.store.index.symbol_rank import _shared_id_join
 
-    compiler = {"symbol_id": "s", "tier": "scip", "start_line": 4, "end_line": 4, "signature": "()"}
-    real = {
+    # one id, so one signature: the compiler's `()` is the parser's, not the placeholder
+    compiler = {
         "symbol_id": "s",
-        "tier": "treesitter",
-        "start_line": 3,
-        "end_line": 9,
-        "signature": "(path: str)",
+        "tier": "scip",
+        "kind": "function",
+        "path": "a.py",
+        "qualified_name": "a::f",
+        "start_line": 4,
+        "end_line": 4,
+        "signature": "()",
     }
-    empty = {**real, "signature": "()"}
-    assert _shared_id_join(dict(compiler), real)["signature"] == "(path: str)"
-    joined = _shared_id_join(dict(compiler), empty)  # a real empty parameter list
-    assert (joined["signature"], joined["signature_tier"]) == ("()", "treesitter")
+    parser = {**compiler, "tier": "treesitter", "start_line": 3, "end_line": 9}
+    assert symbol_signature(dict(compiler)) == ""
+    joined = _shared_id_join(dict(compiler), parser)
+    assert joined["signature_tier"] == "treesitter" and symbol_signature(joined) == "()"
+
+
+def test_a_slow_callee_read_keeps_the_callers(monkeypatch):
+    import asyncio
+
+    class SlowCallees(CallsRepo):
+        async def edges_for_symbols(self, org, ns, ids, *, direction, **kw):
+            if direction == "callees":
+                await asyncio.sleep(1)
+            return await super().edges_for_symbols(org, ns, ids, direction=direction, **kw)
+
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.2)
+    notes: list[str] = []
+    repo = SlowCallees([GET_IN_X, PARSE], [*INTO_GET, *OUT_OF_GET])
+    out = run_edit_context(
+        repo, after=lambda: notes.extend(degradations.current()), name="pkg/a/x.py:get"
+    )
+    (unit,) = out.definitions
+    assert unit.callers["count"] == 2 and unit.callees == []
+    assert any("enrichment_skipped" in n for n in notes), notes

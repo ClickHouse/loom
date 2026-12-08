@@ -40,7 +40,7 @@ from server.code.app.spans import (
     span_attrs,
     start_stage_wall,
 )
-from server.code.app.symbol.edit_calls import edit_calls
+from server.code.app.symbol.edit_calls import edit_calls, merge_calls, one_declaration
 from server.code.app.symbol.edit_lessons import attach_verified_caller_lessons
 from server.code.app.symbol.edit_reads import read_sources_for_definitions
 from server.code.app.symbol.edit_reads_gate import gather_edit_reads
@@ -251,9 +251,7 @@ class _SymbolLegs:
         # (the full list) wins. An overload row's lent compiler ids are every
         # overload's of its file, so its callers would be theirs too.
         want_brief = input.uses_brief and not input.uses
-        self.brief_declined = want_brief and (
-            not _uses_brief.single_declaration(head) or any(r.get("overload_ids") for r in head)
-        )
+        self.brief_declined = want_brief and not one_declaration(head)
         self.brief = (
             asyncio.ensure_future(
                 _uses_brief.uses_brief(
@@ -777,26 +775,17 @@ def _budget_definitions(units: list[Any], token_budget: int) -> tuple[list[Any],
     return kept, tokens, left_out
 
 
-def _budget_with_calls(
-    units: list[Any], calls: dict[str, Any], token_budget: int, uses_tokens: int
-) -> tuple[list[Any], int, int, int]:
-    """(definitions, their tokens, lessons left out, the tokens of the uses brief and the
-    calls). An edit read's calls are budgeted as the uses brief is, before the definitions,
-    and ride on the definition served first: the only one, since they are read for one
-    declaration."""
-    from server.code.domain.units import estimate_json_tokens, remaining_token_budget
+def _attach_calls(budgeted: list[Any], calls: dict[str, Any]) -> int:
+    """Put an edit read's calls on the definition served first (the only one: they are
+    read for one declaration) and answer their tokens. An edit read takes no
+    `token_budget`, so nothing is cut for them."""
+    from server.code.domain.units import estimate_json_tokens
 
-    calls_tokens = estimate_json_tokens(calls) if calls else 0
-    if token_budget and uses_tokens + calls_tokens > token_budget:
-        calls, calls_tokens = {}, 0
-    budgeted, tokens, lessons_left_out = _budget_definitions(
-        units, remaining_token_budget(token_budget, uses_tokens + calls_tokens)
-    )
-    if not budgeted:
-        return budgeted, tokens, lessons_left_out, uses_tokens
+    if not (budgeted and calls):
+        return 0
     for field, value in calls.items():
         setattr(budgeted[0], field, value)
-    return budgeted, tokens, lessons_left_out, uses_tokens + calls_tokens
+    return estimate_json_tokens(calls)
 
 
 async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
@@ -1078,13 +1067,22 @@ async def _batched_edit_context(
         result = by_name[name]
         indices: list[int] = []
         for unit in result.definitions:
-            # Optional enrichment can complete for one spelling of the same definition.
-            key = unit.model_dump_json(exclude={"examples": {"__all__": {"via": {"context"}}}})
+            # Optional enrichment and calls can complete for one spelling of the same
+            # definition: the key leaves them out and the merge keeps either's.
+            key = unit.model_dump_json(
+                exclude={
+                    "examples": {"__all__": {"via": {"context"}}},
+                    "callers": True,
+                    "callees": True,
+                    "callees_truncated": True,
+                }
+            )
             index = positions.setdefault(key, len(definitions))
             if index == len(definitions):
                 definitions.append(unit)
             else:
                 merge_indirect_caller_sources(definitions[index], unit)
+                merge_calls(definitions[index], unit)
             indices.append(index)
         status: Literal["resolved", "ambiguous", "dependency", "not_found"]
         if result.resolved_by == "dependency":
@@ -1375,19 +1373,20 @@ async def handle_code_symbol(
     if standalone_edit:
         await attach_verified_caller_lessons(input, org, ns, units, started=started)
 
-    from server.code.domain.units import estimate_json_tokens
+    from server.code.domain.units import estimate_json_tokens, remaining_token_budget
 
-    # the uses brief and calls first, the definitions in what they leave, then the lead
+    # the uses brief is budgeted first, the definitions in what it leaves and the lead
+    # block in what both leave
     uses_tokens = estimate_json_tokens(brief) if brief else 0
     brief_omitted = bool(input.token_budget and uses_tokens > input.token_budget)
     if brief_omitted:
         brief, uses_tokens = {}, 0
     with code_span("symbol.budget"):
-        budgeted, tokens, lessons_left_out, spent = _budget_with_calls(
-            units, calls, input.token_budget, uses_tokens
+        budgeted, tokens, lessons_left_out = _budget_definitions(
+            units, remaining_token_budget(input.token_budget, uses_tokens)
         )
-    lead, lead_tokens = code_lead.fit(lead_rows, budgeted, input.token_budget, spent + tokens)
-    tokens += spent + lead_tokens
+    lead, lead_tokens = code_lead.fit(lead_rows, budgeted, input.token_budget, uses_tokens + tokens)
+    tokens += uses_tokens + lead_tokens + _attach_calls(budgeted, calls)
     if documented_in:
         tokens += estimate_json_tokens(documented_in)
     tokens += block_tokens

@@ -249,10 +249,11 @@ lists at most eight functions the repository defines that the body calls, in cal
 order, each with its `name`, `signature` and the call site's `path` and `line`;
 `callees_truncated` says the body calls more. For a type, `callers` lists the
 lines that name it and there are no `callees`. An overload, a name with several
-definitions and the members a file clue matched carry neither. Both are read
-beside the body under `LOOM_CODE_ENRICH_TIMEOUT_S` and counted in `token_budget`
-before the definitions; a read that fails or runs past the bound leaves its key
-out and is named in `degraded`.
+definitions and the members a file clue matched carry neither. Each is read
+beside the body under its own `LOOM_CODE_ENRICH_TIMEOUT_S` bound and counted in
+`tokens_returned`; a read that fails or runs past the bound leaves its key out
+and is named in `degraded`. A recursive call is listed in `callers`, as a call
+site into the definition, and left out of `callees`.
 
 `at_commit` reads the `path:line` and `path:symbol` names of `code.edit_context`
 at an older commit, such as a merged PR's merge commit, and answers them at the
