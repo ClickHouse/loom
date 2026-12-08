@@ -120,6 +120,72 @@ async def test_check_on_commit_with_prefetched_rows_issues_no_peer_statement(mon
 
 
 @pytest.mark.asyncio
+async def test_a_bulk_write_of_a_thousand_rows_against_bound_pairs_makes_the_same_number_of_statements(
+    monkeypatch,
+) -> None:
+    """The check of each fact of a bulk write, called as the batch calls it (the peers
+    it read passed in): an allowed pair that holds hashes is judged on values the check
+    already holds, so it costs no statement a pair without hashes does not."""
+
+    async def statements(hashes: tuple[str, str] | None) -> tuple[int, list[str]]:
+        ch = StubCH()
+
+        async def query_all(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+            ch.query_all_calls.append((sql, params or {}))
+            assert "loom.conflict_allowlist" in sql, "the peers were read by the batch"
+            if hashes is None:
+                return []
+            pair = {"memory_key_a": "city", "memory_key_b": (params or {})["k"]}
+            return [{**pair, "content_sha256_a": hashes[0], "content_sha256_b": hashes[1]}]
+
+        ch.query_all = query_all  # type: ignore[method-assign]
+        monkeypatch.setattr(conflicts, "get_client", lambda: ch)
+        verdicts = []
+        for n in range(1000):
+            peer = {
+                "memory_id": f"p{n}",
+                "memory_key": "city",
+                "value": '"Lisbon"',
+                "pinned": False,
+                "agent": "a",
+                "user_id": "-",
+                "session_id": "-",
+                "run_id": "-",
+                "valid_at": None,
+                "dist": 0.05,
+            }
+            res = await conflicts.check_on_commit(
+                new_user_id="-",
+                org="o",
+                namespace="ns",
+                agent="a",
+                memory_type="semantic",
+                memory_key=f"home_city_{n}",
+                new_value='"Porto"',
+                new_embedding=[0.1, 0.2],
+                candidate_rows=[peer],
+                resolved_threshold=0.85,
+                resolved_policy="auto_reinforce",
+            )
+            verdicts.append(res.verdict)
+        assert len(set(verdicts)) == 1
+        return len(ch.query_all_calls) + len(ch.query_one_calls), verdicts
+
+    from server.core.hashing import sha256_value_json
+
+    lisbon, porto = sha256_value_json('"Lisbon"'), sha256_value_json('"Porto"')
+    by_key, exempt = await statements(("", ""))
+    bound, allowed = await statements((lisbon, porto))
+    assert (exempt[0], allowed[0]) == ("clear", "clear")
+    assert bound == by_key > 0, "an exempt write costs what it cost under a pair by key"
+    # A pair bound to other text exempts nothing: the write costs what it costs with no pair.
+    no_pair, flagged = await statements(None)
+    edited, judged = await statements((lisbon, "f" * 64))
+    assert (flagged[0], judged[0]) == ("conflict", "conflict")
+    assert edited == no_pair
+
+
+@pytest.mark.asyncio
 async def test_link_value_updates_uses_one_statement_per_batch(monkeypatch) -> None:
     from datetime import datetime
 

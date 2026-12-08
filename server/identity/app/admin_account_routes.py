@@ -12,10 +12,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 
 from server.auth import agents, machines, oauth, revocation, subject_revocation
-from server.auth.grant_claims import NotClaimed
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
-from server.core.errors import GrantBusyError
 from server.core.logging_config import log_value
 from server.core.principals import org_of_end_user_revocation, revocation_refusal
 from server.identity.app import account_admin
@@ -189,7 +187,8 @@ class BotInput(_Input):
 @router.post("/v1/admin/bots.create")
 async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     """Register a bot. With `generate_key` the answer carries its private key,
-    once: Loom keeps only the public half."""
+    once: Loom keeps only the public half. The org of the bot saved under the name,
+    when another, is admitted too: the create moves the bot out of it."""
     await admit_org(info, input.org, "register a bot in")
     if input.platform_admin:
         # A token that carries platform_admin must not mint itself a lasting
@@ -216,22 +215,32 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
         )
     except ValueError as e:
         raise _invalid(e) from None
+    # Before anything is written and outside the `try` below: a refusal saves nothing.
+    admitted = await account_admin.admit_bot_move(
+        input.name, input.org, _admit(info, "move a bot out of")
+    )
     answer: dict[str, Any] = {"client_id": input.name, "subject": machines.subject(input.name)}
     if private:
         answer["private_key_pem"] = private.decode()
     try:
-        await account_admin.create_bot(bot, by=_by(info), replace=input.replace)
+        await account_admin.create_bot(bot, by=_by(info), replace=input.replace, admitted=admitted)
     except ValueError as e:
         raise _invalid(e) from None
-    except (GrantBusyError, NotClaimed):
-        raise  # its claim was not had: nothing is saved, so the key is worth nothing
-    except Exception:  # it may be saved: its only key must not be lost
-        if not private:
-            raise
+    except account_admin.SaveUnfinished as e:  # it may be saved: its only key must not be lost
         log.exception("bots.create %s may be half done", log_value(input.name))
+        state = account_admin.unfinished_state(e.tokens_left)
+        if not private:
+            # Sent again as it was, a create without replace that did save finds its bot
+            # and answers 422, so only a replace is retryable unchanged; no wait to name.
+            detail = {
+                "code": "BACKEND_UNAVAILABLE",
+                "message": f"bot {input.name!r} {state}: send it again with replace",
+                "outcome_unknown": True,
+                "retryable": input.replace,
+            }
+            raise HTTPException(status_code=503, detail=detail) from e
         answer["warning"] = (
-            "the bot may be saved, its old tokens not yet revoked: send this again "
-            "with replace, or use the key it carries"
+            f"the bot {state}: send this again with replace, or use the key it carries"
         )
     return answer
 

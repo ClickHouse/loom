@@ -59,6 +59,9 @@ from server.knowledge.domain.corrections import (
     writer_lease_name as correction_writer_lease_name,
 )
 from server.knowledge.domain.reports import writer_lease_name as report_writer_lease_name
+from server.knowledge.domain.schema_checks import (
+    writer_lease_name as schema_check_writer_lease_name,
+)
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.observability import events_stream
 from server.observability.budget_notifications import writer_lease_name
@@ -773,6 +776,20 @@ async def delete_chunk_vector_state_by_namespace(
     return n
 
 
+async def delete_chunk_vector_build_row(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> None:
+    """The namespace's `build` row alone (a status word, counters and a cursor that is a
+    copy of a `loom.chunks` key). The slot is in the predicate, so a `method` or a
+    `reset` row written while the delete runs stays."""
+    await erasure_mutations.run_lightweight_delete(
+        "loom.chunk_vector_state",
+        where="org = {org:String} AND namespace = {ns:String} AND slot = 'build'",
+        params={"org": org, "ns": namespace},
+        ch=ch,
+    )
+
+
 async def delete_memory_drops_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -831,6 +848,54 @@ async def scrub_stewardship_by_user(
         final=False,
         ch=ch,
     )
+
+
+async def delete_schema_checks_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every definition, detach and result of the namespace's schema checks, under the
+    lease their writes take, and counts in sequence: a replica behind an acknowledged
+    row counts none."""
+    async with lease_writes.fenced(schema_check_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        with sequential_reads():
+            count = await delete_scoped(
+                "loom.knowledge_schema_checks",
+                org=org,
+                scope_where=NS_EQ,
+                params={"ns": namespace},
+                ch=ch,
+            )
+        uncertain(False)
+        return count
+
+
+# The user leaves the rows they wrote; the rows stay. `actor` takes the sentinel, so a
+# definition whose author was erased is told from one that had none.
+SCHEMA_CHECKS_SCRUB = f"UPDATE actor = if({LABEL_ACTOR}, '{ERASED}', actor)"
+
+
+async def scrub_schema_checks_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The schema-check rows the user wrote under any of their spellings
+    (`LABEL_ACTOR`), in every namespace of the org, under the lease their writes take,
+    and counts in sequence: a replica behind an acknowledged row counts none."""
+    where = f"org = {{org:String}} AND {LABEL_ACTOR}"
+    async with lease_writes.fenced(schema_check_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        with sequential_reads():
+            count = await erasure_mutations.count_then_mutate(
+                "loom.knowledge_schema_checks",
+                count_where=where,
+                mutation=SCHEMA_CHECKS_SCRUB,
+                mutation_where=where,
+                params={"org": org, "label_actors": label_actors(spellings)},
+                final=False,
+                ch=ch,
+            )
+        uncertain(False)
+        return count
 
 
 async def delete_skills_by_namespace(

@@ -279,14 +279,14 @@ can decide, and these rows say `has_admin: false`. Rows the gate refuses are ski
 reading further windows of at least 500 rows, at most four a poll; behind a longer run of
 refused rows, older requests on namespaces with no admin are not listed until that run
 shrinks, while one more read past the cap lists the older requests in the caller's own
-namespaces. The gate keeps out
-another org's admins and every restricted namespace, which no org authority reaches, so
-the list never names one to an org admin who may not know of it. With no one able to decide it, `namespace.join` refuses
-a request on a restricted namespace with no admin (409, `reason: "no_admin"`) instead of
-filing it. The caller already knows the name there: they hold a grant or request on it, or
-it is a listed repository, whose listing already says it has no maintainer. No one is
-emailed about a request on a namespace with no admin: `org_admin` is a token role with no
-account behind it, and a platform admin runs the deployment for every org.
+namespaces. The gate keeps out another org's admins and every restricted namespace, which
+no org authority reaches, so the list never names one to an org admin who may not know of
+it. With no one able to decide it, `namespace.join` refuses a request on a restricted
+namespace with no admin (409, `reason: "no_admin"`) instead of filing it. The caller
+already knows the name there: they hold a grant or request on it, or it is a listed
+repository, whose listing already says it has no maintainer. No one is emailed about a
+request on a namespace with no admin: `org_admin` is a token role with no account behind
+it, and a platform admin runs the deployment for every org.
 
 A password account's address is whatever its sign-up typed, unchecked: where sign-up is
 open, anyone can make an outside address count by signing up under it, and the limits

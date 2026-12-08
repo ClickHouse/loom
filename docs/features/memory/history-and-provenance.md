@@ -39,6 +39,62 @@ or code the claim describes. A fresh link alone leaves an unreviewed claim a lea
 A reported conflict calls for investigation. When dispute evidence is unavailable,
 `dispute` is `unknown`. Optional unknown dispute coverage appears in the reasons.
 
+A `memory.search` hit that is a definition says whether another live definition of its
+namespace holds one of its names with different text. The hit must be a whole
+`definition` row under a `definition/` key in the namespace the search addresses, and
+governed, shared or saved for the whole namespace. Its `dispute` reads:
+
+- `unresolved`: another definition of the name says something else and nothing
+  separates the two. `next_step` is `clarify_dispute`.
+- `none`: no other definition holds its names with different text, or each one that
+  does applies to another team or product or was recorded as applying too.
+- `unknown`: the comparison was not made or could not prove the answer.
+
+When another definition holds one of its names with different text, the hit also
+carries `use_guidance.definition_dispute`:
+
+| Field        | Holds                                                                                                                                                                                                                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `state`      | `suspected`, `alternatives` or `allowed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                                            |
+| `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                    |
+| `applies_to` | The team or product the served definition declares.                                                                                                                                                                                                                                        |
+| `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text. |
+| `incomplete` | True when more than three other definitions hold the names, a body was cut or left out (a response carries at most twenty), the namespace holds more definitions than were compared, or a definition changed while it was read.                                                            |
+
+The object prefers no definition: a later date does not make one replace another. Each
+definition listed in `others` is recorded as a row the read served. A hit reads
+`unknown`, with no object, when it is not such a definition (a definition saved for
+one agent, user or session, a hit of another namespace, a chunk), on a search with
+`as_of` or a replayed page, for a token bounded to one user or session, when the
+revision served is no longer the one that was compared, when the namespace holds more
+definitions than one read compares and the hit is in no dispute found, and when the
+comparison failed or took longer than 0.2 seconds. The response's `degraded` then names
+`dispute_mark_unread`. A hit served with another body than its guidance was built on
+carries no `use_guidance`.
+
+The comparison locates the definitions saved for the whole namespace, up to
+`memory_shared_definitions_max` of them, by key, id and version, with whether each is
+redacted, at every search: about 38 KiB at 500 definitions of 4 KB. A server process
+keeps the names it read for them, and reads them again only for a namespace one of whose
+definitions was written or redacted since: about 2.1 MiB at that size. Where ClickHouse
+is the memory authority it keeps the definitions it compared the same way; under the
+[Postgres authority](../../architecture/storage-authority.md) it reads them from Postgres
+at every search. A process keeps these for 256 namespaces, in memory only, so a restart
+or another process reads them once. The pairs recorded as applying together are read at
+every search. Searches of one namespace that run at once in one server process share
+the first read. On a server too busy to finish the comparison in its 0.2 seconds the hit
+reads `unknown`, never `none`.
+`pytest tests/integration/test_dispute_mark_search.py -m slow -s` prints, at that size
+and at one, two, five and fifty searches at once, how many hits read `unknown` and the
+time of each statement.
+
+The object travels with the search's hit. `memory.ask` returns the hits in `results`,
+`search.query` returns them in its memory section, and `context.pack` lists the guidance
+of each hit it printed in `use_guidance`, so all three carry the object. A read that
+builds its guidance from the rows it read and not from a search (`memory.stack`,
+`memory.for_file`, `procedure.match`, `knowledge.search`) carries none, and a definition
+reads `unknown` there.
+
 Hosts can validate leads against other sources and follow applicable instructions
 under their own policy. They choose the answer's audience before retrieval and enforce
 the permitted actions. Guidance adds no model call and changes neither publication nor

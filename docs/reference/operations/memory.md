@@ -74,6 +74,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `skipped_pinned` | `list[str]` | Keys whose live row is pinned: skipped (result version=0) rather than overwritten, since overwriting would also unpin (entries default pinned=False). |
 | `skipped_locked` | `list[str]` | Keys whose live row is locked read_only: skipped (result version=0), where memory.set would answer 423 LOCKED. |
 | `skipped_blacklisted` | `list[str]` | Keys whose entry the blacklist refused or could not check in the request's budget: not written (result version=0), where memory.set would answer 422 BLACKLISTED. |
+| `skipped_checks_required` | `list[ChecksHeld]` | Entries whose text a required regression suite holds: not written (result version=0), where memory.set would answer 409 CHECKS_REQUIRED. |
 | `merged` | `list[str]` | Conflict verdicts, the same four memory.set produces: canonical restatement of an existing row → not inserted, existing row reinforced; close to a pinned peer → not inserted; same fact in other words → inserted as status=duplicate… |
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
 | `rejected_pinned` | `list[str]` | Keys not inserted because they are too close to a pinned row. |
@@ -397,6 +398,7 @@ Insert many memory entries in one batched CH insert.
 | `skipped_pinned` | `list[str]` | Keys whose live row is pinned: skipped (result version=0) rather than overwritten, since overwriting would also unpin (entries default pinned=False). |
 | `skipped_locked` | `list[str]` | Keys whose live row is locked read_only: skipped (result version=0), where memory.set would answer 423 LOCKED. |
 | `skipped_blacklisted` | `list[str]` | Keys whose entry the blacklist refused or could not check in the request's budget: not written (result version=0), where memory.set would answer 422 BLACKLISTED. |
+| `skipped_checks_required` | `list[ChecksHeld]` | Entries whose text a required regression suite holds: not written (result version=0), where memory.set would answer 409 CHECKS_REQUIRED. |
 | `merged` | `list[str]` | Conflict verdicts, the same four memory.set produces: canonical restatement of an existing row → not inserted, existing row reinforced; close to a pinned peer → not inserted; same fact in other words → inserted as status=duplicate… |
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
 | `rejected_pinned` | `list[str]` | Keys not inserted because they are too close to a pinned row. |
@@ -483,6 +485,7 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 | `clusters_found` | `int` | Clusters of two or more rows found. |
 | `clusters_failed` | `int` | Clusters not merged: the merge LLM call failed or returned an unparseable or incomplete JSON object, the merge guard refused it, a merged row changed since the read, the summary's keys were taken, or the summary could not be embedded. |
 | `clusters_refused_lossy` | `int` | Of the failed clusters, those the merge guard refused because the merged text lost a date, quantity, identifier, name or negation one source carried; the sources stay as they were. |
+| `clusters_checks_required` | `int` | Clusters left as they are because a required regression suite covers one of their keys: left out before the merge model is asked (recorded with status='skipped'), or refused when the model named such a key for the summary (also counted in… |
 | `skipped_in_flight` | `int` | Always 0: rows newer than `min_age_seconds` are left out of the read, not counted. |
 | `tokens_in` | `int` | Prompt tokens of the merge LLM calls. |
 | `tokens_out` | `int` | Completion tokens of the merge LLM calls. |
@@ -711,7 +714,7 @@ Names whose current definitions differ; none is preferred, so show both or ask w
 | `disputes` | `list[DefinitionDispute]` | By each dispute's first name. |
 | `compared` | `int` | Live namespace-wide definitions whose names were compared. |
 | `skipped` | `int` | Live rows under `definition/` that were not compared: no valid term or aliases, names past the per-definition bound, labelled `high`, or one that changed before it was read. |
-| `capped` | `bool` | Definitions exist that were not reached: more than `memory_shared_definitions_max` of them, or names past the request's bound. |
+| `capped` | `bool` | Definitions exist that were not reached: more than `memory_shared_definitions_max` of them, names past the request's bound, or one whose names row was gone when read. |
 | `unread_names` | `list[str]` | Folded names two or more compared definitions hold whose text was not read (the request's text bound); a call with `term` set to one reads it when its definitions fit the bound. |
 
 ## `memory.definitions.list`
@@ -1262,7 +1265,7 @@ Split a curated markdown doc into sections, write each via handle_memory_set, re
 | `rows` | `list[MemoryImportCuratedRow]` | One entry per heading section: its key, verdict and bytes written. |
 | `written` | `int` | Sections written as memories. |
 | `merged` | `int` | Sections the write marked as duplicates of an existing memory. |
-| `rejected` | `int` | Sections refused because their key holds a pinned memory. |
+| `rejected` | `int` | Sections refused: their key holds a pinned memory, or a required regression suite holds their text. |
 | `skipped` | `int` | Sections not written: an empty body or another write error. |
 
 ## `memory.import_evidence`
@@ -2378,7 +2381,6 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `messages` | `list[_Message]` | required | 400, not 100: an unattended session or a grouped batch of sessions is longer than a chat turn, and topic segmentation exists to split exactly that into topic-sized extraction calls. |
 | `extra_tags` | `list[str]` | *(computed)* | Applied to every extracted fact, merged with the LLM-extracted tags. |
-| `recalled_keys` | `list[str]` | *(computed)* | The memory keys the session's Loom tools SERVED (the plugin's hooks stash them). |
 | `session_values` | `list[str]` | *(computed)* | The text the session's own Loom tool calls carried — the values they wrote, the queries they asked, the results they got (the plugin reads them from the transcript at SessionEnd). |
 | `changed_files` | `list[_ChangedFile] \| None` | `None` | The files of the checkout that differ from their state when the session began, with the time each was last written (the plugin reads them from git at SessionEnd). |
 | `max_tokens` | `int` | `4096` | Ceiling on the extraction call; default gives headroom for ~40+ facts. |
@@ -2399,7 +2401,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `written` | `list[_BulkSetResult]` | Key and version of each extracted fact written; empty on a deferred call. |
-| `refused` | `list[_RefusedFact]` | The extracted facts the write refused (a blacklisted or unchecked value, a pinned or locked key, a pinned row close by, or a value its writer deleted), with the verdict; not in `written` or the counts. |
+| `refused` | `list[_RefusedFact]` | The extracted facts the write refused (a blacklisted or unchecked value, a pinned or locked key, a pinned row close by, a value its writer deleted, or a key a required regression suite covers), with the verdict; not in `written` or the… |
 | `tokens_in` | `int` | Prompt tokens of the extraction LLM calls. |
 | `tokens_out` | `int` | Completion tokens of the extraction LLM calls. |
 | `llm_provider` | `str` | The LLM provider that ran the extraction; '' when deferred. |

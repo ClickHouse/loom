@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from typing import Any
 
 import pytest
@@ -227,9 +228,10 @@ async def test_a_rejected_draft_is_not_drafted_again(
     assert done["new_status"] == "rejected"
     assert await learnings_store.open_curator_drafts(org.org, team, limit=21) == 0
 
-    # A second pass of the namespace, a second later than the first.
+    # A second pass of the namespace, a second later than the first, on a fleet that has
+    # the table of the finding counts, as the tick before it ran.
     (first,) = await org.passes(team)
-    await worker._recorded_pass(org.org, team, "assist", int(first["run_id"][4:]) + 1)
+    await worker._recorded_pass(org.org, team, "assist", int(first["run_id"][4:]) + 1, True)
     second = (await org.passes(team))[-1]
     assert second["run_id"] != first["run_id"]
     questions = second["metadata"]["questions"]
@@ -316,3 +318,108 @@ async def test_two_draft_writes_of_one_question_leave_one_row(
     assert versions == 1
     # A third write, after both, answers the same.
     assert await curator_drafts.write(rows[1], began) == "already_drafted"
+
+
+async def test_the_drafts_section_shows_the_quote_in_its_passage(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a span does not select the quoted text, when the revision differs
+    from the draft's pointer, when the hash is not the one `learnings.list` serves,
+    when the writer is not the document row's, when a viewer is answered, or when
+    the writer of a later revision is served as the writer of the cited one."""
+    team, _, _ = await _drafted(org, monkeypatch)
+    people = _people(org, team)
+    listed = await _ok(org, people["alice"], "learnings.list", namespace=team)
+    (entry,) = [r for r in listed["rows"] if r["source_kind"] == CURATOR_DRAFT_KIND]
+    pointer = entry["evidence"]
+
+    served = await _ok(org, people["alice"], "curator.status", namespace=team, sections=["drafts"])
+    drafts = served["drafts"]
+    assert (drafts["open"], drafts["cap"], drafts["unavailable"]) == (1, 20, "")
+    (draft,) = drafts["items"]
+    assert draft["candidate_id"] == entry["candidate_id"]
+    assert draft["memory_key"] == entry["memory_key"]
+    assert draft["content_sha256"] == entry["content_sha256"]
+    assert (draft["source_uri"], draft["revision"]) == (DOC, pointer["version"])
+    assert draft["run_id"] == pointer["run_id"]
+    # The question is served while the server under test shows the namespace's gaps.
+    assert (draft["question"], draft["question_state"]) in (
+        (normalize_query(QUESTION), "current"),
+        (None, "expired"),
+    )
+    evidence = draft["evidence"]
+    assert (evidence["verdict"], evidence["reason"]) == ("found", "")
+    ((start, end),) = evidence["quote_spans"]
+    assert evidence["passage"][start:end] == QUOTE
+    assert evidence["passage"] == ANSWERS
+    # Who wrote the cited revision, as the document's row holds it.
+    live = (
+        "SELECT actor, source_class, ingested_at, revision FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+    )
+    scope = {"org": org.org, "ns": team, "uri": DOC}
+    ((actor, source_class, ingested_at, revision),) = ch_client.query(
+        live, parameters=scope
+    ).result_rows
+    assert revision == pointer["version"]
+    assert actor and (draft["source_actor"], draft["source_class"]) == (actor, source_class)
+    assert draft["source_ingested_at"] == ingested_at.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    # `candidate_ids` narrows the list and leaves the count the namespace's.
+    cid = entry["candidate_id"]
+    named = await _ok(
+        org, people["alice"], "curator.status", namespace=team, sections=["drafts"], candidate_ids=[cid]
+    )  # fmt: skip
+    assert named["drafts"] == drafts
+    other = await _ok(
+        org,
+        people["alice"],
+        "curator.status",
+        namespace=team,
+        sections=["drafts"],
+        candidate_ids=[str(uuid.uuid4())],
+    )
+    assert (other["drafts"]["open"], other["drafts"]["items"]) == (1, [])
+
+    # A viewer is refused the op, so reads neither the draft nor the passage.
+    refused = await _post(org, people["vik"], "curator.status", namespace=team, sections=["drafts"])
+    assert refused.status_code in (403, 404), refused.text
+    assert VALUE not in refused.text and QUOTE not in refused.text
+
+    # The same words written again, spaced differently, are a later revision that the
+    # pointer's hash still names: the quote stands in it, and its writer and time are
+    # not served beside the revision the draft cites.
+    await _document(org, team, DOC, ANSWERS.replace(" ", "  "))
+    ((*_, rewritten_as),) = ch_client.query(live, parameters=scope).result_rows
+    assert rewritten_as > pointer["version"]
+    again = await _ok(org, people["alice"], "curator.status", namespace=team, sections=["drafts"])
+    (rewritten,) = again["drafts"]["items"]
+    assert rewritten["evidence"] == evidence and rewritten["revision"] == pointer["version"]
+    assert (rewritten["source_actor"], rewritten["source_class"]) == ("", "")
+    assert rewritten["source_ingested_at"] is None
+
+
+async def test_a_changed_document_is_reported_as_superseded(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the evidence still reads plainly `found` with no reason after the
+    document was replaced, when a passage of the new text is shown beside the draft,
+    or when a deleted document does not read `missing`."""
+    team, _, _ = await _drafted(org, monkeypatch)
+    alice = _people(org, team)["alice"]
+
+    async def evidence() -> dict[str, Any]:
+        served = await _ok(org, alice, "curator.status", namespace=team, sections=["drafts"])
+        (draft,) = served["drafts"]["items"]
+        assert (draft["source_actor"], draft["source_ingested_at"]) == ("", None), draft
+        return dict(draft["evidence"])
+
+    await _document(org, team, DOC, "Annual plans are refunded within fourteen days of purchase.")
+    unchecked = {"verdict": "unchecked", "passage": "", "quote_spans": []}
+    assert await evidence() == {**unchecked, "reason": "superseded"}
+
+    await org.call("knowledge.delete", namespace=team, source_uri=DOC)
+    assert await evidence() == {**unchecked, "reason": "missing"}

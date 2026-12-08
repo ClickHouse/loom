@@ -479,6 +479,18 @@ _CENSUS: tuple[Substrate, ...] = (
         "stewardship.delete",
         "stewardship.scrub",
     ),
+    # A namespace's schema checks: the tables and columns its maintainers declared,
+    # content hashes and principals, no memory or document text. A namespace erasure
+    # deletes the namespace's rows; a user's replaces the user as the principal that
+    # wrote a row, and the row stays.
+    Substrate(
+        "loom.knowledge_schema_checks",
+        "1",
+        LABEL_ACTOR,
+        "schema_checks.delete",
+        "schema_checks.scrub",
+        sequential=True,
+    ),
     # A namespace's skills: the text of every revision its writers saved. No user
     # axis: `user_id` is '-' on every row.
     Substrate("loom.skills", "1", None, "skills.delete", None),
@@ -851,6 +863,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.memory_served_daily": "agent reads that returned a memory, per day; counts by memory_id.",
     "loom.memory_exposure_breadth_hourly": "hourly exposure breadth per actor/agent; no keys.",
     "loom.agent_cost_rollup_daily": "cost aggregates per (org, namespace, agent, day, operation).",
+    "loom.namespace_finding_counts": (
+        "counts of findings per (org, namespace, day): rule codes and kind names the "
+        "server defines, counts, severities and rule versions; no key, value, user, "
+        "agent or sample."
+    ),
     "loom.agent_turn_usage": "token counts and cost per turn; no text.",
     "loom.namespace_write_marks": "last-write marks per plane (AggregatingMergeTree).",
     "loom.namespace_write_keys": "each namespace's last-write time as a Keeper key.",

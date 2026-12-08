@@ -14,6 +14,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from server.transport.arg_check import asks_namespace
+
 
 @functools.cache
 def _generated_schema(model: type[BaseModel]) -> dict[str, Any]:
@@ -183,17 +185,20 @@ def _shape_schema(schema: Any) -> Any:
 _HIDDEN_IDENTITY_PROPS = ("org", "agent", "user_id", "session_id", "consumer")
 
 
-def _strip_org_from_input_schema(schema: Any) -> Any:
+def _strip_org_from_input_schema(schema: Any, op_name: str) -> Any:
     """Relax identity-tuple fields on MCP input schemas.
 
     1. ``org``/``agent``/``user_id``/``session_id``/``consumer`` removed
-       from properties + required: every MCP call has org pinned by the
-       JWT and the rest auto-resolved (clientInfo slug / defaults), so
-       listing them only feeds the LLM's guessing loop — and costs
-       listing tokens on every turn of every session.
+       from properties + required: the server resolves them (the org from
+       the token, the caller's defaults or the op's plane,
+       `mcp_identity.acting_org`; the rest from the clientInfo slug and the
+       defaults), so listing them only feeds the LLM's guessing loop — and
+       costs listing tokens on every turn of every session.
     2. ``namespace`` removed from ``required`` (kept in ``properties`` for
-       power-user override): the server auto-fills it, and strict-schema
-       LLMs otherwise refuse or guess nonsense values.
+       power-user override) on every op MCP does not ask for it
+       (`arg_check.asks_namespace`: a tracker op's names a tracker index):
+       the server fills it, and strict-schema LLMs otherwise refuse or guess
+       nonsense values.
 
     The wire-level fields stay accepted by the server — purely a schema
     shape change to keep the LLM's surface narrow.
@@ -206,7 +211,8 @@ def _strip_org_from_input_schema(schema: Any) -> Any:
         out["properties"] = {k: v for k, v in props.items() if k not in _HIDDEN_IDENTITY_PROPS}
     req = out.get("required")
     if isinstance(req, list):
-        out["required"] = [r for r in req if r not in (*_HIDDEN_IDENTITY_PROPS, "namespace")]
+        filled = () if asks_namespace(op_name) else ("namespace",)
+        out["required"] = [r for r in req if r not in (*_HIDDEN_IDENTITY_PROPS, *filled)]
     return out
 
 

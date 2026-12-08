@@ -200,6 +200,27 @@ Save a new revision of the namespace's guide after you change one of its convent
 | `revision` | `int` | The current revision after the call (the one written, or the one that refused it), which the next edit passes as `expected_revision`. |
 | `current` | `NamespaceGuideGetOutput \| None` | On a conflict, the current guide; otherwise None. |
 
+## `namespace.history_coverage`
+
+State what a read of a namespace at another time can answer for, without reading any content: from when memory history is retained, the retention window in force, whether the time is settled, and the…
+
+`POST /v1/namespace.history_coverage` · MCP `loom_namespace_history_coverage` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `known_as_of` | `datetime \| None` | `None` | Record time of the instant, now when unset: what the namespace held by then. |
+| `as_of` | `datetime \| None` | `None` | World time of the instant: what held at that time, as recorded by `known_as_of`. |
+| `since` | `datetime \| None` | `None` | Record time a period starts at, exclusive; not with `known_as_of` or `as_of`. |
+| `until` | `datetime \| None` | `None` | Record time the period ends at, inclusive, now when unset; needs `since`. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `coverage` | `Coverage` | What a read at the instant, or at the end of the period, covers. |
+| `coverage_start` | `Coverage \| None` | What a read at the start of the period covers; null for an instant. |
+| `changes` | `dict[str, int] \| None` | For a period, how many keys changed in it by kind (`added`, `revised`, `retired`, `deleted`, `restored`), as `counts` of memory.changes; null for an instant. |
+
 ## `namespace.inventory`
 
 What one namespace holds and who appears in it, with what was not counted.

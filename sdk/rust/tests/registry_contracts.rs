@@ -1298,6 +1298,11 @@ fn memory_bulk_set() {
         "memory.bulk_set:skipped_blacklisted"
     );
     assert_eq!(
+        encoded["skipped_checks_required"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.bulk_set:skipped_checks_required"
+    );
+    assert_eq!(
         encoded["merged"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.bulk_set:merged"
@@ -1369,6 +1374,11 @@ fn memory_append_batch() {
         encoded["skipped_blacklisted"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.append_batch:skipped_blacklisted"
+    );
+    assert_eq!(
+        encoded["skipped_checks_required"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.append_batch:skipped_checks_required"
     );
     assert_eq!(
         encoded["merged"],
@@ -3087,6 +3097,11 @@ fn memory_consolidate() {
         encoded["clusters_refused_lossy"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.consolidate:clusters_refused_lossy"
+    );
+    assert_eq!(
+        encoded["clusters_checks_required"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.consolidate:clusters_checks_required"
     );
     assert_eq!(
         encoded["skipped_in_flight"],
@@ -5327,6 +5342,11 @@ fn knowledge_corrections_apply() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.corrections.apply:outcomes"
     );
+    assert_eq!(
+        encoded["reports"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.corrections.apply:reports"
+    );
 }
 #[test]
 fn knowledge_citations_check() {
@@ -5386,6 +5406,21 @@ fn knowledge_query_history_remove() {
         serde_json::from_str("{\"removed\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_schema_checks_set() {
+    let value: clickhouse_loom::SchemaCheckSetInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"target_kind\":\"memory\",\"target_key\":\"sample\",\"objects\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SchemaCheckSetOutput =
+        serde_json::from_str("{\"changed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["item"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.schema_checks.set:item"
+    );
 }
 #[test]
 fn help_search() {
@@ -7221,6 +7256,26 @@ fn namespace_rollback() {
         encoded["applied_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.rollback:applied_at"
+    );
+}
+#[test]
+fn namespace_history_coverage() {
+    let value: clickhouse_loom::NamespaceHistoryCoverageInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceHistoryCoverageOutput = serde_json::from_str("{\"coverage\":{\"clock\":\"record\",\"known_as_of\":\"sample\",\"record_defaulted\":false,\"as_of\":\"sample\",\"namespace\":\"sample\",\"complete\":false,\"kinds\":[],\"gaps\":[],\"todays\":[],\"precision\":{\"settle_s\":1.0,\"settled\":false},\"retention_days\":1,\"summary\":\"sample\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["coverage_start"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.history_coverage:coverage_start"
+    );
+    assert_eq!(
+        encoded["changes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.history_coverage:changes"
     );
 }
 #[test]
@@ -14309,6 +14364,11 @@ fn curator_status() {
         encoded["stewardship"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "curator.status:stewardship"
+    );
+    assert_eq!(
+        encoded["drafts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:drafts"
     );
 }
 #[test]

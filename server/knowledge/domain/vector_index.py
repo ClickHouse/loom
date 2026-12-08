@@ -6,8 +6,12 @@ slot has one kind of writer, so no writer overwrites another's fact:
 - `method`: the namespace's document vector search method, `brute_force` or `hnsw`.
 - `reset`: a request to build the index again from an empty partition; its `detail`
   holds the reason.
-- `build`: what the index build did. Its `detail` holds `fill_started_at`, when its
-  last fill statement started, by ClickHouse's clock.
+- `build`: what the index build did: `building`, `ready`, `failed` or `off`. Its
+  `detail` names the reset, the model and the width the build is of, holds the walk's
+  cursor, the counts of its last checks and the sampled keys a cut recall check has
+  still to search, and `fill_started_at`, when its last fill statement started, by
+  ClickHouse's clock. The row is written again each time the
+  build is verified, so its `written_at` says when the index was last known whole.
 
 `written_at` is the row's version: the newest row of a slot wins. A reset takes the
 later of the clock of the ClickHouse replica that runs its insert and one millisecond
@@ -21,8 +25,9 @@ Pure: no I/O.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 # The migration that creates `loom.chunk_vector_state`. A build that reports it writes
 # an index row with every chunk of a namespace whose method is `hnsw` and runs the
@@ -37,6 +42,21 @@ SLOTS: Final = (METHOD, RESET, BUILD)
 BRUTE_FORCE: Final = "brute_force"
 HNSW: Final = "hnsw"
 
+# What a `build` row says.
+BUILDING: Final = "building"
+READY: Final = "ready"
+FAILED: Final = "failed"
+OFF: Final = "off"
+# Why a build failed, in its `detail`.
+CACHE_TOO_SMALL: Final = "cache_too_small"
+RECALL_CHECK_FAILED: Final = "recall_check_failed"
+# Where a `building` build is, in its `detail`: waiting to drop the partitions, copying
+# the namespace's chunks, copying what a write left out, waiting for the graphs.
+PHASE_DROP: Final = "drop"
+PHASE_FILL: Final = "fill"
+PHASE_CATCH_UP: Final = "catch_up"
+PHASE_SETTLE: Final = "settle"
+
 # Why an index is built again.
 RESET_ERASURE: Final = "erasure"
 RESET_REEMBED: Final = "reembed"
@@ -49,12 +69,63 @@ DROP_DONE: Final = "done"
 # period and a write's time limit have passed since its method row changed.
 # not a setting: the wait before an index is called whole is derived from it.
 STATE_CACHE_SECONDS: Final = 30.0
-# The time limit of one fill statement of the index build. No partition is dropped
-# inside it, so no fill statement that read a chunk commits after a drop.
+# How long after its start a fill statement of the index build can still commit. A drop
+# that must not be followed by what such a statement read waits this long from the fill
+# start. The statement itself is stopped sooner than this, by a margin the store names.
 # not a setting: the fill statement and every wait before a drop share it.
 FILL_TIME_LIMIT_SECONDS: Final = 120
 # The key of a `build` row's `detail` that holds the start of its last fill statement.
 FILL_STARTED_AT: Final = "fill_started_at"
+# The other times a `build` row's `detail` holds, each ClickHouse's clock when the row
+# that set it was written: when the build began, when it dropped the partitions, when
+# it was first ready and when its last audit ended.
+STARTED_AT: Final = "started_at"
+DROPPED_AT: Final = "dropped_at"
+READY_AT: Final = "ready_at"
+AUDITED_AT: Final = "audited_at"
+BUILD_TIMES: Final = (STARTED_AT, DROPPED_AT, READY_AT, AUDITED_AT)
+
+# Provisional, until a measurement on a corpus of production size pins them.
+# The rows one fill statement copies, about.
+# not a setting: a fill statement must end inside FILL_TIME_LIMIT_SECONDS.
+FILL_BATCH_ROWS: Final = 40_000
+# The rows a candidate read may fetch at full precision before a search scans instead.
+# not a setting: the build and the search must agree on it.
+RESCORING_BOUND_ROWS: Final = 40_000
+# The recall@10 a build must reach on the namespace's own vectors, against the exact scan.
+RECALL_FLOOR: Final = 0.97
+
+# What a candidate read asks for at the default page, and the candidate list the graph
+# keeps while it is searched.
+CANDIDATE_COUNT: Final = 160
+SEARCH_CANDIDATE_LIST: Final = 256
+# The rows ClickHouse reads at full precision from a part with a graph: sixteen for
+# each candidate, the granule a candidate's row is in.
+# not a setting: the table's granule and the candidate count give it.
+RESCORED_ROWS_PER_GRAPH: Final = 16 * CANDIDATE_COUNT
+# How many stored vectors the recall check searches, and how many neighbours of each.
+RECALL_SAMPLE_VECTORS: Final = 30
+RECALL_NEIGHBOURS: Final = 10
+# The keys a reader of the candidates takes beyond its page: an index row whose chunk
+# is no longer live uses one up.
+CANDIDATE_SPARE_KEYS: Final = 10
+# A search trusts a `ready` row this long after it was written.
+# not a setting: the build and the search must agree on it.
+STAMP_FRESH_SECONDS: Final = 600
+# How often a ready index is compared with the namespace's live chunks.
+# not a setting: it is the longest a live chunk stays out of an index.
+AUDIT_SECONDS: Final = 3600
+# Dead rows (index rows whose chunk is no longer live) that start a build: this share
+# of the partition, or any at all once the build is this old.
+DEAD_ROWS_SHARE: Final = 0.2
+# not a setting: it is how long a retired chunk's vector stays in the index table.
+DEAD_ROWS_SECONDS: Final = 7 * 86400
+# The share of ClickHouse's vector index cache the graphs of the ready indexes may fill.
+INDEX_CACHE_SHARE: Final = 0.8
+# The time limit of the candidate read that verifies a ready index. It is longer than a
+# search's: the read loads the graph on the replica it reaches.
+# not a setting: the build's reads of the graph share it.
+VERIFY_READ_SECONDS: Final = 60
 
 INDEX_NOT_WRITTEN: Final = (
     "The namespace's vector index could not be written. Retry, or set the namespace's "
@@ -76,6 +147,99 @@ INDEX_COLUMNS: Final = (
     "session_id",
     "embedding",
 )
+
+
+class IndexState(NamedTuple):
+    """What the state table holds for one namespace, as the index build reads it: the
+    newest row of each slot, with every age computed by ClickHouse from its own clock.
+    A slot with no row reads as its empty value."""
+
+    org: str
+    namespace: str
+    method: str
+    method_age_ms: int
+    # The version of the newest reset, in milliseconds; 0 with none.
+    reset: int
+    # That reset is an erasure's whose partition drop is still to come.
+    reset_pending: bool
+    build: str
+    build_age_ms: int
+    detail: dict[str, Any]
+    # Milliseconds since each of BUILD_TIMES the build row holds.
+    ages_ms: dict[str, int]
+
+    def names(self, *, model: str, width: int) -> bool:
+        """Whether the build row is of the newest reset, this model and this width."""
+        d = self.detail
+        return (d.get("reset"), d.get("model"), d.get("width")) == (self.reset, model, width)
+
+
+def index_state(row: Mapping[str, Any]) -> IndexState:
+    """One row of the build's state read as an `IndexState`. A `detail` that is not a
+    JSON object reads as empty, so its build names no reset and is built again."""
+    try:
+        detail = json.loads(row.get("build_detail") or "{}")
+    except ValueError:
+        detail = {}
+    return IndexState(
+        org=str(row["org"]),
+        namespace=str(row["namespace"]),
+        method=str(row.get("method") or ""),
+        method_age_ms=int(row.get("method_age_ms") or 0),
+        reset=int(row.get("reset") or 0),
+        reset_pending=bool(row.get("reset_pending")),
+        build=str(row.get("build") or ""),
+        build_age_ms=int(row.get("build_age_ms") or 0),
+        detail=detail if isinstance(detail, dict) else {},
+        ages_ms={
+            key: int(row[f"{key}_age_ms"])
+            for key in BUILD_TIMES
+            if row.get(f"{key}_age_ms") is not None
+        },
+    )
+
+
+# A chunk's key in a namespace's index: its address, its position and its ingestion.
+Key = tuple[str, int, int]
+
+
+def kept_sample(held: object) -> tuple[list[Key], int, int]:
+    """What a recall check that a pass cut kept in the `build` row's `detail`: the
+    sampled keys it has still to search, and how many exact neighbours the ones it
+    searched found and had. No key and no count when the row holds none, or a value
+    that is not one: the check then starts with a new sample."""
+    if not isinstance(held, dict):
+        return [], 0, 0
+    try:
+        left = [(str(uri), int(idx), int(version)) for uri, idx, version in held["left"]]
+        return left, int(held["hits"]), int(held["wanted"])
+    except (KeyError, TypeError, ValueError):
+        return [], 0, 0
+
+
+def neighbours_found(found: Mapping[Any, float], exact: Mapping[Any, float]) -> tuple[int, int]:
+    """How many of one vector's exact neighbours the index returned, and how many
+    exact neighbours it has: `found` and `exact` map chunk keys to their distance from
+    the vector. An exact neighbour nearer than the farthest of them is found by its
+    key. The chunks at that farthest distance tie for the places left (one text under
+    many addresses), and of more of them than a read has candidates the graph returns
+    some and the exact scan names others: any other found key that is no farther than
+    that distance takes one of those places."""
+    if not exact:
+        return 0, 0
+    edge = max(exact.values())
+    nearer = {key for key, distance in exact.items() if distance < edge}
+    tied = sum(
+        key in exact or distance <= edge for key, distance in found.items() if key not in nearer
+    )
+    return len(nearer & found.keys()) + min(len(exact) - len(nearer), tied), len(exact)
+
+
+def recall(hits: int, wanted: int) -> float:
+    """The share of the exact neighbours the index returned, over every sampled vector.
+    1.0 when the exact scans returned nothing: an index of no chunk, or of one, has
+    nothing to miss."""
+    return hits / wanted if wanted else 1.0
 
 
 def indexed_namespaces(rows: Iterable[Mapping[str, Any]]) -> frozenset[str]:

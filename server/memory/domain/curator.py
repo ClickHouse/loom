@@ -20,12 +20,23 @@ SECTIONS: tuple[Section, ...] = get_args(Section)
 # What `curator.status` computes: the sections a pass counts, the model's opinions on the
 # pending proposals, which a pass stores and never counts, the namespace's daily cost
 # cap with the curator's share of it, and the items under stewardship by state with the
-# inbox of the weekly reminder, which no pass counts.
+# inbox of the weekly reminder, which no pass counts, and the drafted answers that wait
+# for review, each beside the question it answers and the passage it quotes.
 OPINIONS = "opinions"
 BUDGET = "budget"
 STEWARDSHIP = "stewardship"
+DRAFTS = "drafts"
 StatusSection = Literal[
-    "proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions", "budget", "stewardship"
+    "proposals",
+    "flagged",
+    "stale",
+    "primer",
+    "pin",
+    "unpin",
+    "opinions",
+    "budget",
+    "stewardship",
+    "drafts",
 ]
 STATUS_SECTIONS: tuple[StatusSection, ...] = get_args(StatusSection)
 
@@ -194,6 +205,18 @@ PASS_SECTION_LIMIT = 20
 # the row, so it stays small and holds counts and codes only.
 # not a setting: bounds what a row stores, checked by a test at the largest pass
 PASS_METADATA_MAX = 6000
+
+
+# ---- the finding counts of a pass (`server/memory/app/finding_counts.py`) --------------
+
+# The number of the migration that adds `loom.namespace_finding_counts`, which a fleet
+# gate compares with every replica's schema version. tests/unit/test_finding_counts.py
+# ties it to the file.
+FINDING_COUNTS_MIGRATION = 159
+# No report starts in a pass older than this, and each has REPORT_SECONDS.
+# not a setting: with REPORT_SECONDS it ends the reports before OPINION_START_SECONDS
+FINDINGS_START_SECONDS = 30
+REPORT_SECONDS = 10  # not a setting: above three times the slowest report's latency budget
 
 
 # ---- the model step of an `assist` pass (`server/memory/app/curator_opinions.py`) ------
@@ -365,6 +388,10 @@ DRAFT_QUOTE_MAX_CHARS = 300  # not a setting: the prompt and the docs state it
 DRAFT_VALUE_MAX_CHARS = 600  # not a setting: the prompt and the docs state it
 # What a reviewer reads beside a draft: the same sentence on every one.
 DRAFT_RATIONALE = "Drafted from a shared document; requires admin review."
+# Whether the question a draft answers is still one `knowledge.gaps.list` shows: the
+# question's text is served only while it is.
+DRAFT_QUESTION_CURRENT = "current"
+DRAFT_QUESTION_EXPIRED = "expired"
 
 
 def question_facts(metadata: Mapping[str, object]) -> dict[str, int]:

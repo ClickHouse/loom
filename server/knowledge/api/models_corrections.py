@@ -9,7 +9,12 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import named
 from server.knowledge.api.models_citations import MAX_CITATIONS, Citation, Verdict
-from server.knowledge.domain.correction_plan import ITEM_NAME_PATTERN, MAX_ITEM_REFS, MAX_ITEMS
+from server.knowledge.domain.correction_plan import (
+    ITEM_NAME_PATTERN,
+    MAX_ITEM_REFS,
+    MAX_ITEMS,
+    MAX_REPORTS,
+)
 from server.knowledge.domain.corrections import (
     ID_PATTERN,
     MAX_ADDRESS_CHARS,
@@ -30,7 +35,7 @@ CorrectionOutcomeWire = Literal["completed", "skipped", "failed"]
 CorrectionResultWire = Literal[
     "no_correction_needed", "evidence_unavailable", "budget_exhausted", "awaiting_review"
 ]
-CorrectionPlanActionWire = Literal["revise", "add"]
+CorrectionPlanActionWire = Literal["revise", "add", "procedure"]
 CorrectionRefStateWire = Literal["read", "missing", "unreadable"]
 CorrectionExternalStateWire = Literal["read", "unavailable", "no_access"]
 CorrectionCostSourceWire = Literal["reported", "metered"]
@@ -169,7 +174,10 @@ class CorrectionPlanTarget(BaseModel):
     """The row a plan item changes. A `revise` names `memory_id`, `version` and
     `content_sha256` as `memory.get` or `memory.get_by_id` served them, and the row's
     key, type and identity are read from it. An `add` names `memory_key` and, where they
-    are not the defaults, `memory_type`, `agent`, `user_id` and `session_id`."""
+    are not the defaults, `memory_type`, `agent`, `user_id` and `session_id`. A
+    `procedure` names the procedure's `memory_key`, its identity and `graph_digest`. A
+    definition is revised or added only as the namespace-wide row under a `definition/`
+    key: type `definition`, agent, user and session `-`."""
 
     memory_id: str = Field(default="", max_length=36, description="revise: the row's id.")
     version: int | str = Field(
@@ -182,11 +190,19 @@ class CorrectionPlanTarget(BaseModel):
         max_length=64,
         description="revise: the content_sha256 the row was read at.",
     )
-    memory_key: str = Field(default="", max_length=512, description="add: the key to write.")
+    memory_key: str = Field(
+        default="", max_length=512, description="add: the key to write. procedure: its key."
+    )
     memory_type: str = Field(default="semantic", max_length=64)
     agent: str = Field(default="-", max_length=256)
     user_id: str = Field(default="-", max_length=256)
     session_id: str = Field(default="-", max_length=256)
+    graph_digest: str = Field(
+        default="",
+        max_length=16,
+        description="procedure: the digest of the graph the procedure serves: `digest` of"
+        " procedure.revise, or `current_digest` of this op's 409 target_changed.",
+    )
 
     @field_validator("version")
     @classmethod
@@ -196,8 +212,9 @@ class CorrectionPlanTarget(BaseModel):
 
 class CorrectionPlanTargetServed(BaseModel):
     """The row a stored plan item changes, as the server read it at submission: the
-    row's id, version and hash for a `revise`, each empty or 0 for an `add`, and the
-    key, type and identity of the row either one writes."""
+    row's id, version and hash for a `revise`, each empty or 0 for an `add` and a
+    `procedure`, the key, type and identity of the row the item writes, and for a
+    `procedure` the digest of the graph it was written against."""
 
     memory_id: str = ""
     version: int = 0
@@ -209,6 +226,7 @@ class CorrectionPlanTargetServed(BaseModel):
     agent: str = "-"
     user_id: str = "-"
     session_id: str = "-"
+    graph_digest: str = ""
 
     @model_validator(mode="after")
     def _version_text(self) -> CorrectionPlanTargetServed:
@@ -226,11 +244,13 @@ class CorrectionPlanItem(BaseModel):
         " '-', starting with a letter or a digit.",
     )
     action: CorrectionPlanActionWire = Field(
-        description="revise: a new version of a memory row. add: a row under a key that holds none."
+        description="revise: a new version of a memory row. add: a row under a key that"
+        " holds none. procedure: a revision of a procedure's graph."
     )
     target: CorrectionPlanTarget
     value: dict[str, Any] | list[Any] | str | int | float | bool = Field(
-        description="The proposed content, as memory.set takes `value`."
+        description="The proposed content, as memory.set takes `value`; for a procedure"
+        " the proposed graph, as procedure.revise takes `graph`."
     )
     citations: list[Citation] = Field(
         default_factory=list,
@@ -254,17 +274,28 @@ class CorrectionPlanItem(BaseModel):
         default_factory=list,
         max_length=MAX_ITEM_REFS,
         description="Ids of the reports the change resolves: each among the correction's"
-        " inputs or the item's supports, on a row a revise item of the plan revises.",
+        " inputs or the item's supports, on a row a revise item of the plan revises or"
+        " the procedure a procedure item revises; a report with no target only on an add"
+        f" item for the whole namespace. At most {MAX_REPORTS} distinct ids in a plan.",
     )
 
 
 class CorrectionPlanExisting(BaseModel):
-    """What the row an item revises holds now, as you read it."""
+    """What the row an item revises holds now, as you read it: its value, version and
+    hash, or for a procedure the graph it serves with its revision, digest and steps."""
 
     value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
-    version: int
+    version: int = 0
     version_text: str = ""
-    content_sha256: str
+    content_sha256: str = ""
+    graph: dict[str, Any] | None = Field(
+        default=None, description="procedure: the graph the procedure serves now."
+    )
+    revision: int = Field(default=0, description="procedure: the revision it serves now.")
+    digest: str = Field(default="", description="procedure: the digest of the serving graph.")
+    steps: list[str] = Field(
+        default_factory=list, description="procedure: the serving graph's live steps, in order."
+    )
 
     @model_validator(mode="after")
     def _version_text(self) -> CorrectionPlanExisting:
@@ -305,11 +336,20 @@ class CorrectionPlanReference(BaseModel):
 
 
 class CorrectionPlanAffected(BaseModel):
-    kind: Literal["memory"] = "memory"
+    kind: Literal["memory", "shared_definition", "procedure"] = Field(
+        default="memory",
+        description="memory: the row the item writes. shared_definition: the definition"
+        " the namespace's shared layer serves once the item is promoted. procedure: the"
+        " procedure whose graph the item revises.",
+    )
     memory_id: str = Field(default="", description="The row the item revises; empty for an add.")
     memory_key: str
     version_text: str = Field(
         default="", description="The version the item revises, as text; empty for an add."
+    )
+    revision: int = Field(
+        default=0,
+        description="procedure: the revision the procedure serves now; 0 when you cannot read it.",
     )
 
 
@@ -330,15 +370,20 @@ class CorrectionPlanItemServed(BaseModel):
         description="True when the version this item published was redacted: the plan"
         " no longer holds its value.",
     )
+    proposed_steps: list[str] = Field(
+        default_factory=list,
+        description="procedure: the steps a revision to the proposed graph serves, in order.",
+    )
     existing: CorrectionPlanExisting | None = Field(
         default=None,
-        description="The row a revise changes, as it is now; null for an add and when you"
-        " cannot read the row.",
+        description="The row a revise changes or the procedure a procedure item revises,"
+        " as it is now; null for an add and when you cannot read it.",
     )
     target_changed: bool | None = Field(
         default=None,
         description="revise: whether the row is no longer at the item's version and hash."
-        " add: whether the key now holds a row. null when you cannot tell.",
+        " add: whether the key now holds a row. procedure: whether it serves another"
+        " graph than the item's graph_digest. null when you cannot tell.",
     )
     citations: list[CorrectionPlanCitation] = Field(default_factory=list)
     verdict_counts: dict[str, int] = Field(
@@ -374,13 +419,57 @@ class CorrectionOutcome(BaseModel):
     reason: str = Field(
         default="",
         description="refused: the write's reason code when it has one. stale:"
-        " target_changed, key_holds_row, or the quote check's reason.",
+        " target_changed, target_not_found, key_holds_row, or the quote check's reason.",
+    )
+    promoted: bool = Field(
+        default=False,
+        description="applied, a definition: true, the shared layer serves the published"
+        " text to every reader of the namespace.",
+    )
+    promotion_event: str = Field(
+        default="",
+        description="applied, a definition: the promotion's event id; empty when an"
+        " earlier accept made the promotion and stopped before it stored this outcome.",
+    )
+    memory_key: str = Field(default="", description="applied, a procedure: its key.")
+    revision: int = Field(
+        default=0, description="applied, a procedure: the revision that serves the graph."
+    )
+    digest: str = Field(default="", description="applied, a procedure: the graph's digest.")
+    under_test: bool = Field(
+        default=False,
+        description="applied, a procedure: whether the revision was under test when this"
+        " outcome was stored: true for a revision the accept opened, false when the item"
+        " withdrew the revision under test. It is not updated when the procedure's"
+        " evaluation later accepts the revision or restores the graph before it.",
     )
 
     @model_validator(mode="after")
     def _version_text(self) -> CorrectionOutcome:
         self.version_text = str(self.version)
         return self
+
+
+class CorrectionReportLine(BaseModel):
+    """What an accept did with one report the plan resolves."""
+
+    report_id: str
+    state: Literal["resolved", "dismissed", "open"] = Field(
+        description="resolved: the report is resolved on `resolution_revision`. dismissed:"
+        " someone dismissed it. open: `reason` holds it; a repeat of the accept tries again."
+    )
+    resolution_revision: str = Field(
+        default="",
+        description="resolved: the revision the report is resolved on, as decimal text.",
+    )
+    reason: str = Field(
+        default="",
+        description="open: item_refused (an item that lists the report is not applied),"
+        " under_test (the procedure revision is not accepted yet), revision_replaced (the"
+        " procedure serves another graph), the report's own refusal code such as"
+        " target_gone, not_served_revision or awaits_promotion, or resolve_failed.",
+    )
+    item: str = Field(default="", description="open, item_refused: the item not applied.")
 
 
 class Correction(BaseModel):
@@ -424,6 +513,12 @@ class Correction(BaseModel):
         default_factory=list,
         description="What an accept did with each item it reached; empty while nobody"
         " accepted the plan.",
+    )
+    reports: list[CorrectionReportLine] = Field(
+        default_factory=list,
+        description="What the last accept did with each report the plan resolves; empty"
+        " while nobody accepted the plan. The plan is applied once each is resolved or"
+        " dismissed.",
     )
     cost_usd: float = Field(default=0, description="The sum of the stages' cost.usd.")
     limits: CorrectionLimits
@@ -653,13 +748,17 @@ class KnowledgeCorrectionsCloseOutput(BaseModel):
 
 
 class KnowledgeCorrectionsApplyInput(BaseModel):
-    """Accept a change plan by its hash: each item is published as your own memory write,
-    under the target row's identity, with the correction as its trace. You administer the
-    namespace, sign in under your own name, did not prepare the plan and did not file a
-    report an item rests on alone. The plan awaits review or is applied in part, and
-    `approved_sha256` is its `plan_sha256`. A plan whose target or cited document changed
-    since it was written is stored `stale` and refused; an item the write refuses is
-    recorded and the rest are published. A repeat publishes nothing twice."""
+    """Accept a change plan by its hash: each item is published as your own write, under
+    the target row's identity, with the correction as its trace: a memory row through
+    `memory.set`, a definition then through its promotion to the namespace's shared
+    layer, a procedure through `procedure.revise`. You administer the namespace, sign in
+    under your own name, did not prepare the plan and did not file a report an item rests
+    on alone. The plan awaits review or is applied in part, and `approved_sha256` is its
+    `plan_sha256`. A plan whose target or cited document changed since it was written is
+    stored `stale` and refused; an item the write refuses is recorded and the rest are
+    published. Each report the plan resolves is then resolved on the revision its item
+    published, or stays open with a reason. A repeat publishes nothing twice and settles
+    the reports still open."""
 
     org: str
     namespace: str
@@ -675,4 +774,8 @@ class KnowledgeCorrectionsApplyOutput(BaseModel):
     correction: Correction
     outcomes: list[CorrectionOutcome] = Field(
         default_factory=list, description="Each item's outcome, as the correction holds it."
+    )
+    reports: list[CorrectionReportLine] = Field(
+        default_factory=list,
+        description="One line for each report the plan resolves, as this call left it.",
     )

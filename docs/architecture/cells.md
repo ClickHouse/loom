@@ -452,12 +452,15 @@ or ancestry cache supplies a security answer. `LOOM_GRANT_CACHE_TTL_SECONDS` is 
 from the complete read's start, not its finish or a cache hit. Identity, account,
 link, machine and lineage writes invalidate through the existing forget hook before
 the attempt and in `finally`, so an overtaken read cannot install its stale result.
-Across processes, an already-running decision can observe a change within at most
-`max(grant_cache_ttl_seconds, decision_s)`, where `decision_s` is the finite complete
-decision budget. This is not a globally atomic identity snapshot; ordinary revocation
-checks retain their separate rules. Standalone deployments and cells without the
-required policy retain deactivation checking without installing a positive-provisioning
-permit. The global cell gate still refuses unknown or unread identity.
+A check whose key is being read waits for that read, unless a forget came after it
+began, so checks side by side (the per-org checks of a platform-admin read that names
+no org) send one read (`authz._remembered`). Across processes, an already-running
+decision can observe a change within at most `max(grant_cache_ttl_seconds, decision_s)`,
+where `decision_s` is the finite complete decision budget. This is not a globally
+atomic identity snapshot; ordinary revocation checks retain their separate rules.
+Standalone deployments and cells without the required policy retain deactivation
+checking without installing a positive-provisioning permit. The global cell gate still
+refuses unknown or unread identity.
 
 **Break-glass.** Every cell holds a key-proof platform-admin bot
 (`loom bot create --platform-admin`), which has no email and which SCIM never revokes,
@@ -1011,19 +1014,24 @@ read-only scope, lists any tenancy row the directory does not place.
   its caller defaults and plane orgs) after `check_acted_for` and before
   personal-namespace provisioning, for HTTP and MCP alike (over MCP a call for another
   cell's org answers `isError`, so a batch keeps its other answers). MCP checks two
-  calls earlier, in the gate's order (`tenancy.acted_for_and_held`). A call acting in
-  the caller's own org (an org-wide token's sign-up org), which a call naming no org
-  acts in once its defaults fill it in (a code.* call acts in the code plane's org), is
-  checked before the caller's defaults are read, since they live in that org. A
+  kinds of call earlier, in the gate's order (`tenancy.acted_for_and_held`). A call
+  acting in the caller's own org (an org-wide token's sign-up org, checked with no
+  principal as the middleware checks it), which a call naming no org acts in once its
+  defaults fill it in, is checked before the caller's defaults are read, since they
+  live in that org. A code.* call naming no org, or a tracker.* call whose org is
+  optional on a deployment that sets a tracker or code org, gets no default org: it acts
+  in its plane's org, as over HTTP. The screen reads a call's namespace in the org the
+  call acts in, and no code.* or tracker.* call takes the default namespace. A
   `loom_search` naming another org and no namespace is checked before its fan-out
   there, since that org's grants live in its cell. A token whose own org this cell does
-  not hold has no default namespace here. A platform admin's or org-wide token's
-  defaults read asks only whether this cell holds that org (`tenancy.is_held`, which
-  knows an org placed elsewhere without a read), placing and recording nothing, and
-  answers 503 when the row cannot be read; on a cell in `recording` whose directory
-  answers `attaching` it reads them through the gate, which records the org, as its
-  first call in that org would. That first call is checked as above, and its call in an
-  org this cell holds goes on to the gate. A middleware checks the verified bearer's own
+  not hold has no default namespace here. A platform admin's or org-wide
+  token's defaults read asks only whether this cell holds that org (`tenancy.is_held`,
+  which knows an org placed elsewhere without a read), placing and recording nothing,
+  and answers 503 when the row cannot be read; on a cell that records new orgs
+  (`tenancy.records_new_orgs`: in `recording`, its directory answering `attaching`) it
+  reads them through the gate, which records the org, as its first call in that org
+  would. That first call is checked as above, and its call in an org this cell holds
+  goes on to the gate. A middleware checks the verified bearer's own
   org on the routes outside the registry that act in it (the routes the census marks
   `token`; for an org-wide or org-less token on the caller's routes that fall back to
   it, the sign-up org, checked with no principal, so it is recorded or refused, never
@@ -1033,9 +1041,10 @@ read-only scope, lists any tenancy row the directory does not place.
   name an org check it in the gate's order, directly (the task watch) or through
   `check_authorized` or `admit_org` (the admin routes, `ratelimit.set` among them; a bot
   route, and an SSO account route naming no org, admit the org of each row they act on
-  once it is read, and a bot route reads the bot again under its lock and answers 503
-  `GRANT_BUSY`, to retry, when a replace moved it to another org meanwhile), so a
-  subject `check_acted_for` refuses there gets a 403 that names
+  once it is read (`bots.create` also the org of a bot of that name it moves out of
+  another org), and a bot route reads the bot again under the bot's lock before it writes
+  and answers 503 `GRANT_BUSY`, to retry, when a replace moved it to another org
+  meanwhile), so a subject `check_acted_for` refuses there gets a 403 that names
   no cell. A platform-admin read that names no org (`audit.summary`,
   `budget.violations`, `consumers`, `events.tail`, and `fleet.cost`, which takes none)
   runs `check_acted_for` once in each org it would read (`admin_routes.admitted_orgs`, a
@@ -1975,11 +1984,12 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
   Postgres that does not answer runs and prints that the cell was not checked, since a
   revocation must work through an outage; any other failed read, a missing grant among them,
   refuses. The API's revocations (`/v1/admin/bots.disable`, `/v1/admin/sso.unlink`) are not
-  exempt: no request runs through a Postgres outage on a cell, since every one but the health
-  probes answers 503 once the cell's rows are older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
-  (`cell.gate_reason`, which bearer verification also reads). Until then they check the
-  org's cell as every admin route does, and answer 503 for an org this process has not seen
-  held.
+  exempt: no request is served through a Postgres outage on a cell longer than
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, since every one but the health probes answers 503
+  once the cell's rows are older than that (`cell.gate_reason`, which bearer verification
+  also reads). Until then they check the org's cell as every admin route does: an org this
+  process has seen held passes, one it knows is placed in another cell answers 409
+  `WRONG_CELL`, and any other answers 503.
 
 ## Source entry points
 

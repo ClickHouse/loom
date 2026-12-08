@@ -143,6 +143,8 @@ export function HeaderSearch({
   useAbortableEffect(
     (signal, live) => {
       if (!open || !identity) return;
+      // No namespace picked: no documents, profile or memories to list (each op requires one).
+      if (!identity.namespace) return;
       const key = `${identity.org}/${identity.namespace}`;
       if (catalogFor.current === key) return;
       catalogFor.current = key;
@@ -306,7 +308,7 @@ export function HeaderSearch({
   const memoryTags = parsed.tags.join("\u0000");
   useAbortableEffect(
     (signal, live) => {
-      if (!identity || memoryQuery.length < MEMORY_MIN_CHARS) {
+      if (!identity?.namespace || memoryQuery.length < MEMORY_MIN_CHARS) {
         setHits([]);
         setSearching(false);
         return;

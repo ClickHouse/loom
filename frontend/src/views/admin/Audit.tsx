@@ -10,7 +10,7 @@ import { ErasuresPanel } from "./Erasures";
 import { ExposurePanel } from "./Exposure";
 import { useStore, useIdentity } from "../../lib/state";
 import { hasOrgAdminClaim } from "../../lib/role";
-import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
@@ -272,7 +272,9 @@ export function Audit() {
   // Exposure is this namespace's, so it shows for every role: a role that cannot read it sees
   // what it needs in the tab, and nothing is read for it.
   const roleRead = useNamespaceRoleRead(identity.namespace);
-  const exposureReason = callReason("memory.exposure_summary", roleRead, whoami, identity.namespace);
+  const exposureReason = identity.namespace
+    ? callReason("memory.exposure_summary", roleRead, whoami, identity.namespace)
+    : NO_NAMESPACE_PICKED;
   const scope = isPlatformAdmin ? { org: identity.org } : { org: identity.org, namespace: identity.namespace };
   // The window the first page read; older pages keep to it.
   const since = useRef("");

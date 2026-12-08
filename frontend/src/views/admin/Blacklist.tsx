@@ -22,7 +22,7 @@ import { toast, toastError } from "../../components/Toast";
 import { parseChTime, relativeTime } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { canCall } from "../../lib/canCall";
-import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason, needsLine } from "../../lib/callReason";
 import { PageContainer } from "../../layout/PageContainer";
 import { ScopeBadge } from "../../components/ScopeBadge";
@@ -31,8 +31,6 @@ import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { Chip, ListTime, LoadingSkeleton, PageHeader, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 
-/** With no namespace to name: who manages the patterns. */
-export const PRIVACY_FILTERS_MANAGED_BY_ADMIN = "Refusal patterns are managed by an admin of this namespace.";
 /** A viewer who may list but not add. */
 export const PRIVACY_FILTERS_READ_ONLY =
   "You can see the patterns here but not change them: a writer adds patterns and deletes a namespace pattern's stored matches; an admin removes patterns.";
@@ -60,7 +58,9 @@ const PATTERN_FIELD_LABELS: Record<PatternType, string> = {
 
 /**
  * Page wrapper for /admin/guardrails: the pattern list below with full page chrome, and
- * the org's extraction rules and model-call switch for an org admin claim.
+ * the org's extraction rules and model-call switch for an org admin claim. With no
+ * namespace picked the patterns, which are a namespace's, give way to a line, and the org's
+ * panels stay.
  */
 export function Blacklist() {
   const org = useStore((s) => s.identity?.org ?? "");
@@ -72,7 +72,11 @@ export function Blacklist() {
         <ScopeBadge kind="namespace" value={namespace} />
       </PageHeader>
       {/* Keyed by namespace: a switch starts with no rows and no sweep from the old one. */}
-      <PrivacyFilters key={`${org}/${namespace}`} />
+      {namespace ? (
+        <PrivacyFilters key={`${org}/${namespace}`} />
+      ) : (
+        <p className="m-0 text-sm text-text-muted">{NO_NAMESPACE_PICKED}</p>
+      )}
       {orgAdmin && <OrgGuardrails />}
     </PageContainer>
   );
@@ -227,13 +231,11 @@ export function PrivacyFilters({
   };
 
   // A role that cannot list them reads nothing, and the note says why: still loading, the
-  // server's to decide, or the role it needs. With no namespace there is nothing to name.
+  // server's to decide, or the role it needs. Neither page mounts it with no namespace.
   if (!canList) {
     return (
       <p role="note" className="text-sm text-text-muted max-w-2xl leading-relaxed">
-        {identity.namespace
-          ? callReason("blacklist.list", roleRead, whoami, identity.namespace)
-          : PRIVACY_FILTERS_MANAGED_BY_ADMIN}
+        {callReason("blacklist.list", roleRead, whoami, identity.namespace)}
       </p>
     );
   }

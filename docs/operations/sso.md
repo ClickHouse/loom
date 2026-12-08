@@ -238,6 +238,11 @@ asks for another lifetime up to that maximum (below), and its writes are stamped
   LOOM_CLIENT_ID=triage-bot LOOM_CLIENT_KEY_FILE=./triage-bot.pem python agent.py
   ```
 
+  `loom bot create` exits 2 when it is refused: nothing is saved and the key file
+  is removed. It exits 3 when it failed once its save may have begun: the bot may
+  stand on the key, so the file stays, and a run with `--replace` and another
+  `--generate-key` path finishes the create.
+
   The key comes from one of: `LOOM_CLIENT_KEY_FILE` (a PEM file), `LOOM_CLIENT_KEY`
   (the PEM itself, as a secret manager injects it into the environment), or
   `LOOM_CLIENT_KEY_SECRET` (an AWS Secrets Manager secret id or ARN holding the
@@ -431,12 +436,36 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   `"generate_key": true` the answer carries the private key, once, and a
   `warning` to send the request again if saving it may not have finished),
   `/v1/admin/bots.list` and `/v1/admin/bots.disable`; `/v1/admin/sso.adopt`,
-  `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`. On a
+  `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`. A
+  `bots.create` whose name is a bot's in another org answers 403 unless the admin
+  may act in that org too, even without `replace` over an active bot there, which
+  it then refuses as taken. With `replace`, or over a disabled bot, it moves the
+  bot out of that org: the org left gets an `auth.machine_moved` row with the
+  bot's name, the bot's org an `auth.machine_created` row marked `moved`, and
+  neither row names the other org. A `bots.create` whose save returned is audited
+  even when what follows fails or the request is cancelled; one whose save raised
+  writes no row. Either way it cuts off the tokens of the bot it replaced, or may
+  have replaced, a cancelled request too. When another revocation of that bot
+  holds the cutoff up, the answer says the old tokens are not yet cut off, or, for
+  a request cancelled by then, the server logs
+  `bot <name>: its old tokens are not cut off`; `loom bot create --replace` then
+  cuts them off. At shutdown the server waits up to 5 s for these cutoffs, and one
+  queued behind another revocation of the same bot can wait 10 s for it: a cutoff
+  still running then is named in the `shutdown: writes left running` warning and
+  logged as `bot <name>: stopped before its cutoff and audit ended`, and those
+  tokens stay valid until they expire. Without a generated key, a create that failed
+  once its save may have begun answers 503 `BACKEND_UNAVAILABLE` with
+  `outcome_unknown`: send it again with `replace`. Sent again as it was, a create
+  without `replace` that did save answers 422, so its 503 says `retryable` false;
+  a replace's says true. On a
   [cell](../architecture/cells.md#invariants) whose Postgres does not answer, these
-  calls answer 503 (at once for an org the server has not seen held); on the host,
+  calls answer 503 for an org the server has not seen held and 409 `WRONG_CELL` for
+  one it knows is placed in another cell, and every call answers 503 once the outage
+  lasts longer than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; on the host,
   `loom bot disable` and `loom sso unlink` still revoke.
 - Replacing or disabling a bot revokes its tokens up to the next second plus
-  5 s, and both wait that out (about 6 s) before they return. Replica clocks
+  5 s, and both wait until 5 s past that cutoff, for a replica whose clock runs
+  behind (10 to 11 s in all), before they return. Replica clocks
   must agree within 5 s (NTP does): a replica ahead could issue a token from
   the old bot that survives, and one behind refuses the new key until its
   clock passes the cutoff.
@@ -537,7 +566,7 @@ of the above, so they do not stop with someone's offboarding.
   ended session writes an `auth.*` row to the audit log:
   `auth.sso_signin`, `auth.signin_denied`, `auth.device_approved`,
   `auth.device_denied`, `auth.connect_approved`, `auth.connect_denied`,
-  `auth.jit_provisioned`, `auth.sso_linked`, `auth.sso_unlinked`, `auth.sso_link_declined`, `auth.password_set`, `auth.agent_claimed`, `auth.machine_created`, `auth.machine_token`, `auth.machine_disabled`, `auth.agent_provisioned`, `auth.platform_admin_minted`,
+  `auth.jit_provisioned`, `auth.sso_linked`, `auth.sso_unlinked`, `auth.sso_link_declined`, `auth.password_set`, `auth.agent_claimed`, `auth.machine_created`, `auth.machine_moved`, `auth.machine_token`, `auth.machine_disabled`, `auth.agent_provisioned`, `auth.platform_admin_minted`,
   `auth.session_revoked`, `auth.scim_deactivated`, `auth.scim_reactivated`,
   `auth.scim_deleted`, `auth.scim_collateral`.
 

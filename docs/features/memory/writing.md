@@ -95,6 +95,15 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   `duplicates`, `conflicted`, `rejected_pinned`, `skipped_pinned` and `skipped_locked`.
   A blacklisted entry is skipped. Entries past `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`
   (200) are written unchecked and counted in `unchecked`.
+- An entry whose text a
+  [required regression suite](../../architecture/regression-suites.md#a-batch-write) holds
+  is left out and the rest of the batch is written: its result has `version: 0` and
+  `conflict_verdict: checks_required`, and `skipped_checks_required` lists it with
+  `memory_key`, `suite`, `revision`, `state`, the counts `passed`, `failed` and
+  `unavailable`, and `content_sha256`. Once an administrator of the namespace records
+  passing results for that hash with `knowledge.suites.submit_results`, the same entry is
+  written. A pinned or locked key is reported as such first. `memory.append_batch`
+  leaves nothing out: it answers 409 `CHECKS_REQUIRED` for the whole call.
 
 ## The checks, in order
 
@@ -340,7 +349,15 @@ not plainly written, a `reason`:
 | `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), or `refines`: under `newest_wins` the item retired the live memories it updates.                                                                                                                                     |
 | `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                              |
 | `skipped` | `unchanged`, `sensitivity_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise). |
-| `refused` | `blacklist`, `pinned` or `locked` (only when the key is pinned or locked between the import's read and its write) or `pinned_peer` (too close to a pinned memory).                                                                                                                                           |
+| `refused` | `blacklist`, `pinned` or `locked` (only when the key is pinned or locked between the import's read and its write), `pinned_peer` (too close to a pinned memory) or `checks_required` (a required regression suite holds the text).                                                                           |
+
+An entry refused as `checks_required` carries `content_sha256`: its key is one a
+[required regression suite](../../architecture/regression-suites.md#a-batch-write) covers,
+and the suite holds no passing results for the item's text. Once an administrator of the
+namespace records them for that hash with `knowledge.suites.submit_results`, a re-run
+writes the item. The other entries of the request are written, and a `dry_run` reports
+the same entries. The import says `refused`, never `held`, for a suite's refusal: `held`
+means another memory holds the fact.
 
 Under `newest_wins`, two entries of one request that state the same attribute differently
 keep only the newer: the later `valid_at` (an undated entry counts as said at the time of
@@ -830,10 +847,12 @@ with one text and with two, a text that gains a zero-width space after the plan,
 acceptance by the proposer and one by a service account (refused whole with 403
 `AUTH_INSUFFICIENT`), a value an earlier deletion refuses, a `high` row decided from the
 list and from its full read, a proposal written with no token on a server that
-requires none, and an acceptance of a key a required suite covers with no results for
-its text. Three decisions are corrected with ordinary writes: the writer deletes an
-accepted fact and a proposal whose value is refused (`memory.delete`), and proposes a
-rejected key again.
+requires none, an acceptance of a key a required suite covers with no results for
+its text, a proposal two graded runs relied on, a proposal filed under one user, of a
+key a required suite covers, whose graded runs are under no user, and a proposal filed
+under one user that a fact under no user contradicts. Three decisions are corrected with
+ordinary writes: the writer deletes an accepted fact and a proposal whose value is
+refused (`memory.delete`), and proposes a rejected key again.
 
 `tests/integration/test_proposal_triage_set.py` decides the set over HTTP against a
 running server, once as batches, one `memory.proposal_decide` per reviewer and decision,
@@ -844,7 +863,19 @@ undecided keys by code. Against a server that requires a token it leaves out the
 written with no token and prints which case it left out. It counts calls and undecided
 keys: it does not measure a reviewer's time or whether a decision was right.
 `tests/unit/test_proposal_triage_fixture.py` fails when a `code` of the table above has
-no case.
+no case. [Proposal triage on the labelled set](../../benchmarks/proposal-triage-set.md)
+holds the figures of a run.
+
+The same run checks the listings it decides from. Every advice reason of every
+`memory.proposals` answer the set reads is backed by a field of the same answer, by the
+rules in `tests/fixtures/proposal_triage_rules.py`: `policy_ready` by `ready` and the
+graded counts against the `policy` the answer carries, `contradicts_fact` by
+`conflict_with`, `usage_unread` by a `degraded` note, and so on for each code. A token
+narrowed to one user lists its own proposal with no graded count, no contradiction and
+no suite state from outside its scope, and its answer names the contradicting fact
+nowhere: not by id, key or value. A change that adds a reason code adds its rule, or the
+unit test fails. The case that records a contradiction writes it to ClickHouse, so it
+does not run under the Postgres memory authority; the run prints it as not run.
 
 ## Facts that need a second look
 
@@ -950,6 +981,17 @@ A pass makes at most 5 drafting calls, and none while 20 drafts wait for review 
 namespace. `curator.status` says how each question ended in the `questions` of its
 `last_pass`, and whether drafts wait in the `under_draft_cap` entry of `setup`
 ([the draft step](../../architecture/curator.md#the-draft-step)).
+
+The `drafts` section of `curator.status` lists the drafts that wait, each with the
+question it answers, the document and revision it cites, who wrote that document, and
+the quote check's verdict with the passage around the quotes
+([the section](../../architecture/curator.md#drafts)). The check runs on the call, under
+the caller's token, so it states the document as it is now: a draft whose document
+changed reads `unchecked` with the reason `superseded`, and one whose document is gone
+or whose quote left it has no passage. The section does not hold the drafted answer,
+which `learnings.list` serves with its hash. In the dashboard an admin reads all of it in
+the draft's review on the **Review queue**'s
+[Learnings tab](../../architecture/curator.md#the-review-in-the-dashboard).
 
 The check proves that each quote stands in the document, not that the answer follows
 from the quotes. Read a draft against the document it cites before you accept it.
