@@ -24,7 +24,6 @@ from server.auth import directory as directory_module
 from server.auth.jwt import AuthInfo
 from server.code.app import coverage_watch, repo_admin, search_fanout
 from server.code.domain.index import repos
-from server.core import grant_cache
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.grant_cache import GrantMap
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
@@ -38,7 +37,7 @@ from server.memory.app import blacklist, procedure_evolve
 from server.memory.app.search.request import _apply_top_k_ceiling
 from server.operations.base import Role, grant_rank
 from server.tasks.app import common as tasks_common
-from server.tasks.app import watch_routes
+from server.tasks.app import trust, watch_routes
 from server.tracker.app import registry_sources
 from server.tracker.app import sources as tracker_sources
 from tests.unit.code_fixtures import repo_config
@@ -245,32 +244,79 @@ async def test_a_check_reading_the_tokens_own_role_reads_writer(
 
 
 async def test_a_refusal_says_why_a_held_platform_admin_does_not_count(
-    monkeypatch: pytest.MonkeyPatch,
+    repository: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`/v1/whoami` lists the role as minted, so a refusal says why it counts as writer."""
+    """`/v1/whoami` lists the role as minted, so a refusal says why it counts as writer,
+    beside a grant below the role too: its own sign-in would be admitted."""
     for auth in HOLDS_ONLY.values():
         assert authz.with_unwielded_note("refused.", auth) == f"refused. {authz.UNWIELDED_NOTE}"
     for auth in WIELDS.values():
         assert authz.with_unwielded_note("refused", auth) == "refused"
     # With auth off there is no token, so no role to explain.
     assert authz.with_unwielded_note("refused", None) == "refused"
-    # A viewer grant row caps the claim on the token's own namespace at viewer.
-    viewer_row = GrantMap(ranks={"personal": grant_rank("viewer")})
-    monkeypatch.setattr(grant_cache, "grant_map", AsyncMock(return_value=viewer_row))
+
+    async def _grant(org: str, namespace: str, subject: str) -> Role | None:
+        return Role.WRITER if namespace == "granted" else None
+
+    async def _cap(auth: AuthInfo, org: str, namespace: str) -> int | None:
+        return grant_rank("writer") if namespace == "personal" else None
+
+    monkeypatch.setattr(authz, "_lookup_grant", _grant)
+    monkeypatch.setattr(authz, "claim_cap", _cap)
     session = HOLDS_ONLY["third-party session"]
     gate = {  # the role refusal, the refusal of another org, a namespace it does not cover
-        "role": (Role.PLATFORM_ADMIN, HOME, None),
-        "org": (Role.PLATFORM_ADMIN, OTHER, None),
-        "namespace": (Role.VIEWER, HOME, "team"),
-        # A claim capped below the role, which a wielding token's platform reach passes.
-        "capped": (Role.WRITER, HOME, "personal"),
+        "role": (Role.PLATFORM_ADMIN, HOME, None, "role PLATFORM_ADMIN required"),
+        "org": (Role.PLATFORM_ADMIN, OTHER, None, "token is for another org"),
+        "namespace": (Role.VIEWER, HOME, "team", "(JWT namespaces + no grant)"),
+        # a writer grant on a namespace the claim does not cover, and one that caps the claim
+        "grant below the role": (
+            Role.ADMIN,
+            HOME,
+            "granted",
+            "through a grant, which does not allow ADMIN",
+        ),
+        "capped claim": (Role.ADMIN, HOME, "personal", "goes no further than the grant held there"),
     }
-    for role, org, namespace in gate.values():
+    for role, org, namespace, said in gate.values():
         with pytest.raises(PermissionError) as refused:
             await authz.check_authorized(session, role, org, namespace)
+        assert said in str(refused.value)
         assert str(refused.value).count(authz.UNWIELDED_NOTE) == 1, str(refused.value)
         assert str(refused.value).endswith(f". {authz.UNWIELDED_NOTE}")
-    await authz.check_authorized(WIELDS["first-party session"], *gate["capped"])
+    # The note's remedy holds: the same principal's own sign-in passes where a grant caps
+    # the claim below the role, and beside a grant below it.
+    for case in ("capped claim", "grant below the role"):
+        await authz.check_authorized(WIELDS["first-party session"], *gate[case][:3])
+    # Platform reach gives no write on a repository, so a write's refusal there names only
+    # the maintainers' grant; a read, which the role wielded admits, keeps the note.
+    for role, noted in ((Role.VIEWER, True), (Role.WRITER, False)):
+        with pytest.raises(PermissionError) as refused:
+            await authz.check_authorized(session, role, HOME, CLOSED)
+        assert "This is a repository namespace" in str(refused.value)
+        assert (authz.UNWIELDED_NOTE in str(refused.value)) is noted, str(refused.value)
+
+
+async def test_a_poster_refusal_says_why_only_where_the_wielded_role_writes(
+    repository: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Write on the owner namespace admits a poster the inbox's list leaves out: the role
+    wielded gives it on a standard namespace, never on a repository."""
+
+    async def reads_only(org: str, namespace: str, *, write: bool, **_k: Any) -> bool:
+        return not write
+
+    monkeypatch.setattr(trust, "_in_scope", reads_only)
+    writer = replace(WIELDS["password sign-in"], roles=(Role.WRITER,))
+    for namespace, noted in (("team", True), (CLOSED, False)):
+        inbox: Any = {"org": HOME, "owner_namespace": namespace, "inbox": "i", "posters": []}
+
+        def post(a: AuthInfo, inbox: Any = inbox) -> Awaitable[None]:
+            return trust._require_poster(inbox, a.subject, "-")
+
+        for auth in HOLDS_ONLY.values():
+            said = await _refusal(auth, post)
+            assert said.endswith(f". {authz.UNWIELDED_NOTE}") is noted, (namespace, said)
+        assert authz.UNWIELDED_NOTE not in await _refusal(writer, post)
 
 
 async def test_the_restricted_gate_says_why_a_held_platform_admin_does_not_count(

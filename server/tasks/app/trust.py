@@ -11,7 +11,6 @@ from server.tasks.app.common import (
     _err,
     _in_scope,
     _invalid,
-    _role_refused,
     _triage_next,
     owner_subject,
 )
@@ -55,11 +54,30 @@ async def _require_poster(inbox: InboxRow, subject: str, agent: str) -> None:
     """Refuse a caller that may not post to `inbox`. One that may not read its namespace
     either gets the unregistered-name answer: the name is guessable, and a 403 would
     confirm the inbox exists."""
+    from server.auth.authz import wielding_would_cover, with_unwielded_note
+    from server.auth.context import current_auth
+    from server.auth.directory import directory
+    from server.operations.base import Role
+
+    org, namespace = inbox["org"], inbox["owner_namespace"]
     if await _poster_may_post(inbox, subject, agent):
         return
-    if not await _in_scope(inbox["org"], inbox["owner_namespace"], write=False):
+    if not await _in_scope(org, namespace, write=False):
         raise _err(404, "RESOURCE_NOT_FOUND", f"inbox {inbox['inbox']!r} is not registered")
-    raise _role_refused("this principal may not post to that inbox")
+    # Write on the owner namespace admits a poster the list leaves out, so the note goes
+    # where the role wielded gives that write: never on a restricted namespace, whose
+    # write needs a direct grant. The caller reads the namespace, so what the note reads
+    # of it (a repository, a restricted one) tells it nothing new.
+    auth = current_auth()
+    reach = (
+        auth is not None
+        and not directory().is_restricted_cached(org, namespace)
+        and wielding_would_cover(auth, Role.WRITER, org, namespace)
+    )
+    message = with_unwielded_note(
+        "this principal may not post to that inbox", auth if reach else None
+    )
+    raise _err(403, "AUTH_INSUFFICIENT", message)
 
 
 async def _is_owner_principal(inbox: InboxRow, subject: str) -> bool:
