@@ -3,15 +3,16 @@
 Every code row is private and the join is the read, so a principal holding no grant on a
 code namespace is one click from access — the refusal text must say so, and so must the
 refusal of a member's own write on a repository that a scoped token's write claim or a
-delegated token's claim reaches, which a join admits at any ceiling. A caller who holds a
-grant there is a member already, whose remedy is a raised grant; for a delegated token, the
-grant is its creator's. A join does not help a scoped token whose own role refuses any
-other op, or a delegated token whose ceiling refuses any op but a member's write its claim
-reaches. Their refusals say nothing of it, nor does a refusal on an ordinary memory
-namespace or a restricted one. A role refusal on a repository or a memory namespace also
-says how the role is held. Pure unit: the repo config and the grant lookup are patched; no
-CH (the scoped-resolve path is CH-free by invariant and this pins that it makes no read:
-the fake CH client raises on any use)."""
+delegated token's claim reaches, which a join admits at any ceiling (a delegated token's
+where its creator's join would make its subject a member). A caller who holds a grant there
+is a member already, whose remedy is a raised grant; for a delegated token, the grant is its
+creator's. A join does not help a scoped token whose own role refuses any other op, or a
+delegated token whose ceiling refuses any op but a member's write its claim reaches. Their
+refusals say nothing of it, nor does a refusal on an ordinary memory namespace or a
+restricted one. A role refusal on a repository or a memory namespace also says how the role
+is held. Pure unit: the repo config and the grant lookup are patched; no CH (the
+scoped-resolve path is CH-free by invariant and this pins that it makes no read: the fake CH
+client raises on any use)."""
 
 from __future__ import annotations
 
@@ -239,12 +240,12 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
     op: SimpleNamespace,
 ) -> None:
     """Through the transports' gate, a delegated token's member write on a repository whose
-    creator holds no grant there is told that its creator can join, as for any op, and is
-    admitted once the creator has joined: the member rule admits a member's own write at
-    any ceiling that reaches the repository, a viewer's included. Its grant read for the
-    subject passes once the creator joins where the subject inherits the creator's grants,
-    is the creator (a token minted from the person's own session), or holds a grant there
-    of its own."""
+    creator holds no grant there is told that its creator can join, even where its ceiling
+    refuses the write, and is admitted once the creator has joined: the member rule admits a
+    member's own write at any ceiling that reaches the repository, a viewer's included. Its
+    grant read for the subject passes once the creator joins where the subject inherits the
+    creator's grants, is the creator (a token minted from the person's own session), or
+    holds a grant there of its own."""
     joined = False
 
     async def _grant(*_a: object, **_k: object) -> Role | None:
@@ -552,9 +553,10 @@ async def test_a_member_below_the_role_is_told_to_raise_the_grant_not_to_join(
                 roles=(Role.VIEWER,),
                 is_service_account=False,
             ),
-            "role WRITER required; principal has ['VIEWER'] (no per-namespace grant elevates). "
-            f"To hold it: a grant from an admin of {ORG}/{CODE_NS}, or a token minted with "
-            "WRITER on it.",
+            # A token minted naming the namespace would be capped at the grant: raising it
+            # is the remedy.
+            f"principal 'someone@x' has VIEWER on {ORG}/{CODE_NS} through a grant, which does "
+            "not allow WRITER. An admin of the namespace can raise the grant.",
             id="covered",
         ),
         pytest.param(

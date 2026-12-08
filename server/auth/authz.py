@@ -431,9 +431,10 @@ async def _check_authorized_claims(
             namespace,
             offer_join=grant_role is None,
         )
-    if not covered and grant_role is not None:
+    if grant_role is not None:
         # The grant can be a service account's inheriting creator's: the text says what a
-        # grant gives, not whose it is, so building it reads nothing.
+        # grant gives, not whose it is, so building it reads nothing. Beside a claim that
+        # covers the namespace too: a token minted naming it is capped at this grant.
         raise PermissionError(
             f"principal {auth.subject!r} has {grant_role.name} on {org}/{namespace} through a "
             f"grant, which does not allow {required_role.name}. {_RAISE_GRANT}"
@@ -454,7 +455,6 @@ async def _check_authorized_claims(
         f"{org}/{namespace}, or a token minted with {required_role.name} on it.",
         org,
         namespace,
-        offer_join=grant_role is None,
     )
 
 

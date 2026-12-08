@@ -80,8 +80,7 @@ async def authorize_op(
     (`agents.owns`), or the member rule admits the call and the request is marked so
     its handler refuses another principal's row. A member whose token's claim leaves the
     repository out gets `_claim_refusal`, whatever their grant: the claim is what refuses
-    them, where the ordinary refusal offers a grant, a token minted at the op's role or a
-    join."""
+    them, where the ordinary refusal offers a grant or a token minted at the op's role."""
     from server.auth import agents
     from server.auth.authz import check_authorized
     from server.auth.delegation import write_ceiling
