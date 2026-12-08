@@ -517,6 +517,36 @@ async def test_an_update_marks_the_value_it_carried(
     assert refused.value.value_carried is carried
 
 
+async def test_a_bulk_write_names_the_hash_of_a_high_entry_it_carried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a held `high` entry of `memory.bulk_set` is answered without its hash:
+    the entry's key may hold no row to read the hash from, so nobody could record results
+    for the text."""
+    from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
+    from server.memory.app import bulk_set
+    from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
+
+    async def _refused(*_a: Any, **_k: Any) -> Any:
+        raise ChecksRequiredError([_held(high=True)])
+
+    no_delete_in_flight(monkeypatch)
+    wire_stubs(monkeypatch, StubCH(), BatchEmbedder(), [])
+    monkeypatch.setattr(store, "insert_memory_versions", _refused)
+    with pytest.raises(ChecksRequiredError) as refused:
+        await bulk_set.handle_memory_bulk_set(
+            MemoryBulkSetInput(
+                org="o",
+                namespace="ns",
+                agent="a",
+                entries=[_BulkSetEntry(memory_key="deploy_window", value="Tue/Thu only.")],
+            )
+        )
+    assert refused.value.value_carried
+    assert refused.value.to_detail()["held"][0]["content_sha256"] == "c" * 64
+    assert "content hash " + "c" * 64 in refused.value.message
+
+
 # ---------------------------------------------------------------- the rule
 
 
