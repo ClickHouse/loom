@@ -221,16 +221,12 @@ source (a path, document id or URL). The values are in
 `valid_to` when it stopped. Default reads drop a row past its `valid_to`. Extraction fills
 `valid_at` for past-tense state changes; most writers leave it unset.
 
-`as_of` on `memory.search` and `memory.ask` replays one of two axes:
-
-| `as_of_basis`          | Returns                                                                                                                      |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `valid_time` (default) | What was true then: `valid_at`, else the event date the row carries, else `created_at`, at or before `as_of`.                |
-| `knowledge_time`       | What Loom knew then: `created_at` at or before `as_of`, and not retired (`invalid_at`) or deleted (`tombstoned_at`) by then. |
-
 `memory.timeline` orders by `coalesce(valid_at, created_at)`. `memory.get`,
-`memory.get_by_id`, `memory.bulk_get` and `memory.list` answer `as_of` and `known_as_of`
-from the version history, with a verdict ([past-time reads](./past-time-reads.md)).
+`memory.get_by_id`, `memory.bulk_get`, `memory.list`, `memory.search`, `search.query` and
+`memory.ask` answer `as_of` (what held on that date) and `known_as_of` (what was
+recorded by then) from the version history, with what the answer covers
+([past-time reads](./past-time-reads.md)). On `memory.search` and `memory.ask`,
+`as_of_basis: "knowledge_time"` reads `as_of` as a record time.
 
 ## Tags, entities and files
 

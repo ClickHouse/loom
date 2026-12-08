@@ -129,8 +129,8 @@ deletion is listed with `withheld: "refused"` and no text.
 
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
 `memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
-For search over another time, use `as_of` on `memory.search` and `memory.ask`
-([validity time](./writing.md#validity-time-valid_at-and-valid_to)).
+To search what was recorded at another time, send the same fields on `memory.search`,
+`search.query` or `memory.ask` ([search and ask](./past-time-reads.md#search-and-ask)).
 
 ### Bringing an earlier version back
 
@@ -674,9 +674,8 @@ checkpoints chain the log. See [audit](../observability/audit.md).
   scrubbed either way.
 - **History is only as complete as the mirror.** A column added to `loom.memory` must be
   added to `loom.memory_versions` and its view in the same migration.
-- **Validity is valid-time only.** `knowledge_time` replays `created_at` against the
-  retirement (`invalid_at`) and deletion (`tombstoned_at`) stamps; there is no separate
-  transaction-time table.
+- **The record clock is the version history.** A read or a search at a record time
+  reads `loom.memory_versions`; there is no separate transaction-time table.
 - **`thread_exists=false` is not an error.**
 - **A rollback does not restore hard-deleted keys** (`skipped_no_head`).
 

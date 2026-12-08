@@ -74,7 +74,7 @@ from server.memory.domain.past_time import is_correction, retirement_time, world
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
-from server.memory.domain.temporal_sql import status_predicate
+from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.history import HistoryTarget, HistoryVersion
 from server.memory.store.rows import MemoryRow
@@ -605,7 +605,7 @@ async def fetch_timeline(
         # the only thing that says it is gone.
         "tombstoned_at IS NULL",
         "(expires_at IS NULL OR expires_at > now())",
-        status_predicate(),
+        served_status_sql(),
     ]
     params: dict[str, Any] = {
         "org": org,

@@ -185,7 +185,6 @@ def _input(**over: Any) -> MemorySearchInput:
         {"memory_type": "decision"},
         {"tags": ["x"]},
         {"category": "c"},
-        {"as_of": NOW},
         {"min_body_chars": 10},
         {"recent_first": 2},
         {"anchor_first": 1},

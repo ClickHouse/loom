@@ -9,7 +9,9 @@ seo:
 `memory.get`, `memory.get_by_id`, `memory.bulk_get` and `memory.list` answer for another
 time when the request carries a time field. The answer comes from the key's version
 history, not from today's row, and says two things a plain read does not: a `verdict`
-for the key and a `coverage` block for the answer as a whole.
+for the key and a `coverage` block for the answer as a whole. `memory.search`,
+`search.query` and `memory.ask` take the same time fields and search what was recorded
+then ([search and ask](#search-and-ask)).
 
 A request with no time field is today's read. Its answer has none of the fields on this
 page.
@@ -301,6 +303,94 @@ WHERE type = 'QueryFinish' AND position(log_comment, '<request id>') > 0
 ORDER BY event_time_microseconds
 ```
 
+## Search and ask
+
+`memory.search`, `search.query` (the `loom_search` tool) and `memory.ask` answer from
+what was recorded at another time when the request carries `known_as_of` or `as_of`.
+`as_of_basis: "knowledge_time"` on `memory.search` and `memory.ask` reads `as_of` as a
+record time, as `known_as_of` is; `stated_dates_only` works as on a read by key.
+
+```bash
+curl -sX POST http://localhost:7777/v1/memory.search \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"dev","namespace":"local","query":"when does the launch ship",
+       "known_as_of":"<YYYY-MM-DD>T09:00:00Z"}' \
+  | jq '{hits: [.results[] | {memory_key, matched_on, since, recorded_at}], coverage: .coverage.summary}'
+```
+
+The search reads the version history of the addressed namespace and nothing else:
+
+1. **The set searched** is each key's newest version at the record time, in the
+   request's scope, that today's search would serve in its status: one statement over
+   `loom.memory_versions`, with the erasure fence applied in it. A key is left out when
+   it was deleted since, when a version at or above the one held was redacted or
+   anonymized, when any of its versions is `high`, and when a consolidation wrote it.
+2. **Two legs rank the set.** The vector leg orders the stored vectors of the keys
+   whose text is unchanged since, by distance to the query: a vector is kept only for a
+   key's current text, so a key edited since has none for its old text. The words leg
+   scores the first 2,048 characters of each version's text against the query's words.
+   The two orders are fused by reciprocal rank. `search_mode` `semantic` or `lexical`
+   keeps one leg.
+3. **The guards of a read by key** then judge the candidates in rank order: the head
+   check, the retention window, the rule of the two clocks and the refusal check. A
+   candidate they turn down is not a hit, and the coverage counts it as a read of that
+   key does.
+
+Each hit carries, beside the fields of a hit of today's search:
+
+| Field                                                   | Meaning                                                                                              |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `matched_on`                                            | `vector` (the stored vector of a text unchanged since) or `words`. A `words` hit has `similarity` 0. |
+| `version`, `recorded_at`, `actor`                       | The version served, when it was recorded and who wrote it.                                           |
+| `since`, `superseded_at`                                | `current` when the key still holds that text, else `changed` and when the next version replaced it.  |
+| `valid_from`, `valid_to`, `valid_basis`, `status_dated` | When the content holds and whether its writer stated it, as on a read by key.                        |
+| `withheld`                                              | `refused` on a hit whose text a later deletion withholds; its `content_excerpt` is empty.            |
+
+Every field of a hit comes from the version row, never from today's row.
+
+The answer's `coverage` has the shape described above, and three things are particular
+to a search:
+
+- `todays` is `["ranking", "vectors", "access"]`: the order is computed with today's
+  vectors and embedding model, and the caller's grants are checked as of now. Naming
+  them leaves `complete` as it is.
+- `kinds` names every kind the op returns with no time field and does not read at
+  another time, at level `none` with its reason: shared copies on `memory.search` and
+  `memory.ask`, and documents, conversations and tracker records on `search.query`.
+  The sentence says that only this namespace was searched.
+- The gap `cut` means candidates ran out before `top_k` hits were found although more
+  may match, or the query could not be embedded and the words leg answered alone
+  (`degraded` names the provider).
+
+**One namespace.** `namespace_scope: "all_mine"` is refused beside a time field.
+`search.query` with a time field and no `namespace_scope` reads the addressed namespace
+only; over MCP, `loom_search` with a time field does the same.
+
+**One ranking.** The options that shape today's ranking (recipes, rerankers, boosts,
+the graph and summary legs, paging) are not read. An option the search cannot honour
+exactly is refused with `PAST_TIME_UNSUPPORTED`: `namespace_scope: "all_mine"`,
+`scope: "shared"`, `page`, `legs` with `sessions`, `bodies` `unit` or `source`,
+`entity_filter`, a hard `category`, `quality_filter`, `min_similarity`,
+`min_body_chars` and `source_span_chars`. `memory.search_trace` refuses a time field:
+it scores today's vectors.
+
+**`memory.ask`** writes its answer from the hits of that search alone: no knowledge
+document, typed record, precedent or cached answer is read, and none is written. With
+no hit it abstains without calling a model. `source` is `synthesized`, `retrieval_only`
+or `abstained`.
+
+**`search.query`** returns the memory section alone; its other sections are empty and
+`coverage`, at the top of the answer, names them. The text of a `loom_search` result
+starts with the coverage sentence.
+
+A search at another time counts no recall, credits nothing, parks no page and reads no
+cache. It leaves what today's search leaves as the record of a read: the receipt of
+each hit served with its text and one exposure-ledger row.
+
+`loom history search QUERY --namespace <ns> --known-as-of <time>` prints one line a hit
+and the coverage sentence last; `--answer` asks `memory.ask` and prints the answer above
+the hits.
+
 ## Changes between two times
 
 `memory.changes` lists the keys whose newest version differs between two record times,
@@ -387,6 +477,7 @@ sets "As recorded at" to the start of the history.
 | `PAST_TIME_UNSUPPORTED` | A time field on an op that has none, over HTTP or MCP. `unsupported_args` names it.                                                                                                                                                                                                                                                          |
 | `PAST_TIME_UNSUPPORTED` | A time field with `follow`, `if_version` or `include_recall_breakdown` on `memory.get`, or with a `chunk:` key.                                                                                                                                                                                                                              |
 | `PAST_TIME_UNSUPPORTED` | A time field on `memory.list` with `offset`, `sort_by: score`, `quotas`, `count_only`, `known_version`, `include_tombstoned` or `contains`.                                                                                                                                                                                                  |
+| `PAST_TIME_UNSUPPORTED` | A time field on a search or an ask with an option [only today's state answers](#search-and-ask), and any time field on `memory.search_trace`.                                                                                                                                                                                                |
 | `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`.                                                                                                                                                                                                                                                                                                     |
 | `KNOWN_AS_OF_IN_FUTURE` | A record time after now, `since` and `until` of `memory.changes` and of `namespace.history_coverage` included.                                                                                                                                                                                                                               |
 | `VALIDATION_FAILED`     | `stated_dates_only` with no time field; a `cursor` with no time field, or with a scope, time field or filter other than the ones it was issued for; an `until` at or before `since` on `memory.changes` or `namespace.history_coverage`; on `namespace.history_coverage`, `until` without `since`, or `since` with `known_as_of` or `as_of`. |
@@ -425,6 +516,19 @@ while True:
 `loom history list --namespace <ns> --known-as-of <time>` prints a page with its
 coverage, `--all` follows the cursor to the end, and `--fail-incomplete` exits 3 when
 the answer has a gap.
+
+`search` and `ask` take `known_as_of`, `as_of` and `stated_dates_only`. The search
+result carries `coverage`, and each hit `matched_on`, `recorded_at` and `since`:
+
+```python
+hits = await agent.memory.search("when does the launch ship", known_as_of=moment)
+for hit in hits:
+    print(hit.memory_key, hit.matched_on, hit.since, hit.content_excerpt)
+print(hits.coverage["summary"])
+
+answer = await agent.memory.ask("when does the launch ship", known_as_of=moment)
+print(answer["answer"], answer["coverage"]["complete"])
+```
 
 ## A client checks the coverage
 

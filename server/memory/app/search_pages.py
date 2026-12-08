@@ -143,13 +143,11 @@ def encode_page(
     tail: list[Any],
     namespaces_searched: list[str],
     namespaces_skipped: list[str],
-    replay: bool = False,
     first_page: Sequence[Any] = (),
     degraded: Sequence[str] = (),
 ) -> str:
-    """`replay`: the search was an `as_of` replay, whose pages the Postgres authority does
-    not check (`pg_validation`). `degraded`: the notes of the ranking and of the read that
-    recorded the tail's heads, which each page names."""
+    """`degraded`: the notes of the ranking and of the read that recorded the tail's
+    heads, which each page names."""
     hits = [_parked(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,
@@ -167,8 +165,6 @@ def encode_page(
         {"namespace": hit.namespace, "row_identity": hit._row_identity, "source": hit.source}
         for hit in first_page
     ]
-    if replay:
-        page["replay"] = True
     if degraded:
         page["degraded"] = list(degraded)
     return json.dumps(

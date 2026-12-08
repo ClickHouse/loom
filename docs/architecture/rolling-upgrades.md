@@ -2298,7 +2298,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_past_time_list.py::test_export_is_one_instant` checks
      that every page reads the first page's record time; `past_time_list_across` in the
      mixed-version gate checks what each build answers to a list with `known_as_of`
-     and with `as_of`.
+     and with `as_of`. The same holds for a search at another time (`known_as_of` and
+     `stated_dates_only` on `memory.search`, `memory.ask` and `search.query`, and
+     `as_of` there): N answers from `loom.memory_versions` and today's
+     `loom.memory_embeddings`, parks no page and stores nothing. N-1 refuses
+     `known_as_of` on the three ops and `as_of` on `search.query`
+     (`PAST_TIME_UNSUPPORTED`), and answers `as_of` on `memory.search` and
+     `memory.ask` with a date filter on today's rows and no `coverage`, which every SDK
+     raises on. A page N-1 parked for such a date filter is read by N as N-1 served it,
+     until the page expires. `past_time_search_across` in the mixed-version gate checks
+     what each build answers.
 
 130. **A correction's change plan** (`plan` on `knowledge.corrections.close` with the
      result `awaiting_review`, the plan fields of `knowledge.corrections.get`, a

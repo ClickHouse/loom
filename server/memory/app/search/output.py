@@ -363,7 +363,7 @@ async def _select_served_hits(
         ctx.reader_order = list(final_hits)
         final_hits = _kinds_first(final_hits, input, ctx.actual_work)
 
-    guided_hits = await attach_search_guidance(input, final_hits, replay=input.as_of is not None)
+    guided_hits = await attach_search_guidance(input, final_hits)
     return guided_hits, len(guided_hits) < len(final_hits)
 
 
@@ -526,9 +526,7 @@ async def _finish_search_output(
             # A head read that fails here changes nothing on this page: the tail is parked
             # without the head each hit was served on, so its pages name the note.
             with _degradations.scoped():
-                tail = await attach_search_guidance(
-                    input, ctx.page_tail, replay=input.as_of is not None, snapshot_only=True
-                )
+                tail = await attach_search_guidance(input, ctx.page_tail, snapshot_only=True)
                 tail_degraded = _degradations.current()
             _content = _pages.encode_page(
                 query=input.query,
@@ -538,7 +536,6 @@ async def _finish_search_output(
                 first_page=_output.results,
                 namespaces_searched=_output.namespaces_searched,
                 namespaces_skipped=_output.namespaces_skipped,
-                replay=input.as_of is not None,
                 degraded=[*ctx.pool_degraded, *tail_degraded],
             )
             _blob_key = await _pages.store_page(
@@ -595,7 +592,6 @@ _HARD_FILTERS = (
     "memory_type",
     "tags",
     "scope",
-    "as_of",
     "legs",
 )
 

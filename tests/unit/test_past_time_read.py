@@ -2716,3 +2716,71 @@ def test_coverage_mcp_text_starts_with_the_sentence_of_the_instant() -> None:
     from server.transport.lean_results import coverage_field
 
     assert coverage_field(NamespaceHistoryCoverageOutput) == "coverage"
+
+
+# ------------------------------------------------------------------ a search's candidates
+
+
+async def _ranked() -> past_time.RankedRead:
+    """The guards of a search at another time over one candidate, matched on the hash
+    of the version the history holds."""
+    served = ("active", "conflicted")
+    return await past_time.read_ranked(
+        "o",
+        "ns",
+        INSTANTS,
+        [(KEY, "abc")],
+        limit=5,
+        stated_dates_only=False,
+        rule=past_time.ReadRule(served, served, expiry_applies=True, ends_apply=True),
+        matches=lambda _row: True,
+    )
+
+
+async def test_search_guards_serve_the_candidate_when_every_statement_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub(monkeypatch, "none", served=True)
+    read = await _ranked()
+    assert list(read.served) == [KEY] and read.left_out == ()
+    answer = read.served[KEY]
+    assert answer.refused is False and answer.row is not None and answer.row.value == "v"
+
+
+async def test_search_fence_read_failure_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A search whose erasure ledger cannot be read serves no candidate: the request
+    fails, where an answer without the fence could return erased content."""
+    _stub(monkeypatch, "ledger", served=True)
+    with pytest.raises(_Down, match="ledger"):
+        await _ranked()
+
+
+@pytest.mark.parametrize("failing", ["bounds_and_heads", "versions_at", "version_rows", "refusals"])
+async def test_search_store_failure_is_503_no_partial(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Each statement of the guards fails the request when it fails: no hit is built
+    from the ones that succeeded."""
+    _stub(monkeypatch, failing, served=True)
+    with pytest.raises(_Down, match=failing):
+        await _ranked()
+
+
+async def test_a_candidate_matched_on_another_text_is_not_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A leg matched a text the key did not hold at the time asked (a vector of a later
+    text): the candidate is left out, never served with the text of then."""
+    _stub(monkeypatch, "none", served=True)
+    served = ("active", "conflicted")
+    read = await past_time.read_ranked(
+        "o",
+        "ns",
+        INSTANTS,
+        [(KEY, "a-later-text")],
+        limit=5,
+        stated_dates_only=False,
+        rule=past_time.ReadRule(served, served, expiry_applies=True, ends_apply=True),
+        matches=lambda _row: True,
+    )
+    assert read.served == {}

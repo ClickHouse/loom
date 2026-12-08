@@ -1,6 +1,7 @@
-"""`loom history get`, `list`, `changes`, `versions` and `coverage`: read what one memory
-key, or a whole namespace, held at another time, what changed between two times, the
-revisions of one key, and what a read at another time can answer for.
+"""`loom history get`, `list`, `search`, `changes`, `versions` and `coverage`: read what
+one memory key, or a whole namespace, held at another time, search it as it was, what
+changed between two times, the revisions of one key, and what a read at another time
+can answer for.
 
   loom history get deploy_window --namespace team --known-as-of 2030-01-01T09:00:00Z
   loom history get deploy_window --namespace team --as-of 2029-06-01
@@ -9,6 +10,8 @@ revisions of one key, and what a read at another time can answer for.
   loom history get deploy_window --namespace team --as-of 2029-06-01 --json --fail-incomplete
   loom history list --namespace team --known-as-of 2030-01-01T09:00:00Z --prefix deploy/
   loom history list --namespace team --as-of 2029-06-01 --all --json --fail-incomplete
+  loom history search "deploy window" --namespace team --known-as-of 2030-01-01T09:00:00Z
+  loom history search "who owns billing" --namespace team --as-of 2029-06-01 --answer
   loom history changes --namespace team --since 2030-01-01 --kind deleted --all
   loom history versions deploy_window --namespace team --since 2030-01-01
   loom history versions deploy_window --namespace team --diff 1893456000000000000 \
@@ -42,6 +45,13 @@ arrives, so a page the server refuses leaves those before it printed and the cur
 resume from.
 `--json` prints each page's answer on one line.
 
+`loom history search` searches what the namespace held then, with `memory.search`: one
+line a hit (the key, when its version was recorded, `vector` or `words` for what matched
+it, what happened to the key since, the start of its text) and the coverage sentence
+last. Only this namespace is searched, and the ranking and the vectors are today's. The
+default searches every agent's keys under no user and no session. `--answer` asks
+`memory.ask` instead and prints the answer, or that it abstained, above the hits.
+
 `loom history changes` lists the keys that changed after `--since` and by `--until`
 (now when it is not given), with `memory.changes`: the counts by kind for the whole
 window first, then one line a change (the kind, the key, when it took effect, who wrote
@@ -69,10 +79,11 @@ it by kind, then the sentence of the start and the sentence of the end.
 Exit 0 when the server answered for the time asked, whatever the verdict. Exit 1 when
 the server refuses the call, its answer carries no coverage, or it names a bound in
 `ignored_args`: it did not answer for the time asked. Exit 2 when no time is named:
-`loom call memory.get` and `loom call memory.list` read today's state, and a change
-list needs `--since`; `loom history coverage` with no time reads now. Exit 3 with
-`--fail-incomplete` when the coverage of the answer, or of any page of a list, is not
-complete, or it carries none; for a change list, when the last page is not complete or
+`loom call memory.get`, `loom call memory.list` and `loom call memory.search` read
+today's state, and a change list needs `--since`; `loom history coverage` with no time
+reads now. Exit 3 with `--fail-incomplete` when the coverage of the answer, or of any
+page of a list, is not complete, or it carries none; for a change list, when the last
+page is not complete or
 any page names a gap other than `cut`; for `coverage`, when the block of the instant,
 or of either end of a period, is not complete.
 """
@@ -94,6 +105,8 @@ from loom.errors import PastTimeNotAnswered
 GET_OP = "memory.get"
 GET_BY_ID_OP = "memory.get_by_id"
 LIST_OP = "memory.list"
+SEARCH_OP = "memory.search"
+ASK_OP = "memory.ask"
 CHANGES_OP = "memory.changes"
 VERSIONS_OP = "memory.history"
 COVERAGE_OP = "namespace.history_coverage"
@@ -190,8 +203,37 @@ def add_parser(sub: Any) -> None:
         help="exit 3 when the last page is not complete, or a page names a gap other than cut",
     )
     _session_options(changes)
+    _add_search(actions)
     _add_versions(actions)
     _add_coverage(actions)
+
+
+def _add_search(actions: Any) -> None:
+    """The `search` command: the hits of a search at another time, or an answer."""
+    search = actions.add_parser(
+        "search",
+        help="search what a namespace held at a record time or about a world time",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    search.add_argument("query", metavar="QUERY", help="the words or the question")
+    search.add_argument("--namespace", required=True, help="the namespace to search")
+    search.add_argument("--agent", default="*", help="only this agent's keys (default: any)")
+    search.add_argument("--user-id", help="only this user's keys (default: keys under no user)")
+    search.add_argument(
+        "--session-id", help="only this session's keys (default: keys under no session)"
+    )
+    search.add_argument("--type", dest="memory_type", help="only this memory type")
+    search.add_argument(
+        "--tag", action="append", default=[], help="only hits with this tag (repeatable)"
+    )
+    search.add_argument("--top-k", type=int, default=5, help="hits to return (default: 5)")
+    search.add_argument(
+        "--answer",
+        action="store_true",
+        help="ask memory.ask and print its answer above the hits it read",
+    )
+    _shared_options(search)
 
 
 def _add_versions(actions: Any) -> None:
@@ -251,7 +293,8 @@ def _add_coverage(actions: Any) -> None:
 
 
 def _shared_options(p: argparse.ArgumentParser) -> None:
-    """The flags `get` and `list` share: the times, the output and the session."""
+    """The flags `get`, `list` and `search` share: the times, the output and the
+    session."""
     p.add_argument(
         "--known-as-of", metavar="TIME", help="record time: answer as a read then would have"
     )
@@ -405,6 +448,77 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, s
                 sentence = str(coverage.get("summary") or "")
             if not more:
                 return incomplete, sentence
+
+
+def search_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
+    """The operation and its arguments for `loom history search`."""
+    body: dict[str, Any] = {"query": args.query, "agent": args.agent, "top_k": args.top_k}
+    for name in ("user_id", "session_id", "memory_type", "known_as_of", "as_of"):
+        if getattr(args, name):
+            body[name] = getattr(args, name)
+    if args.tag:
+        body["tags"] = list(args.tag)
+    if args.stated_only:
+        body["stated_dates_only"] = True
+    return (ASK_OP if args.answer else SEARCH_OP), body
+
+
+def render_hit(hit: Mapping[str, Any]) -> str:
+    """One hit on one line: the key, when its version was recorded, what matched it,
+    what happened to the key since, and the start of its text or why it has none."""
+    if hit.get("withheld"):
+        text = f"(text withheld: {_line(hit['withheld'])})"
+    else:
+        whole = str(hit.get("content_excerpt") or "")
+        text = _line(whole[:_TEXT_CHARS]) + ("…" if len(whole) > _TEXT_CHARS else "")
+    names = ("memory_key", "recorded_at", "matched_on", "since")
+    return "  ".join((*(_line(hit.get(name) or "") for name in names), text))
+
+
+def render_search(answer: Mapping[str, Any], asked: bool) -> str:
+    """The answer of `loom history search` as lines: with `--answer` the answer or that
+    it abstained, then the hits, the gaps and the coverage sentence last."""
+    coverage = answer.get("coverage") or {}
+    lines: list[str] = []
+    if asked:
+        if answer.get("abstain"):
+            reason = _line(answer.get("abstain_reason") or "nothing recorded then answers it")
+            lines += [f"no answer: {reason}", ""]
+        else:
+            lines += [_text(str(answer.get("answer") or "")), ""]
+    lines += [render_hit(hit) for hit in answer.get("results") or []]
+    if not coverage.get("complete"):
+        lines += _gap_lines(coverage)
+    return "\n".join([*lines, _line(coverage.get("summary") or "")])
+
+
+async def _search(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    op, body = search_request(args)
+    async with _session(args, base_url) as agent:
+        answer: dict[str, Any] = await agent.call(op, body)
+        return answer
+
+
+def run_search(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom history search`."""
+    if not args.known_as_of and not args.as_of:
+        print(
+            "loom history search: name a time with --known-as-of or --as-of "
+            "(`loom call memory.search` reads today's state)",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        answer = asyncio.run(_search(args, base_url))
+    except PastTimeNotAnswered:
+        return _not_answered("search", args.fail_incomplete)
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    else:
+        print(render_search(answer, args.answer))
+    if args.fail_incomplete and not answer["coverage"].get("complete"):
+        return 3
+    return 0
 
 
 def _not_answered(action: str, fail_incomplete: bool) -> int:
@@ -685,6 +799,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return run_coverage(args, base_url)
     if args.action == "list":
         return run_list(args, base_url)
+    if args.action == "search":
+        return run_search(args, base_url)
     if args.action == "changes":
         return run_changes(args, base_url)
     if args.action == "versions":

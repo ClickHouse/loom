@@ -1,0 +1,382 @@
+"""memory.search at a past record time or about a world time.
+
+A search with a time field reads the version history of the addressed namespace and
+nothing else. The set searched is the as-of set
+(`server.memory.store.past_time_search`): each key's head at the record bound, chosen,
+scoped and fenced in one statement, less every key that may not come back by meaning
+(deleted since, redacted or anonymized, `high` in any version, written by a
+consolidation). Two legs rank it: the stored vectors whose text is unchanged since the
+bound, and the words of each head's text. Their orders are fused by reciprocal rank,
+and the candidates then pass the guards of a read of each key
+(`server.memory.app.past_time.read_ranked`): the head check, the retention window, the
+erasure fence, the rule and the refusal probe. Every field of a hit comes from the
+version row.
+
+The search has this one ranking. `search_mode` `semantic` and `lexical` select one leg;
+no other option that shapes the ranking of a search with no time field is read. The
+order, the embedding model and the grants are today's, and the coverage block says so.
+
+It leaves what a search with no time field leaves as the record of a read: the receipt
+of each hit served with its text, and one exposure-ledger row. Nothing else is written.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from server.core.ch import caller_shaped, sequential_reads
+from server.core.datetimes import as_aware_utc
+from server.core.naming import named
+from server.core.past_time import Instants, Kind
+from server.embedding import get_embedder
+from server.identity.app.request_scope import request_scope
+from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
+from server.memory.app import past_time
+from server.memory.app.past_time import NARROW_SEARCH, KeyAnswer, ReadRule
+from server.memory.app.retrieval.fusion import _rrf_lexical_weight
+from server.memory.app.retrieval.lexical import _lexical_score_expr
+from server.memory.app.search.embed import _bounded_query_embed
+from server.memory.app.search.payload import _apply_bodies
+from server.memory.app.search.request import _apply_top_k_ceiling
+from server.memory.app.search.telemetry import _schedule_exposure
+from server.memory.domain.excerpt import build_excerpt
+from server.memory.domain.memory_types import excluded_from_unfiltered_search
+from server.memory.domain.search_sql import hard_tag_filter
+from server.memory.domain.search_types import SearchQuery
+from server.memory.domain.temporal_sql import served_statuses
+from server.memory.store import past_time_search as store
+from server.memory.store.past_time import KeyId, ScopeQuery
+from server.memory.store.past_time_search import Candidate, SearchSet
+from server.memory.store.rows import MemoryRow
+from server.observability import degradations
+
+log = logging.getLogger(__name__)
+
+# The constant of reciprocal-rank fusion, as the `rrf` mode of a search with no time
+# field has it.
+_RRF_K = 60.0
+# The most candidates one search judges: what one read of keys walks at once.
+# not a setting: bounds the versions one search holds in this process
+_JUDGED_MAX = 4096
+# The kinds memory.search and memory.ask return with no time field and not with one.
+MEMORY_KINDS: tuple[Kind, ...] = ("shared",)
+
+
+def asked(op: str, input: Any) -> Instants | None:
+    """The instants a search is asked at, or None for a search with no time field. An
+    argument a search at another time cannot honour exactly is refused beside a time
+    field, by name. `input` is a memory.search or a memory.ask request."""
+    return past_time.instants_of(
+        op,
+        known_as_of=input.known_as_of,
+        as_of=input.as_of,
+        as_of_basis=input.as_of_basis,
+        stated_dates_only=input.stated_dates_only,
+        todays={
+            "namespace_scope": input.namespace_scope == "all_mine",
+            "scope": getattr(input, "scope", "private") == "shared",
+            "page": getattr(input, "page", ""),
+            "legs": "sessions" in (getattr(input, "legs", None) or ()),
+            "bodies": input.bodies in ("unit", "source"),
+            "entity_filter": getattr(input, "entity_filter", None),
+            "category": (
+                getattr(input, "category", "") and not getattr(input, "category_soft", False)
+            ),
+            "quality_filter": getattr(input, "quality_filter", False),
+            "min_similarity": getattr(input, "min_similarity", None) is not None,
+            "min_body_chars": getattr(input, "min_body_chars", 0),
+            "source_span_chars": input.source_span_chars,
+        },
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Fused:
+    key: KeyId
+    # The content hash of the version the legs matched.
+    sha: str
+    score: float
+    # The vector leg's distance; None for a key only the words leg returned.
+    distance: float | None
+
+
+def fuse(
+    by_vector: Sequence[Candidate], by_words: Sequence[Candidate], w_lex: float
+) -> list[_Fused]:
+    """The two legs' orders fused by reciprocal rank: `1 / (60 + vector rank)` plus
+    `w_lex / (60 + words rank)`, a missing leg adding 0, ties by key."""
+    scores: dict[KeyId, float] = {}
+    shas: dict[KeyId, str] = {}
+    distances: dict[KeyId, float] = {}
+    for rank, c in enumerate(by_vector, 1):
+        scores[c.key] = 1.0 / (_RRF_K + rank)
+        shas[c.key], distances[c.key] = c.sha, c.measure
+    for rank, c in enumerate(by_words, 1):
+        scores[c.key] = scores.get(c.key, 0.0) + w_lex / (_RRF_K + rank)
+        shas.setdefault(c.key, c.sha)
+    order = sorted(scores, key=lambda key: (-scores[key], key))
+    return [_Fused(key, shas[key], scores[key], distances.get(key)) for key in order]
+
+
+def _settled(input: MemorySearchInput) -> tuple[MemorySearchInput, int]:
+    """The request with its identity settled as a search with no time field settles it
+    (an empty agent reads every agent; the read scope is resolved against the token's;
+    the role's ceiling caps `top_k`), and that ceiling."""
+    from server.auth.context import current_auth
+    from server.identity.domain.read_scope import pin_read_filters
+
+    if not input.agent:
+        input = input.model_copy(update={"agent": "*"})
+    input, _ = pin_read_filters(input, current_auth())
+    input = input.model_copy(update={"run_id": named(input.run_id)})
+    return _apply_top_k_ceiling(input)
+
+
+def _search_set(input: MemorySearchInput, instants: Instants) -> tuple[SearchSet, ReadRule]:
+    """The keys the search may match and the rule that judges a candidate: the statuses
+    a search with no time field serves, with expiry and validity ends applied."""
+    served = served_statuses(
+        include_duplicates=input.include_duplicates,
+        include_superseded=input.include_superseded,
+        include_proposed=input.include_proposed,
+    )
+    query = ScopeQuery(
+        org=input.org,
+        namespace=input.namespace,
+        agent="*" if input.agent in ("*", "-") else input.agent,
+        user_id=input.user_id or "*",
+        session_id=input.session_id or "*",
+    )
+    search = SearchSet(
+        query=query,
+        served=served if instants.world is None else None,
+        memory_type=input.memory_type,
+        excluded_types=tuple(excluded_from_unfiltered_search()),
+        tags=tuple(hard_tag_filter(input.tags, input.tags_soft)),
+        run_id=input.run_id,
+        session_ids=tuple(str(s) for s in input.session_ids),
+        exclude_keys=tuple(str(k) for k in input.exclude_keys),
+    )
+    return search, ReadRule(served, served, expiry_applies=True, ends_apply=True)
+
+
+async def _query_vector(input: MemorySearchInput, embedder: Any) -> list[float] | None:
+    """The vector of the query as typed, or None when the words leg answers alone: the
+    request asked for `lexical`, or the embed failed or timed out. A search at another
+    time does not fail with its embedder: the failure is noted, so `degraded` names the
+    provider, and the caller lists `cut`."""
+    if input.search_mode == "lexical":
+        return None
+    try:
+        return await _bounded_query_embed(embedder, input.query)
+    except Exception as e:  # noqa: BLE001 — the words leg answers when the embedder cannot
+        log.warning("past-time search: query embed failed, words leg only: %s", type(e).__name__)
+        degradations.partial("embedder", "words_leg_only", e)
+        return None
+
+
+async def _legs(
+    input: MemorySearchInput,
+    instants: Instants,
+    search: SearchSet,
+    vector: list[float] | None,
+    model: str,
+    started_s: int,
+) -> tuple[list[Candidate], list[Candidate], int]:
+    """The candidates of the vector leg and of the words leg, each in its order, and the
+    most either returns: `max(4 x top_k, 60)`, three times that about a world time,
+    where the rule may turn candidates down."""
+    from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
+
+    limit = max(4 * int(input.top_k), 60) * (1 if instants.world is None else 3)
+    as_of = store.as_of_set(
+        search,
+        instants.record_ns,
+        scope=request_scope(),
+        since_s=started_s,
+        margin_s=LEDGER_CLOCK_MARGIN_S,
+    )
+    by_vector: list[Candidate] = []
+    by_words: list[Candidate] = []
+    with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
+        if vector is not None:
+            sql, params = store.vector_leg(as_of, input.org, input.namespace, model, vector, limit)
+            by_vector = await store.candidates(
+                sql + await store.codes_settings(), params, "value_distance"
+            )
+        if input.search_mode != "semantic":
+            words = SearchQuery(
+                org=input.org,
+                namespace=input.namespace,
+                scope="private",
+                agent="*",
+                embedding_model=model,
+                query_vec=[],
+                top_k=int(input.top_k),
+                query_text=input.query,
+                search_mode="lexical",
+            )
+            score_params: dict[str, Any] = {}
+            score = _lexical_score_expr(words, score_params)
+            sql, params = store.words_leg(as_of, score, limit)
+            by_words = await store.candidates(sql, params | score_params, "score")
+    return by_vector, by_words, limit
+
+
+def _iso(at: Any) -> str:
+    return "" if at is None else as_aware_utc(at).isoformat()
+
+
+def _text(row: MemoryRow) -> str:
+    """The text of a version as its search document held it: the excerpt a write builds
+    from the value and the key."""
+    import json
+
+    value = row.value if isinstance(row.value, str) else json.dumps(row.value, default=str)
+    return build_excerpt(value, memory_key=row.memory_key)
+
+
+def _hit(
+    input: MemorySearchInput, answer: KeyAnswer, row: MemoryRow, c: _Fused
+) -> _MemorySearchHit:
+    """One hit, every field from the version served. A refused text is a hit with no
+    text. A key only the words leg returned has no vector distance: it carries the
+    distance of no similarity."""
+    decision = answer.decision
+    by_vector = c.distance is not None
+    distance = float(c.distance) if c.distance is not None else 1.0
+    hit = _MemorySearchHit(
+        memory_key=row.memory_key,
+        memory_type=row.memory_type,
+        content_excerpt="" if answer.refused else _text(row),
+        distance=distance,
+        similarity=max(0.0, 1.0 - distance),
+        rank_score=c.score,
+        temporal_anchor=_iso(row.temporal_anchor),
+        temporal_confidence=float(row.temporal_confidence or 0.0),
+        valid_at=_iso(row.valid_at),
+        agent=row.agent,
+        user_id=row.user_id,
+        session_id=row.session_id,
+        namespace=input.namespace,
+        status=row.status,
+        version=row.version,
+        created_at=_iso(row.created_at),
+        source_class=row.source_class,
+        source_resource_id=row.source_resource_id or "",
+        tags=list(row.tags) if input.include_tags else None,
+        superseded_at=_iso(answer.superseded_at) or None,
+        matched_on="vector" if by_vector else "words",
+        recorded_at=answer.recorded_at,
+        actor=row.actor,
+        valid_from=decision.valid_from,
+        valid_to=row.valid_to,
+        valid_basis=decision.valid_basis,
+        since="current" if answer.since == "current" else "changed",
+        status_dated=decision.status_dated,
+        withheld="refused" if answer.refused else None,
+    )
+    hit._row_tags = tuple(row.tags)
+    hit._row_identity = (row.agent, row.user_id, row.session_id)
+    hit._row_content_sha256 = str(row.content_sha256)
+    return hit
+
+
+def _matches(search: SearchSet) -> Any:
+    """The search's content filters on a version already read: the as-of set applies
+    them to each head, and leaves a head whose rows differ to this test."""
+
+    def matches(row: MemoryRow) -> bool:
+        if search.memory_type is not None:
+            if row.memory_type != search.memory_type:
+                return False
+        elif row.memory_type in search.excluded_types:
+            return False
+        if search.tags and not set(search.tags) & set(row.tags):
+            return False
+        return search.run_id is None or row.run_id == search.run_id
+
+    return matches
+
+
+async def search_at(
+    input: MemorySearchInput, instants: Instants, *, searched: Sequence[Kind] = MEMORY_KINDS
+) -> MemorySearchOutput:
+    """memory.search at `instants`, over the addressed namespace alone, with what it
+    covers. `searched` names the kinds the calling op returns with no time field and
+    not with one.
+
+    Under the Postgres authority the search first waits until ClickHouse holds the
+    namespace's committed revisions, or answers 503 PROJECTION_BEHIND. A store or a
+    ledger that fails fails the request: there is no partial answer. A scope past a
+    ceiling of one request is refused, never read in part."""
+    from server.memory.app.read_receipts import note_row
+    from server.observability.budget_shape import note_budget_shape
+
+    note_budget_shape("past_time")
+    started_s = int(time.time())
+    input, ceiling = _settled(input)
+    await past_time._admit(input.org, input.namespace)
+    embedder = get_embedder()
+    model = str(embedder.model_name)
+    vector = await _query_vector(input, embedder)
+    embed_failed = vector is None and input.search_mode != "lexical"
+    search, rule = _search_set(input, instants)
+    by_vector, by_words, leg_limit = await _legs(input, instants, search, vector, model, started_s)
+    words = SearchQuery(
+        org=input.org,
+        namespace=input.namespace,
+        scope="private",
+        agent="*",
+        embedding_model=model,
+        query_vec=[],
+        top_k=int(input.top_k),
+        query_text=input.query,
+    )
+    fused = fuse(by_vector, by_words, _rrf_lexical_weight(words))
+    # About the record alone the as-of set has applied the rule, so the guards turn few
+    # candidates down; about a world time the rule judges every candidate.
+    reach = _JUDGED_MAX if instants.world is not None else max(2 * input.top_k, input.top_k + 20)
+    judged = fused[:reach]
+    read = await past_time.read_ranked(
+        input.org,
+        input.namespace,
+        instants,
+        [(c.key, c.sha) for c in judged],
+        limit=int(input.top_k),
+        stated_dates_only=input.stated_dates_only,
+        rule=rule,
+        matches=_matches(search),
+    )
+    by_key = {c.key: c for c in judged}
+    hits: list[_MemorySearchHit] = []
+    for key, answer in read.served.items():
+        row = answer.row
+        if row is None:
+            continue
+        hits.append(_hit(input, answer, row, by_key[key]))
+        if not answer.refused:
+            note_row(row)  # the revision this search served with its text
+    _apply_bodies(hits, input)
+    # Candidates may be missing: the vector leg did not run, or fewer than `top_k` are
+    # left although a leg was full or candidates stayed unjudged.
+    full = len(by_vector) >= leg_limit or len(by_words) >= leg_limit or len(fused) > len(judged)
+    cut = embed_failed or (len(hits) < input.top_k and full)
+    _schedule_exposure(input, hits)
+    return MemorySearchOutput(
+        results=hits,
+        coverage=read.coverage(instants, input.namespace, searched=searched, cut=cut),
+        namespaces_searched=[input.namespace],
+        candidates_total=len(fused),
+        embedding_model=model,
+        top_k_ceiling=ceiling,
+        degraded=degradations.current(),
+        abstain=not hits,
+        abstain_reason="" if hits else "nothing recorded at the time asked matches the query",
+        abstain_code="" if hits else "no_match",
+        retrieval_plan="past_time",
+    )

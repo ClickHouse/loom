@@ -4,16 +4,20 @@ the memory keys it cites."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
     Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
     model_validator,
 )
 
+from server.core.past_time import Coverage
 from server.memory.api.models_common import _Identity
 from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX, _MemorySearchHit
+from server.operations.base import MCP_HIDDEN
 
 # ============================================================
 # memory.ask — grounded synthesis over recalled memories
@@ -128,21 +132,20 @@ class MemoryAskInput(_Identity):
     # Same semantics as memory.search.personalization; the retrieval leg of an
     # ask runs with it so the answer can be compared with and without priors.
     personalization: Literal["full", "none"] = "full"
-    # As-of temporal anchor. When set, retrieval is replay-filtered to memories
-    # known by then (coalesce(valid_at, created_at) <= as_of, the same filter
-    # memory.search applies) AND synthesis treats `as_of` as "now" — it reports
-    # the state as of that instant and does not assert events dated after it.
-    # This is what a time-anchored question needs ("status of PR X as of the
-    # 3rd", reproducing a past decision) and it stops a corpus that already
-    # holds later facts from leaking them into an answer about an earlier time.
-    # Unset (the default) = answer from everything known.
+    # Record time: answer from the text that was recorded at that instant, searched as
+    # memory.search searches it with the same field, with a `coverage` block. None =
+    # what is held now.
+    known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # World time: among the versions held at `known_as_of` (now when it is not sent),
+    # answer from those whose content held on that date, and synthesis treats that
+    # date as "now". None = no world-time question.
     as_of: datetime | None = None
-    # Which time axis `as_of` replays: "valid_time" (default) = state true as of
-    # the anchor; "knowledge_time" = only what loom had learned by the anchor
-    # (created_at cutoff, incremental-ingest knowledge-cutoff semantics). Use knowledge_time
-    # for "what did we know at T" — it never grounds on a fact recorded later,
-    # even one backdated to an earlier valid_at.
+    # "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with
+    # `known_as_of` (422 AS_OF_AMBIGUOUS). No effect when `as_of` is unset.
     as_of_basis: Literal["valid_time", "knowledge_time"] = "valid_time"
+    # With a time field: leave out a memory whose world start was not stated by its
+    # writer (the coverage counts it). Refused without a time field.
+    stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Forwarded to the retrieval leg; the retired rows then
     # stay in the synthesis window, each line labelled `[superseded <date>;
     # replaced by <key>]`, so the answer can say what a value was before and
@@ -272,8 +275,19 @@ class MemoryAskInput(_Identity):
 
 
 class MemoryAskOutput(BaseModel):
+    @model_serializer(mode="wrap")
+    def _omit_absent_coverage(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # `coverage` only on an answer to a request that sent a time field.
+        data: dict[str, Any] = handler(self)
+        if self.coverage is None:
+            data.pop("coverage", None)
+        return data
+
     # The synthesized answer; empty when the ask abstained or ran retrieval_only.
     answer: str = ""
+    # What an answer for another time covers and what it may leave out; only on an
+    # answer to a request that sent a time field.
+    coverage: Coverage | None = None
     # "record": answered from an exact record (the GitHub-items index or the
     # tracker) instead of LLM synthesis.
     # "precedent": the earlier synthesized answer to this question+shape,

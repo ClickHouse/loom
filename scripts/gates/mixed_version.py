@@ -429,6 +429,7 @@ class Scenario:
         self.absence_precondition_across()
         self.past_time_get_across()
         self.past_time_list_across()
+        self.past_time_search_across()
         self.memory_changes_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
@@ -517,6 +518,39 @@ class Scenario:
                 field == "as_of" or field in (old.get("ignored_args") or []),
                 f"N-1 answers a list with {field} with no coverage, or names the field",
             )
+
+    def past_time_search_across(self) -> None:
+        """A search and an ask at another time on each build. N answers from the version
+        history with a `coverage` block. A base build that searches only today's rows
+        refuses `known_as_of`, or answers `as_of` with a date filter on today's rows and
+        no `coverage`, which is how a caller tells that the time asked was not
+        answered."""
+        asked = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        for op in ("memory.search", "memory.ask", "search.query"):
+            for field in ("known_as_of", "as_of"):
+                body = {**scope, "query": "by N", field: asked}
+                if op == "memory.ask":
+                    body["allow_synthesis"] = False
+                new = self.call("N", op, body)
+                self.check(
+                    isinstance(new.get("coverage"), dict),
+                    f"N answers {op} with {field} with a coverage block",
+                )
+                try:
+                    old = self.call("N-1", op, body)
+                except AssertionError as refusal:
+                    self.check(
+                        "PAST_TIME_UNSUPPORTED" in str(refusal),
+                        f"N-1 refuses {op} with {field} only as a time field it cannot read",
+                    )
+                    continue
+                if "coverage" in old:
+                    continue
+                self.check(
+                    field == "as_of" and op != "search.query",
+                    f"N-1 answers {op} with {field} with no coverage only for a date filter",
+                )
 
     def memory_changes_across(self) -> None:
         """The change list and a period of one key's history on each build. N lists the

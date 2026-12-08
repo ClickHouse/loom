@@ -1970,9 +1970,9 @@ async def test_an_as_of_replay_page_returns_since_edited_hits_without_live_guida
     edited = _hit("edited", version=5)
     edited.content_excerpt = "historical text from the search cut"
     current = _hit("unchanged", version=5)
-    payload = _parked_page(
-        [edited, current], replay=True, first_page=[_hit("first"), _hit("second")]
-    )
+    # A page a build one release behind parked for a date replay carries the mark.
+    payload = _parked_page([edited, current], first_page=[_hit("first"), _hit("second")])
+    payload["replay"] = True
 
     async def _flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
         raise AssertionError("replay does not run live version validation")
@@ -2475,14 +2475,9 @@ async def test_a_trace_leaves_out_the_candidates_the_authority_no_longer_serves(
         )
         for k in ("kept", "gone")
     ]
-    out = await trace._served(SimpleNamespace(org="o", namespace="n", as_of=None), hits)
+    out = await trace._served(SimpleNamespace(org="o", namespace="n"), hits)
     assert [h.memory_key for h in out] == ["kept"]
     assert [(h._row_identity, h.version) for h in seen] == [(("a", "u", "s"), 7)] * 2
-    # a replay (as_of) is served as it read: no authority check
-    seen.clear()
-    anchored = SimpleNamespace(org="o", namespace="n", as_of=datetime(2026, 1, 1))
-    assert await trace._served(anchored, hits) == hits
-    assert seen == []
 
 
 @pytest.mark.asyncio

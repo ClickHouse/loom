@@ -10,7 +10,7 @@ from typing import Any
 from server.core.ch import sequential_reads
 from server.embedding import get_embedder
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-from server.memory.app.search import pg_validation, term_leg
+from server.memory.app.search import past_time, pg_validation, term_leg
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.assemble import _assemble_final_hits
 from server.memory.app.search.budget import SearchBudget
@@ -173,6 +173,12 @@ async def _run_retrieval_stages(
 
 
 async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
+    # A time field reads the version history by its own short path: nothing below
+    # serves a request that carries one.
+    instants = past_time.asked("memory.search", input)
+    if instants is not None:
+        with degradations.unit():
+            return await past_time.search_at(input, instants)
     if getattr(input, "page", ""):
         return await _serve_parked_page(input)
     # Inside the unit `current()` reads this pass's notes alone, which its parked pages

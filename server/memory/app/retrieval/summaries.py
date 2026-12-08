@@ -58,38 +58,6 @@ def dedup_summary_rows(rows: list[dict[str, Any]], *, n: int) -> list[dict[str, 
 _ENTITY_SUMMARY_TOP_N = 5
 
 
-def _as_of_clause(
-    as_of: Any,
-    as_of_basis: str,
-    *,
-    valid_col: str,
-    created_col: str,
-    params: dict[str, Any],
-    anchor_col: str | None = None,
-    invalid_col: str | None = None,
-    tomb_col: str | None = None,
-) -> str | None:
-    """WHERE fragment that replays a summary/observation leg to `as_of`, so it
-    honours the same temporal cutoff the vector leg gets from search_sql.
-    Returns None (and touches nothing) when `as_of` is unset. Built by
-    server/temporal_sql so every leg shares one definition of both axes;
-    pass `anchor_col` when the table carries an event date, and
-    `invalid_col`/`tomb_col` so knowledge_time keeps rows retired after T."""
-    if as_of is None:
-        return None
-    params["as_of"] = as_of
-    from server.memory.domain.temporal_sql import as_of_predicate
-
-    return as_of_predicate(
-        as_of_basis,
-        valid_col=valid_col,
-        created_col=created_col,
-        anchor_col=anchor_col,
-        invalid_col=invalid_col,
-        tomb_col=tomb_col,
-    )
-
-
 async def fetch_session_summaries(
     ch: Any,
     *,
@@ -100,8 +68,6 @@ async def fetch_session_summaries(
     query_vec: list[float],
     embedding_model: str,
     n: int = _SESSION_SUMMARY_TOP_N,
-    as_of: Any = None,
-    as_of_basis: str = "valid_time",
     run_id: str | None = None,
     session_id: str | None = None,
     session_ids: list[str] | None = None,
@@ -152,11 +118,6 @@ async def fetch_session_summaries(
     if session_ids:
         where.append("session_id IN {session_ids:Array(String)}")
         params["session_ids"] = [str(x) for x in session_ids]
-    _aoc = _as_of_clause(
-        as_of, as_of_basis, valid_col="valid_at", created_col="created_at", params=params
-    )
-    if _aoc:
-        where.append(_aoc)
     where_sql = " AND ".join(where)
     sql = f"""
         SELECT agent, user_id, session_id, version,
@@ -192,9 +153,7 @@ async def fetch_session_summaries(
         rows = await ch.query_all(sql, params=params)
         from server.memory.store.summary_sources import current_summary_sources
 
-        rows = await current_summary_sources(
-            ch, rows, org=org, namespace=namespace, as_of=as_of, as_of_basis=as_of_basis
-        )
+        rows = await current_summary_sources(ch, rows, org=org, namespace=namespace)
     except Exception as e:  # noqa: BLE001 — the session-summary leg is additive; fail open
         degradations.partial("memory.search", "session_summary_leg_dropped", e)
         log.warning("fetch_session_summaries failed (fail-open): %s", e)
@@ -286,8 +245,6 @@ async def fetch_entity_summaries(
     embedding_model: str,
     entity_filter: list[str],
     n: int = _ENTITY_SUMMARY_TOP_N,
-    as_of: Any = None,
-    as_of_basis: str = "valid_time",
 ) -> list[SearchHit]:
     """Top-N pre-built per-entity summaries for the query's entities, by cosine.
 
@@ -329,11 +286,6 @@ async def fetch_entity_summaries(
         # summaries are the only writer of that marker).
         where.append("agent IN ({agent:String}, '*')")
         params["agent"] = agent
-    _aoc = _as_of_clause(
-        as_of, as_of_basis, valid_col="valid_from", created_col="created_at", params=params
-    )
-    if _aoc:
-        where.append(_aoc)
     where_sql = " AND ".join(where)
     sql = f"""
         SELECT entity,

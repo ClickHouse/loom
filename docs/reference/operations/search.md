@@ -23,7 +23,9 @@ Search every plane of the caller's Loom content in one call.
 | `top_k` | `int` | `5` | At most this many hits per section (1-100); tracker search caps it at 50, duplicate checks at 10. |
 | `tags` | `list[str]` | *(computed)* | Tag filter for the memory and knowledge legs; profile and conversations ignore it. |
 | `kinds_first` | `list[str]` | *(computed)* | The first page's memory rows whose `kind:<name>` tag names one of these come first, around the rows that keep their places (the home fact that leads, rows placed by something other than rank), each group in rank order; empty = rank order. |
-| `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | Memory, knowledge, profile and conversation scope: `this` reads the addressed namespace; `all_mine` (default) adds readable memory-kind namespaces. |
+| `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | Memory, knowledge, profile and conversation scope: `this` reads the addressed namespace; `all_mine` adds readable memory-kind namespaces. |
+| `known_as_of` | `datetime \| None` | `None` | ISO time: answer from what was recorded by then. |
+| `as_of` | `datetime \| None` | `None` | ISO date: answer about what held on that date. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...); empty = the server's defaults. |
 | `bodies` | `Literal['full', 'excerpt', 'none', 'unit']` | `'excerpt'` | What each memory hit carries: `excerpt` (the first 200 characters; a decision or a constraint as stored), `full` (the stored clip; a `kind:summary` row its head, `next` reads the rest), `none` (keys and scores only) or `unit` (whole values… |
 | `explain` | `bool` | `False` | Every section unwithheld, and the ranking terms of each memory hit. |
@@ -32,6 +34,7 @@ Search every plane of the caller's Loom content in one call.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out: only memory of the addressed namespace is searched then. |
 | `tracker` | `dict[str, Any] \| None` | Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit names, or a scoped defect report's duplicate-check verdict even with no matches; absent for empty general search or an unavailable, failed or timed-out leg. |
 | `live` | `LiveSearchResults \| None` | Ephemeral connected-source hits; absent unless the optional live leg answered. |
 | `memory` | `SearchSection` | The `memory.search` result plus the scoped repository's decisions, rendered as a reader block, without the hits the calibration flagged below its threshold (unless every hit is flagged). |
