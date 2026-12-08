@@ -505,7 +505,10 @@ the proposal's row keeps:
 
 The row keeps no quoted text: a token names a place in the document and a hash, and a
 quote that was not found leaves only its count. The references of one row take at most
-16 KiB. No read serves them; a reader is served counts.
+16 KiB. `memory.proposals` and `memory.proposal_decide` serve counts, never the
+references. `namespace.snapshot` returns the `evidence` column as stored to the
+namespace's administrators, so a snapshot of a personal proposal that cites another
+namespace holds the cited address, revision and hashes.
 
 A citation the writer cannot read, one whose document is absent and one whose words are
 not in the cited revision are not refused: each is counted as not found. These are
@@ -513,7 +516,7 @@ refused, each with 422 `VALIDATION_FAILED` and a `reason`, and nothing is stored
 
 | `reason`                  | The write                                                                                                                                            |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `citations_need_proposed` | carries `citations` without `proposed: true`; `memory.pin` takes none                                                                                |
+| `citations_need_proposed` | carries `citations` without `proposed: true`, on `memory.set` or `memory.pin`                                                                        |
 | `citations_too_large`     | cites addresses, or would keep references, of more than 16 KiB                                                                                       |
 | `citation_not_shared`     | is for the whole namespace (no `user_id`, no `session_id`) and cites a document of another namespace, or one that belongs to one user; names `index` |
 | `citation_namespace`      | names a reserved namespace in `ref.namespace`, or `@me` from a caller with no personal namespace; names `index`                                      |
@@ -522,8 +525,9 @@ A proposal for the whole namespace is read by every reader of the namespace, so 
 only documents every one of them can read. With `dry_run` the citations are checked and
 refused the same way, and nothing is stored. A later write to the key keeps only the
 citations of that write. `memory.bulk_set` refuses an entry that declares the grade
-`cited`, and a copy of a `cited` row into another namespace is written without the grade
-and without the references.
+`cited`. A copy is written for the whole namespace it lands in, so a copy of a `cited`
+row is written without the grade and without the references, unless the row is itself
+for the whole namespace and the copy stays in that namespace.
 
 `memory.proposals` answers a `citation_check` on each proposal that keeps references,
 and `memory.proposal_decide` answers one on each proposal it accepts, checked after the

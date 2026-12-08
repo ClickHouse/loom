@@ -21,6 +21,7 @@ from server.memory.app.copy_ops import copied_memory_row
 from server.memory.domain.grounding import CITED, VERBATIM
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from server.transport.mcp_schemas import _strip_blob_fields_from_knowledge
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_rmt_write_is_typed import _every_column_row
@@ -108,12 +109,20 @@ def test_a_copy_into_another_namespace_drops_the_references() -> None:
     """Fails when a copy written into another namespace names a document of the
     source's namespace, or keeps the grade without the references."""
     stored = citation_pointer.wrap([_reference(namespace="src-ns")])
-    src = _every_column_row().model_copy(update={"grounding": CITED, "evidence": stored})
+    cited = {"grounding": CITED, "evidence": stored, "user_id": "-", "session_id": "-"}
+    src = _every_column_row().model_copy(update=cited)
     away = _copy(src, "dst-ns")
     assert (away["grounding"], away["evidence"]) == ("", "")
-    # A copy inside the namespace is read by the same readers and keeps both.
+    # A copy of a namespace-wide row inside its namespace is read by the same readers
+    # and keeps both.
     home = _copy(src, src.namespace)
     assert (home["grounding"], home["evidence"]) == (CITED, stored)
+    # A copy is namespace-wide: one of a user's or a session's row would show every
+    # reader of the namespace what that scope's proposal was allowed to cite.
+    for scope in ({"user_id": "alice"}, {"session_id": "s1"}):
+        own = _copy(src.model_copy(update=scope), src.namespace)
+        assert (own["user_id"], own["session_id"]) == ("-", "-")
+        assert (own["grounding"], own["evidence"]) == ("", ""), scope
     # Another grade's evidence travels as it did.
     quoted = _every_column_row().model_copy(update={"grounding": VERBATIM, "evidence": "said"})
     carried = _copy(quoted, "dst-ns")
@@ -253,10 +262,12 @@ async def test_one_check_takes_the_rows_whose_tokens_fit(monkeypatch: pytest.Mon
     # The last row would fit by itself: every citing row after the first that does not
     # fit is left out, so the page's answer does not depend on a later row's size.
     rows.append([_reference("small", tokens=1)])
-    out = await _checked(rows, shape="citations")
+    out = await _checked(rows, shape=proposal_citations.CITATIONS_SHAPE)
     [sent] = check.calls
     assert [r["key"] for r in sent] == ["doc-0", "doc-1"]
-    assert current_budget_shape() == "citations"
+    # The shape the handler notes is the one the catalog prices.
+    assert current_budget_shape() == proposal_citations.CITATIONS_SHAPE
+    assert OP_SHAPE_BUDGETS_P99_MS["memory.proposals"] == {proposal_citations.CITATIONS_SHAPE: 700}
     assert [None if c is None else (c.checked, c.reason) for c in out] == [
         (True, ""),
         None,

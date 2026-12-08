@@ -114,12 +114,26 @@ def test_build_groups_by_document_revision_and_counts_the_missed() -> None:
         (CITED, pointer.wrap([_reference(recheck=[TOKEN] * 26)] * 2)),  # 52 tokens
         (CITED, pointer.wrap([_reference(recheck=[])] * 51)),
         (CITED, json.dumps({"citations": [_reference(key="k" * pointer.MAX_STORED_BYTES)]})),
+        # What the quote check's model refuses: one such row would fail a page's check.
+        (CITED, pointer.wrap([_reference(kind="k" * 33)])),
+        (CITED, pointer.wrap([_reference(namespace="n" * 129)])),
+        (CITED, json.dumps({"citations": [_reference(key="hand\ud800book")]})),  # a lone surrogate
     ],
 )
 def test_parse_answers_no_citation_for_other_evidence(grounding: str, evidence: str) -> None:
     """Fails when text that is not a `cited` row's references reads as a citation, or
     raises: the column holds transcript quotes and whatever a bulk write stored."""
     assert pointer.parse(grounding, evidence, NS) == []
+
+
+def test_a_reference_at_the_quote_checks_bounds_is_checked_again() -> None:
+    """Fails when `parse` keeps a reference the quote check's model refuses, or drops
+    one at the model's bounds: a kept reference must build a citation."""
+    longest = _reference(kind="k" * 32, namespace="n" * 128, key="hándbook")
+    kept = pointer.parse(CITED, pointer.wrap([longest]), NS)
+    assert kept == [longest]
+    [again] = [Citation.model_validate(c) for c in pointer.rechecks(kept)]
+    assert (again.ref.kind, again.ref.namespace, again.ref.key) == ("k" * 32, "n" * 128, "hándbook")
 
 
 def test_parse_never_raises_on_values_that_are_not_text() -> None:

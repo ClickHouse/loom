@@ -2240,7 +2240,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `memory.proposals` and `memory.proposal_decide` answer without `citation_check`,
      and its acceptance copies both columns to the accepted version, as N's does. N-1's
      `memory.bulk_set` stores an entry that declares the grade, which N refuses, and its
-     copy of a `cited` row into another namespace carries the references N leaves out.
+     copy of a `cited` row carries the references where N leaves them out.
      N therefore trusts no stored text: it reads `evidence` as references only when the
      row is graded `cited` and the value has exactly the reference shape, it stores no
      count, and it answers every count from a check under the caller's token, where a

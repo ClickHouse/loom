@@ -24,6 +24,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from server.core.errors import ValidationError
+from server.core.naming import NAMESPACE_MAX_LEN
 from server.memory.domain.grounding import CITED
 
 # The stored references of one row, in UTF-8 bytes of their JSON text.
@@ -31,6 +32,7 @@ MAX_STORED_BYTES = 16 * 1024  # not a setting: bounds one column value of one ro
 # The references of one row, and the tokens they hold: what one quote check takes.
 MAX_REFERENCES = 50  # not a setting: the quote check's bound on one call
 MAX_TOKENS = 50  # not a setting: the quote check's bound on one call
+MAX_KIND_CHARS = 32  # not a setting: the quote check's bound on a reference's kind
 
 VERDICTS = ("found", "not_in_cited_revision", "unchecked")
 _WORST_FIRST = ("not_in_cited_revision", "unchecked", "found")
@@ -77,7 +79,7 @@ def build(
             {
                 **pointer(kind, key, version, found),
                 "namespace": namespace,
-                "doc_sha256": str(getattr(found[0], "_doc_sha256", "") or "") if found else "",
+                "doc_sha256": found[0]._doc_sha256 if found else "",
                 "missed": len(of_revision) - len(found),
             }
         )
@@ -137,6 +139,15 @@ def _whole(value: object, most: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= most
 
 
+def _encodes(text: str) -> bool:
+    """Whether `text` is UTF-8 text: a JSON escape can spell a lone surrogate."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _reference(item: object, namespace: str) -> dict[str, Any] | None:
     """`item` as a reference, with the defaults of a field it does not carry: the row's
     namespace, no `doc_sha256`, nothing missed. None for any other shape."""
@@ -151,6 +162,11 @@ def _reference(item: object, namespace: str) -> dict[str, Any] | None:
         bool(ref["kind"] and ref["key"] and ref["namespace"])
         # `@me` is the reader's own collection: a stored reference names the resolved one.
         and not ref["namespace"].startswith("@")
+        # Within what the quote check takes: one reference it refuses would fail the
+        # check of every row read with it.
+        and len(ref["kind"]) <= MAX_KIND_CHARS
+        and len(ref["namespace"]) <= NAMESPACE_MAX_LEN
+        and all(_encodes(text) for text in texts)
         and _whole(ref["version"], 2**63 - 1)
         and _whole(ref["missed"], MAX_TOKENS)
         and _HASH.fullmatch(ref["sha256"]) is not None

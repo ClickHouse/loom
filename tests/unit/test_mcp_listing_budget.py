@@ -562,7 +562,7 @@ def test_listing_budget_chars_over_four():
     """The ceilings sit a little above the current listings; a new tool or a
     long description pays for itself here."""
     # Every listing here has the write tool, whose `citations` field and the two models
-    # it names cost 514 tokens.
+    # it names cost 514 tokens (515 on `core` without code tools).
     assert _tok({"tools": _listing("core", True)}) <= 9_989
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
