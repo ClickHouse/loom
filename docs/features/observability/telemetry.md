@@ -508,7 +508,15 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.search.judged_relevance`          | histogram | an independent LLM judge's rating of sampled searches (`LOOM_RETRIEVAL_JUDGE_SAMPLE_RATE`, default 0) |
 | `loom.search.judge_verdict`             | counter   | the judge's verdicts by category                                                                      |
 | `loom.search.bm25_stats_failures`       | counter   | BM25 corpus-statistics reads that failed open (the lexical leg ran unweighted), by plane and error    |
+| `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered  |
 | `loom.memory.search.enumeration_shaped` | counter   | searches phrased to enumerate stored records as a class; a signal, not a refusal                      |
+
+- `resolution` of `loom.knowledge.lexical_tie_group`: `none` (the page's cut split no
+  group of chunks of one score), `rows` (the group's rows were read and ordered by exact
+  distance) and `shortlist` (the group ran past twice the page, and one statement took
+  its nearest: [rank, then read rows](../../architecture/clickhouse.md#rank-then-read-rows)).
+  A rising share of `shortlist` means many chunks tie: one text stored many times, or
+  chunks of one length that hold the query's words equally often.
 
 ### Memory writes
 
