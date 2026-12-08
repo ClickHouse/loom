@@ -388,7 +388,7 @@ class CodeRepoRemoveAllInput(BaseModel):
     # Must equal the repository (`owner/name`), or the call is refused with CONFIRM_REQUIRED.
     confirm: str = ""
     # The branch indexes to retire, as the confirmation named them; nothing else is retired.
-    namespaces: list[str] = Field(min_length=1, max_length=64)
+    namespaces: list[str] = Field(min_length=1)
 
 
 class CodeRepoRemoveRefused(BaseModel):
