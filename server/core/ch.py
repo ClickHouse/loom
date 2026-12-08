@@ -533,8 +533,8 @@ _POOL_TIMEOUTS_TOTAL = 0
 _OVERLOADED_LOG_EVERY_S = 5.0
 # The pool's share (`bulk_share()`). Half the pool per process, so a request that fans out
 # more statements at once than the pool holds leaves the other half to the process's
-# other requests. A share statement waits for a share slot up to its class deadline, and a
-# pool wait of its that runs out is tried once more after the refusal's own retry-after.
+# other requests. A share statement waits for a share slot up to its class deadline, and
+# its pool wait, when it runs out, is tried once more after the refusal's retry-after.
 _SHARE_WAITERS = 0
 _SHARE_IN_USE = 0
 _POOL_RETRY_AFTER_S = 1
