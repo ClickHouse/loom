@@ -578,8 +578,9 @@ flush never fails a request; a crash loses the queue.
 - **No search reads a vector-similarity (HNSW) index.** Search is a `cosineDistance` scan
   over the rows the identity predicates leave: exact, or codes first and rescored where
   codes-first reads (below) apply. The bytes a read scans therefore grow with namespace
-  size, not corpus size. One table, `chunk_vectors`, declares such an index; writes fill
-  it for a namespace whose method is `hnsw` and no search reads it.
+  size, not corpus size. One table, `chunk_vectors`, declares such an index; writes and
+  the index build fill it for a namespace whose method is `hnsw`, the build reads it to
+  check it, and no search reads it.
   [Where there is a vector index, and why not elsewhere](#where-there-is-a-vector-index-and-why-not-elsewhere)
   has its layout and the measurements.
 - **Quantized codes.** On ClickHouse 26.8+, a fresh install creates the vector columns of
@@ -629,7 +630,8 @@ version, over the two lower-case text columns, the chunk keys and `dated_at`.
 One table declares a `vector_similarity` index: `chunk_vectors`, the index table for
 document vectors. A row is a chunk's key, its identity columns and a copy of its vector
 from `chunks`. A write inserts a chunk's row there when the namespace's document vector
-search method is `hnsw` ([the index row is written first](#the-index-row-is-written-first)).
+search method is `hnsw` ([the index row is written first](#the-index-row-is-written-first)),
+and the index build copies the chunks that were there before.
 No namespace has that method unless a row of `chunk_vector_state` says so, and no search
 reads the table: every document search reads `chunks`. The memory, code and conversation
 tables have no vector index, for the four measured reasons that follow the layout.
@@ -755,7 +757,7 @@ declares the index for the active width.
 | -------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `method` | `brute_force` or `hnsw`                                                | no statement of the server                                                                               |
 | `reset`  | the index must be built again from an empty partition, with the reason | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication |
-| `build`  | what the index build did, and when its last fill statement started     | no statement of the server                                                                               |
+| `build`  | what the index build did, and when its last fill statement started     | the index build (`knowledge_vector_index`)                                                               |
 
 Each slot has one kind of writer, so no writer overwrites another's fact, and
 `tests/unit/test_vector_index_state.py` holds the list of callers. `written_at` is the
@@ -809,12 +811,129 @@ overtook deletes or retires its chunks and then reads the state again, not from 
 cache, because its index rows went in first. Where the namespace's method is `hnsw` it
 writes a `reset`. Where the namespace has no index, because the erasure deleted its
 state rows or its method was turned off since the write began, it drops the namespace's
-partitions of `chunk_vectors`, which no search reads and no build would empty. It then
+partitions of `chunk_vectors`, which no search reads, without waiting for the index
+build's pass to drop them. It then
 reads the state once more and writes a `reset` when the method was turned on while the
 drop ran, or when the state cannot be read: the drop removed rows of that index. A reset
 removes nothing `chunks` does not still hold. The
 publication of an embedding rebuild writes a `reset` for every namespace whose method is
 `hnsw`, after it empties the table.
+
+**The index build.** One worker, `knowledge_vector_index`, runs every 60 s
+(`server/knowledge/app/vector_index_build.py`). It is the only writer of the `build`
+slot and the only statement source that copies existing chunks into `chunk_vectors`. On
+that table it issues the fill's `INSERT` and the erasure step's `DROP PARTITION ID`, and
+nothing else: no row delete, no mutation and no `OPTIMIZE`. ClickHouse's own merges
+build the graphs. A pass reads the state table once, one row per
+namespace with every age computed by ClickHouse from its own clock. With no namespace
+whose method is `hnsw` that read is the whole pass, and once an hour a read of the
+table's partition metadata.
+
+A `build` row says `building`, `ready`, `failed` or `off`, and its `detail` names the
+`reset`, the model and the width it is of. A namespace whose method is `hnsw` is built
+from an empty partition when it has no build, when its build names another reset than
+the newest, another model than the serving one or another width than the declared
+index's, when a process below the state table's migration beat since the build was last
+vouched for, when a key is in the partition twice, and when dead rows pass their bound.
+A reset whose drop is still to come belongs to an erasure: the build waits for the
+erasure's second `reset`. The steps, each resumed from the `build` row by whichever
+process runs the next pass:
+
+1. Write `building`.
+2. Once 120 s have passed since the last fill start the row holds, drop every partition
+   of the namespace.
+3. Fill: copy the namespace's live chunks of the serving model at the index's width, in
+   batches of about 40,000 chunk rows along `source_uri`, with one
+   `INSERT INTO loom.chunk_vectors SELECT … FROM loom.chunks` each that skips the keys
+   the index holds. No vector passes through the server and the part is written
+   without its graph. Before each batch the worker reads the state again, which ends
+   the walk on a newer reset or a changed method, and writes the cursor and the fill
+   start.
+4. Catch up: once the state cache period and a write's time limit (90 s under the
+   defaults) have passed since the later of the method row and the drop, walk the
+   namespace again and copy what a write left out, until one walk copies nothing.
+5. Wait for ClickHouse's merges to build the graphs. Each pass reads the partition's
+   active parts from `system.parts` and computes the rescoring estimate, the rows a
+   candidate read fetches at full precision: at most 2,560 from a part that holds a
+   graph (sixteen for each of 160 candidates) and every row of a part that holds none.
+   The build goes on when the estimate is under 40,000 rows.
+6. Check, then write `ready`. Every key is in the partition once
+   (`count() = uniqExact(key)`); otherwise the build starts again. The graphs of every
+   ready namespace and this one fit 80% of ClickHouse's
+   `vector_similarity_index_cache_size`; otherwise the build is `failed` with
+   `cache_too_small` and both figures, because a graph larger than the cache is loaded
+   again by every read. Recall holds: 30 stored vectors of the namespace are searched
+   through the candidate statement and by the exact scan of `chunks` without codes, the
+   vector's own chunk left out, and recall@10 reaches 0.97; otherwise the build is
+   `failed` with `recall_check_failed` and the value. A `failed` build is left as it is
+   until a newer `reset`.
+
+A namespace with no live chunk of the serving model builds an empty, `ready` index.
+
+**The candidate statement** reads `chunk_vectors` under `org`, `namespace IN` and
+`embedding_model`, ordered by `cosineDistance(embedding, …)`, with
+`vector_search_with_rescoring = 1`. Its `WHERE` holds partition-key columns only, so
+ClickHouse filters nothing after the graph and cannot return a short page for a reason
+the caller cannot see. The distance is exact: the graph's candidates are rescored from
+the table's own full-precision column. A version listed in `chunk_supersessions` is
+flagged in the select list, not filtered. The settings travel beside the statement
+text: ClickHouse 26.4 refuses a bound parameter in a `SETTINGS` clause. On 26.4 and
+26.11, with 6,000 synthetic 3,072-wide vectors merged into one part, the plan read the
+`embedding_hnsw` index with the flag in the select list, and the recall check through
+the graph returned 1.0.
+
+**The stamp.** A `ready` row is written again on every pass that verified the index,
+and a row written in the last ten minutes is what says the index is whole. A pass
+verifies a ready index in this order. A process below the state table's migration
+writes chunks with no index row and erases without the partition drop, so while one is
+live (`loom.instances`, which keeps a stopped process for an hour) the pass writes no
+stamp, and an index it beat after is built again once it is gone. A row older than ten
+minutes goes back to the catch-up walk and the checks before it says `ready` again. The
+pass then reads the parts and the rescoring estimate and runs one candidate read with a
+stored vector under a 60 s limit, which keeps the graph loaded on the replica it
+reaches, and writes the row. A pass that cannot read the fleet, the state or the parts
+writes no stamp.
+
+**The audit.** Once an hour a ready index is compared with `chunks`. Live chunks with
+no index row are copied at once and counted in the row's `detail` (`missing`): the
+count should be zero, and the audit bounds any hole to an hour. Dead rows, index rows
+whose chunk is no longer live, are counted (`dead`); the index is built again when they
+pass 20% of the partition, or when any exists and the build has been ready for seven
+days. A vector therefore leaves the table within seven days of its chunk being retired
+or deleted, and at once after an erasure's reset. An audit that finds nothing missing
+issues no insert.
+
+**Turning off, and partitions with no owner.** For a namespace whose method is
+`brute_force`, once the method row is 90 s old and no fill statement can still commit,
+the pass drops the namespace's partitions and writes `off`. Once an hour it drops the
+partitions of every namespace that holds index rows and no `method` row, and deletes a
+`build` row that has no `method` row beside it: what a build left that wrote after an
+erasure deleted the namespace's state.
+
+**Times.** Every time in a `build` row's `detail` (`started_at`, `dropped_at`,
+`fill_started_at`, `ready_at`, `audited_at`) is written by ClickHouse from its own clock
+in the statement that inserts the row, and that statement carries over the times of the
+row it replaces, which it reads with sequential consistency. A fill start is therefore
+the time of the replica that ran the insert, and no writer loses a fill start another
+copy of the worker stamped. Two passes that overlap are harmless: the fill copies only
+rows the index lacks, a drop of an empty partition does nothing, and a row two fills
+both inserted fails the uniqueness check.
+
+| Bound                                          | Value                    | Where                                  |
+| ---------------------------------------------- | ------------------------ | -------------------------------------- |
+| a fill statement's time limit                  | 120 s                    | `FILL_TIME_LIMIT_SECONDS`              |
+| rows of one fill batch                         | about 40,000             | `FILL_BATCH_ROWS`                      |
+| rescoring estimate under which a build goes on | 40,000 rows              | `RESCORING_BOUND_ROWS`                 |
+| recall@10 a build must reach                   | 0.97                     | `RECALL_FLOOR`                         |
+| stamp freshness                                | 10 minutes               | `STAMP_FRESH_SECONDS`                  |
+| audit                                          | hourly                   | `AUDIT_SECONDS`                        |
+| dead rows that start a build                   | 20%, or any after 7 days | `DEAD_ROWS_SHARE`, `DEAD_ROWS_SECONDS` |
+| share of the index cache the graphs may fill   | 80%                      | `INDEX_CACHE_SHARE`                    |
+| work a pass starts                             | in its first 100 s       | `PASS_BUDGET_SECONDS`                  |
+
+The constants are in `server/knowledge/domain/vector_index.py` and the build's module.
+The batch size, the rescoring bound and the recall floor are provisional until they are
+measured on a corpus of production size.
 
 A `vector_similarity` index is one HNSW graph per part. It does not fit the reads of the
 memory, code and conversation tables, for four reasons. Unless a paragraph says otherwise, the figures come from ClickHouse 26.9
@@ -1030,7 +1149,10 @@ with `purge=true`, stale vector caches, runner state, and the supersession rows
   `(org, namespace)`, tagged and waited on as the saga's other deletes are
   (`delete_chunk_vector_state_by_namespace`): the rows leave every read at once, and a
   method row written for the namespace afterwards is read
-  ([the index row is written first](#the-index-row-is-written-first)).
+  ([the index row is written first](#the-index-row-is-written-first)). The index build
+  drops partitions with the same statement, and deletes a `build` row that has no
+  `method` row beside it with a lightweight `DELETE FROM` whose predicate names the
+  slot (`delete_chunk_vector_build_row`).
 
 - **`skill.delete`** removes the text an administrator asked to remove with one
   `ALTER TABLE loom.skills DELETE`, scoped to one org, namespace and name, for the rows

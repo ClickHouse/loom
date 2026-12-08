@@ -693,6 +693,68 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await V.fill_versions(ORG, NS, "doc://a", [5, 6], model="m", dim=8, ch=ch)
 
 
+# The index build's reads find one partition, one index row and one process below the
+# migration, so each statement after them renders; the delete's poll finds it done.
+_INDEX_BUILD_ROWS = rows_by_substring(
+    {
+        "SELECT DISTINCT _partition_id": [{"partition_id": "0a1b"}],
+        "uniqExact(source_uri": [{"n": 1, "keys": 1, "dead": 0}],
+        "FROM system.parts": [{"parts": 1, "n": 1, "estimate": 1, "graph_bytes": 0}],
+        "FROM loom.instances": [{"newest_age_ms": 1, "live": 0}],
+        "is_done = 0": [],
+        "system.mutations": [
+            {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
+        ],
+    }
+)
+
+
+async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of the index build: its state read and write, the walk, the
+    checks, the candidate read, the fleet read and the delete of a stray `build` row."""
+    from server.core import instances
+    from server.erasure.store import steps_ledgers
+    from server.knowledge.store import vector_index as V
+
+    span: dict[str, Any] = {"model": "m", "dim": 8, "after": "doc://a", "upto": "doc://b"}
+    await V.build_states(ch=ch)
+    await V.build_state(ORG, NS, ch=ch)
+    await V.write_build(
+        ORG,
+        NS,
+        "building",
+        detail='{"phase": "fill"}',
+        keep=["fill_started_at"],
+        stamp=["dropped_at"],
+        actor="process:x",
+        ch=ch,
+    )
+    await V.batch_end(ORG, NS, model="m", after="doc://a", rows=10, ch=ch)
+    await V.missing(ORG, NS, **span, ch=ch)
+    await V.fill(ORG, NS, **span, ch=ch)
+    await V.counts(ORG, NS, model="m", ch=ch)
+    await V.parts(ORG, NS, model="m", ch=ch)
+    await V.index_cache_bytes(ch=ch)
+    await V.sample(ORG, NS, model="m", vectors=1, ch=ch)
+    await V.sample(ORG, NS, model="m", vectors=30, ch=ch)
+    await V.candidates(
+        ORG,
+        [NS, "n2"],
+        model="m",
+        vector=SMALL_VEC,
+        count=160,
+        candidate_list=256,
+        seconds=60,
+        ch=ch,
+    )
+    await V.exact_neighbours(
+        ORG, NS, model="m", dim=8, vector=SMALL_VEC, but=("doc://a", 0, 1), count=10, ch=ch
+    )
+    await V.orphans(ch=ch)
+    await instances.read_below(ch, 155)
+    await steps_ledgers.delete_chunk_vector_build_row(ORG, NS, ch=ch)
+
+
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A citation check's identifier read. Under the Postgres authority it reads deleted
     rows too and then asks Postgres for the heads, which this drive answers with none."""
@@ -1893,6 +1955,13 @@ def cases() -> list[Case]:
             ),
         ),
         Case("vector_index", "server.knowledge.store.vector_index", _vector_index, {}),
+        Case(
+            "vector_index_build",
+            "server.knowledge.store.vector_index",
+            _vector_index_build,
+            {},
+            _INDEX_BUILD_ROWS,
+        ),
         Case(
             "knowledge_revision_heads",
             "server.knowledge.store.documents",

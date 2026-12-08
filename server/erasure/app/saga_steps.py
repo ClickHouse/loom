@@ -390,6 +390,21 @@ async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     return await chunk_vector_steps.drop_partitions_by_namespace(org, namespace)
 
 
+async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
+    """Every partition of the namespace in the index table, for the index build: before
+    it copies the namespace's chunks again, once the method is turned off, and for a
+    namespace that holds index rows and no method row. The build waits out its own
+    fill statements before it calls this; the rows are copies of chunks `loom.chunks`
+    still holds."""
+    return await chunk_vector_steps.drop_partitions_by_namespace(org, namespace)
+
+
+async def delete_chunk_vector_build_row(org: str, namespace: str) -> None:
+    """The `build` row of a namespace that holds no `method` row: what an index build
+    left that wrote it after an erasure deleted the namespace's state."""
+    await ledger_steps.delete_chunk_vector_build_row(org, namespace)
+
+
 UserStep = tuple[str, Callable[[str, str], Awaitable[int]]]
 NamespaceStep = tuple[str, Callable[[str, _NS], Awaitable[int]]]
 

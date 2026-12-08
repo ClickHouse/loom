@@ -27,7 +27,7 @@ from tests.unit.schema_ddl import column_names
 ROOT = Path(__file__).resolve().parents[2]
 
 # Each slot's writer, and the only modules under server/ that may call it. `method`
-# and `build` have none here: no statement under server/ writes either slot.
+# has none here: no statement under server/ writes that slot.
 SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
     vector_index.METHOD: {},
     vector_index.RESET: {
@@ -42,7 +42,8 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
         # the embedding rebuild's publication
         "request_reset_every_index": {"server/insights/app/provider_rebuild_backend.py"},
     },
-    vector_index.BUILD: {},
+    # the index build, which alone says what an index is
+    vector_index.BUILD: {"write_build": {"server/knowledge/app/vector_index_build.py"}},
 }
 STORE = "server/knowledge/store/vector_index.py"
 
@@ -77,16 +78,18 @@ def test_each_slot_has_its_writers() -> None:
         or re.search(r"""insert\(\s*["']loom\.chunk_vector_state["']""", text)
     }
     assert writing == {STORE}
-    inserts = [
-        s
-        for s in (repo.WRITE_RESET, repo.WRITE_RESET_EVERY_INDEX)
-        if s.startswith("INSERT INTO loom.chunk_vector_state ")
-    ]
+    inserts = {
+        repo.WRITE_RESET: vector_index.RESET,
+        repo.WRITE_RESET_EVERY_INDEX: vector_index.RESET,
+        repo.WRITE_BUILD: vector_index.BUILD,
+    }
+    assert all(s.startswith("INSERT INTO loom.chunk_vector_state ") for s in inserts)
     assert len(inserts) == (ROOT / STORE).read_text().count("INSERT INTO loom.chunk_vector_state")
-    for statement in inserts:
+    for statement, slot in inserts.items():
         # the slot is a literal of the statement, and the version is ClickHouse's clock
-        assert f", '{vector_index.RESET}', " in statement and "now64(3)" in statement
-        assert f"'{vector_index.BUILD}'" not in statement.split(" FROM ")[0]
+        written = statement.split(" FROM ")[0]
+        assert f", '{slot}', " in written and "now64(3)" in statement
+        assert not any(f"'{other}'" in written for other in vector_index.SLOTS if other != slot)
 
 
 def test_the_fleet_gate_names_its_migration_file() -> None:

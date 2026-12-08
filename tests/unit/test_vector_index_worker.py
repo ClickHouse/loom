@@ -1,0 +1,958 @@
+"""The build of a namespace's document vector index (`knowledge_vector_index`): what a
+pass decides from the state rows, through a client that keeps the state, the chunks and
+the index of its namespaces and records every statement; and the statements whose
+rule lives in SQL, run on clickhouse-local against the tables as schemas/schema.sql has
+them.
+
+A defect these fail on: a stamp written for an index a newer reset replaced, a
+partition dropped while a fill statement can still commit, a walk that goes on after an
+erasure's reset, an index called ready before a catch-up walk copied nothing, a part
+without a graph counted as if it had one, a duplicate key, a graph larger than
+ClickHouse's cache or a recall under the floor called ready, an index vouched for after
+a process below the migration was live, a stale stamp renewed without a catch-up, a
+missing chunk the audit does not copy or count, dead rows left past their bound, a
+partition kept after the method is turned off or its namespace has no method row, a
+row deleted or a merge asked for on the index table, and a pass that costs more than
+the state read when no namespace has an index. The statements run on a real ClickHouse
+in tests/integration/test_vector_index_build.py.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.core.schema import vector_index_ddl
+from server.erasure.app import saga_steps
+from server.erasure.store import steps_chunk_vectors
+from server.knowledge.app import vector_index_build as build
+from server.knowledge.domain import vector_index as vi
+from server.knowledge.store import vector_index as repo
+from server.workers import pass_context
+from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, ddl, run
+
+ROOT = Path(__file__).resolve().parents[2]
+MODEL, WIDTH = "fake-ngram-4", 4
+ORG, NS = "o", "docs"
+SCOPE = (ORG, NS)
+EPOCH_MS = 1_800_000_000_000  # the age ClickHouse reports for a beat that never was
+Key = tuple[str, int, int]
+
+
+class _Embedder:
+    model_name, dim = MODEL, WIDTH
+
+
+def _doc(n: int, chunks: int = 2) -> list[Key]:
+    return [(f"doc://{n:03d}", i, 1) for i in range(chunks)]
+
+
+class _CH:
+    """The state rows, the chunks and the index rows of its namespaces, changed by the
+    statements the build issues, each of which it records. Ages are numbers that
+    `elapse` moves on, as ClickHouse's clock would."""
+
+    _client = object()
+
+    def __init__(self) -> None:
+        self.rows: dict[tuple[str, str], dict[str, Any]] = {}
+        self.times: dict[tuple[str, str], dict[str, int]] = {}
+        self.chunks: dict[tuple[str, str], dict[Key, bool]] = {}  # key -> live
+        self.index: dict[tuple[str, str], list[Key]] = {}
+        self.calls: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
+        self.builds: list[tuple[str, dict[str, Any], list[str]]] = []
+        self.below: tuple[int, bool] | Exception = (EPOCH_MS, False)
+        self.width = WIDTH
+        self.cache_bytes = 5 << 30
+        self.graph_bytes: dict[tuple[str, str], int] = {}
+        self.estimate: int | None = None  # None: no part holds a graph
+        self.blind_index = False  # the candidate statement finds nothing
+        self.twice = False  # the next fill inserts every row twice
+        self.after_fill: Any = None  # called after each fill statement
+
+    # -- what a test sets up --
+    def method(self, value: str, *, age_s: float = 3600, scope: tuple[str, str] = SCOPE) -> None:
+        row = self._row(scope)
+        row.update(method=value, method_age_ms=int(age_s * 1000))
+
+    def reset(self, version: int, *, pending: bool = False) -> None:
+        self._row(SCOPE).update(reset=version, reset_pending=int(pending))
+
+    def ready(self, *, age_s: float = 30, scope: tuple[str, str] = SCOPE, **detail: Any) -> None:
+        """A ready index of every live chunk, of this model and width, built and
+        audited ten minutes ago and vouched for `age_s` ago. A time in `detail` is
+        its age in seconds."""
+        self.index[scope] = [k for k, live in self.chunks.get(scope, {}).items() if live]
+        times = {vi.STARTED_AT: 700, vi.DROPPED_AT: 690, vi.READY_AT: 600, vi.AUDITED_AT: 600}
+        named = {"reset": 0, "model": MODEL, "width": WIDTH, **times, **detail}
+        self.times[scope] = {k: int(named.pop(k) * 1000) for k in list(named) if k in build._TIMES}
+        self._row(scope).update(
+            build=vi.READY, build_detail=json.dumps(named), build_age_ms=int(age_s * 1000)
+        )
+
+    def audit_due(self) -> None:
+        self.times[SCOPE][vi.AUDITED_AT] = vi.AUDIT_SECONDS * 1000
+
+    def add(self, *docs: int, live: bool = True, scope: tuple[str, str] = SCOPE) -> None:
+        for n in docs:
+            self.chunks.setdefault(scope, {}).update(dict.fromkeys(_doc(n), live))
+
+    def elapse(self, seconds: float) -> None:
+        ms = int(seconds * 1000)
+        for row in self.rows.values():
+            row["method_age_ms"] += ms
+            row["build_age_ms"] += ms
+        for times in self.times.values():
+            for key in times:
+                times[key] += ms
+
+    # -- what a test reads --
+    def state(self, scope: tuple[str, str] = SCOPE) -> vi.IndexState:
+        return vi.index_state(self._shown(scope))
+
+    def written(self) -> list[str]:
+        """The value of each `build` row written, in order."""
+        return [value for value, _, _ in self.builds]
+
+    def statements(self, text: str) -> list[dict[str, Any]]:
+        return [params for _, sql, params, _ in self.calls if text in sql]
+
+    # -- the statements --
+    def _row(self, scope: tuple[str, str]) -> dict[str, Any]:
+        blank = {"method": "", "method_age_ms": 0, "reset": 0, "reset_pending": 0}
+        blank.update(build="", build_detail="", build_age_ms=0)
+        return self.rows.setdefault(scope, {"org": scope[0], "namespace": scope[1], **blank})
+
+    def _shown(self, scope: tuple[str, str]) -> dict[str, Any]:
+        row = dict(self.rows[scope])
+        for key, age in self.times.get(scope, {}).items():
+            row[f"{key}_age_ms"] = age
+        return row
+
+    def _lacking(self, scope: tuple[str, str], p: dict[str, Any]) -> list[Key]:
+        have = set(self.index.get(scope, []))
+        return [
+            key
+            for key, live in sorted(self.chunks.get(scope, {}).items())
+            if live and p["after"] < key[0] <= p["upto"] and key not in have
+        ]
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        p = dict(params or {})
+        self.calls.append(("read", sql, p, dict(kw.get("settings") or {})))
+        scope = (p.get("org", ""), p.get("ns", ""))
+        if sql == repo.BUILD_STATES:
+            return [self._shown(s) for s in sorted(self.rows)]
+        if sql == repo.BUILD_STATE:
+            return [self._shown(scope)] if scope in self.rows else []
+        if sql == repo.ORPHANS:
+            return [
+                {"org": o, "namespace": n}
+                for (o, n), keys in sorted(self.index.items())
+                if keys and not self.rows.get((o, n), {}).get("method")
+            ]
+        if "_partition_id" in sql:  # the erasure step's read, and the parts read's
+            held = len(self.index.get(scope, []))
+            if not held:
+                return []
+            return [{"partition_id": f"{sorted(self.index).index(scope):x}", "n": held}]
+        if sql == repo.COUNTS:
+            keys = self.index.get(scope, [])
+            live = {k for k, alive in self.chunks.get(scope, {}).items() if alive}
+            dead = sum(k not in live for k in keys)
+            return [{"n": len(keys), "keys": len(set(keys)), "dead": dead}]
+        if sql in (repo.SAMPLE, repo.SAMPLE_ONE):
+            keys = sorted(set(self.index.get(scope, [])))[: p.get("n", 1)]
+            return [
+                {"source_uri": u, "chunk_idx": i, "doc_version": v, "embedding": [0.5] * WIDTH}
+                for u, i, v in keys
+            ]
+        if sql == repo.CANDIDATES:
+            keys = [] if self.blind_index else sorted(self.index.get((p["org"], p["idx"][0]), []))
+            return [
+                {"source_uri": u, "chunk_idx": i, "doc_version": v, "retired": 0}
+                for u, i, v in keys[: p["c"]]
+            ]
+        if sql == repo.EXACT_NEIGHBOURS:
+            own = (p["uri"], p["idx"], p["v"])
+            live = sorted(k for k, alive in self.chunks.get(scope, {}).items() if alive)
+            return [
+                {"source_uri": u, "chunk_idx": i, "doc_version": v}
+                for u, i, v in [k for k in live if k != own][: p["k"]]
+            ]
+        raise AssertionError(f"a read the build should not issue: {sql}")
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        p = dict(params or {})
+        self.calls.append(("read", sql, p, {}))
+        scope = (p.get("org", ""), p.get("ns", ""))
+        if "FROM loom.instances" in sql:
+            if isinstance(self.below, Exception):
+                raise self.below
+            return {"newest_age_ms": self.below[0], "live": int(self.below[1])}
+        if sql == vector_index_ddl.DECLARED:
+            return {"type_full": vector_index_ddl.index_type(self.width)} if self.width else None
+        if sql == repo.FILL_WAIT:
+            limit = vi.FILL_TIME_LIMIT_SECONDS * 1000
+            started = self.times.get((p["org"], p["ns"][0]), {}).get(vi.FILL_STARTED_AT)
+            return {"wait_ms": 0 if started is None else max(0, limit - started)}
+        if sql == repo.BATCH_END:
+            uris = sorted(k[0] for k in self.chunks.get(scope, {}) if k[0] > p["after"])
+            return {"upto": uris[: p["n"]][-1] if uris else "", "n": len(uris[: p["n"]])}
+        if sql == repo.MISSING:
+            return {"n": len(self._lacking(scope, p))}
+        if sql == repo.PARTS:
+            scopes = [sorted(self.index)[int(i, 16)] for i in p["ids"]]
+            held = sum(len(self.index[s]) for s in scopes)
+            estimate = held if self.estimate is None else self.estimate
+            graphs = sum(self.graph_bytes.get(s, 0) for s in scopes)
+            return {"parts": 1, "n": held, "estimate": estimate, "graph_bytes": graphs}
+        if sql == repo.INDEX_CACHE:
+            return {"bytes": self.cache_bytes}
+        raise AssertionError(f"a read the build should not issue: {sql}")
+
+    async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> None:
+        p = dict(params or {})
+        self.calls.append(("execute", sql, p, dict(settings or {})))
+        scope = (p.get("org", ""), p.get("ns", ""))
+        if sql == repo.WRITE_BUILD:
+            times = self.times.get(scope, {})
+            kept = {k: times[k] for k in p["keep"] if k in times}
+            self.times[scope] = {**kept, **dict.fromkeys(p["stamp"], 0)}
+            self._row(scope).update(build=p["value"], build_detail=p["detail"], build_age_ms=0)
+            self.builds.append((p["value"], json.loads(p["detail"]), list(p["stamp"])))
+        elif sql == repo.FILL:
+            rows = self._lacking(scope, p)
+            self.index.setdefault(scope, []).extend(rows * (2 if self.twice else 1))
+            self.twice = False
+            if self.after_fill:
+                self.after_fill()
+        elif sql == steps_chunk_vectors.DROP_PARTITION:
+            self.index[sorted(self.index)[int(p["partition_id"], 16)]] = []
+        else:
+            raise AssertionError(f"a statement the build should not issue: {sql}")
+
+
+@pytest.fixture
+def ch(monkeypatch: pytest.MonkeyPatch) -> _CH:
+    client = _CH()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    monkeypatch.setattr(build, "get_client", lambda: client)
+    monkeypatch.setattr(build, "get_embedder", lambda: _Embedder())
+
+    async def delete_build_row(org: str, namespace: str) -> None:
+        client.calls.append(("delete", "build row", {"org": org, "ns": namespace}, {}))
+        client.rows.pop((org, namespace), None)
+
+    monkeypatch.setattr(saga_steps, "delete_chunk_vector_build_row", delete_build_row)
+    return client
+
+
+def _drops(ch: _CH) -> int:
+    return len(ch.statements("DROP PARTITION ID"))
+
+
+async def _until(ch: _CH, value: str, *, passes: int = 8, step_s: float = 60) -> None:
+    """Passes a minute apart until the namespace's build says `value`."""
+    for _ in range(passes):
+        await build.run_once()
+        if ch.state().build == value:
+            return
+        ch.elapse(step_s)
+    raise AssertionError(f"the build is {ch.state().build}, not {value}: {ch.written()}")
+
+
+async def test_a_reset_newer_than_the_build_starts_a_rebuild(ch: _CH) -> None:
+    """A ready build that names an older reset is not vouched for: the pass writes
+    `building`, naming the newest reset, and no `ready` row."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready(reset=5)
+    ch.reset(9)
+
+    await build.run_once()
+
+    assert ch.written()[0] == vi.BUILDING and vi.READY not in ch.written()
+    _, detail, stamp = ch.builds[0]
+    assert (detail["reset"], detail["model"], detail["width"]) == (9, MODEL, WIDTH)
+    assert detail["phase"] == vi.PHASE_DROP and stamp == [vi.STARTED_AT]
+    # Of the old build's times only the fill start is carried: the drop waits it out.
+    assert ch.statements("INSERT INTO loom.chunk_vector_state")[0]["keep"] == [vi.FILL_STARTED_AT]
+    await _until(ch, vi.READY)
+    assert ch.state().detail["reset"] == 9
+
+
+async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> None:
+    """The whole life of a build: drop, fill, wait until every writer writes index
+    rows, a catch-up walk that copies nothing, the checks, `ready`."""
+    ch.add(1, 2, 3)
+    ch.add(4, live=False)  # a retired document: not copied
+    ch.method(vi.HNSW, age_s=0)
+
+    await build.run_once()  # begins, drops, fills; the catch-up waits out the writers
+    assert ch.written() == [vi.BUILDING, vi.BUILDING, vi.BUILDING]
+    assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2) + _doc(3))
+    assert ch.state().detail["phase"] == vi.PHASE_CATCH_UP
+    ch.elapse(60)
+    await build.run_once()  # 60 s after the drop: a write may still skip its index row
+    assert ch.state().build == vi.BUILDING
+    ch.elapse(60)
+    await build.run_once()
+
+    state = ch.state()
+    assert state.build == vi.READY
+    d = state.detail
+    assert (d["rows"], d["missing"], d["dead"], d["checked_recall"]) == (6, 0, 0, 1.0)
+    assert "phase" not in d and "cursor" not in d and "inserted" not in d
+    assert set(state.ages_ms) == set(vi.BUILD_TIMES)
+    assert set(ch.times[SCOPE]) == set(build._TIMES)  # the fill start is kept beside them
+    assert ch.statements("INSERT INTO loom.chunk_vectors")[0] == {
+        "org": ORG,
+        "ns": NS,
+        "model": MODEL,
+        "dim": WIDTH,
+        "after": "",
+        "upto": "doc://004",
+    }
+
+
+async def test_no_drop_inside_the_fill_time_limit(ch: _CH) -> None:
+    """A fill statement that started 30 s ago may still commit, so the rebuild drops
+    nothing until its time limit has passed."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready(reset=1, fill_started_at=30)
+    ch.reset(2)
+
+    await build.run_once()
+    assert ch.written() == [vi.BUILDING] and _drops(ch) == 0
+    assert ch.index[SCOPE] == _doc(1)
+    ch.elapse(60)
+    await build.run_once()
+    assert _drops(ch) == 0  # 90 s since the fill start
+    ch.elapse(31)
+    await build.run_once()
+    assert _drops(ch) == 1
+
+
+async def test_a_newer_reset_ends_the_walk_before_the_next_batch(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The state is read again before each batch: an erasure's reset written during
+    the first batch stops the walk, and the row is not written again."""
+    monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 2)
+    ch.add(1, 2, 3)
+    ch.method(vi.HNSW)
+    ch.after_fill = lambda: ch.reset(7, pending=True)
+
+    await build.run_once()
+
+    fills = ch.statements("INSERT INTO loom.chunk_vectors")
+    assert [(f["after"], f["upto"]) for f in fills] == [("", "doc://001")]
+    assert ch.written() == [vi.BUILDING, vi.BUILDING]  # the begin, and before the one batch
+    assert ch.builds[-1][2] == [vi.DROPPED_AT, vi.FILL_STARTED_AT]
+    # While the erasure's drop is to come the build does nothing; its second reset
+    # is the one a build starts from.
+    ch.after_fill = None
+    await build.run_once()
+    assert len(ch.builds) == 2 and len(ch.statements("INSERT INTO loom.chunk_vectors")) == 1
+    ch.reset(8)
+    await build.run_once()
+    assert ch.builds[2][1]["reset"] == 8 and ch.builds[2][1]["phase"] == vi.PHASE_DROP
+
+
+async def test_the_walk_writes_the_cursor_and_the_fill_start_before_each_batch(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 4)
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+
+    await build.run_once()
+
+    fills = ch.statements("INSERT INTO loom.chunk_vectors")
+    assert [(f["after"], f["upto"]) for f in fills] == [
+        ("", "doc://002"),
+        ("doc://002", "doc://004"),
+        ("doc://004", "doc://005"),
+    ]
+    before = [(d["cursor"], stamp) for _, d, stamp in ch.builds[1:4]]
+    assert before == [
+        ("", [vi.DROPPED_AT, vi.FILL_STARTED_AT]),
+        ("doc://002", [vi.FILL_STARTED_AT]),
+        ("doc://004", [vi.FILL_STARTED_AT]),
+    ]
+    order = [sql for _, sql, _, _ in ch.calls if sql in (repo.WRITE_BUILD, repo.FILL)]
+    assert order[1:7] == [repo.WRITE_BUILD, repo.FILL] * 3
+
+
+async def test_a_pass_out_of_budget_resumes_from_the_cursor(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 2)
+    ch.add(1, 2, 3)
+    ch.method(vi.HNSW)
+    clock = iter([0.0, 0.0, 1000.0, 1000.0, 1000.0])
+    monkeypatch.setattr(build.time, "monotonic", lambda: next(clock, 1000.0))
+
+    await build.run_once()  # one batch, then the budget is spent
+    assert ch.state().detail["cursor"] == "doc://001"
+    assert ch.index[SCOPE] == _doc(1)
+    monkeypatch.setattr(build.time, "monotonic", lambda: 0.0)
+    await build.run_once()
+    assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2) + _doc(3))
+    assert _drops(ch) == 0  # the partition held no row at the drop, and none after
+
+
+async def test_ready_needs_a_catch_up_pass_that_inserts_nothing(ch: _CH) -> None:
+    """A chunk written with no index row while the build filled is copied by the
+    catch-up walk, and the build is ready only after a walk that copied nothing."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    await build.run_once()
+    ch.add(3)  # a write that had not read the method yet
+    ch.elapse(120)
+
+    await build.run_once()
+    state = ch.state()
+    assert state.build == vi.BUILDING and state.detail["phase"] == vi.PHASE_CATCH_UP
+    assert set(_doc(3)) <= set(ch.index[SCOPE])
+    await build.run_once()
+    assert ch.state().build == vi.READY
+    assert len(ch.statements("INSERT INTO loom.chunk_vectors")) == 2  # the fill, the catch-up
+
+
+async def test_the_build_waits_for_the_graphs(ch: _CH) -> None:
+    """Over the rescoring bound the build stays `building`: ClickHouse's merges have
+    graphs to build, and the pass asks for none."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.estimate = vi.RESCORING_BOUND_ROWS
+    await build.run_once()
+    ch.elapse(120)
+    await build.run_once()
+    state = ch.state()
+    assert (state.build, state.detail["phase"]) == (vi.BUILDING, vi.PHASE_SETTLE)
+    assert state.detail["estimate"] == vi.RESCORING_BOUND_ROWS
+    ch.estimate = vi.RESCORING_BOUND_ROWS - 1
+    await build.run_once()
+    assert ch.state().build == vi.READY
+
+
+async def test_a_duplicate_key_rebuilds(ch: _CH) -> None:
+    """Two fills that both inserted a row leave a key twice: the uniqueness check
+    starts the build again from an empty partition."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.twice = True
+    await build.run_once()
+    assert len(ch.index[SCOPE]) == 8
+    ch.elapse(120)
+
+    await build.run_once()
+
+    assert _drops(ch) == 1 and ch.state().build == vi.BUILDING
+    assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2))
+    await _until(ch, vi.READY)
+
+
+async def test_a_graph_larger_than_the_cache_fails_with_both_figures(ch: _CH) -> None:
+    """The graphs of every ready namespace plus this one must fit 80% of the cache."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.method(vi.HNSW, scope=(ORG, "other"))
+    ch.rows[(ORG, "other")].update(
+        build=vi.FAILED, build_detail=json.dumps({"reset": 0, "graph_bytes": 10**12})
+    )
+    other = ("o2", "ready")  # the cache is ClickHouse's: every org's graphs share it
+    ch.add(7, scope=other)
+    ch.method(vi.HNSW, scope=other)
+    ch.ready(scope=other, graph_bytes=500)
+    ch.cache_bytes, ch.graph_bytes = 1000, {SCOPE: 301, other: 500}
+
+    await _until(ch, vi.FAILED, step_s=120)
+
+    d = ch.state().detail
+    assert (d["reason"], d["graph_bytes"], d["cache_bytes"]) == (vi.CACHE_TOO_SMALL, 801, 1000)
+    # A failed build is left until a newer reset: no statement for it, and no stamp.
+    failed = ch.rows[SCOPE]["build_detail"]
+    ch.elapse(300)
+    await build.run_once()
+    assert ch.state().build == vi.FAILED and ch.state().build_age_ms >= 300_000
+    assert ch.rows[SCOPE]["build_detail"] == failed
+    ch.reset(3)
+    ch.graph_bytes[SCOPE] = 300
+    await _until(ch, vi.READY, step_s=120)
+
+
+async def test_a_recall_check_below_the_floor_fails_with_the_value(ch: _CH) -> None:
+    ch.add(1, 2, 3)
+    ch.method(vi.HNSW)
+    ch.blind_index = True
+
+    await _until(ch, vi.FAILED, step_s=120)
+
+    d = ch.state().detail
+    assert (d["reason"], d["checked_recall"]) == (vi.RECALL_CHECK_FAILED, 0.0)
+    candidates = [c for c in ch.calls if c[1] == repo.CANDIDATES]
+    assert len(candidates) == 6  # every stored vector, up to thirty
+    assert candidates[0][3] == {
+        "vector_search_with_rescoring": 1,
+        "hnsw_candidate_list_size_for_search": vi.SEARCH_CANDIDATE_LIST,
+        "max_execution_time": vi.VERIFY_READ_SECONDS,
+    }
+
+
+def test_recall_is_the_share_of_the_exact_neighbours_found() -> None:
+    assert vi.recall([[1, 2, 3], [4]], [[1, 2, 9], [4, 5]]) == 3 / 5
+    assert vi.recall([], []) == 1.0 and vi.recall([[]], [[]]) == 1.0
+
+
+async def test_a_ready_build_is_vouched_for_each_pass(ch: _CH) -> None:
+    """Verify: the parts, one candidate read with a stored vector, and the row
+    written again, with every time of the build carried over."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready(age_s=70)
+    ch.graph_bytes[SCOPE] = 77
+
+    assert await build.run_once() == {vi.READY: 1, "swept": 0}
+
+    assert ch.written() == [vi.READY] and ch.state().build_age_ms == 0
+    assert ch.builds[0][2] == [] and ch.state().detail["graph_bytes"] == 77
+    assert ch.statements("INSERT INTO loom.chunk_vector_state")[0]["keep"] == list(build._TIMES)
+    assert len([c for c in ch.calls if c[1] == repo.CANDIDATES]) == 1
+    assert ch.statements("INSERT INTO loom.chunk_vectors") == [] and _drops(ch) == 0
+    assert [c for c in ch.calls if c[1] in (repo.MISSING, repo.COUNTS)] == []  # no audit yet
+
+
+async def test_a_heartbeat_below_the_migration_newer_than_the_stamp_rebuilds(ch: _CH) -> None:
+    """A process below the migration writes chunks with no index row and erases
+    without the drop. While one is live nothing is vouched for; once it is gone, an
+    index it beat after is built again."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready(age_s=60)
+    ch.below = (5_000, True)
+
+    await build.run_once()
+    assert ch.builds == []  # live: no stamp, no build
+    ch.elapse(120)
+    ch.below = (125_000, False)  # its last beat is older than the stamp was: 180 s
+    await build.run_once()
+
+    assert ch.written()[0] == vi.BUILDING and ch.builds[0][1]["phase"] == vi.PHASE_DROP
+    assert vi.READY not in ch.written()
+    # A beat older than the stamp is one the index was verified after.
+    ch.ready(age_s=60)
+    ch.builds.clear()
+    ch.below = (61_000, False)
+    await build.run_once()
+    assert ch.written() == [vi.READY]
+
+
+async def test_an_unreadable_fleet_writes_no_stamp(ch: _CH) -> None:
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+    ch.below = RuntimeError("the fleet cannot be read")
+
+    with pytest.raises(RuntimeError):
+        await build.run_once()
+    assert ch.builds == []
+
+
+async def test_a_stamp_older_than_ten_minutes_catches_up_first(ch: _CH) -> None:
+    """Nobody vouched for the index while the worker was away, so a chunk may be
+    missing: the catch-up walk runs before the row says `ready` again."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready(age_s=601)
+    ch.add(3)  # written while nobody audited
+
+    await build.run_once()
+
+    assert ch.written()[0] == vi.BUILDING and ch.builds[0][1]["phase"] == vi.PHASE_CATCH_UP
+    assert _drops(ch) == 0 and set(_doc(3)) <= set(ch.index[SCOPE])
+    await build.run_once()
+    state = ch.state()
+    assert state.build == vi.READY
+    assert state.ages_ms[vi.READY_AT] >= 600_000  # it keeps the time it was first ready
+
+
+async def test_the_audit_fills_a_missing_chunk_and_counts_it(ch: _CH) -> None:
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601)
+    ch.add(3)
+
+    await build.run_once()
+
+    state = ch.state()
+    assert state.build == vi.READY and sorted(ch.index[SCOPE]) == sorted(
+        _doc(1) + _doc(2) + _doc(3)
+    )
+    assert (state.detail["missing"], state.detail["dead"]) == (2, 0)
+    assert state.ages_ms[vi.AUDITED_AT] == 0 and "cursor" not in state.detail
+    # The fill start is written before the one insert, as in a build.
+    assert [stamp for _, _, stamp in ch.builds] == [[vi.FILL_STARTED_AT], [vi.AUDITED_AT]]
+    # An audit that finds nothing missing issues no insert and stamps no fill start.
+    ch.audit_due()
+    ch.builds.clear()
+    await build.run_once()
+    assert [stamp for _, _, stamp in ch.builds] == [[vi.AUDITED_AT]]
+    assert len(ch.statements("INSERT INTO loom.chunk_vectors")) == 1
+    assert ch.state().detail["missing"] == 0
+
+
+async def test_dead_rows_over_the_bound_rebuild(ch: _CH) -> None:
+    """Index rows whose chunk is no longer live: at a fifth of the partition they
+    stay, past it the index is built again."""
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601)
+    ch.add(1, live=False)  # 2 of 10 rows
+
+    await build.run_once()
+    assert ch.written() == [vi.READY] and ch.state().detail["dead"] == 2
+    ch.add(2, live=False)  # 4 of 10
+    ch.audit_due()
+    await build.run_once()
+
+    assert set(ch.written()[1:]) == {vi.BUILDING} and _drops(ch) == 1
+    assert ch.builds[1][1]["phase"] == vi.PHASE_DROP
+    await _until(ch, vi.READY)
+    assert sorted(ch.index[SCOPE]) == sorted(_doc(3) + _doc(4) + _doc(5))
+
+
+async def test_a_dead_row_in_a_build_older_than_seven_days_rebuilds(ch: _CH) -> None:
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601, ready_at=vi.DEAD_ROWS_SECONDS - 10)
+    ch.add(1, live=False)
+
+    await build.run_once()
+    assert ch.written() == [vi.READY]  # two dead rows in a build under seven days old
+    ch.elapse(20)
+    ch.audit_due()
+    await build.run_once()
+
+    assert ch.written()[1] == vi.BUILDING and ch.builds[1][1]["phase"] == vi.PHASE_DROP
+
+
+async def test_turning_off_drops_after_the_wait(ch: _CH) -> None:
+    """A namespace turned to `brute_force` keeps its partitions until every writer
+    has read the method and no fill statement can still commit."""
+    ch.add(1)
+    ch.ready(fill_started_at=3600)
+    ch.method(vi.BRUTE_FORCE, age_s=89)
+
+    assert await build.run_once() == {"waiting": 1, "swept": 0}
+    assert _drops(ch) == 0 and ch.builds == []
+    ch.elapse(1)
+    ch.times[SCOPE][vi.FILL_STARTED_AT] = 119_000
+    await build.run_once()
+    assert _drops(ch) == 0  # a fill statement may still commit
+    ch.elapse(1)
+    await build.run_once()
+
+    assert _drops(ch) == 1 and ch.index[SCOPE] == []
+    assert ch.builds == [(vi.OFF, {}, [])]
+    # Off is where it stays: the next pass reads the state and nothing else.
+    held = len(ch.calls)
+    await build.run_once()
+    assert [sql for _, sql, _, _ in ch.calls[held:]] == [repo.BUILD_STATES, repo.ORPHANS]
+
+
+async def test_a_partition_with_no_method_row_is_dropped(ch: _CH) -> None:
+    """Hourly: index rows of a namespace with no `method` row are dropped, and a
+    `build` row with no `method` row beside it is deleted."""
+    ch.add(1)
+    ch.index[SCOPE] = _doc(1)  # what a build wrote after an erasure deleted the state
+    ch.rows[(ORG, "gone")] = {**ch._row((ORG, "gone")), "build": vi.BUILDING}
+    ch.index[(ORG, "kept")] = _doc(2)
+    ch.method(vi.BRUTE_FORCE, scope=(ORG, "kept"))
+    ch.rows[(ORG, "kept")]["build"] = vi.OFF
+
+    assert await build.run_once() == {"swept": 2}
+
+    assert ch.index == {SCOPE: [], (ORG, "kept"): _doc(2)}
+    assert (ORG, "gone") not in ch.rows
+    assert [c[2] for c in ch.calls if c[0] == "delete"] == [{"org": ORG, "ns": "gone"}]
+
+
+async def test_a_pass_with_no_indexed_namespace_is_the_state_read(ch: _CH) -> None:
+    """No namespace's method is `hnsw`: the pass is one read of the state table, and
+    once an hour a read of the index table's partitions."""
+    ch.method(vi.BRUTE_FORCE, scope=(ORG, "plain"))
+    ch.rows[(ORG, "plain")]["build"] = vi.OFF
+    now = 1_000_000.0
+
+    for last_sweep, expected in (
+        (now - 60, [repo.BUILD_STATES]),
+        (now - 3600, [repo.BUILD_STATES, repo.ORPHANS]),
+        ("", [repo.BUILD_STATES, repo.ORPHANS]),
+    ):
+        ch.calls.clear()
+        ctx = pass_context.begin(build.WORKER, resume_cursor=str(last_sweep))
+        try:
+            with pytest.MonkeyPatch.context() as m:
+                m.setattr(build.time, "time", lambda: now)
+                assert await build.run_once() in ({}, {"swept": 0})
+        finally:
+            pass_context.clear()
+        assert [sql for _, sql, _, _ in ch.calls] == expected
+        # The cursor the next pass reads is the time of the last sweep.
+        assert ctx.cursor == (str(last_sweep) if len(expected) == 1 else str(int(now)))
+
+
+async def test_the_worker_issues_only_inserts_and_partition_drops_on_the_index_table(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over a whole life (build, audit, rebuild, turning off, the sweep) every
+    statement that changes `loom.chunk_vectors` is the fill's `INSERT` or the erasure
+    step's `DROP PARTITION ID`: never a row delete, a mutation or a merge request."""
+    monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 2)
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+    await _until(ch, vi.READY)
+    ch.add(1, 2, live=False)
+    ch.add(6)
+    ch.audit_due()
+    await build.run_once()  # the audit, which starts a rebuild
+    assert ch.state().build == vi.BUILDING
+    await _until(ch, vi.READY)
+    ch.elapse(120)
+    ch.method(vi.BRUTE_FORCE)
+    await build.run_once()
+    ch.index[(ORG, "orphan")] = _doc(9)
+    await build.run_once()
+
+    changing = re.compile(r"\b(INSERT INTO|ALTER TABLE|DELETE FROM|OPTIMIZE TABLE|TRUNCATE)\b")
+    issued = {
+        sql
+        for kind, sql, _, _ in ch.calls
+        if kind == "execute" and "loom.chunk_vectors" in sql and changing.search(sql)
+    }
+    assert issued == {repo.FILL, steps_chunk_vectors.DROP_PARTITION}
+    assert repo.FILL.startswith("INSERT INTO loom.chunk_vectors ")
+    assert "DROP PARTITION ID" in steps_chunk_vectors.DROP_PARTITION
+    assert ch.index == {SCOPE: [], (ORG, "orphan"): []}
+    # And no module of the build names a row delete, a mutation or a merge of the table.
+    for path in (
+        "server/knowledge/store/vector_index.py",
+        "server/knowledge/app/vector_index_build.py",
+        "server/knowledge/workers/vector_index.py",
+    ):
+        text = (ROOT / path).read_text()
+        assert not re.search(
+            r"(DELETE\s+FROM|ALTER\s+TABLE|OPTIMIZE\s+TABLE|TRUNCATE(\s+TABLE)?|UPDATE)\s+"
+            r"loom\.chunk_vectors\b",
+            text,
+        ), path
+
+
+def test_the_fill_statement_carries_its_time_limit_and_builds_no_graph() -> None:
+    assert repo.FILL_SETTINGS["max_execution_time"] == vi.FILL_TIME_LIMIT_SECONDS == 120
+    assert repo.FILL_SETTINGS["materialize_skip_indexes_on_insert"] == 0
+    assert "SETTINGS" not in repo.CANDIDATES  # 26.4 refuses a bound parameter there
+
+
+# --- the statements, on clickhouse-local ---
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+_USE = ["USE loom"]
+
+
+class _Local:
+    """The tables kept under `path`, each statement a clickhouse-local run."""
+
+    def __init__(self, path: Path, *tables: str) -> None:
+        self.path = path
+        run(["SET enable_quantized_codec = 1", *(ddl(t) for t in tables)], "SELECT 1", path=path)
+
+    def run(self, sql: str, **params: Any) -> list[dict[str, Any]]:
+        return run(_USE, sql, params, path=self.path)
+
+
+_CHUNK = (
+    "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, embedding_model, "
+    "embedding_dim, embedding, doc_version, doc_superseded_at, agent, user_id, session_id) "
+    "SELECT 'o', {ns:String}, {uri:String}, 0, 'text', {model:String}, {dim:UInt16}, "
+    f"if({{stored:Bool}}, {VECTOR}, []), {{v:UInt64}}, "
+    "if({superseded:Bool}, now(), NULL), 'a1', 'u1', 's1'"
+)
+_RETIRE = (
+    "INSERT INTO loom.chunk_supersessions (org, namespace, embedding_model, source_uri, "
+    "doc_version, superseded_at) SELECT 'o', 'docs', 'm', {uri:String}, 1, now()"
+)
+_INDEXED = (
+    "SELECT source_uri, doc_version, agent, user_id, session_id, length(embedding) AS width "
+    "FROM loom.chunk_vectors WHERE org = 'o' ORDER BY source_uri, doc_version"
+)
+
+
+@needs_clickhouse
+def test_the_fill_copies_live_chunks_of_the_index_width_only(tmp_path: Path) -> None:
+    """Only a live chunk of the namespace, the model and the index's width, inside the
+    range, with no index row yet, is copied, once, with its identity columns."""
+    ch = _Local(tmp_path, "chunks", "chunk_supersessions", "chunk_vectors")
+
+    def chunk(uri: str, **over: Any) -> None:
+        row = {"ns": "docs", "model": "m", "dim": 3072, "stored": True, "v": 1, "superseded": False}
+        ch.run(_CHUNK, uri=uri, **{**row, **over})
+
+    chunk("doc://b-live")
+    chunk("doc://c-twice")
+    chunk("doc://c-twice")  # the key in two chunk rows: one index row
+    chunk("doc://d-retired")
+    ch.run(_RETIRE, uri="doc://d-retired")
+    chunk("doc://e-superseded", superseded=True)
+    chunk("doc://f-other-model", model="m2")
+    chunk("doc://g-other-width", dim=1536)
+    chunk("doc://i-other-namespace", ns="other")
+    chunk("doc://j-indexed")
+    chunk("doc://k-new-version", v=1, superseded=True)
+    chunk("doc://k-new-version", v=2)
+    chunk("doc://z-past-the-range")
+    span = {"org": "o", "ns": "docs", "model": "m", "dim": 3072}
+    ch.run(repo.FILL, **span, after="doc://i", upto="doc://j-indexed")  # the one indexed row
+    assert [r["source_uri"] for r in ch.run(_INDEXED)] == ["doc://j-indexed"]
+
+    lacking = ch.run(repo.MISSING, **span, after="doc://a", upto="doc://y")
+    ch.run(repo.FILL, **span, after="doc://a", upto="doc://y")
+
+    assert int(lacking[0]["n"]) == 3
+    indexed = [
+        {**r, "doc_version": int(r["doc_version"]), "width": int(r["width"])}
+        for r in ch.run(_INDEXED)
+    ]
+    assert indexed == [
+        {"source_uri": uri, "doc_version": v, "agent": "a1", "user_id": "u1"}
+        | {"session_id": "s1", "width": 3072}
+        for uri, v in (
+            ("doc://b-live", 1),
+            ("doc://c-twice", 1),
+            ("doc://j-indexed", 1),
+            ("doc://k-new-version", 2),
+        )
+    ]
+    # Run again, it copies nothing.
+    assert int(ch.run(repo.MISSING, **span, after="doc://a", upto="doc://y")[0]["n"]) == 0
+    ch.run(repo.FILL, **span, after="doc://a", upto="doc://y")
+    assert len(ch.run(_INDEXED)) == 4
+    # The retired document's row would be a dead row; the counts say so.
+    ch.run(_RETIRE, uri="doc://b-live")
+    counts = ch.run(repo.COUNTS, org="o", ns="docs", model="m")[0]
+    assert {k: int(v) for k, v in counts.items()} == {"n": 4, "keys": 4, "dead": 1}
+    (end,) = ch.run(repo.BATCH_END, org="o", ns="docs", model="m", after="doc://d", n=3)
+    assert (end["upto"], int(end["n"])) == ("doc://g-other-width", 3)
+
+
+_INDEX_ROWS = (
+    "INSERT INTO loom.chunk_vectors (org, namespace, embedding_model, source_uri, chunk_idx, "
+    f"doc_version, embedding) SELECT 'o', 'docs', 'm', toString(number), 0, 1, {VECTOR} "
+    "FROM numbers({n:UInt32}) SETTINGS materialize_skip_indexes_on_insert = {graph:UInt8}"
+)
+
+
+@needs_clickhouse
+def test_the_rescoring_estimate_counts_a_part_without_a_graph_at_its_full_size(
+    tmp_path: Path,
+) -> None:
+    """A part that holds a graph adds the rows a candidate read rescores from it, at
+    most; a part written without one adds every row, since ClickHouse scans it."""
+    ch = _Local(tmp_path, "chunk_vectors")
+    ch.run(_INDEX_ROWS, n=5, graph=1)
+    ch.run(_INDEX_ROWS, n=4, graph=0)
+    ids = [r["partition_id"] for r in ch.run(repo.PARTITION_IDS, org="o", ns="docs", model="m")]
+    assert len(ids) == 1
+
+    parts = ch.run(repo.PARTS, table="chunk_vectors", ids=ids, graph_rows=2)[0]
+
+    assert (int(parts["parts"]), int(parts["n"])) == (2, 9)
+    assert int(parts["estimate"]) == 2 + 4 and int(parts["graph_bytes"]) > 0
+    assert int(ch.run(repo.PARTS, table="chunk_vectors", ids=ids, graph_rows=9)[0]["estimate"]) == 9
+    assert vi.RESCORED_ROWS_PER_GRAPH == 2560
+
+
+_STATE_ROW = (
+    "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, written_at) "
+    "SELECT 'o', {ns:String}, {slot:String}, {value:String}, {detail:String}, "
+    "now64(3) - toIntervalSecond({ago:Int32})"
+)
+
+
+@needs_clickhouse
+def test_the_state_read_computes_every_age_and_a_write_carries_the_times(
+    tmp_path: Path,
+) -> None:
+    """One row per namespace, each slot's newest row, with ClickHouse's own ages; a
+    `build` row keeps the times of the row it replaces that the writer names, stamps
+    the ones it asks for and lands as the newest."""
+    ch = _Local(tmp_path, "chunk_vector_state")
+    ch.run(_STATE_ROW, ns="docs", slot="method", value="hnsw", detail="{}", ago=100)
+    ch.run(_STATE_ROW, ns="docs", slot="reset", value="", ago=50, detail='{"reason": "reembed"}')
+    ch.run(
+        _STATE_ROW,
+        ns="erased",
+        slot="reset",
+        value="",
+        ago=5,
+        detail='{"drop": "pending", "reason": "erasure"}',
+    )
+    write = {"org": "o", "ns": "docs", "actor": "process:x"}
+
+    ch.run(repo.WRITE_BUILD, **write, value="building", detail='{"phase": "drop", "reset": 7}',
+           keep=[], stamp=[vi.STARTED_AT, vi.FILL_STARTED_AT])  # fmt: skip
+    ch.run(repo.WRITE_BUILD, **write, value="building", detail='{"phase": "fill"}',
+           keep=[vi.FILL_STARTED_AT, vi.STARTED_AT, vi.READY_AT], stamp=[vi.DROPPED_AT])  # fmt: skip
+
+    states = {s.namespace: s for s in map(vi.index_state, ch.run(repo.BUILD_STATES))}
+    assert set(states) == {"docs", "erased"}
+    docs = states["docs"]
+    assert (docs.method, docs.build, docs.reset_pending) == (vi.HNSW, vi.BUILDING, False)
+    assert 99_000 <= docs.method_age_ms < 160_000 and 0 <= docs.build_age_ms < 60_000
+    assert docs.reset > 0
+    assert {k: v for k, v in docs.detail.items() if k not in build._TIMES} == {"phase": "fill"}
+    assert set(docs.ages_ms) == {vi.STARTED_AT, vi.DROPPED_AT}
+    assert 0 <= docs.ages_ms[vi.DROPPED_AT] <= docs.ages_ms[vi.STARTED_AT] < 60_000
+    assert vi.FILL_STARTED_AT in docs.detail  # carried: the drop of an erasure waits on it
+    wait = ch.run(repo.FILL_WAIT, org="o", ns=["docs"])
+    assert 60_000 < int(wait[0]["wait_ms"]) <= 120_000
+    erased = states["erased"]
+    assert (erased.method, erased.build, erased.reset_pending) == ("", "", True)
+    assert erased.detail == {} and erased.ages_ms == {}
+    one = vi.index_state(ch.run(repo.BUILD_STATE, org="o", ns="docs")[0])
+    assert (one.reset, one.detail) == (docs.reset, docs.detail)
+    assert ch.run(repo.BUILD_STATE, org="o", ns="none") == []
+    # A write with nothing kept clears the times.
+    ch.run(repo.WRITE_BUILD, **write, value="off", detail="{}", keep=[], stamp=[])
+    off = vi.index_state(ch.run(repo.BUILD_STATE, org="o", ns="docs")[0])
+    assert (off.build, off.detail, off.ages_ms) == (vi.OFF, {}, {})
+
+
+@needs_clickhouse
+def test_the_orphans_are_the_namespaces_with_index_rows_and_no_method_row(
+    tmp_path: Path,
+) -> None:
+    ch = _Local(tmp_path, "chunk_vector_state", "chunk_vectors")
+    rows = (
+        "INSERT INTO loom.chunk_vectors (org, namespace, embedding_model, source_uri, chunk_idx, "
+        f"doc_version, embedding) SELECT {{org:String}}, {{ns:String}}, 'm', 'u', 0, 1, {VECTOR} "
+        "SETTINGS materialize_skip_indexes_on_insert = 0"
+    )
+    for org, ns in (("o", "indexed"), ("o", "off"), ("o", "orphan"), ("o2", "indexed")):
+        ch.run(rows, org=org, ns=ns)
+    ch.run(_STATE_ROW, ns="indexed", slot="method", value="hnsw", detail="{}", ago=1)
+    ch.run(_STATE_ROW, ns="off", slot="method", value="brute_force", detail="{}", ago=1)
+    ch.run(_STATE_ROW, ns="orphan", slot="build", value="building", detail="{}", ago=1)
+
+    assert ch.run(repo.ORPHANS) == [
+        {"org": "o", "namespace": "orphan"},
+        {"org": "o2", "namespace": "indexed"},
+    ]
