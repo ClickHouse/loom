@@ -363,6 +363,7 @@ OpName = Literal[
     "namespace.guide_get",
     "namespace.guide_history",
     "namespace.guide_set",
+    "namespace.history_coverage",
     "namespace.inventory",
     "namespace.join",
     "namespace.leave",
@@ -812,6 +813,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.guide_get",
     "namespace.guide_history",
     "namespace.guide_set",
+    "namespace.history_coverage",
     "namespace.inventory",
     "namespace.join",
     "namespace.leave",
@@ -4788,6 +4790,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "namespace.history_coverage": OpSpec(
+        "namespace.history_coverage",
+        "NamespaceHistoryCoverageInput",
+        "NamespaceHistoryCoverageBody",
+        "NamespaceHistoryCoverageOutput",
+        True,
+        "viewer",
+        "experimental",
+        500,
+        False,
+        True,
+    ),
     "namespace.inventory": OpSpec(
         "namespace.inventory",
         "NamespaceInventoryInput",
@@ -6330,6 +6344,13 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
         "coverage",
     ),
     "memory.list": (
+        (
+            "known_as_of",
+            "as_of",
+        ),
+        "coverage",
+    ),
+    "namespace.history_coverage": (
         (
             "known_as_of",
             "as_of",
@@ -21160,6 +21181,34 @@ class NamespaceGuideSetOutput(TypedDict, total=False):
     conflict: NotRequired[bool]
     revision: Required[int]
     current: NotRequired[Optional["NamespaceGuideGetOutput"]]
+
+
+class NamespaceHistoryCoverageInput(TypedDict, total=False):
+    "State what a read of a namespace at another time can answer for, without reading"
+
+    org: Required[str]
+    namespace: Required[str]
+    known_as_of: NotRequired[Optional[str]]
+    as_of: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+
+
+class NamespaceHistoryCoverageBody(TypedDict, total=False):
+    "State what a read of a namespace at another time can answer for, without reading"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    known_as_of: NotRequired[Optional[str]]
+    as_of: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+
+
+class NamespaceHistoryCoverageOutput(TypedDict, total=False):
+    coverage: Required["Coverage"]
+    coverage_start: NotRequired[Optional["Coverage"]]
+    changes: NotRequired[Optional[dict[str, int]]]
 
 
 class NamespaceInventoryInput(TypedDict, total=False):

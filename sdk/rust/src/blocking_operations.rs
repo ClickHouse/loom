@@ -3903,6 +3903,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::NamespaceRollbackOutput>, crate::CallFailure> {
         self.call("namespace.rollback", &request, options)
     }
+    /// Call `namespace.history_coverage`.
+    pub fn namespace_history_coverage(
+        &self,
+        request: crate::NamespaceHistoryCoverageInput,
+    ) -> Result<crate::NamespaceHistoryCoverageOutput, crate::Error> {
+        self.namespace_history_coverage_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.history_coverage` with per-request options and metadata.
+    pub fn namespace_history_coverage_with_options(
+        &self,
+        request: crate::NamespaceHistoryCoverageInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceHistoryCoverageOutput>, crate::CallFailure> {
+        self.call("namespace.history_coverage", &request, options)
+    }
     /// Call `namespace.taxonomy`.
     pub fn namespace_taxonomy(
         &self,

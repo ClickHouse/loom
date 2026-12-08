@@ -30,6 +30,7 @@ public sealed class LoomClient : IDisposable
         ["memory.get_by_id"] = new[] { "known_as_of", "as_of" },
         ["memory.bulk_get"] = new[] { "known_as_of", "as_of" },
         ["memory.list"] = new[] { "known_as_of", "as_of" },
+        ["namespace.history_coverage"] = new[] { "known_as_of", "as_of" },
     };
 
     private readonly string _baseUrl;

@@ -31,6 +31,9 @@ memory authority the heads and the refusal probe are the authority's own stateme
 the heads are read apart from the bounds, the ledger alone, and the probe matches its
 candidates in Postgres.
 
+`scope_coverage` states what such a read of a namespace would cover, at one instant or
+at the two ends of a period, from the same inputs and with no key, value or row read.
+
 A read of the past writes nothing: no touch, no recall count, no usage event.
 """
 
@@ -43,7 +46,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from server.core import pg
-from server.core.ch import get_client, sequential_reads
+from server.core.ch import caller_shaped, get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
     BackendUnavailableError,
@@ -51,20 +54,21 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.past_time import (
+    KIND_LEVELS,
     Coverage,
     Gap,
     GapReason,
     Instants,
     Kind,
-    KindCoverage,
     ValidBasis,
     bound_time,
     build_coverage,
+    kind_coverage,
     resolve_instants,
 )
 from server.identity.app.request_scope import request_scope
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
-from server.memory.domain.past_time import Decision, Verdict, decide
+from server.memory.domain.past_time import CHANGE_KINDS, Decision, Verdict, decide
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import history as history_store
 from server.memory.store import past_time as store
@@ -524,9 +528,12 @@ def _coverage(
     history: HistoryStart,
     window: Window | None,
     counted: bool = False,
+    every_kind: bool = False,
 ) -> Coverage:
     """The coverage of `answers`. `counted` (a list) puts on each gap the number of
-    answers it applies to."""
+    answers it applies to. `every_kind` (a statement of what the namespace can answer
+    for, which reads no content) names each kind after memory at the level
+    `KIND_LEVELS` gives it, and counts no basis: there is no answer to count."""
     tally = _Tally()
     for answer in answers:
         for reason in answer.gaps:
@@ -559,20 +566,17 @@ def _coverage(
         gap("below_precision")
     if tally.undated:
         gaps.append(Gap(kind=kind, reason="date_not_stated", count=tally.undated))
+    kinds = [kind_coverage(kind, retained_from=history.retained_from)]
+    if every_kind:
+        kinds += [kind_coverage(other) for other in KIND_LEVELS if other != kind]
     return build_coverage(
         instants,
         namespace=namespace,
-        kinds=[
-            KindCoverage(
-                kind=kind,
-                level="exact",
-                retained_from=bound_time(history.oldest) if history.oldest else None,
-            )
-        ],
+        kinds=kinds,
         gaps=gaps,
         todays=["access"],
         retention_days=None if window is None else window.days,
-        valid_basis=None if instants.world is None else ValidBasis(**tally.basis),
+        valid_basis=(None if instants.world is None or every_kind else ValidBasis(**tally.basis)),
     )
 
 
@@ -661,22 +665,40 @@ class HistoryStart:
     # off) or the history holds none.
     oldest: int = 0
 
+    @property
+    def retained_from(self) -> datetime | None:
+        """When the oldest version held was recorded; None when `oldest` is 0."""
+        return bound_time(self.oldest) if self.oldest else None
+
+    @classmethod
+    def of(cls, oldest: int, record_ns: int) -> HistoryStart:
+        """The start of a history whose oldest version stamp is `oldest`, 0 for a
+        history that holds none, against the time asked."""
+        return cls(after_asked=bool(oldest) and record_ns < oldest, oldest=oldest)
+
 
 async def _history_start(
-    org: str, namespace: str, record_ns: int, *, held: bool, fenced_users: Sequence[str] = ()
+    org: str,
+    namespace: str,
+    record_ns: int,
+    *,
+    held: bool,
+    fenced_users: Sequence[str] = (),
+    dated: bool = False,
 ) -> HistoryStart:
     """Whether the time asked is before retained history. `held` says the read found a
     version at or below the time asked inside the caller's scope: the answer is then no,
     with no statement. Otherwise one statement asks. With `past_time_retained_from` on,
-    the oldest version too, from an aggregate over the namespace's whole version range.
+    or with `dated` (a read whose answer is where the history starts), the oldest
+    version too, from an aggregate over the namespace's whole version range.
     `fenced_users` are the users an erasure's fence holds, lowercased: the history
     starts where it would without what that fence drops (`store.fenced_and`)."""
     scope = request_scope()
-    if settings.past_time_retained_from:
+    if dated or settings.past_time_retained_from:
         oldest = await history_store.earliest_version_in_namespace(
             org, namespace, scope=scope, fenced_users=fenced_users
         )
-        return HistoryStart(after_asked=bool(oldest) and record_ns < oldest, oldest=oldest)
+        return HistoryStart.of(oldest, record_ns)
     if held:
         return HistoryStart()
     before = await store.before_retained_history(
@@ -786,6 +808,105 @@ async def read_keys(
         instants, namespace, list(answers.values()), history=history, window=window
     )
     return PastRead(answers, coverage)
+
+
+# How a statement of what a namespace can answer for asks for less.
+_NARROW_COVERAGE = "a shorter window"
+
+
+@dataclass(frozen=True, slots=True)
+class ScopeCoverage:
+    """What a namespace's memory can answer for at one instant, or at the two ends of a
+    period, read with no row of content."""
+
+    # The block for the instant, or for the period's end.
+    at: Coverage
+    # The block for the period's start; None for an instant.
+    start: Coverage | None = None
+    # For a period, how many keys changed in it, by kind; None for an instant.
+    changes: dict[str, int] | None = None
+
+
+async def scope_coverage(
+    org: str, namespace: str, instants: Instants, *, since: Instants | None = None
+) -> ScopeCoverage:
+    """What a read of `namespace` at `instants` would say it covers, with no key, value
+    or row read: where the retained history starts inside the caller's scope, the
+    retention window in force and whether the instant is settled, as the reads of
+    content gather them (`_history_start`, `_window`, `_coverage`). With `since`, the
+    same for the start of the period, and the counts `memory.changes` gives for the
+    period (`store.change_counts`).
+
+    The oldest version is read whatever `past_time_retained_from` says: where the
+    history starts is this read's answer. Under the Postgres authority the read first
+    waits at the barrier a read by key waits at (`_admit`). The erasure fence is read
+    after the statements; when it holds a user they ran with, they run again without
+    what that fence drops, and a fence over the namespace answers as a namespace that
+    holds no history. Nothing in the answer says an erasure is pending. A store or a
+    ledger that fails fails the request; a read whose fence changed on each reading
+    is refused with a 503."""
+    started_s, now = int(time.time()), utc_now()
+    await _admit(org, namespace)
+    scope = request_scope()
+    with sequential_reads(), caller_shaped(narrow=_NARROW_COVERAGE):
+        _, _, registration = await store.bounds_and_heads(
+            org, namespace, [], instants.record_ns, scope=scope
+        )
+    window = _window(registration, now)
+    fence = Fence()
+    for _ in range(_PAGE_READINGS_MAX):
+        users = tuple(sorted(fence.users))
+        counts: dict[str, int] | None = None
+        with sequential_reads(), caller_shaped(narrow=_NARROW_COVERAGE):
+            history = await _history_start(
+                org, namespace, instants.record_ns, held=False, fenced_users=users, dated=True
+            )
+            if since is not None:
+                counts = await store.change_counts(
+                    store.ChangeQuery(
+                        org=org,
+                        namespace=namespace,
+                        agent=None,
+                        user_id=None,
+                        session_id=None,
+                        since_ns=since.record_ns,
+                        until_ns=instants.record_ns,
+                        retention_days=None if window is None else window.days,
+                        now_s=int(now.timestamp()),
+                        fenced_users=users,
+                    ),
+                    scope=scope,
+                )
+        held = await _fence(org, namespace, started_s)
+        if held.whole:
+            history, counts = HistoryStart(), None if since is None else {}
+        if held.whole or held == fence:
+            break
+        fence = held
+    else:
+        raise BackendUnavailableError(
+            f"the erasure ledger changed during each of {_PAGE_READINGS_MAX} readings of "
+            "the history; retry shortly",
+            operation="erasure_ledger",
+        )
+
+    def block(asked: Instants) -> Coverage:
+        return _coverage(
+            asked,
+            namespace,
+            [],
+            history=HistoryStart.of(history.oldest, asked.record_ns),
+            window=window,
+            every_kind=True,
+        )
+
+    return ScopeCoverage(
+        at=block(instants),
+        start=None if since is None else block(since),
+        changes=(
+            None if counts is None else {kind: int(counts.get(kind, 0)) for kind in CHANGE_KINDS}
+        ),
+    )
 
 
 # Reads whole versions by key and version (`store.version_rows`).
