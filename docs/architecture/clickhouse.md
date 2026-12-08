@@ -1509,14 +1509,14 @@ write, runs outside the lane and its deadline (`shared_context()`). So do the fi
 inline of three caches that would keep a refused read as every request's answer: the schema
 guard's ledger read and the code index's override-edge and constructor-edge probes
 (`shared_work()`). A reconnect's vector probe runs outside the lane as well, since the
-statement that reconnects may hold its caller's only width slot. The tracker-link snapshot
-and the tracker source registry refresh outside the lane too: a refused refresh keeps
-nothing, but it would log a warning each time and leave its call on the previous snapshot. A
-cache that keeps only reads that answered, such as the code index's coverage positive
-control, fills inside the lane. The history policy gate a `lead` leg passes runs before the
-leg enters the lane, and the tracker binding gate its history leg's op runs reads outside it
-(`shared_work()`), so their statements hold ordinary pool slots and are never refused as
-best-effort work.
+statements waiting on that reconnect may hold every width slot of their caller. The
+tracker-link snapshot and the tracker source registry refresh outside the lane too: a
+refused refresh keeps nothing, but it would log a warning each time and leave its call on
+the previous snapshot. A cache that keeps only reads that answered, such as the code index's
+coverage positive control, fills inside the lane. The history policy gate a `lead` leg
+passes runs before the leg enters the lane, and the tracker binding gate its history leg's
+op runs reads outside it (`shared_work()`), so their statements hold ordinary pool slots and
+are never refused as best-effort work.
 
 The review brief's build waits where `lead` is refused: its reads are its answer, while
 `lead`'s are extras. Its sections start more statements at once than a process's pool holds,

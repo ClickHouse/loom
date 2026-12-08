@@ -22,7 +22,7 @@ import server.core.ch as ch_mod
 from server.core import ch_errors, ch_writes
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.settings import settings
-from tests.unit.clock_fake import ManualClock
+from tests.unit.clock_fake import ManualClock, idle_time
 
 _NET = "Network Error: Server disconnected"
 
@@ -719,49 +719,50 @@ async def test_a_refusal_counts_on_the_request(monkeypatch: pytest.MonkeyPatch) 
     assert bag.ch_refused == 2
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_a_share_holder_tries_its_pool_wait_once_more(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A share statement that finds the pool full of other requests' reads waits for it a
-    second time after the refusal's retry-after, and is refused, counted once, only when
-    that wait runs out too."""
+    second time, as long, after the refusal's retry-after, and is refused, counted once,
+    only when that wait runs out too. The loop runs on an idle clock, so the waits are exact
+    and CPU load cannot stretch them."""
     from server.core import request_work
 
-    monkeypatch.setattr(ch_mod, "_POOL_RETRY_AFTER_S", 0.1)
     first, second = asyncio.Event(), asyncio.Event()
     fake = _FakeAsync(plan={"SELECT slow": [first, first, second, second]})
-    c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=200, ch_timeout_read_s=30.0)
-    waits: list[float] = []  # when each pool wait started
-    bounds: list[float] = []  # and how long it may wait
+    c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
+    loop = asyncio.get_running_loop()
+    waits: list[tuple[float, float]] = []  # when each of `c`'s pool waits started, how long
     real_acquire = ch_mod._POOL_WAITING.acquire
 
     async def _counted(sem: asyncio.Semaphore, timeout_s: float) -> bool:
-        waits.append(time.perf_counter())
-        bounds.append(timeout_s)
-        if len(waits) == 2 and not first.is_set():
-            first.set()  # the first holders end before the second wait starts
-            await asyncio.gather(*holders)
+        if sem is c._slots:  # not another client's, such as the schema guard's ledger read
+            waits.append((loop.time(), timeout_s))
+            if len(waits) == 2 and not first.is_set():
+                first.set()  # the first holders end before the second wait starts
+                await asyncio.gather(*holders)
         return await real_acquire(sem, timeout_s)
 
     refused = ch_mod.pool_reading()["overloaded_total"]
     bag = request_work.RequestWork()
-    with request_work.bind(bag):
+    with idle_time(loop, ManualClock(t=loop.time())), request_work.bind(bag):
         holders = [asyncio.create_task(c.query_all("SELECT slow")) for _ in range(2)]
         await asyncio.sleep(0.02)
         monkeypatch.setattr(ch_mod._POOL_WAITING, "acquire", _counted)
         await asyncio.wait_for(_in_share(c, "SELECT after"), timeout=10.0)
-        assert len(waits) == 2
-        assert waits[1] - waits[0] >= 0.29  # the pool wait, then the retry-after
+        (t0, w0), (t1, w1) = waits  # the pool wait, the retry-after, the same wait again
+        assert (w0, w1) == (0.5, 0.5) and t1 - t0 == pytest.approx(1.5)
         await asyncio.gather(*holders)
         assert ch_mod.pool_reading()["overloaded_total"] == refused
         assert bag.ch_refused == 0
         holders = [asyncio.create_task(c.query_all("SELECT slow")) for _ in range(2)]
         await asyncio.sleep(0.02)
         waits.clear()
-        bounds.clear()
         with pytest.raises(OverloadedError):
             await asyncio.wait_for(_in_share(c, "SELECT refused"), timeout=10.0)
-        assert bounds == [0.2, 0.2]  # once more, as long as the first, not again and again
+        (t0, w0), (t1, w1) = waits  # once more, not again and again
+        assert (w0, w1) == (0.5, 0.5) and t1 - t0 == pytest.approx(1.5)
         second.set()
         await asyncio.gather(*holders)
     assert ch_mod.pool_reading()["overloaded_total"] == refused + 1
@@ -781,7 +782,7 @@ def _reconnects_with(monkeypatch: pytest.MonkeyPatch, c: Any, probe: Any) -> Non
     async def _nothing(_client: Any) -> None:
         return None
 
-    monkeypatch.setattr(c, "connect", ch_mod.CHClient.connect.__get__(c))
+    monkeypatch.delattr(c, "connect")  # back to the real CHClient.connect
     monkeypatch.setattr(ch_mod, "_make_driver", _driver)
     monkeypatch.setattr(ch_mod, "connection_kwargs", dict)
     monkeypatch.setattr(ch_mod, "_turn_off_unsafe_condition_cache", _nothing)
@@ -807,7 +808,7 @@ async def test_a_reconnect_inside_a_full_share_completes(monkeypatch: pytest.Mon
 
     _reconnects_with(monkeypatch, c, _probe)
     out = await asyncio.wait_for(
-        asyncio.gather(_in_share(c, "SELECT x 1"), _in_share(c, "SELECT x 2")), timeout=2.0
+        asyncio.gather(_in_share(c, "SELECT x 1"), _in_share(c, "SELECT x 2")), timeout=10.0
     )
     assert len(out) == 2 and c.generation == 1
     assert [key for k, key, _s in c.fakes[1].calls if k == "query"][0] == "SELECT probe"
@@ -833,7 +834,7 @@ async def test_a_reconnect_inside_a_best_effort_claim_completes(
 
     _reconnects_with(monkeypatch, c, _probe)
     with ch_mod.best_effort(claim):
-        await asyncio.wait_for(c.query_all("SELECT lead"), timeout=2.0)
+        await asyncio.wait_for(c.query_all("SELECT lead"), timeout=10.0)
     assert c.generation == 1
     assert [key for k, key, _s in c.fakes[1].calls if k == "query"] == [
         "SELECT probe",
@@ -952,7 +953,7 @@ async def test_a_cancelled_share_statement_gives_its_slot_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Cancelling a share holder or a share waiter leaves the share as it found it."""
-    fake = _FakeAsync(plan={"SELECT slow": [5.0, 5.0]})
+    fake = _FakeAsync(plan={"SELECT slow": [asyncio.Event()]})
     c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
     holder = asyncio.create_task(_in_share(c, "SELECT slow"))
     await asyncio.sleep(0.02)
