@@ -1050,15 +1050,37 @@ export interface MemoryHistoryEntry {
   lock_mode?: string;
   lock_reason?: string;
   lock_until?: string | null;
+  // Who wrote the version, and its source.
+  actor?: string;
+  source_class?: string;
+  redaction_reason?: string;
+  /** `refused`: the text matches a deletion and is not returned. */
+  withheld?: string | null;
+  /** The record-time period the version stood for; `end` is null for the newest. */
+  held_for?: { start: string; end: string | null } | null;
+  /** When the retirement the version records took effect. */
+  retired_at?: string | null;
 }
 
-/** Version-by-version timeline for a single memory key. */
+/** Version-by-version timeline for a single memory key, newest first. `since` and `until`
+ *  are record times that keep the versions recorded after the one and by the other, and
+ *  `cursor` is the `next_cursor` of the page before, sent with the same period. A server
+ *  that does not read one of the three names it in `ignored_args` and answers the newest
+ *  versions: that is a failed read, not the period asked. */
 export async function memoryHistory(
   id: Identity,
   memoryKey: string,
   limit: number = 10,
-): Promise<{ rows: MemoryHistoryEntry[] }> {
-  return post("/v1/memory.history", { ...id, memory_key: memoryKey, limit });
+  period: { since?: string; until?: string; cursor?: string } = {},
+): Promise<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null }> {
+  const sent = Object.fromEntries(Object.entries(period).filter(([, value]) => value));
+  const out = await post<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null; ignored_args?: string[] }>(
+    "/v1/memory.history",
+    { ...id, memory_key: memoryKey, limit, ...sent },
+  );
+  const ignored = (out.ignored_args ?? []).filter((name) => name in sent);
+  if (ignored.length) throw new Error(`This server does not read ${ignored.join(", ")} on memory.history.`);
+  return out;
 }
 
 export interface RelatedMemoryRow {

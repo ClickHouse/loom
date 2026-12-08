@@ -5286,6 +5286,12 @@ type GuideRevision struct {
 	Chars     int64  `json:"chars"`
 }
 
+// HeldFor is a model used by Loom operations.
+type HeldFor struct {
+	Start string           `json:"start"`
+	End   Optional[string] `json:"end,omitempty"`
+}
+
 // HelpGetInput is the request to help.get.
 type HelpGetInput struct {
 	Org     *string `json:"org,omitempty"`
@@ -8203,6 +8209,56 @@ type MemoryBulkSetOutput struct {
 	StageMs            *map[string]float64 `json:"stage_ms,omitempty"`
 }
 
+// MemoryChange is a model used by Loom operations.
+type MemoryChange struct {
+	Agent             string           `json:"agent"`
+	UserID            string           `json:"user_id"`
+	SessionID         string           `json:"session_id"`
+	MemoryKey         string           `json:"memory_key"`
+	Kind              string           `json:"kind"`
+	VersionBefore     Optional[int64]  `json:"version_before,omitempty"`
+	VersionBeforeText Optional[string] `json:"version_before_text,omitempty"`
+	RecordedBefore    Optional[string] `json:"recorded_before,omitempty"`
+	VersionAfter      int64            `json:"version_after"`
+	VersionAfterText  *string          `json:"version_after_text,omitempty"`
+	RecordedAfter     string           `json:"recorded_after"`
+	ChangedAt         string           `json:"changed_at"`
+	Actor             *string          `json:"actor,omitempty"`
+	SourceClass       *string          `json:"source_class,omitempty"`
+	SourceTrace       *string          `json:"source_trace,omitempty"`
+	TextChanged       bool             `json:"text_changed"`
+	VersionsInWindow  int64            `json:"versions_in_window"`
+}
+
+// MemoryChangesInput is the request to memory.changes.
+type MemoryChangesInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Since     string           `json:"since"`
+	Until     Optional[string] `json:"until,omitempty"`
+	Agent     Optional[string] `json:"agent,omitempty"`
+	UserID    Optional[string] `json:"user_id,omitempty"`
+	SessionID Optional[string] `json:"session_id,omitempty"`
+	Kinds     *[]string        `json:"kinds,omitempty"`
+	Limit     *int64           `json:"limit,omitempty"`
+	Cursor    Optional[string] `json:"cursor,omitempty"`
+}
+
+// MemoryChangesOutput is the response from memory.changes.
+type MemoryChangesOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Since       string             `json:"since"`
+	Until       string             `json:"until"`
+	Changes     []MemoryChange     `json:"changes"`
+	Counts      map[string]int64   `json:"counts"`
+	Truncated   *bool              `json:"truncated,omitempty"`
+	NextCursor  Optional[string]   `json:"next_cursor,omitempty"`
+	Coverage    Coverage           `json:"coverage"`
+}
+
 // MemoryClearInput is the request to memory.clear.
 type MemoryClearInput struct {
 	Org            string           `json:"org"`
@@ -9053,14 +9109,17 @@ type MemoryHealthTypeRow struct {
 
 // MemoryHistoryInput is the request to memory.history.
 type MemoryHistoryInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     string  `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	MemoryKey string  `json:"memory_key"`
-	Limit     *int64  `json:"limit,omitempty"`
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Agent     string           `json:"agent,omitempty"`
+	UserID    *string          `json:"user_id,omitempty"`
+	SessionID *string          `json:"session_id,omitempty"`
+	RunID     *string          `json:"run_id,omitempty"`
+	MemoryKey string           `json:"memory_key"`
+	Limit     *int64           `json:"limit,omitempty"`
+	Since     Optional[string] `json:"since,omitempty"`
+	Until     Optional[string] `json:"until,omitempty"`
+	Cursor    Optional[string] `json:"cursor,omitempty"`
 }
 
 // MemoryHistoryOutput is the response from memory.history.
@@ -9070,37 +9129,44 @@ type MemoryHistoryOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Rows        []MemoryHistoryRow `json:"rows"`
+	NextCursor  Optional[string]   `json:"next_cursor,omitempty"`
 }
 
 // MemoryHistoryRow is a model used by Loom operations.
 type MemoryHistoryRow struct {
-	MemoryID        string           `json:"memory_id"`
-	Version         int64            `json:"version"`
-	VersionText     *string          `json:"version_text,omitempty"`
-	Value           json.RawMessage  `json:"value,omitempty"`
-	Confidence      float64          `json:"confidence"`
-	SourceTrace     *string          `json:"source_trace,omitempty"`
-	Pinned          *bool            `json:"pinned,omitempty"`
-	CreatedAt       string           `json:"created_at"`
-	ExpiresAt       Optional[string] `json:"expires_at,omitempty"`
-	TombstonedAt    Optional[string] `json:"tombstoned_at,omitempty"`
-	RedactedAt      Optional[string] `json:"redacted_at,omitempty"`
-	RedactionReason *string          `json:"redaction_reason,omitempty"`
-	ContentSHA256   *string          `json:"content_sha256,omitempty"`
-	Actor           *string          `json:"actor,omitempty"`
-	SourceClass     *string          `json:"source_class,omitempty"`
-	Agent           *string          `json:"agent,omitempty"`
-	WrittenAt       Optional[string] `json:"written_at,omitempty"`
-	Status          *string          `json:"status,omitempty"`
-	ConflictWith    *[]string        `json:"conflict_with,omitempty"`
-	Tags            *[]string        `json:"tags,omitempty"`
-	VerifiedAt      Optional[string] `json:"verified_at,omitempty"`
-	VerifiedBy      *string          `json:"verified_by,omitempty"`
-	VerifiedSHA256  *string          `json:"verified_sha256,omitempty"`
-	LockMode        *string          `json:"lock_mode,omitempty"`
-	LockReason      *string          `json:"lock_reason,omitempty"`
-	LockUntil       Optional[string] `json:"lock_until,omitempty"`
-	Withheld        Optional[string] `json:"withheld,omitempty"`
+	MemoryID        string            `json:"memory_id"`
+	Version         int64             `json:"version"`
+	VersionText     *string           `json:"version_text,omitempty"`
+	Value           json.RawMessage   `json:"value,omitempty"`
+	Confidence      float64           `json:"confidence"`
+	SourceTrace     *string           `json:"source_trace,omitempty"`
+	Pinned          *bool             `json:"pinned,omitempty"`
+	CreatedAt       string            `json:"created_at"`
+	ExpiresAt       Optional[string]  `json:"expires_at,omitempty"`
+	TombstonedAt    Optional[string]  `json:"tombstoned_at,omitempty"`
+	RedactedAt      Optional[string]  `json:"redacted_at,omitempty"`
+	RedactionReason *string           `json:"redaction_reason,omitempty"`
+	ContentSHA256   *string           `json:"content_sha256,omitempty"`
+	Actor           *string           `json:"actor,omitempty"`
+	SourceClass     *string           `json:"source_class,omitempty"`
+	Agent           *string           `json:"agent,omitempty"`
+	WrittenAt       Optional[string]  `json:"written_at,omitempty"`
+	Status          *string           `json:"status,omitempty"`
+	ConflictWith    *[]string         `json:"conflict_with,omitempty"`
+	Tags            *[]string         `json:"tags,omitempty"`
+	VerifiedAt      Optional[string]  `json:"verified_at,omitempty"`
+	VerifiedBy      *string           `json:"verified_by,omitempty"`
+	VerifiedSHA256  *string           `json:"verified_sha256,omitempty"`
+	LockMode        *string           `json:"lock_mode,omitempty"`
+	LockReason      *string           `json:"lock_reason,omitempty"`
+	LockUntil       Optional[string]  `json:"lock_until,omitempty"`
+	Withheld        Optional[string]  `json:"withheld,omitempty"`
+	ValidFrom       Optional[string]  `json:"valid_from,omitempty"`
+	ValidBasis      Optional[string]  `json:"valid_basis,omitempty"`
+	ValidTo         Optional[string]  `json:"valid_to,omitempty"`
+	RetiredAt       Optional[string]  `json:"retired_at,omitempty"`
+	Amend           *bool             `json:"amend,omitempty"`
+	HeldFor         Optional[HeldFor] `json:"held_for,omitempty"`
 }
 
 // MemoryImportCuratedInput is the request to memory.import_curated.

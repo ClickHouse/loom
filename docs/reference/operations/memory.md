@@ -407,6 +407,35 @@ Insert many memory entries in one batched CH insert.
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
 | `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, entity_resolution, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
 
+## `memory.changes`
+
+List the keys of a namespace that changed between two record times, how each changed and who wrote the change.
+
+`POST /v1/memory.changes` · MCP `loom_memory_changes` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `since` | `datetime` | required | Record time, exclusive: the state the changes are measured from. |
+| `until` | `datetime \| None` | `None` | Record time, inclusive, that the changes are measured to; unset reads at the time of the first page. |
+| `agent` | `str \| None` | `None` | Keep to one agent's keys; unset or `*` reads every agent the caller may read. |
+| `user_id` | `str \| None` | `None` | Keep to one user's keys, `-` for keys of no user; unset or `*` reads every user the caller may read. |
+| `session_id` | `str \| None` | `None` | Keep to one session's keys, `-` for keys of no session; unset or `*` reads every session the caller may read. |
+| `kinds` | `list[Literal['added', 'revised', 'retired', 'deleted', 'restored']]` | *(computed)* | Keep the page to these kinds. |
+| `limit` | `int` | `500` | At most this many changes a page, in key order. |
+| `cursor` | `str \| None` | `None` | `next_cursor` of the page before, sent with the same `since`, `until`, `agent`, `user_id`, `session_id` and `kinds`; `limit` may differ. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `since` | `datetime` | The two record times used; `until` is the first page's now when it was not sent. |
+| `until` | `datetime` |  |
+| `changes` | `list[MemoryChange]` | One entry a changed key, in key order. |
+| `counts` | `dict[str, int]` | How many keys changed, by kind, over the whole window, whatever `kinds` and `limit` say: the same on every page, except under a retention window, where each page counts again without the keys that have passed their deadline. |
+| `truncated` | `bool` | True when more changes of the asked kinds follow this page. |
+| `next_cursor` | `str \| None` | Present exactly when `truncated`: send it back as `cursor`. |
+| `coverage` | `Coverage` | What the answer covers and every reason it may be incomplete. |
+
 ## `memory.clear`
 
 Bulk-tombstone memories in one scope.
@@ -1181,10 +1210,14 @@ Enumerate the version history of one memory_key.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The key whose versions are listed. |
 | `limit` | `int` | `50` | At most this many versions, newest first. |
+| `since` | `datetime \| None` | `None` | Record time, exclusive: only versions recorded after it are listed. |
+| `until` | `datetime \| None` | `None` | Record time, inclusive: only versions recorded at or before it are listed. |
+| `cursor` | `str \| None` | `None` | `next_cursor` of the page before, sent with the same identity, key, `since` and `until`; the page continues below the last version that page covered. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[_MemoryHistoryRow]` | Every recorded version of the key, newest first, tombstoned and redacted ones included; empty when the key was never written. |
+| `next_cursor` | `str \| None` | Present while older revisions remain: send it back as `cursor`, with the same identity, key, `since` and `until`. |
 
 ## `memory.import`
 
