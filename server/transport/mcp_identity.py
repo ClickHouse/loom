@@ -1,9 +1,12 @@
 """MCP transport — caller identity / provenance resolution.
 
-Leaf module: client-name slugification, the session→agent cache, and the
-caller's default workspace (its namespace from `server.identity.app.caller_home`,
-which the token mint also asks for its `saves_to`). No imports back into
-``server.transport.mcp``; constants come from ``mcp_config``.
+Leaf module: client-name slugification, the session→agent cache, whether a call's
+org is filled with the caller's (`fills_caller_org`, read by the defaults fill, the
+pre-dispatch screen and the cell pre-check alike) and the org it then acts in
+(`acting_org`, read by the screen and the pre-check), and the caller's default
+workspace (its namespace from `server.identity.app.caller_home`, which the token mint
+also asks for its `saves_to`).
+No imports back into ``server.transport.mcp``; constants come from ``mcp_config``.
 """
 
 from __future__ import annotations
@@ -14,14 +17,16 @@ from typing import Any
 
 from server.auth import tenancy
 from server.auth.authz import acts_in_other_orgs
-from server.core import cell, cell_router
-from server.core.naming import slugify
+from server.code.app.common import plane_org_for
+from server.core.naming import present, slugify
 from server.identity.app.caller_home import (
     caller_org,
     default_and_readable,
     home_subject,
 )
-from server.operations.base import Role
+from server.operations.base import Operation, Role
+from server.transport import access_refusal as ar
+from server.transport import gates
 from server.transport.assistant_call import assistant_call
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT, _MCP_SESSION_AGENT_CAP
 
@@ -109,6 +114,34 @@ def _resolve_client_name(payload: Any, session_id: str | None) -> str | None:
 _DEFAULT_NOTE: ContextVar[str] = ContextVar("loom_default_namespace_note", default="")
 
 
+def fills_caller_org(op: Operation, auth: Any) -> bool:
+    """Whether a call of `op` naming no org gets the caller's (`mcp_call`'s defaults fill):
+    every op that takes an org but code.* and a tracker op whose org is optional, which
+    act in their plane's org (`gates.org_for_op`), as over HTTP. A tracker op gets the
+    caller's where its org is required (`tracker.source.*`, `tracker.contract`: MCP hides
+    `org` from the schema, `mcp_schemas._HIDDEN_IDENTITY_PROPS`, so the call cannot name
+    one), and a token's call where the deployment sets no tracker or code org
+    (`plane_org_for`): the gate would read only the token's own org, which an org-wide
+    token does not have. A call with no token (a single-user server) leaves an optional
+    org to the plane, as HTTP's `gates.with_single_user_identity` does, and its required
+    org is filled with the tracker plane's where one is set (`mcp_call`'s fill)."""
+    org = op.input_model.model_fields.get("org")
+    if org is None or op.name.startswith("code."):
+        return False
+    if not ar.is_plane_op(op.name):
+        return True
+    return org.is_required() or (auth is not None and not plane_org_for(op.name))
+
+
+def acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
+    """The org a call acts in: the one it names, else the caller's where the defaults fill
+    it in (`fills_caller_org`), else the op gate's (a plane's own org, the token's own)."""
+    named_org = present(arguments.get("org"))
+    if not named_org and fills_caller_org(op, auth) and (filled := caller_org(auth)):
+        return filled
+    return gates.resolve_org(op, named_org, auth)
+
+
 def note_default_namespace(filled: bool, namespace: str, auth: Any) -> None:
     """`auth`'s home is its creator's for a delegated token (`home_subject`);
     an agent's, direct or delegated, is its own namespace (`agents.home_of`)."""
@@ -150,16 +183,13 @@ async def _caller_defaults(
         return None
     # A platform admin or org-wide token places no org: where the cell does not hold its
     # own org, the cell check refuses it there (WRONG_CELL, or a 503), so it has no default
-    # here and the gate authorizes the org each call acts in. A cell recording new orgs (in
-    # `recording`, its directory answering `attaching`) records the org instead, at its
-    # defaults read as at its first call; one that cannot read the org's row answers 503.
+    # here and the gate authorizes the org each call acts in. A cell that records new orgs
+    # (`tenancy.records_new_orgs`) records the org instead, at its defaults read as at its
+    # first call; one that cannot read the org's row answers 503.
     here = (
         auth is None
         or tenancy.scoped_to(auth, org)
-        or (
-            cell.mode() == "recording"
-            and await cell_router.directory_answer() == cell_router.ATTACHING
-        )
+        or await tenancy.records_new_orgs()
         or await tenancy.is_held(org, unread_raises=True)
     )
     on_assistant = assistant_call() if assistant is None else assistant

@@ -183,7 +183,7 @@ def _shape_schema(schema: Any) -> Any:
 _HIDDEN_IDENTITY_PROPS = ("org", "agent", "user_id", "session_id", "consumer")
 
 
-def _strip_org_from_input_schema(schema: Any) -> Any:
+def _strip_org_from_input_schema(schema: Any, op_name: str) -> Any:
     """Relax identity-tuple fields on MCP input schemas.
 
     1. ``org``/``agent``/``user_id``/``session_id``/``consumer`` removed
@@ -193,7 +193,8 @@ def _strip_org_from_input_schema(schema: Any) -> Any:
        listing tokens on every turn of every session.
     2. ``namespace`` removed from ``required`` (kept in ``properties`` for
        power-user override): the server auto-fills it, and strict-schema
-       LLMs otherwise refuse or guess nonsense values.
+       LLMs otherwise refuse or guess nonsense values. A tracker op keeps it
+       required: it names a tracker index, which no default fills.
 
     The wire-level fields stay accepted by the server — purely a schema
     shape change to keep the LLM's surface narrow.
@@ -206,7 +207,8 @@ def _strip_org_from_input_schema(schema: Any) -> Any:
         out["properties"] = {k: v for k, v in props.items() if k not in _HIDDEN_IDENTITY_PROPS}
     req = out.get("required")
     if isinstance(req, list):
-        out["required"] = [r for r in req if r not in (*_HIDDEN_IDENTITY_PROPS, "namespace")]
+        filled = () if op_name.startswith("tracker.") else ("namespace",)
+        out["required"] = [r for r in req if r not in (*_HIDDEN_IDENTITY_PROPS, *filled)]
     return out
 
 
