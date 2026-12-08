@@ -149,7 +149,7 @@ export function Browse() {
     // A join, withdraw or leave that answered after the org changed reads nothing: the page
     // now shows the other org, whose own read must stay the latest.
     if (identity.org !== useStore.getState().identity?.org) return;
-    const n = ++loads.current;
+    const read = ++loads.current;
     setRefreshing(true);
     let failed: unknown = null;
     Promise.all([
@@ -162,7 +162,7 @@ export function Browse() {
       // could not be checked.
       sharedMine(identity.org).catch(() => null),
     ]).then(([browseRows, mineResult]) => {
-      if (!live() || n !== loads.current) return;
+      if (!live() || read !== loads.current) return;
       setRefreshing(false);
       setError(failed);
       // Repositories are surfaced in the Repositories section, not as joinable memory. The server

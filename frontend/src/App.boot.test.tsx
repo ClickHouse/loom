@@ -489,6 +489,15 @@ describe("boot order", () => {
     expect(grantsRead(read, "lab")).toBe(false);
   });
 
+  it("keeps a waiting list it cannot read, and decides nothing", async () => {
+    window.history.replaceState(null, "", "/");
+    localStorage.setItem(pendingKey("alice", ORG), "{");
+    bootWith([member("lab", "writer")], {}, []);
+    await until(() => useStore.getState().identity !== null);
+    await settle();
+    expect(localStorage.getItem(pendingKey("alice", ORG))).toBe("{");
+  });
+
   it("corrects the namespace when membership disagrees with the claims, once", async () => {
     // Saved pick is a joined namespace the claims do not carry: the provisional
     // paint uses the first claim; list_mine then says the pick is reachable.
