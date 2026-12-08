@@ -25,6 +25,7 @@ def _orgs_filter(orgs: Sequence[str] | None) -> tuple[str, dict[str, Any]]:
         return "", {}
     return f" AND {_IN_ORGS}", {"orgs": list(orgs)}
 
+
 # ----------------------------------------------------------------------
 # Schema.status — diff migrations against system.tables
 # ----------------------------------------------------------------------

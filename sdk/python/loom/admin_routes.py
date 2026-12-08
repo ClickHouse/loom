@@ -26,7 +26,7 @@ class AdminRoutes:
         self._agent = agent
 
     async def audit_summary(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/audit.summary` (platform_admin). Aggregate audit_log by event_type in a window."""
+        """`POST /v1/admin/audit.summary` (platform_admin). Aggregate audit_log by event_type in a window, over the orgs the caller may read."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/audit.summary", json=body or {}
         )
