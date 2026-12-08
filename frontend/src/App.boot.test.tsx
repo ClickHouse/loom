@@ -244,13 +244,14 @@ describe("boot order", () => {
 
   /** Boot with these membership rows (or list_mine failing with that status), `grants`
    *  answering alice's row (or a refusal's status) per namespace, and the waiting list saved
-   *  at the last visit. */
+   *  at the last visit (none written when empty, so a list a test saved under another key
+   *  stays as it was). */
   function bootWith(
     rows: object[] | number,
     grants: Record<string, { role: string; by: string } | number>,
     saved: string[],
   ) {
-    localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(saved));
+    if (saved.length) localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(saved));
     const read = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       const path = url
@@ -344,8 +345,10 @@ describe("boot order", () => {
     // alice's writer request on lab waits in another org; here ann granted her writer on a lab.
     localStorage.setItem(pendingKey("alice", "beta"), JSON.stringify(["lab::writer"]));
     const read = bootWith([member("lab", "writer")], { lab: { role: "writer", by: "ann" } }, []);
-    await until(() => read.mock.calls.some(([u]) => String(u).includes("namespace.list_mine")));
+    // The check writes this org's list once it is done; deciding a request reads its grants.
+    await until(() => localStorage.getItem(pendingKey("alice", ORG)) === "[]");
     await settle();
+    expect(grantsRead(read, "lab")).toBe(false);
     expect(screen.queryByText(/approved your writer request on lab/)).toBeNull();
     expect(localStorage.getItem(pendingKey("alice", "beta"))).toBe(JSON.stringify(["lab::writer"]));
   });
