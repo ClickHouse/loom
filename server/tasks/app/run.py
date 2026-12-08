@@ -38,6 +38,7 @@ from server.core.errors import (
 from server.core.naming import SENTINEL, named, names_session
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
+from server.knowledge.app.readable import readable_namespaces
 from server.memory.app import run_feedback, run_retention
 from server.observability.run_context import current_session_run, set_ledger_run
 from server.operations.read_projection import project_rows
@@ -1375,18 +1376,21 @@ def _run_window(row: RunLedgerRow) -> tuple[datetime, datetime]:
 
 
 async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
-    """What the run was served in the namespace, under its own id and, while it was open,
-    under the run of the session it was opened in, beside what its last `run.complete`
-    kept as relied on. A failed receipt read fails the op: a partial answer would print a
-    report as having no record."""
+    """What the run was served in the namespace and in the others the call names, under
+    its own id and, while it was open, under the run of the session it was opened in,
+    beside what its last `run.complete` kept as relied on. A failed receipt read fails
+    the op: a partial answer would print a report as having no record."""
+    # Each named namespace is checked as a read of its own before the run row is read,
+    # so a refusal does not depend on whether the run exists.
+    namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
     ch = get_client()
     existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
     if existing is None:
         return RunRelianceOutput(found=False)
     reported = [str(k) for k in (existing.get("memories_used") or [])]
-    # The stored session run can be a client's (`session_run_of`), so it chooses receipts
-    # inside the namespace the caller was authorized on and never widens it.
-    session_run = session_run_of(_parse_metadata(existing.get("metadata")))
+    # A run label is a client's own value, and the stored session run can be a client's
+    # too (`session_run_of`): a label chooses which receipts are listed, never whose,
+    # inside the namespaces its caller named and may read, and the run's own window.
     # Refused to narrowed tokens, as run.get: a run's receipts name rows other users wrote.
     served, truncated = await runs_store.receipted_items(
         ch,
@@ -1394,12 +1398,15 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         input.namespace,
         str(existing["run_id"]),
         reported,
-        session=(session_run, *_run_window(existing)) if session_run else None,
+        window=_run_window(existing),
+        session=session_run_of(_parse_metadata(existing.get("metadata"))),
+        others=namespaces[1:],
     )
     return RunRelianceOutput(
         found=True,
         items=[
             RunRelianceItem(
+                namespace=item.namespace,
                 kind=item.kind,
                 key=item.key,
                 state=item.state,
@@ -1409,7 +1416,7 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
                 ],
                 last_served_at=_iso(item.last_served),
             )
-            for item in reliance(served, [Reported(key) for key in reported])
+            for item in reliance(served, [Reported(key) for key in reported], input.namespace)
         ],
         truncated=truncated,
     )

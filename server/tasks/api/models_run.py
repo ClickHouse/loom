@@ -20,6 +20,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import SENTINEL, named, names_session
+from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.tasks.domain.budgets import BudgetKind
@@ -423,6 +424,10 @@ class RunRelianceInput(BaseModel):
     namespace: str
     # The run whose reads and report are listed.
     run_id: str = Field(min_length=1, max_length=128)
+    # Also list what the run was served from these namespaces (`@me` is the end user's
+    # personal collection). Each must be one the caller may read as a viewer, else the
+    # call is refused (403). Empty: the run's namespace alone.
+    namespaces: NamedNamespaces = Field(default_factory=list)
 
 
 class RunRelianceRevision(BaseModel):
@@ -434,6 +439,9 @@ class RunRelianceRevision(BaseModel):
 
 
 class RunRelianceItem(BaseModel):
+    # The namespace that holds the item: the run's, or one the call named. Empty only
+    # in an answer of a build that does not send it: the item is then the run's.
+    namespace: str = ""
     # `memory`, `document` or `skill`. A plain string: a reader of a stored value takes
     # one it does not know.
     kind: str
