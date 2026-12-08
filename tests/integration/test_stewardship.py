@@ -588,15 +588,19 @@ async def test_curator_status_serves_the_counts_and_the_last_reminder(
 def _timed_status(team: _Team) -> float:
     """The milliseconds one `curator.status` with no section named took. A call the
     namespace's rate limit refuses waits the time the refusal names and is sent again;
-    only the answered call is timed."""
+    only the answered call is timed. Every other answer is a 200 that holds the counts
+    and names no read it could not make: the server computes two calls at once, so a
+    call waits its turn and its statements are never refused for a connection."""
     for _ in range(20):
         started = time.perf_counter()
         response = team.refused("curator.status")
         took = (time.perf_counter() - started) * 1000
         if response.status_code != 429:
             assert response.status_code == 200, response.text[:300]
-            section = response.json()["stewardship"]
+            answer = response.json()
+            section = answer["stewardship"]
             assert section["by_state"] == {"never_reviewed": MAX_ITEMS}, section
+            assert not answer.get("degraded"), answer["degraded"]
             return took
         time.sleep(float(response.json()["detail"].get("retry_after_s") or 1))
     raise AssertionError("curator.status was refused by the rate limit twenty times")
@@ -611,7 +615,8 @@ def test_curator_status_with_500_items_stays_inside_its_budget(
     a time, stay inside the budget the deployment holds the op to, which is the op's
     budget times the deployment's multiplier: eight callers share the server's
     processes, so their latency follows the host's free cores and not the op alone.
-    Fails when the section makes a call at the ceiling cost more than the op may."""
+    Fails when the section makes a call at the ceiling cost more than the op may, or
+    when one of the eight is refused or answers without a section it could not read."""
     team = _Team(control_plane_url, mint_test_token, "steward-status")
     _at_the_ceiling(team, ch_client, [f"glossary/term-{n:03d}" for n in range(MAX_ITEMS)])
     _timed_status(team)  # warm the grant and alias caches

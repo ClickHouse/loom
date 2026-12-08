@@ -1091,6 +1091,128 @@ async def test_the_section_is_in_the_default_set_and_gathered_with_the_others(
     assert out.proposals is not None
 
 
+# ---------------------------------------------------------------- the calls of one process
+
+# Every read of a section this file answers: a statement of the recording client below.
+_READS = (
+    (store, "pass_mode"),
+    (run, "pass_rows"),
+    (store, "proposal_queue"),
+    (store, "proposals_filed"),
+    (store, "proposals_decided"),
+    (store, "harmed"),
+    (store, "failed_keys"),
+    (store, "rows_by_key"),
+    (store, "rows_tagged"),
+    (store, "served_days"),
+    (store, "unpinned_ids"),
+    (store, "pinned_rows"),
+    (store, "shown_chars"),
+    (store, "usage_labelled"),
+    (store, "used_since"),
+    (curator_status, "statuses_by_ids"),
+    (curator_status, "stale_links"),
+    (curator_status, "current_guide"),
+    (curator_status, "budget_snapshot"),
+    (curator_status, "revisions_for"),
+    (curator_status, "inbox_owned_by"),
+    (curator_status.reminder_store, "reminder_inbox"),
+    (curator_status.reminder_tasks, "last_reminder"),
+    (curator_status.stewardship, "attention"),
+)
+
+
+class _InFlight:
+    """The statements the handler's reads hold at once. Each read holds its statement
+    for three turns of the loop, so the reads gathered with it have started theirs."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = self.peak = 0
+        for module, name in _READS:
+            monkeypatch.setattr(module, name, self._held(getattr(module, name)))
+
+    def _held(self, read: Any) -> Any:
+        async def statement(*args: Any, **kwargs: Any) -> Any:
+            self.now += 1
+            self.peak = max(self.peak, self.now)
+            try:
+                for _ in range(3):
+                    await asyncio.sleep(0)
+                return await read(*args, **kwargs)
+            finally:
+                self.now -= 1
+
+        return statement
+
+
+async def test_the_calls_of_a_process_hold_the_statements_of_two_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when eight calls at once hold more statements than `CALLS_AT_ONCE` of them:
+    each call starts every section side by side, and the connections eight ask for are
+    more than a process's pool holds, so the statements past it are refused. A call
+    that waits its turn still answers every section."""
+    _store(monkeypatch, pinned=[(1, 40)], rows=[_row(1, "team/sla")])
+    _stewardship_reads(monkeypatch, attention=WAITS, inbox="desk")
+    monkeypatch.setattr(
+        curator_status, "_computing", asyncio.Semaphore(curator_status.CALLS_AT_ONCE)
+    )
+    held = _InFlight(monkeypatch)
+    await _status()
+    alone, held.peak = held.peak, 0
+    assert alone >= 10, alone
+
+    answers = await asyncio.gather(*(_status() for _ in range(8)))
+
+    assert held.peak == alone * curator_status.CALLS_AT_ONCE, (held.peak, alone)
+    assert held.now == 0
+    for out in answers:
+        assert out.stewardship is not None and out.stewardship.by_state == WAITS.by_state
+        assert out.proposals is not None and out.primer is not None and out.primer.pinned == 1
+
+
+async def test_a_call_that_fails_or_is_cancelled_gives_its_turn_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call that raised, or one cancelled while it computed or while it
+    waited its turn, keeps a turn: the calls after it would wait for ever."""
+    _store(monkeypatch)
+    monkeypatch.setattr(
+        curator_status, "_computing", asyncio.Semaphore(curator_status.CALLS_AT_ONCE)
+    )
+    reading: list[str] = []
+    every_turn_taken, leave = asyncio.Event(), asyncio.Event()
+    answered = run.pass_rows
+
+    async def pass_rows(org: str, namespaces: list[str], lower: int, limit: int) -> list[Any]:
+        # One read a call: the newest pass row.
+        reading.append(org)
+        if len(reading) == curator_status.CALLS_AT_ONCE:
+            every_turn_taken.set()
+        await leave.wait()
+        raise BackendUnavailableError("the pass row could not be read")
+
+    monkeypatch.setattr(run, "pass_rows", pass_rows)
+    computing = [asyncio.create_task(_status()) for _ in range(curator_status.CALLS_AT_ONCE)]
+    await asyncio.wait_for(every_turn_taken.wait(), timeout=5)
+    assert curator_status._computing.locked()
+    waiting = asyncio.create_task(_status())
+    for _ in range(3):  # the call reaches the wait for its turn
+        await asyncio.sleep(0)
+    assert len(reading) == curator_status.CALLS_AT_ONCE
+    waiting.cancel()
+    computing[0].cancel()
+    leave.set()
+    results = await asyncio.gather(*computing, waiting, return_exceptions=True)
+    assert isinstance(results[0], asyncio.CancelledError)
+    assert all(isinstance(r, BackendUnavailableError) for r in results[1:-1])
+    assert isinstance(results[-1], asyncio.CancelledError)
+
+    monkeypatch.setattr(run, "pass_rows", answered)
+    answers = await asyncio.wait_for(asyncio.gather(*(_status() for _ in range(4))), timeout=5)
+    assert all(out.proposals is not None for out in answers)
+
+
 # ---------------------------------------------------------------- whether the pass runs
 
 

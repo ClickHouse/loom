@@ -244,6 +244,7 @@ Under the state the card lists each entry of [`setup`](#what-the-curator-needs) 
 | Stored opinions               | The namespace's last 100 pass rows, each under 6,000 characters of metadata: about 600 KB at the largest, read on an administrator's call.                                                      |
 | The prerequisites             | One read each: the registry row, the classification, the schema versions of the live replicas, the org's model switch, the guide's current revision, and the namespace's cap and 24-hour spend. |
 | The whole call                | A p99 budget of 1,500 ms (`OP_BUDGETS_P99_MS` in `server/settings/catalog.py`).                                                                                                                 |
+| Calls at once                 | Two in a process (`CALLS_AT_ONCE`); a call past them waits its turn. One call holds 22 ClickHouse connections at its widest, so two hold 44 of a pool of 64.                                    |
 
 A `flagged`, `pin` or `unpin` section with a read over its bound answers `unavailable: "too_large"` with no items, because a cut list would read as the whole one, and so does the `primer`, whose pinned tokens would be those of a part. The other sections still answer.
 

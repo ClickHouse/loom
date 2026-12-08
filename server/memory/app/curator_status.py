@@ -16,8 +16,10 @@ lists what the model answered about each pending proposal, read back from the pa
 (`curator_opinions`). The `budget` section gives the namespace's daily cost cap and the
 curator's share of it. The `stewardship` section counts the items under stewardship by
 state, as `stewardship.list` does, and names the inbox of the weekly reminder with the
-newest reminder posted there. No model is called and nothing is written. The transport admits
-a namespace admin with a whole-namespace read scope before any read here
+newest reminder posted there. No model is called and nothing is written. A process
+computes `CALLS_AT_ONCE` calls at once, so the calls together hold a part of its
+ClickHouse pool and a call past them waits its turn. The transport admits a namespace
+admin with a whole-namespace read scope before any read here
 (docs/architecture/curator.md)."""
 
 from __future__ import annotations
@@ -105,7 +107,20 @@ class _Pin:
     tokens: int
 
 
+# The calls a process computes at once; a call past them waits its turn. A call that
+# names no section holds 22 ClickHouse connections at its widest: two such calls leave
+# the other operations a third of a pool of 64, and three ask for more than the pool
+# holds, so a statement past it waits and is refused once it has waited `ch_pool_wait_ms`.
+CALLS_AT_ONCE = 2  # not a setting: one call's width against the pool sets it
+_computing = asyncio.Semaphore(CALLS_AT_ONCE)
+
+
 async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutput:
+    async with _computing:
+        return await _status(input)
+
+
+async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
     wanted = set(input.sections) or set(codes.STATUS_SECTIONS)
     org, ns = input.org, input.namespace
     (
