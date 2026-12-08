@@ -37,6 +37,4 @@ def admit(
     if held:
         raise ChecksRequiredError(held, narrowed=suite.narrowed)
     if unanswered:
-        raise BackendUnavailableError(
-            "the regression suites of the namespace could not be read; nothing was written"
-        )
+        raise BackendUnavailableError(suite_gate.SUITES_UNREAD)

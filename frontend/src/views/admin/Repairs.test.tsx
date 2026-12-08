@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "../../test/rtl";
+import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api/maintenance";
@@ -186,7 +186,7 @@ describe("RepairsPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Roll back" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
-      "Not rolled back: a required regression suite holds 51 of these memories. Record passing results for each content hash on the suite's page, or lift its requirement, then roll back again.",
+      "Not rolled back: a required regression suite holds 51 of these memories. Have the suite's runner record passing results for each content hash with knowledge.suites.submit_results, or turn the requirement off on the suite's page, then roll back again.",
     );
     expect(alert).toHaveTextContent(
       "metric/net_revenue/definition: suite finance, revision 3, missing, content hash 390a6187",
@@ -222,6 +222,26 @@ describe("RepairsPanel", () => {
     await userEvent.click(rollBack);
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Rolled back: 3 reinstated, 1 removed", "ok"));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("two held memories under one key are each listed", async () => {
+    // Two users' rows under one memory key, both graded high: the entries are alike.
+    const entry = { memory_key: "metric/net_revenue/scope", suite: "finance", revision: 3, content_sha256: "" };
+    vi.mocked(api.rollbackNamespace).mockResolvedValueOnce({
+      reinstate: 2,
+      remove: 0,
+      truncated: false,
+      held: [entry, { ...entry }],
+      held_total: 2,
+    });
+    const errors = vi.spyOn(console, "error");
+    render(<RepairsPanel />);
+    await userEvent.type(screen.getByLabelText("As of"), "2000-01-02T03:04");
+    await userEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getAllByText("metric/net_revenue/scope: suite finance, revision 3")).toHaveLength(2);
+    expect(errors.mock.calls.map((c) => String(c[0])).filter((m) => m.includes("same key"))).toEqual([]);
+    errors.mockRestore();
   });
 
   it("a plan from a server without the held fields is confirmed as before", async () => {

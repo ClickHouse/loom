@@ -285,7 +285,7 @@ export function Health() {
           )}
         </Tabs.Content>
         <Tabs.Content value="repairs">
-          <RepairsPanel unavailable={repairsReason} />
+          <RepairsPanel key={`${identity.org}/${identity.namespace}`} unavailable={repairsReason} />
         </Tabs.Content>
         {seesOpMix && (
           <Tabs.Content value="projections">

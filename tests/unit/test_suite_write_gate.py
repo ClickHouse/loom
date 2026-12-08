@@ -633,9 +633,6 @@ async def test_a_bulk_write_names_the_hash_of_a_high_entry_it_carried(
     assert "content hash " + "c" * 64 in refused.value.message
 
 
-# ---------------------------------------------------------------- the rule
-
-
 # ---------------------------------------------------------------- a shared row
 
 _TARGET = "shared/deploy_window"
@@ -826,6 +823,9 @@ def test_held_and_the_shared_admission_decide_by_one_verdict(state: str | None) 
     (fn,) = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "held"]
     assert len(calls(fn, "verdict")) == 1
     assert not [n for n in ast.walk(fn) if isinstance(n, ast.Attribute) and n.attr == "checks"]
+
+
+# ---------------------------------------------------------------- the rule
 
 
 def test_the_rolling_upgrade_rule_states_both_cases() -> None:

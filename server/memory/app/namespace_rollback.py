@@ -19,6 +19,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.memory.app import suite_holds, webhooks
 from server.memory.domain import rollback as svc
+from server.memory.domain import suite_gate
 from server.memory.domain.suite_gate import Held
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_memory
@@ -85,9 +86,7 @@ async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch:
         cover = await suite_holds.required_cover(org, namespace, ch=ch)
     except Exception as e:  # noqa: BLE001 — an unread suite must refuse the plan, not pass it
         log.warning("required-suite read failed for %s/%s: %s", org, namespace, error_summary(e))
-        raise BackendUnavailableError(
-            "the regression suites of the namespace could not be read; nothing was written"
-        ) from None
+        raise BackendUnavailableError(suite_gate.SUITES_UNREAD) from None
     if not cover:
         return []
     covered = [a for a in plan.reinstate if cover.covers(a.memory_key)]

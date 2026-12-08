@@ -555,11 +555,12 @@ holds data or grants, unless the caller already administers it) or one the calle
 A restore into a namespace with a
 [required regression suite](../regression-suites.md#require-passing-results) is refused
 whole, with 409 `CHECKS_REQUIRED`, while the suite has no passing results for a text the
-payload would newly serve under a covered key. The refusal lists each held key with the
-hash to record results under, a memory graded `high` included, and nothing is changed:
-no memory is written, a soft-deleted target stays inactive, no grant is written and the
-`snapshot_id` is not recorded. Record the results and send the same payload again. Text
-a key already serves is not held, and a namespace the restore creates has no suite.
+payload would newly serve under a covered key. The refusal lists up to 50 held keys in
+`held`, each with the hash to record results under, a memory graded `high` included,
+counts them all in `held_total`, and changes nothing: no memory is written, a
+soft-deleted target stays inactive, no grant is written and the `snapshot_id` is not
+recorded. Record the results and send the same payload again. Text a key already serves
+is not held, and a namespace the restore creates has no suite.
 
 A snapshot is not a deployment backup; see
 [backup and recovery](../../operations/backup-and-recovery.md).

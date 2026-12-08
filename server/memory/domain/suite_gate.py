@@ -19,6 +19,8 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 # (org, namespace, memory_key, content hash): one content of one key.
 Pair = tuple[str, str, str, str]
 _SATISFIED = "satisfied"
+# The 503 of every path that could not read the suites.
+SUITES_UNREAD = "the regression suites of the namespace could not be read; nothing was written"
 
 
 @dataclass(frozen=True)

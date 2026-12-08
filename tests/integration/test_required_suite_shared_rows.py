@@ -505,8 +505,14 @@ async def test_the_promotion_budgets_hold_with_and_without_a_required_suite(
     assert (held_read["suites"], held_read["results"]) == (1, 1)
     assert (stub_read["suites"], stub_read["results"]) == (0, 0)
     assert [r["shared"] for r in (stub_read, none_read, free_read, held_read)] == [0, 0, 0, 0]
+    stub = statistics.median(stub_ms)
     for took in (none_ms, free_ms, held_ms):
         assert statistics.median(took) < budget, (took, budget)
+        # What the check adds over the same build with a reader that reads nothing.
+        assert statistics.median(took) - stub <= 20 * settings.latency_budget_multiplier, (
+            took,
+            stub_ms,
+        )
 
 
 def test_a_promotion_racing_a_publish_is_held_at_the_next_write(queue: _Queue) -> None:

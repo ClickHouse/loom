@@ -139,9 +139,7 @@ async def _refuse_unchecked_publication(
     ):
         return
     if check is None:
-        raise BackendUnavailableError(
-            "the regression suites of the namespace could not be read; nothing was written"
-        )
+        raise BackendUnavailableError(suite_gate.SUITES_UNREAD)
     # A source graded `high` is refused before this check, so the hash is served.
     raise ChecksRequiredError(
         [suite_gate.hold(pair, check, high=False, identity=identity)],

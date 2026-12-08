@@ -513,9 +513,9 @@ writes everything or nothing as far as the suites stand at that read.
   the operation is safe to send again. A rollback's audit row then records what was
   written with `completed: false`; its next plan lists the held key and, since a plan
   compares versions, names the keys already rolled back again, which serve the text
-  asked for and are not held. A restore sent again writes the rows of the earlier
-  batches as new versions of the same text and stops at the held key until results
-  exist.
+  asked for and are not held. A restore sent again reads the requirement in its own
+  check and is refused whole, with nothing more written, until results exist; it then
+  writes every row, those of the earlier batches as new versions of the same text.
 - **The cost.** A namespace with no required suite pays one statement more on each
   operation. With one, a rollback adds the version and head reads of the covered keys
   and one selections and one counts statement a slice of 500; a restore adds one
