@@ -240,9 +240,12 @@ async def _write(
     landed: Callable[[int], None],
     policy: Mapping[tuple[str, str], int] | None = None,
 ) -> None:
-    """Commit the batch over its heads; `landed` counts and announces it, `_follow_ups`
-    retires and fences (ClickHouse) and inserts its stubs; under Postgres the publish
-    retires the vectors and `fenced_once_committed` fences the batch's 'high' rows."""
+    """Commit the batch over its heads; `landed` counts and announces it. On ClickHouse
+    `_follow_ups` retires, fences and inserts the stubs once the rows are in. Under
+    Postgres the publish retires the vectors, `fenced_once_committed` fences the batch's
+    'high' rows, and the delivery worker builds the documents the commit owes after the
+    rows reach ClickHouse: the embedding worker judges a stub by ClickHouse's head, which
+    holds the old version until the publish."""
     from server.memory.app.high_fence import fence_high, fenced_once_committed
 
     unembedded = [p.row for p in batch if p.stub is None]
@@ -256,12 +259,11 @@ async def _write(
 
     async def _follow_ups() -> None:
         # The retirements and fences first: a failed stub insert leaves no 'high' key served.
-        if not pg.enabled():
-            retire = [(store.identity_key(r), int(r["version"])) for r in unembedded]
-            try:
-                await store.retire_vectors_for_keys(retire, ch=ch)
-            finally:  # at the same version, the later insert wins the tie
-                await fence_high(fence, ch=ch)
+        retire = [(store.identity_key(r), int(r["version"])) for r in unembedded]
+        try:
+            await store.retire_vectors_for_keys(retire, ch=ch)
+        finally:  # at the same version, the later insert wins the tie
+            await fence_high(fence, ch=ch)
         stubs = [p.stub for p in batch if p.stub is not None]
         if stubs:
             await store.insert_embedding_rows(stubs, ch=ch)
@@ -271,9 +273,9 @@ async def _write(
             [p.row for p in batch],
             [p.head for p in batch],
             ch=ch,
-            then=_follow_ups,
+            then=None if pg.enabled() else _follow_ups,
             landed=_announce,
-            # A reinstated live row's document is owed until its stub lands.
+            # The rows that owe a search document: a reinstated live row with a stub.
             documented=[p.stub is not None and p.row["tombstoned_at"] is None for p in batch],
             sources=[p.source for p in batch if p.source is not None],
             policy=policy,

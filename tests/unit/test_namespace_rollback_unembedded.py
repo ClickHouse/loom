@@ -309,10 +309,10 @@ async def test_under_postgres_the_publish_retires_the_old_vectors(
         **_: Any,
     ) -> int:
         over.append([h.version for h in read])  # the heads the commit rechecks
+        assert then is None  # no follow-ups: the delivery worker builds the documents
         on_commit()
-        answer = await then()
         await landed()
-        return answer
+        return 0
 
     _authority_holds(monkeypatch, calls)
     monkeypatch.setattr(store, "insert_versions_over_heads", _over_heads)
@@ -504,11 +504,13 @@ async def test_under_postgres_a_head_moved_since_its_read_refuses_the_batch(
     assert announced == [] and calls["stubs"] == []
 
 
-async def test_under_postgres_a_reinstated_rows_document_is_owed_until_its_stub_lands(
+async def test_under_postgres_a_reinstated_rows_document_is_left_to_the_delivery_worker(
     calls: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The commit owes the search document of the embedded row it reinstates, so the
-    delivery worker builds one a lease cut off; the stub's insert settles it."""
+    """The commit owes the search document of the embedded row it reinstates, and the
+    rollback inserts no stub: one inserted before the publish would be judged by the
+    embedding worker against ClickHouse's head, which still holds the old version. The
+    delivery worker builds the document once the row is in ClickHouse."""
     from server.memory.store import pg_memory, pg_publish
 
     owed: list[Any] = []
@@ -525,17 +527,12 @@ async def test_under_postgres_a_reinstated_rows_document_is_owed_until_its_stub_
         return None
 
     async def _complete(seqs: list[Any], done: int, **_: Any) -> None:
-        settled.append((list(seqs), done, list(calls["stubs"])))
-
-    async def _held(org: str, ns: str, ids: list[Any], **_: Any) -> set[Any]:
-        assert (org, ns) == ("test", "personal")
-        return {pg_publish.document_id(row) for row in calls["stubs"]} & set(ids)
+        settled.append(list(seqs))
 
     _authority_holds(monkeypatch, calls)
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(pg_publish, "publish", _published)
     monkeypatch.setattr(pg_memory, "complete", _complete)
-    monkeypatch.setattr(pg_publish, "held_documents", _held)
     plan = RollbackPlan(
         reinstate=[_action("plain", "reinstate", 10), _action("secret", "reinstate", 11)],
         remove=[],
@@ -545,9 +542,7 @@ async def test_under_postgres_a_reinstated_rows_document_is_owed_until_its_stub_
     )
     plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
     assert owed == [plain | pg_memory.SEARCH_DOC, plain]  # 'secret' is high: no document
-    [(seqs, done, stubs_then)] = settled
-    assert seqs == [("test", "personal", 0)] and done == pg_memory.SEARCH_DOC
-    assert [s["memory_key"] for s in stubs_then] == ["plain"]  # after the stub landed
+    assert calls["stubs"] == [] and settled == []
 
 
 async def test_a_batch_whose_stub_fails_is_still_announced(
@@ -581,9 +576,10 @@ async def test_under_postgres_a_version_redacted_since_comes_back_as_the_authori
     async def _over_heads(
         rows: list[Any], read: list[Any], *, ch: Any, then: Any, landed: Any, **_: Any
     ) -> int:
+        assert then is None
         calls["memory"].extend(rows)
         await landed()
-        return await then()
+        return 0
 
     _authority_holds(monkeypatch, calls)
     plain = next(h for h in calls["historical"] if h.memory_key == "plain")
@@ -643,13 +639,16 @@ async def test_under_postgres_a_reinstated_revision_is_rechecked_as_unredacted(
     from server.memory.store import pg_memory
 
     sources: list[Any] = []
+    documented: list[Any] = []
 
     async def _over_heads(
         rows: list[Any], read: list[Any], *, ch: Any, then: Any, landed: Any, **kw: Any
     ) -> int:
+        assert then is None
         sources.append(list(kw["sources"]))
+        documented.append(list(kw["documented"]))
         await landed()
-        return await then()
+        return 0
 
     _authority_holds(monkeypatch, calls)
     plain = next(h for h in calls["historical"] if h.memory_key == "plain")
@@ -671,4 +670,4 @@ async def test_under_postgres_a_reinstated_revision_is_rechecked_as_unredacted(
         "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
     )
     assert sources == [[(str(ep.memory_id), ep.version)]]
-    assert calls["stubs"] == []  # 'plain' is held redacted, 'ep' is not embedded
+    assert documented == [[False, False]]  # 'plain' is held redacted, 'ep' is not embedded
