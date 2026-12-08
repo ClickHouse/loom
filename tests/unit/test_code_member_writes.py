@@ -284,8 +284,8 @@ async def test_a_service_account_of_a_member_is_told_it_acts_for_one(
 async def test_a_maintainer_whose_token_misses_the_repository_is_told_which_token_writes_there(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Their grant allows the op, so a token naming the repository at that role writes
-    there, another member's row included: the refusal names it beside a member's."""
+    """Their grant allows the op, but the token's claim misses the repository: the
+    refusal is the member's, which names the token that writes there."""
 
     async def check_authorized(auth, required_role, org=None, namespace=None, **_kw):
         if required_role.value > Role.VIEWER.value:
