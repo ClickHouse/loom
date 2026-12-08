@@ -245,11 +245,10 @@ still asked one of its questions, counted again from the stored misses.
 
 ## Rolling upgrades
 
-An older build's erasure saga does not know `loom.search_misses` or `loom.knowledge_gaps`,
-so this build records no miss and starts no gap pass while such a replica serves. While
-any live replica's schema is below the migration that adds them, or no heartbeat in
+An older build's erasure saga does not know `loom.search_misses` or `loom.knowledge_gaps`.
+While any live replica's schema is below the migration that adds them, or no heartbeat in
 `loom.instances` can be read, no miss is recorded, a `knowledge_gaps` pass that starts
-then writes nothing and `knowledge.gaps.list` answers 503
+meanwhile writes nothing and `knowledge.gaps.list` answers 503
 (`every_replica_erases_gaps` in `server/knowledge/app/gaps.py`), as `namespace.guide_set`
 does ([rolling upgrades](rolling-upgrades.md)). The operator turns
 `knowledge_gaps_enabled` on only once every replica runs this build.

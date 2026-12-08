@@ -285,14 +285,16 @@ def test_a_malformed_bot_is_refused_before_the_bot_of_its_name_is_read(calls, mo
     assert r.status_code == 422 and not calls
 
 
+@pytest.mark.parametrize("replace", [False, True])
 @pytest.mark.parametrize("replaced", [False, True])
 def test_a_failure_with_no_key_to_hand_back_says_to_send_it_with_replace(
-    calls, monkeypatch, replaced: bool
+    calls, monkeypatch, replaced: bool, replace: bool
 ) -> None:
     """With no key to hand back, a bot that may be saved is a 503 whose outcome is unknown,
-    and it names the retry that finishes it: sent again as it was, a create that did save
-    would find its own bot and answer 422, so it is not retryable and names no wait. The
-    failure itself is the operator's, in the log."""
+    and it names the retry that finishes it. Sent again as it was, a create without
+    `replace` that did save would find its own bot and answer 422, so only a replace is
+    retryable as it was sent; neither names a wait. The failure itself is the operator's,
+    in the log."""
     from server.core.errors import register_exception_handler
 
     async def down(bot: Any, *, by: str, replace: bool, admitted: Any = None) -> None:
@@ -307,12 +309,18 @@ def test_a_failure_with_no_key_to_hand_back_says_to_send_it_with_replace(
     register_exception_handler(app)
     r = TestClient(app).post(
         "/v1/admin/bots.create",
-        json={"name": "t", "org": "acme", "namespace_roles": ["t=writer"], "public_key_pem": pem},
+        json={
+            "name": "t",
+            "org": "acme",
+            "namespace_roles": ["t=writer"],
+            "public_key_pem": pem,
+            "replace": replace,
+        },
     )
     assert r.status_code == 503, r.text
     detail = r.json()["detail"]
     assert detail["code"] == "BACKEND_UNAVAILABLE" and detail["outcome_unknown"] is True
-    assert detail["retryable"] is False and "retry_after_s" not in detail
+    assert detail["retryable"] is replace and "retry_after_s" not in detail
     assert "retry-after" not in r.headers
     assert "may be saved" in detail["message"] and "send it again with replace" in detail["message"]
     assert ("old tokens" in detail["message"]) is replaced

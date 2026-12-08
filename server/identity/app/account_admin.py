@@ -15,6 +15,7 @@ from server.auth import agents, machines, revocation, sso_links
 from server.auth.grant_claims import account_change, bot_change, trusts_change
 from server.core.errors import GrantBusyError
 from server.core.naming import SSO_NAMESPACE_PREFIX
+from server.core.shielded import shielded
 from server.observability import audit
 from server.settings import settings
 
@@ -544,7 +545,7 @@ class SaveUnfinished(Exception):
     `create_bot` raises came before the save, so nothing of the bot was written."""
 
     def __init__(self, name: str, cause: Exception, *, replaced: bool) -> None:
-        self.state = "may be saved" + ", its old tokens not yet cut off" * replaced
+        self.state = "may be saved" + (", its old tokens not yet cut off" if replaced else "")
         super().__init__(f"bot {name!r} {self.state}: {cause}")
 
 
@@ -571,33 +572,38 @@ async def create_bot(
     if await revocation.revoked_outright(machines.subject(name)):
         raise ValueError(f"{machines.subject(name)} is revoked outright; it could never sign in")
     existing = await _save_checked(bot, by=by, replace=replace, admitted=admitted)
-    # The save landed: its rows go in now, so a cutoff that fails below leaves the move
-    # recorded, which the resend it asks for, finding the bot moved already, could not.
-    await _audit_created(bot, existing, by=by)
-    if existing is not None:
-        # Tokens from its old key or wider roles end now, not when they expire.
-        # The cutoff is taken after the save, so a request that read the old
-        # row falls under it; returning once it has passed lets the new key's
-        # first token live. Another revocation of the subject running now refuses
-        # it (GRANT_BUSY), which leaves the saved bot standing.
-        try:
-            await revocation.wait_out(
-                await end_tokens(machines.subject(name), by=by, reason="bot replaced")
-            )
-        except Exception as e:
-            raise SaveUnfinished(name, e, replaced=True) from e
+    cutoff = None
+    try:
+        if existing is not None:
+            # Tokens from its old key or wider roles end now, not when they expire.
+            # The cutoff is taken after the save, so a request that read the old
+            # row falls under it. Another revocation of the subject running now refuses
+            # it (GRANT_BUSY), which leaves the saved bot standing.
+            cutoff = await end_tokens(machines.subject(name), by=by, reason="bot replaced")
+    except Exception as e:
+        raise SaveUnfinished(name, e, replaced=True) from e
+    finally:
+        # The save returned, so its rows go in whether the cutoff passed or not, and
+        # before the wait below, which a stop may cut: the resend either asks for finds
+        # the bot moved already and records no move. Shielded, a cancellation cannot cut
+        # them; `audit.emit` never raises, so the cutoff's error is the one raised.
+        await shielded(_audit_created(bot, existing, by=by), name="bot-create-audit")
+    if cutoff is not None:
+        # Returning once every replica is past it lets the new key's first token live.
+        await revocation.wait_out(cutoff)
 
 
 async def _save_checked(
     bot: machines.Machine, *, by: str, replace: bool, admitted: frozenset[str] | None
 ) -> machines.Machine | None:
     """Save `bot` under the claims its checks need, and return the bot of its name it
-    replaces, active or disabled. SaveUnfinished for a failure once the save began, the
-    release of those claims among them."""
+    replaces, active or disabled. SaveUnfinished for a failure once the save began. A
+    failure after the save returned (a claim's bound running out as the claims are
+    released), or a cancellation then, writes the audit rows before it raises."""
     from server.identity.store import namespaces
 
     name, org = bot["name"], bot["org"]
-    saving = False
+    saving = saved = False
     try:
         async with AsyncExitStack() as held:
             # Each namespace held from its check to the save (in grant_claims'
@@ -627,8 +633,11 @@ async def _save_checked(
                 await _refuse_shared_tokens(bot)
             saving = True
             await machines.save(bot, by=by)
-    except Exception as e:
-        if saving:  # a write that raised may have landed
+            saved = True
+    except BaseException as e:  # a cancellation too: a save that returned is audited
+        if saved:  # shielded from a cancellation; `audit.emit` never raises, so `e` is raised
+            await shielded(_audit_created(bot, existing, by=by), name="bot-create-audit")
+        if saving and isinstance(e, Exception):  # a write that raised may have landed
             raise SaveUnfinished(name, e, replaced=existing is not None) from e
         raise
     return existing

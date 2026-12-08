@@ -5,7 +5,7 @@ import type { MyNamespaceEntry, TokenEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { ScopeBadge } from "../components/ScopeBadge";
-import { PRIVACY_FILTERS_MANAGED_BY_ADMIN, PRIVACY_FILTERS_READ_ONLY } from "./admin/Blacklist";
+import { PRIVACY_FILTERS_READ_ONLY } from "./admin/Blacklist";
 import { Setup } from "./Setup";
 
 // Setup's "Never save" panel must not list the blacklist for every visitor: a
@@ -141,11 +141,11 @@ describe("Setup's 'Never save' panel", () => {
     expect(console.error).not.toHaveBeenCalled();
   });
 
-  it("no namespace selected: still no request", async () => {
+  it("no namespace selected: no Memory tab and no request", async () => {
     seed(viewerNoMemory, [codeRow("code-clickhouse", "code")], "");
     render(<Setup />);
-    await openMemoryTab();
-    expect(await screen.findByText(PRIVACY_FILTERS_MANAGED_BY_ADMIN, undefined, WAIT)).toBeInTheDocument();
+    await screen.findByRole("tab", { name: "Tokens" }, WAIT);
+    expect(screen.queryByRole("tab", { name: "Memory" })).toBeNull();
     expect(listBlacklist).not.toHaveBeenCalled();
     expect(countMemories).not.toHaveBeenCalled();
   });
@@ -183,7 +183,6 @@ describe("Setup's 'Never save' panel", () => {
     expect(addPattern).toHaveAccessibleDescription(/^Needs writer on .+\. An admin of it can grant that\.$/);
     fireEvent.click(addPattern);
     expect(addBlacklist).not.toHaveBeenCalled();
-    expect(screen.queryByText(PRIVACY_FILTERS_MANAGED_BY_ADMIN)).not.toBeInTheDocument();
     // Settings reads no memory count.
     expect(countMemories).not.toHaveBeenCalled();
     // Webhooks are ADMIN: a viewer sees the section, what it needs, and nothing is read.
@@ -220,7 +219,6 @@ describe("Setup's 'Never save' panel", () => {
     expect(vi.mocked(listBlacklist).mock.calls[0][0]).toEqual({ org: ORG, namespace: MEMORY_NS });
     expect(await screen.findByLabelText("Text to block", undefined, WAIT)).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Remove pattern sk-[A-Za-z0-9]{20,}" }, WAIT)).toBeInTheDocument();
-    expect(screen.queryByText(PRIVACY_FILTERS_MANAGED_BY_ADMIN)).not.toBeInTheDocument();
     expect(screen.queryByText(PRIVACY_FILTERS_READ_ONLY)).not.toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "Webhooks" }, WAIT)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Import a document" }));

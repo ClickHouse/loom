@@ -28,6 +28,7 @@ import {
   isMemoryNamespace,
   landingTarget,
   needsMemoryNamespace,
+  needsNamespace,
   reachableNamespaces,
   roleWord,
 } from "./lib/namespace";
@@ -714,7 +715,9 @@ export default function App() {
           panel and its chunk, so it is live from the first paint and never inert. */}
       <p id="loom-assistant-status" role="status" aria-live="polite" aria-atomic="true" className="sr-only" />
 
-      {inspectedKey && inspectorIdentity && !denied && (
+      {/* A memory is read in a namespace: with none picked and none named by how it was
+          opened, there is none to read it in (memory.get requires one). */}
+      {inspectedKey && inspectorIdentity?.namespace && !denied && (
         <Suspense fallback={null}>
           <MemoryInspector
             identity={inspectorIdentity}
@@ -748,7 +751,7 @@ export default function App() {
   );
 }
 
-function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view"] }) {
+export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view"] }) {
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   const mine = useStore((s) => s.myNamespaces);
   const denied = useStore((s) => s.deniedNamespace);
@@ -763,6 +766,9 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
   if (needsMemoryNamespace(view) && view !== "knowledge" && !isMemoryNamespace(namespace, mine)) {
     return <MemoryScopeMissing view={view} />;
   }
+  // A view that reads only the picked namespace, of any kind, has nothing to ask without one:
+  // each of its ops requires a namespace, and a blank one is refused.
+  if (!namespace && needsNamespace(view)) return <MemoryScopeMissing view={view} />;
   switch (view) {
     case "memories":
       return <Recent />;
