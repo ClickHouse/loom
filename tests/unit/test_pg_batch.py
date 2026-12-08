@@ -336,7 +336,7 @@ async def test_a_stub_goes_only_after_its_row(monkeypatch: pytest.MonkeyPatch) -
     """The embedding worker fills a stub (`embedding_dim = 0`) by the head ClickHouse holds:
     a stub whose row ClickHouse refused is not sent, stays owed and is handed to the
     delivery worker, while one whose row landed is sent and settled. A vector in the same
-    refused flush is sent with it, as before."""
+    refused flush is sent with it and settled."""
     batch = _Batching(monkeypatch)
     batch.refuse_memory = {"bad"}
     send_documents = pg_batch.inserts.insert_embedding_rows

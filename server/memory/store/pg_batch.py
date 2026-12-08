@@ -436,10 +436,9 @@ async def _publish(group: list[_Entry]) -> None:
         return
     deadline = min(e.committed.deadline for e in group)
     rows = [r for e in group if not e.rows_sent for r in e.committed.rows]
-    docs = [d for e in group for d in served.get(id(e), {}).values()]
     # The embedding worker fills a stub by the head ClickHouse holds, so an entry with one
-    # sends its documents only in a send that landed its rows: else not in this send, but
-    # on a resend once its row lands, or by the delivery worker.
+    # sends its documents only once its rows have landed: else on a resend once they have,
+    # or by the delivery worker.
     stubbed = {
         id(e)
         for e in group
@@ -461,11 +460,9 @@ async def _publish(group: list[_Entry]) -> None:
     async def send_documents() -> None:
         # Both sends acquire the same consent fences; competing can split their claims.
         await rows_finished.wait()
-        sent = docs
         if not rows_landed:
-            sent = [
-                d for e in group if id(e) not in stubbed for d in served.get(id(e), {}).values()
-            ]
+            served.update((i, {}) for i in stubbed)
+        sent = [d for e in group for d in served.get(id(e), {}).values()]
         for block in partition_blocks(sent, created_month):
             admitted = await inserts.insert_embedding_rows(block, ch=ch)
             acknowledged.update(_doc_key(row) for row in admitted)
@@ -488,10 +485,6 @@ async def _publish(group: list[_Entry]) -> None:
         )
     rows_in = not isinstance(rows_error, BaseException)
     documents_in = not isinstance(docs_error, BaseException)
-    waiting_for_rows = set() if rows_in else stubbed
-    for e in group:
-        if id(e) in waiting_for_rows:
-            served[id(e)] = {}
     if documents_in:
         for e in group:
             attempted = served.get(id(e), {})
@@ -515,7 +508,7 @@ async def _publish(group: list[_Entry]) -> None:
     )
     for e in group:
         e.rows_sent = e.rows_sent or rows_in
-        e.documents_sent = e.documents_sent or (documents_in and id(e) not in waiting_for_rows)
+        e.documents_sent = e.documents_sent or (documents_in and (rows_in or id(e) not in stubbed))
     failed = [x for x in (rows_error, docs_error) if isinstance(x, BaseException)]
     if failed:
         raise next((x for x in failed if _unanswered(x)), failed[0])
