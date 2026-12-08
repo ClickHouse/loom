@@ -1527,16 +1527,16 @@ a read; 0 is no ceiling), and is then refused with 503 `OVERLOADED` as any refus
 holder is bounded by its own deadlines, but the queue in front of a waiter grows with the
 briefs in flight on the process. With a share slot, a statement waits for its pool slot as
 any statement, and once more after 1 s when that wait runs out. Best-effort,
-coordination-session, heartbeat and shared-work statements take no share slot. The other
-half of the pool stays free for the process's other requests, less the process-wide fills a
-brief awaits, which run outside the share (`shared_work()`, `shared_context()`). A
-reconnect's vector probe runs as shared work too, since it can run inside a statement that
-holds a share slot. A brief can still be refused when other work on the process holds more
-than half of the pool. The gauges `loom.ch.pool.share_in_use` and `share_waiters` count the
-share per process, and a request's ledger row carries `out_ch_share_wait_ms`, its longest
-wait for a share slot, `out_ch_share_peak`, the most share slots it held at once, and
-`out_ch_refused`, its statements refused with `OVERLOADED`, best-effort ones included (a
-lower bound: the stream and heartbeat gates are not counted).
+coordination-session, heartbeat and shared-work statements take no share slot. The rest of
+the pool stays free for the process's other requests, less the process-wide fills a brief
+awaits, which run outside the share (`shared_work()`, `shared_context()`). A reconnect's
+vector probe runs as shared work too, since it can run inside a statement that holds a share
+slot. A brief can still be refused when other work on the process holds more than half of
+the pool. The gauges `loom.ch.pool.share_in_use` and `share_waiters` count the share per
+process, and a request's ledger row carries `out_ch_share_wait_ms`, its longest wait for a
+share slot, `out_ch_share_peak`, the most share slots it held at once, and `out_ch_refused`,
+its statements refused with `OVERLOADED`, best-effort ones included (a lower bound: the
+stream and heartbeat gates are not counted).
 
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`production`, `interactive`, `bench`, `background`): `priority`, `max_threads`, and for

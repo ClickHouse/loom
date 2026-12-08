@@ -680,7 +680,7 @@ _bulk_share_var: ContextVar[bool] = ContextVar("ch_bulk_share", default=False)
 @contextmanager
 def bulk_share() -> Iterator[None]:
     """Every statement in this block that takes a pool slot first takes one of the process's
-    share slots (half the pool), waiting for one up to its class deadline
+    share slots (half the pool, at least one), waiting for one up to its class deadline
     (`class_timeout_s`; 0 is no ceiling) instead of the pool's `ch_pool_wait_ms`, then its
     pool slot as any statement. A pool wait that runs out is tried once more after
     `_POOL_RETRY_AFTER_S`. For work that starts more statements at once than the pool holds

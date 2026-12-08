@@ -265,7 +265,8 @@ inserts, committed or batched, sequential re-reads), not process affinity.
 ### ClickHouse client
 
 `server/core/ch.py` gives each process one pool and one admission semaphore of the same
-size, and a share of half the pool that the review brief's build waits for first.
+size, and a share of half the pool, at least one slot, that the review brief's build waits
+for first.
 
 | Setting                                         | Default | Effect                                                                                                                                                              |
 | ----------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
