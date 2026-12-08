@@ -15,8 +15,8 @@ Nothing is published twice. Before any judgment the head of every item that has 
 is this plan's own write, and is recorded; a definition is recorded only when the shared
 layer holds that content, and is promoted otherwise; a procedure that serves the item's
 graph is recorded. The targets and the citations of the rest are then checked again
-under the reviewer's token, all of them before any write: a moved target or an edited
-source stores the plan `stale`, which is final. Rules live in
+under the reviewer's token, all of them before any of their writes: a moved target or an
+edited source stores the plan `stale`, which is final. Rules live in
 `server.knowledge.domain.correction_plan` (docs/architecture/corrections.md).
 """
 
@@ -235,11 +235,11 @@ def _judged(
     remaining: Sequence[tuple[dict[str, Any], MemoryGetOutput | None]],
     checks: dict[str, list[citation_passage.Passage]],
 ) -> list[dict[str, Any]]:
-    """The recheck of the items still to publish, all of it before any write: the
-    `stale` outcome of each item whose target moved or whose source changed. Refuses
+    """The recheck of the items still to publish, all of it before any of their writes:
+    the `stale` outcome of each item whose target moved or whose source changed. Refuses
     with 403 an item one of whose citations the reviewer's check could not read, naming
     the item and never the document, and with 503 a check that ran out of budget: the
-    plan is unchanged by either."""
+    plan is as the resume read left it after either."""
     stale = []
     for item, head in remaining:
         answers = [(c.answer.verdict, c.answer.reason) for c in checks[item["item"]]]

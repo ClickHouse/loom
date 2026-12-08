@@ -450,21 +450,24 @@ plan that takes no decision.
    item's `agent`, `user_id` and `session_id` that carries the item's trace and the hash
    of the item's value is this plan's own write: the item is recorded `applied` with
    that head's `memory_id`, `version` and `content_sha256`. A definition item is
-   recorded only when the shared layer also holds that content, and a procedure item
-   when the procedure serves the item's graph.
-5. **The recheck**, all of it before any write. A `revise` needs its row at the item's
-   `version` and `content_sha256`; an `add` needs its key free under the item's
-   identity; a `procedure` needs the procedure serving the graph of the item's
-   `graph_digest`. One quote check covers the plan's stored tokens under the reviewer's
-   token, and each token of an item still to publish must read `found`.
+   recorded only when the shared layer also holds that content; when it does not, the
+   promotion is made here and its outcome recorded
+   ([after a stop](#definition-and-procedure-items)). A procedure item is recorded when
+   the procedure serves the item's graph.
+5. **The recheck** of the items still to publish, all of it before any of their writes.
+   A `revise` needs its row at the item's `version` and `content_sha256`; an `add` needs
+   its key free under the item's identity; a `procedure` needs the procedure serving the
+   graph of the item's `graph_digest`. One quote check covers the plan's stored tokens
+   under the reviewer's token, and each token of an item still to publish must read
+   `found`.
 6. **The writes**, one item at a time in plan order, each stored with its outcome
    before the next begins.
 
-| The recheck finds                                                                              | The call                                                                                           |
-| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| a citation the reviewer's check could not read                                                 | answers 403 `AUTH_INSUFFICIENT`, `reason: "citation_unreadable"` and `item`; the plan is unchanged |
-| a check that ran out of budget (`over_budget`)                                                 | answers 503 `OVERLOADED`; the plan is unchanged                                                    |
-| a moved target, or a citation that reads `superseded`, `missing`, `too_large` or was not found | stores the plan `stale` and answers 409 `PRECONDITION_FAILED`, `reason: "stale"`                   |
+| The recheck finds                                                                              | The call                                                                                                            |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| a citation the reviewer's check could not read                                                 | answers 403 `AUTH_INSUFFICIENT`, `reason: "citation_unreadable"` and `item`; the plan is as the resume read left it |
+| a check that ran out of budget (`over_budget`)                                                 | answers 503 `OVERLOADED`; the plan is as the resume read left it                                                    |
+| a moved target, or a citation that reads `superseded`, `missing`, `too_large` or was not found | stores the plan `stale` and answers 409 `PRECONDITION_FAILED`, `reason: "stale"`                                    |
 
 The 403 names the item and never the document, so a reviewer who can read the document
 accepts the plan. The 409 carries `plan_state: "stale"` and `items`, each
