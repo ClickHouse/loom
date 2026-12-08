@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BrowseEntry, MyNamespaceEntry } from "../api";
+import type { BrowseEntry, JoinResponse, MyNamespaceEntry } from "../api";
 import { useStore } from "../lib/state";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { toast } from "../components/Toast";
@@ -28,7 +28,13 @@ const entry = (status: "active" | "pending"): MyNamespaceEntry => ({
 const listMine = vi.fn<() => Promise<MyNamespaceEntry[]>>();
 const cancelNamespaceRequest = vi.fn(async () => ({}));
 const leaveNamespace = vi.fn(async () => ({}));
-const joinNamespace = vi.fn(async () => ({ joined: true, role: "viewer", status: "active" }));
+const joinNamespace = vi.fn<() => Promise<JoinResponse>>(async () => ({
+  joined: true,
+  namespace: "alpha",
+  role: "viewer",
+  status: "active",
+  joined_at: "",
+}));
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
@@ -77,9 +83,11 @@ describe("Namespaces in your org: a membership change reads list_mine again", ()
   it("keeps the standing it read when the read after a join fails", async () => {
     browse.push({ ...browse[0], namespace: "beta" });
     try {
-      listMine.mockResolvedValueOnce([entry("active")]).mockRejectedValue(new Error("unavailable"));
+      const repository: MyNamespaceEntry = { ...entry("active"), namespace: "code-acme", kind: "code" };
+      listMine.mockResolvedValueOnce([entry("active"), repository]).mockRejectedValue(new Error("unavailable"));
       const user = userEvent.setup();
       render(<Browse />);
+      expect(await screen.findByText(/1 repository available/)).toBeInTheDocument();
       await user.click(await screen.findByRole("button", { name: "Join" }));
       await user.click(await screen.findByRole("radio", { name: "Viewer" }));
       await user.click(screen.getByRole("button", { name: "Join as viewer" }));
@@ -88,6 +96,8 @@ describe("Namespaces in your org: a membership change reads list_mine again", ()
       await waitFor(() => expect(screen.getByTestId("browse-list")).not.toHaveAttribute("aria-busy"));
       expect(within(row()).getByRole("button", { name: "Actions for alpha" })).toBeInTheDocument();
       expect(within(row()).queryByRole("button", { name: "Join" })).toBeNull();
+      // The caller's own repository still counts.
+      expect(screen.getByText(/1 repository available/)).toBeInTheDocument();
     } finally {
       browse.pop();
     }
@@ -117,8 +127,8 @@ describe("Namespaces in your org: a membership change reads list_mine again", ()
   });
 
   it("reads nothing for a join that answers after the org changed", async () => {
-    let answer: (reply: never) => void = () => {};
-    joinNamespace.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    let answer: (reply: JoinResponse) => void = () => {};
+    joinNamespace.mockImplementationOnce(() => new Promise<JoinResponse>((resolve) => (answer = resolve)));
     listMine
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
@@ -133,7 +143,7 @@ describe("Namespaces in your org: a membership change reads list_mine again", ()
     await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByTestId("browse-list")).not.toHaveAttribute("aria-busy"));
     await act(async () => {
-      answer({ joined: true, role: "viewer", status: "active" } as never);
+      answer({ joined: true, namespace: "alpha", role: "viewer", status: "active", joined_at: "" });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     // The first org's read would answer that alpha is joined; the page shows the second org.
@@ -182,7 +192,9 @@ describe("Namespaces in your org: a membership change reads list_mine again", ()
 });
 
 describe("Namespaces in your org: a join that waits says what the caller holds meanwhile", () => {
-  it.each([
+  it.each<
+    [string, MyNamespaceEntry[], string, string, string, Omit<JoinResponse, "pending_admins" | "joined_at">, string]
+  >([
     [
       "a caller with no grant has no access",
       [],
@@ -202,8 +214,8 @@ describe("Namespaces in your org: a join that waits says what the caller holds m
       "You keep your writer access; your admin request on alpha is awaiting approval from ann.",
     ],
   ])("%s", async (_, rows, open, pick, warning, reply, said) => {
-    listMine.mockResolvedValue(rows as MyNamespaceEntry[]);
-    joinNamespace.mockResolvedValueOnce({ ...reply, pending_admins: ["ann"], joined_at: "" } as never);
+    listMine.mockResolvedValue(rows);
+    joinNamespace.mockResolvedValueOnce({ ...reply, pending_admins: ["ann"], joined_at: "" });
     const user = userEvent.setup();
     render(<Browse />);
     await user.click(await screen.findByRole("button", { name: open }));
@@ -226,7 +238,7 @@ describe("Namespaces in your org: a join beside a request names the request on f
       requested_role: null,
       pending_admins: [],
       joined_at: "",
-    } as never);
+    });
     const user = userEvent.setup();
     render(<Browse />);
     await user.click(await screen.findByRole("button", { name: "Join" }));
@@ -303,7 +315,7 @@ describe("Namespaces in your org: a join beside a request names the request on f
       requested_role: null,
       pending_admins: [],
       joined_at: "",
-    } as never);
+    });
     const user = userEvent.setup();
     render(<Browse />);
     await screen.findByRole("button", { name: "Join" });
@@ -325,12 +337,18 @@ describe("Namespaces in your org: a join beside a request names the request on f
 });
 
 describe("Namespaces in your org: a row shows the standing a change leaves", () => {
-  it.each([
-    ["a token's claim", [{ ...entry("active"), role: "jwt" } as MyNamespaceEntry]],
+  it.each<[string, MyNamespaceEntry[]]>([
+    ["a token's claim", [{ ...entry("active"), role: "jwt" }]],
     ["no row", []],
   ])("shows a join granted at once over %s as the role it gave", async (_, before) => {
     listMine.mockResolvedValueOnce(before).mockResolvedValue([entry("active")]);
-    joinNamespace.mockResolvedValueOnce({ joined: true, role: "viewer", status: "active" });
+    joinNamespace.mockResolvedValueOnce({
+      joined: true,
+      namespace: "alpha",
+      role: "viewer",
+      status: "active",
+      joined_at: "",
+    });
     const user = userEvent.setup();
     render(<Browse />);
     await user.click(await screen.findByRole("button", { name: "Join" }));
@@ -368,7 +386,7 @@ describe("Namespaces in your org: a row shows the standing a change leaves", () 
     await waitFor(() => expect(upgrade).toHaveAccessibleDescription("You're a writer — request admin"));
   });
 
-  it.each([
+  it.each<[string, MyNamespaceEntry[], string[], string]>([
     [
       "a member",
       [{ ...entry("active"), pending_role: "writer" }],
@@ -389,7 +407,7 @@ describe("Namespaces in your org: a row shows the standing a change leaves", () 
     ],
   ])("tells %s what withdrawing leaves", async (_, rows, named, said) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", namespaces: named } });
-    listMine.mockResolvedValue(rows as MyNamespaceEntry[]);
+    listMine.mockResolvedValue(rows);
     const user = userEvent.setup();
     render(<Browse />);
     await user.click(await screen.findByRole("button", { name: "Withdraw request" }));

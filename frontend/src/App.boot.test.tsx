@@ -245,13 +245,14 @@ describe("boot order", () => {
   /** Boot with these membership rows (or list_mine failing with that status), `grants`
    *  answering alice's row (or a refusal's status) per namespace, and the waiting list saved
    *  at the last visit (none written when empty: under a key shared by every org, an empty
-   *  write would clear the list a test saved for another org). */
+   *  write would clear the list a test saved for another org), signed in as `subject`. */
   function bootWith(
     rows: object[] | number,
     grants: Record<string, { role: string; by: string } | number>,
     saved: string[],
+    subject = "alice",
   ) {
-    if (saved.length) localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(saved));
+    if (saved.length) localStorage.setItem(pendingKey(subject, ORG), JSON.stringify(saved));
     const read = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       const path = url
@@ -262,7 +263,7 @@ describe("boot order", () => {
         // list_mine lists a token's claim (a `jwt` row) only where the claim names the namespace.
         const claims = typeof rows === "number" ? [] : rows.filter((r) => "role" in r && r.role === "jwt");
         const named = claims.map((r) => (r as { namespace: string }).namespace);
-        return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS, ...named], roles: ["ADMIN"] });
+        return json({ authenticated: true, subject, org: ORG, namespaces: [NS, ...named], roles: ["ADMIN"] });
       }
       if (path === "namespace.list_mine")
         return typeof rows === "number"
@@ -273,7 +274,7 @@ describe("boot order", () => {
         if (typeof g !== "object") return new Response(JSON.stringify({ error: "refused" }), { status: g ?? 403 });
         return json({
           ...GENERIC,
-          rows: [{ subject: "alice", role: g.role, status: "active", granted_by: g.by, granted_at: "" }],
+          rows: [{ subject, role: g.role, status: "active", granted_by: g.by, granted_at: "" }],
         });
       }
       return json(GENERIC);
@@ -323,6 +324,11 @@ describe("boot order", () => {
     // there, nor is one with only the token's claim: a claim has no grant row, so no granter.
     expect(grantsRead(read, "gone")).toBe(false);
     expect(grantsRead(read, "tok")).toBe(false);
+  });
+
+  it("announces an approval on a session with no subject, whose granter it cannot read", async () => {
+    bootWith([member("lab", "writer")], { lab: 503 }, ["lab::writer"], "");
+    expect(await screen.findByText("Your writer request on lab was approved")).toBeInTheDocument();
   });
 
   it("names a repository's roles in its own words", async () => {

@@ -1,7 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { listMine } from "../api";
+import { joinNamespace, listMine } from "../api";
 import { joinTarget, leaveTarget, withdrawTarget } from "./joinActions";
 import { invalidateShared, sharedMine } from "./sharedReads";
+import { useStore } from "./state";
+import { pendingKey } from "./waitingRequests";
 
 // Each change to the caller's memberships drops the shared list_mine read other components
 // hold for 30 s.
@@ -32,4 +34,21 @@ it.each([
   await act();
   await sharedMine("dev");
   expect(listMine).toHaveBeenCalledTimes(2);
+});
+
+it("records a request that waits, so the next visit says how it was decided", async () => {
+  localStorage.clear();
+  useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev" } });
+  vi.mocked(joinNamespace).mockResolvedValueOnce({
+    joined: false,
+    namespace: "code-app",
+    role: "admin",
+    status: "pending",
+    requested_role: "admin",
+    pending_admins: ["ann"],
+    joined_at: "",
+  });
+  await joinTarget(target, "admin");
+  expect(JSON.parse(localStorage.getItem(pendingKey("alice", "dev")) || "null")).toEqual(["code-app::admin"]);
+  useStore.setState({ whoami: null });
 });

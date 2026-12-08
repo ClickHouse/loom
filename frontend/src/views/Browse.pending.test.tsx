@@ -50,6 +50,17 @@ describe("Browse: pending join cache", () => {
     );
   });
 
+  it("records a request made by name on the Request access card", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme" } });
+    render(<Browse />);
+    await screen.findByRole("button", { name: "Join" });
+    fireEvent.change(screen.getByLabelText("Search namespaces"), { target: { value: "secret-ops" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Request access" }));
+    await waitFor(() =>
+      expect(localStorage.getItem("loom_pending_v2_acme/alice")).toBe(JSON.stringify(["secret-ops::writer"])),
+    );
+  });
+
   it("keys the cache on the org alone when whoami has no subject", async () => {
     useStore.setState({ whoami: { authenticated: true, org: "acme" } });
     await requestWriter();

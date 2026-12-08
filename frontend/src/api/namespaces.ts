@@ -70,7 +70,7 @@ export async function cancelNamespaceRequest(
 }
 
 /** Give up the caller's own membership of a namespace (their grant is
- *  revoked; nothing else changes). Used by the Code view's Leave. */
+ *  revoked; nothing else changes). Every leave goes through `leaveMembership`. */
 export async function leaveNamespace(org: string, namespace: string): Promise<{ left: boolean; namespace: string }> {
   return post("/v1/namespace.leave", { org, namespace });
 }

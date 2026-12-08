@@ -132,7 +132,11 @@ export function Browse() {
   const [guideNs, setGuideNs] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   // Repository names (listed and the caller's own): the hint's count and the search's pointer.
-  const [repoNames, setRepoNames] = useState<string[]>([]);
+  const [browseRepos, setBrowseRepos] = useState<string[]>([]);
+  const repoNames = useMemo(
+    () => [...new Set([...browseRepos, ...(mineRows ?? []).filter((r) => isCodeKind(r.kind)).map((r) => r.namespace)])],
+    [browseRepos, mineRows],
+  );
   const repoCount = repoNames.length;
   const setView = useStore((s) => s.setView);
   const navigate = useStore((s) => s.navigate);
@@ -153,11 +157,11 @@ export function Browse() {
         failed = e;
         return [] as BrowseEntry[];
       }),
-      // The shared membership read, not a second list_mine; null when it fails, so the guide's
-      // Edit says the access could not be checked.
+      // The shared membership read, not a second list_mine; null when it fails, which keeps the
+      // membership the page last read, and with none read the guide's Edit says the access
+      // could not be checked.
       sharedMine(identity.org).catch(() => null),
     ]).then(([browseRows, mineResult]) => {
-      const mineRead = mineResult ?? [];
       if (!live() || n !== loads.current) return;
       setRefreshing(false);
       setError(failed);
@@ -168,12 +172,10 @@ export function Browse() {
       setFull(failed === null && browseRows.length >= BROWSE_LIMIT);
       // A search over the page reads again too: a join, a leave or a create may change it.
       setSearchReads((n) => n + 1);
-      setRepoNames([
-        ...new Set([...browseRows, ...mineRead].filter((r) => isCodeKind(r.kind)).map((r) => r.namespace)),
-      ]);
-      setMineRows(mineResult);
+      setBrowseRepos(browseRows.filter((r) => isCodeKind(r.kind)).map((r) => r.namespace));
       // A failed membership read keeps the standing the page last read (none in a new org).
       if (mineResult) {
+        setMineRows(mineResult);
         setMine(new Set(mineResult.map((r) => r.namespace)));
         // Roles held only: a request's own row holds none until it is approved.
         setMyRole(new Map(mineResult.filter((r) => r.status !== "pending").map((r) => [r.namespace, r.role] as const)));
@@ -196,6 +198,8 @@ export function Browse() {
       // Nothing of the last org's page, search or standing stays: its answer is not this org's.
       setFull(false);
       setSearched(null);
+      setBrowseRepos([]);
+      setMineRows(null);
       setMine(new Set());
       setMyRole(new Map());
       setPending(new Set());
@@ -1145,6 +1149,7 @@ function RequestAccessCard({
           `Requested ${r.requested_role || r.role} on ${typedName}. Pending admin approval${admins ? ` (${admins})` : ""}.`,
           "ok",
         );
+        rememberPending(org, typedName, r.requested_role || r.role);
       } else {
         toast(`Joined ${typedName} as ${r.role}.`, "ok");
       }

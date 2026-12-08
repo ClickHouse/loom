@@ -548,7 +548,7 @@ export default function App() {
                 (r) => (r.rows || []).find((g) => g.subject === me)?.granted_by ?? "",
                 () => "",
               );
-              if (granter === me) continue;
+              if (granter && granter === me) continue;
               const word = (role: string) => roleWord(row.kind, role);
               if (RANK[row.role] >= RANK[asked as MinRole]) {
                 toast(

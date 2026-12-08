@@ -1,5 +1,5 @@
 import { joinNamespace, type JoinResponse } from "../api";
-import { leaveMembership, withdrawRequest } from "./waitingRequests";
+import { leaveMembership, rememberPending, withdrawRequest } from "./waitingRequests";
 import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { invalidateShared } from "./sharedReads";
@@ -51,6 +51,7 @@ export async function joinTarget(t: JoinTarget, role: JoinRole = "viewer"): Prom
       const n = (res.pending_admins || []).length;
       const what = role === "admin" ? "Maintainer role requested" : "Access requested";
       toast(`${what} for ${t.label}${n ? ` · ${n} maintainer${n === 1 ? "" : "s"} notified` : ""}`, "ok");
+      rememberPending(t.org, t.namespace, res.requested_role || res.role);
     } else {
       toast(`Joined ${t.label} · read-only`, "ok");
     }
