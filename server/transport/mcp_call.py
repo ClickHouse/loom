@@ -44,6 +44,7 @@ from server.operations.toolsets import (
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_NAMED_AGENT_OPS,
     MCP_ASSISTANT_OPS,
+    cap_assistant_lists,
 )
 from server.transport import gates
 from server.transport import mcp_runs as _mcp_runs
@@ -623,9 +624,10 @@ async def _resolve_connection_tool(
     schema_profile: str | None = None,
 ) -> Operation | dict[str, Any]:
     """`_resolve_tool`, and on the assistant toolset first its refusal of any tool it does
-    not carry, then its forced arguments and consumer stamped over the model's own and the
-    arguments it drops (`run_id`) removed (in place), so the model cannot argue any of them
-    away. A token whose `consumer` claim names another consumer keeps its claim
+    not carry, then its refusal of a list over the connection's cap (`cap_assistant_lists`),
+    then its forced arguments and consumer stamped over the model's own and the arguments
+    it drops (`run_id`) removed (in place), so the model cannot argue any of them away. A
+    token whose `consumer` claim names another consumer keeps its claim
     (`resolve_consumer_and_source`)."""
     on_assistant = assistant_connection(toolset)
     set_assistant_call(on_assistant)
@@ -638,6 +640,14 @@ async def _resolve_connection_tool(
     # `loom_search`: an investigation reads one plane at a time.
     tool = await _resolve_tool(req_id, name, auth, client_name, toolset, allow_hidden=True)
     if not isinstance(tool, dict):
+        over = cap_assistant_lists(tool.name, arguments)
+        if over is not None:
+            # Ledgered as the assistant's refusal, as a tool off the roster is.
+            emit_token_refusal(
+                tool.name, auth, error_code="VALIDATION_FAILED", consumer=ASSISTANT_CONSUMER
+            )
+            msg = f"`{over}` takes at most one value on this connection; name one kind a call."
+            return _ok(req_id, tool_error(msg, {"error": msg, "code": "VALIDATION_FAILED"}))
         arguments.update(ASSISTANT_FORCED_ARGS.get(tool.name, {}))
         for dropped in ASSISTANT_DROPPED_ARGS:
             arguments.pop(dropped, None)

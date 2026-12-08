@@ -21512,21 +21512,23 @@ class NamespaceValidateFinding(TypedDict, total=False):
 
 
 class NamespaceWorklistInput(TypedDict, total=False):
-    "The live memories of one namespace that wait for a person's decision, by kind,"
+    "List what waits for a person's decision in one namespace, by kind."
 
     org: Required[str]
     namespace: Required[str]
     window_days: NotRequired[int]
     limit: NotRequired[int]
+    kinds: NotRequired[Optional[list[str]]]
 
 
 class NamespaceWorklistBody(TypedDict, total=False):
-    "The live memories of one namespace that wait for a person's decision, by kind,"
+    "List what waits for a person's decision in one namespace, by kind."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     window_days: NotRequired[int]
     limit: NotRequired[int]
+    kinds: NotRequired[Optional[list[str]]]
 
 
 class NamespaceWorklistOutput(TypedDict, total=False):
@@ -21536,6 +21538,9 @@ class NamespaceWorklistOutput(TypedDict, total=False):
     window_days: Required[int]
     kinds: Required[list["WorklistKind"]]
     items: Required[list["WorklistItem"]]
+    entries: NotRequired[list["WorklistEntry"]]
+    not_listed: NotRequired[list["WorklistNotListed"]]
+    unknown_kinds: NotRequired[list[str]]
     served_recorded: Required[bool]
     served_covers: Required[str]
 
@@ -21547,6 +21552,8 @@ class WorklistKind(TypedDict, total=False):
     reason: Required[str]
     settle_op: Required[str]
     settle_role: Required[str]
+    listing_role: NotRequired[str]
+    capped: NotRequired[bool]
 
 
 class WorklistItem(TypedDict, total=False):
@@ -21569,6 +21576,29 @@ class WorklistItem(TypedDict, total=False):
     harm_count: Required[int]
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
+
+
+class WorklistEntry(TypedDict, total=False):
+    "One waiting thing that is not a memory row. It carries no count and no value or"
+
+    kind: Required[str]
+    target_kind: Required[str]
+    target_key: Required[str]
+    agent: Required[str]
+    ref: Required[str]
+    revision: Required[Optional[int]]
+    state: Required[str]
+    label: Required[str]
+    waiting_since: Required[str]  # date-time as ISO-8601 text
+
+
+class WorklistNotListed(TypedDict, total=False):
+    "A kind that was not read for the caller. It has no total: nothing here says"
+
+    kind: Required[str]
+    cause: Required[str]
+    listing_role: Required[str]
+    code: Required[str]
 
 
 class ObserveCrystallizeInput(TypedDict, total=False):
