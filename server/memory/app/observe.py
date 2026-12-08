@@ -61,6 +61,14 @@ _INPUT_LIMIT = 800
 _OUTPUT_LIMIT = 800
 _ERROR_LIMIT = 600
 
+# The call fields a client may send in `metadata`: they are kept in the row's value,
+# and every other metadata key is dropped. A duration is a non-negative whole number of
+# milliseconds (at most a week); an id is a non-empty string of at most 200 characters.
+# A field of the wrong kind or size is left out, never cut: a shortened id names no call.
+_DURATION_MS_MAX = 7 * 24 * 3600 * 1000
+_CALL_ID_MAX = 200
+_CALL_ID_KEYS = ("tool_use_id", "agent_id", "agent_type")
+
 # Heuristic tool-name → (observation_kind, extra_tags). Substring match,
 # case-insensitive — harnesses name tools inconsistently. First match wins,
 # so order is specificity-descending (web before generic command, etc.).
@@ -229,6 +237,24 @@ def _build_narrative(
     return narrative
 
 
+def _call_fields(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The `duration_ms`, `tool_use_id`, `agent_id` and `agent_type` the client sent, as
+    far as each is valid; empty when it sent none."""
+    fields: dict[str, Any] = {}
+    duration = metadata.get("duration_ms")
+    if (
+        isinstance(duration, int)
+        and not isinstance(duration, bool)
+        and 0 <= duration <= _DURATION_MS_MAX
+    ):
+        fields["duration_ms"] = duration
+    for key in _CALL_ID_KEYS:
+        ident = metadata.get(key)
+        if isinstance(ident, str) and 0 < len(ident) <= _CALL_ID_MAX:
+            fields[key] = ident
+    return fields
+
+
 def _observation_memory_key(session_id: str, content_sha: str) -> str:
     """Idempotent RMT key for one observation. A re-fired hook for the same
     tool call (same session, same content) collapses onto this key."""
@@ -292,6 +318,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
     }
     if has_error:
         value["error"] = _coerce_str(error, _ERROR_LIMIT)
+    value.update(_call_fields(input.metadata))
 
     content_sha = _content_sha256(value)
     memory_key = _observation_memory_key(input.session_id, content_sha)

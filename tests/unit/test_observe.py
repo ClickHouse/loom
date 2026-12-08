@@ -746,3 +746,102 @@ async def test_record_stores_no_content_that_a_blacklist_pattern_matches(install
     assert "sk-live" not in row["value"] and "deploy.sh" not in row["value"]
     assert "skipped:blacklisted" in row["tags"] and CRYSTALLIZE_DONE_TAG in row["tags"]
     assert row["entities"] == []
+
+
+# ---------------------------------------------------------------------------
+# The call's duration, id and agent ride in the row's value when the client sends them.
+# ---------------------------------------------------------------------------
+
+_CALL_FIELDS = {
+    "duration_ms": 1235,
+    "tool_use_id": "toolu_01",
+    "agent_id": "agent-7",
+    "agent_type": "Explore",
+}
+
+
+async def _recorded_value(ch: StubCH, **extra: Any) -> dict[str, Any]:
+    await handle_observe_record(
+        ObserveRecordInput(
+            org="o", namespace="n", agent="a", session_id="s", tool_name="Bash", **extra
+        )
+    )
+    return json.loads(ch.insert_calls[-1][1][0]["value"])
+
+
+@pytest.mark.asyncio
+async def test_record_stores_the_call_fields_in_the_value_not_the_tags(install_ch):
+    ch = install_ch(StubCH())
+    value = await _recorded_value(ch, metadata={**_CALL_FIELDS, "project": "p", "event": "x"})
+    for key, expected in _CALL_FIELDS.items():
+        assert value[key] == expected
+    # Context keys outside the four are still not stored; nothing reaches the tags.
+    assert "project" not in value and "event" not in value
+    tags = ch.insert_calls[-1][1][0]["tags"]
+    assert not any("toolu_01" in t or "1235" in t or "agent-7" in t for t in tags)
+
+
+@pytest.mark.asyncio
+async def test_record_keeps_the_call_fields_the_client_sent_and_no_others(install_ch):
+    ch = install_ch(StubCH())
+    value = await _recorded_value(ch, metadata={"tool_use_id": "toolu_02", "duration_ms": 0})
+    assert value["tool_use_id"] == "toolu_02" and value["duration_ms"] == 0
+    assert "agent_id" not in value and "agent_type" not in value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"duration_ms": -1},
+        {"duration_ms": 12.5},
+        {"duration_ms": "12"},
+        {"duration_ms": True},
+        {"duration_ms": 7 * 24 * 3600 * 1000 + 1},
+        {"tool_use_id": 5},
+        {"tool_use_id": ""},
+        {"tool_use_id": "x" * 201},
+        {"agent_id": ["a"]},
+        {"agent_type": {"k": "v"}},
+        {"agent_type": None},
+        {"other": "value"},
+    ],
+)
+async def test_record_drops_a_call_field_of_the_wrong_kind_or_size(install_ch, metadata):
+    ch = install_ch(StubCH())
+    value = await _recorded_value(ch, metadata=metadata)
+    for key in _CALL_FIELDS:
+        assert key not in value
+
+
+@pytest.mark.asyncio
+async def test_record_keeps_an_id_at_the_size_limit(install_ch):
+    ch = install_ch(StubCH())
+    value = await _recorded_value(ch, metadata={"tool_use_id": "x" * 200})
+    assert value["tool_use_id"] == "x" * 200
+
+
+@pytest.mark.asyncio
+async def test_record_without_metadata_stores_the_value_it_always_did(install_ch):
+    ch = install_ch(StubCH())
+    value = await _recorded_value(ch, tool_input={"command": "ls"})
+    assert set(value) == {"kind", "tool_name", "narrative", "file_paths"}
+
+
+@pytest.mark.asyncio
+async def test_record_tells_two_identical_calls_apart_by_their_call_id(install_ch):
+    install_ch(StubCH())
+    base = dict(
+        org="o", namespace="n", agent="a", session_id="s", tool_name="Bash", tool_input={"c": 1}
+    )
+    first = await handle_observe_record(
+        ObserveRecordInput(**base, metadata={"tool_use_id": "toolu_a"})
+    )
+    second = await handle_observe_record(
+        ObserveRecordInput(**base, metadata={"tool_use_id": "toolu_b"})
+    )
+    again = await handle_observe_record(
+        ObserveRecordInput(**base, metadata={"tool_use_id": "toolu_a"})
+    )
+    assert first.memory_key != second.memory_key
+    assert first.memory_key == again.memory_key
