@@ -99,8 +99,9 @@ memory tag to the same line). The sentences are the Claude Code plugin's.
   org, when its directory row is missing, deleted or unread (such as an operator's entry
   before its first ingest pass), or, for a caller with no grant or request there, when its
   join policy is `closed` (a token whose own role is `admin` still sees a standard one) or
-  it is restricted and its policy is not `approval`. Such a session prints the "not
-  indexed" line, so it does not confirm that the index exists.
+  it is restricted, unless its policy is `approval` and its directory row is a
+  repository's. Such a session prints the "not indexed" line, so it does not confirm that
+  the index exists.
 
 ## Check that it worked
 

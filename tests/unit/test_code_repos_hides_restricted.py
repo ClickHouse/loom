@@ -373,7 +373,6 @@ async def test_a_row_restricted_since_the_classification_snapshot_is_hidden(
     )
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
     assert "code-clickhouse" not in [r.namespace for r in out.repos]
-    index_status.reset_repo_status_cache()
     standing[key] = "pending"
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
     (mine,) = [r for r in out.repos if r.namespace == "code-clickhouse"]
