@@ -813,6 +813,51 @@ func TestKnowledgeDownloadRetryableFailures(t *testing.T) {
 	}
 }
 
+func TestKnowledgeDownloadReadErrorsOmitContent(t *testing.T) {
+	const content = "private document contents"
+	for _, pathAPI := range []bool{false, true} {
+		name := "bytes"
+		if pathAPI {
+			name = "path"
+		}
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Length", strconv.Itoa(len(content)+1))
+				w.Header().Set("X-Request-Id", "partial-source")
+				_, _ = io.WriteString(w, content)
+			}))
+			defer server.Close()
+			ctx, capture := WithResponseMetadata(context.Background())
+			client := fileClient(server)
+			var err error
+			if pathAPI {
+				path := uploadTestFile(t, "saved.pdf", []byte("old"))
+				err = client.Knowledge.Download(ctx, "repo://manual.pdf", path)
+				data, readErr := os.ReadFile(path)
+				if readErr != nil || string(data) != "old" {
+					t.Fatalf("destination changed: %q err=%v", data, readErr)
+				}
+				assertNoDownloadTemps(t, filepath.Dir(path))
+			} else {
+				var data []byte
+				data, err = client.Knowledge.DownloadBytes(ctx, "repo://manual.pdf")
+				if data != nil {
+					t.Fatalf("partial download returned bytes: %q", data)
+				}
+			}
+			var e *Error
+			if !errors.As(err, &e) || !errors.Is(err, io.ErrUnexpectedEOF) ||
+				e.Status != 200 || e.Code != "NETWORK" || e.RequestID != "partial-source" ||
+				!e.Retryable || capture.Snapshot() != nil {
+				t.Fatalf("partial download: %v metadata=%+v", err, capture.Snapshot())
+			}
+			if strings.Contains(e.Message, content) || strings.Contains(err.Error(), content) {
+				t.Fatalf("download contents exposed in error: %v", err)
+			}
+		})
+	}
+}
+
 func TestKnowledgeFileRateWaitingBoundaries(t *testing.T) {
 	for _, mode := range []string{"disabled", "no-budget", "bounded", "cancelled", "zero-hint"} {
 		t.Run(mode, func(t *testing.T) {

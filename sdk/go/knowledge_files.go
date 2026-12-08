@@ -415,6 +415,9 @@ func fileReadError(op string, resp *http.Response, requestID string, raw []byte,
 	e.Code = "NETWORK"
 	e.Category = CategoryDependency
 	e.Message = cause.Error()
+	if op == "knowledge.download" && resp.StatusCode == http.StatusOK {
+		raw = nil
+	}
 	if text := snippet(raw, 500); text != "" {
 		e.Message += ": " + text
 	}
