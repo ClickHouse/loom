@@ -18,7 +18,7 @@ import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
-import { CorrectionDetail, planWords, resultWords, stateWords, usd } from "./CorrectionDetail";
+import { CORRECTIONS_ABSENT, CorrectionDetail, planWords, resultWords, stateWords, usd } from "./CorrectionDetail";
 
 /** The rows of one read. */
 const PAGE = 50;
@@ -179,7 +179,7 @@ export function CorrectionsPanel() {
       </ListToolbar>
       {error ? (
         isOpAbsent(error) ? (
-          <p className="m-0 text-sm text-text-muted">Corrections are not available on this deployment yet.</p>
+          <p className="m-0 text-sm text-text-muted">{CORRECTIONS_ABSENT}</p>
         ) : (
           <ListState kind="error" things="corrections" error={error} onRetry={() => setReload((n) => n + 1)} />
         )

@@ -294,6 +294,17 @@ describe("One correction", () => {
     ).toBeNull();
   });
 
+  // Fails if an address that names a correction, opened on a server that does not serve
+  // the read, shows an error with a Retry that cannot succeed where the list says the
+  // page is not available.
+  it("says corrections are not available on a server without the read", async () => {
+    stubFetch(json({ detail: "Not Found" }, 404));
+    render(<CorrectionDetail org="acme" namespace="team" correctionId={ID} onBack={() => {}} onChanged={() => {}} />);
+    expect(await screen.findByText("Corrections are not available on this deployment yet.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   // Fails if a correction that does not exist, one the caller may not read and an id the
   // server does not take as one differ, or any of them shows a Retry or an error.
   it("says one thing for a missing and an unreadable correction", async () => {

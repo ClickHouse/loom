@@ -32,6 +32,7 @@ import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
+import { isOpAbsent } from "../../lib/opAbsent";
 
 const STATE: Record<string, string> = { open: "Open", closed: "Closed", cancelled: "Cancelled" };
 const RESULT: Record<string, string> = {
@@ -83,6 +84,8 @@ function span(seconds: number): string {
 }
 
 const NOT_AVAILABLE = "This correction is not available: it does not exist, or you cannot read it.";
+/** What the list and an open correction say on a server that does not serve corrections. */
+export const CORRECTIONS_ABSENT = "Corrections are not available on this deployment yet.";
 /** Why Cancel is unavailable, by the reason code the server gives for it. */
 const cancelRefusal = (code: string | undefined) =>
   code === "state" ? "This correction is already final." : "Only its opener or an admin of this namespace can cancel.";
@@ -93,6 +96,7 @@ type Read =
   | { at: "loading" }
   | { at: "read"; correction: Correction }
   | { at: "missing" }
+  | { at: "absent" }
   | { at: "failed"; error: unknown };
 
 export interface CorrectionDetailProps {
@@ -131,7 +135,9 @@ export function CorrectionDetail({ org, namespace, correctionId, onBack, onChang
         if (!live()) return;
         // An id the server does not take as one names no correction: a Retry cannot find it.
         const refusedId = error instanceof ApiError && error.status === 422;
-        setRead(refusedId ? { at: "missing" } : { at: "failed", error });
+        // A server that does not serve the read: a Retry cannot reach it either.
+        if (isOpAbsent(error)) setRead({ at: "absent" });
+        else setRead(refusedId ? { at: "missing" } : { at: "failed", error });
       }
     },
     [org, namespace, correctionId, reload],
@@ -146,6 +152,7 @@ export function CorrectionDetail({ org, namespace, correctionId, onBack, onChang
       </Link>
       {read.at === "loading" && <TableSkeleton label="Loading correction" />}
       {read.at === "missing" && <p className="m-0 text-sm text-text-muted">{NOT_AVAILABLE}</p>}
+      {read.at === "absent" && <p className="m-0 text-sm text-text-muted">{CORRECTIONS_ABSENT}</p>}
       {read.at === "failed" && (
         <ListState
           kind="error"
