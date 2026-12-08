@@ -263,18 +263,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "page's chat"
         ),
         "knowledge.corrections.apply": "a person accepts a plan with `loom corrections accept`",
-        "knowledge.corrections.cancel": (
-            "hosts and reviewers list and cancel corrections through the API, the SDKs and "
-            "the CLI; no dashboard page calls it until the Review queue shows corrections"
-        ),
-        "knowledge.corrections.get": (
-            "hosts and reviewers read a correction through the API, the SDKs and the CLI; no "
-            "dashboard page calls it until the Review queue shows corrections"
-        ),
-        "knowledge.corrections.list": (
-            "hosts and reviewers list and cancel corrections through the API, the SDKs and "
-            "the CLI; no dashboard page calls it until the Review queue shows corrections"
-        ),
         "run.revision_runs": (
             "read through the API, the command line and the SDKs; no dashboard page calls "
             "it until the Served revisions section"

@@ -66,6 +66,17 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  // Fails when a reload of an open correction lands on the list, the link another view
+  // makes to a correction drops it, or the correction rides into another page's address.
+  it("keeps the correction key on the review queue's address", () => {
+    setLocation("/admin/review_queue?tab=corrections&correction=cor-1&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=corrections&correction=cor-1");
+    expect(navigationHref("admin:review_queue", { tab: "corrections", correction: "cor-2" })).toBe(
+      "/admin/review_queue?tab=corrections&correction=cor-2",
+    );
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
   // Fails when a reload of a link to one item under stewardship loses the item (boot
   // rebuilds the address from the view's own keys), or the item rides into another page.
   it("keeps the stewardship item's keys on the review queue's address", () => {
