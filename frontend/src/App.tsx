@@ -445,11 +445,12 @@ export default function App() {
         const linked = linkedNamespace();
         const claims = w.namespaces || [];
         const effectiveOrg = w.org || "dev";
-        // The early read's list where the boot joins that read under the same key; otherwise the
-        // membership read starts below, after this.
+        // The boot joins the membership read that started before whoami when the token's org
+        // claim is the verified one. The list read beside it is this boot's where its key is the
+        // one whoami gives; under another (a session whoami names no subject for) it is read now.
         const PENDING_KEY = pendingKey(w.subject, effectiveOrg);
-        const joinsEarly = !!earlyMine && early?.org === effectiveOrg && earlyKey === PENDING_KEY;
-        const listedBefore = joinsEarly ? earlyWaiting : readWaiting(PENDING_KEY);
+        const joinsEarly = early?.org === effectiveOrg;
+        const listedBefore = earlyKey === PENDING_KEY ? earlyWaiting : readWaiting(PENDING_KEY);
         // A deep link whose namespace the token's own claims already settle paints its
         // shell and starts its reads now, before the membership list answers; the answer
         // below replaces the namespace only when it differs (a joined namespace the
@@ -465,9 +466,8 @@ export default function App() {
         let mine: MyNamespaceEntry[] = [];
         let membershipRead = false;
         try {
-          // The one list_mine every asker joins — here the read that started before
-          // whoami, when the token's org claim matches the verified one.
-          const joined = earlyMine && early?.org === effectiveOrg ? await earlyMine : null;
+          // The one list_mine every asker joins — here the read that started before whoami.
+          const joined = joinsEarly ? await earlyMine : null;
           mine = joined ?? (await sharedMine(effectiveOrg));
           membershipRead = true;
           useStore.getState().setMyNamespaces(mine); // roles for the admin gate
@@ -535,10 +535,11 @@ export default function App() {
         // elevation, and an admin's grant at the role asked for or more after an approval. An
         // admin's grant below it is an approval at a lower role, or a role an admin set while
         // the request waited before it was rejected or withdrawn: the line says only where the
-        // person stands. Without that list nothing is decided, and the list is kept.
-        if (membershipRead) {
+        // person stands. Without that list, or with the waiting list unreadable, nothing is
+        // decided, and the list is kept.
+        const listed = membershipRead ? readWaiting(PENDING_KEY) : null;
+        if (listed) {
           try {
-            const listed: string[] = JSON.parse(localStorage.getItem(PENDING_KEY) || "[]");
             const { waiting, ended } = settleWaiting(listedBefore, listed, mine);
             // Written before the granters are read: a join, withdraw or leave made meanwhile
             // edits this list, and a later write would undo it.

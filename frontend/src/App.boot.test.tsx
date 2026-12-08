@@ -349,7 +349,7 @@ describe("boot order", () => {
       if (path === "namespace.cancel_request")
         return json({ cancelled: true, namespace: "ops", cleared_role: null, cancelled_at: "" });
       if (path === "namespace.join")
-        return json({ joined: false, namespace: "beta", role: "viewer", status: "pending", requested_role: "writer" });
+        return json({ joined: false, namespace: "beta", role: "writer", status: "pending", requested_role: "writer" });
       return json(GENERIC);
     });
     vi.stubGlobal("fetch", read);
@@ -391,7 +391,7 @@ describe("boot order", () => {
       if (path === "namespace.cancel_request")
         return json({ cancelled: true, namespace: "ops", cleared_role: null, cancelled_at: "" });
       if (path === "namespace.join")
-        return json({ joined: false, namespace: "beta", role: "viewer", status: "pending", requested_role: "writer" });
+        return json({ joined: false, namespace: "beta", role: "writer", status: "pending", requested_role: "writer" });
       return json(GENERIC);
     });
     vi.stubGlobal("fetch", read);
