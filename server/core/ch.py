@@ -525,15 +525,15 @@ def _apply_class_timeout(out: dict[str, Any], cls: str) -> dict[str, Any]:
 # The slot gate. One asyncio.Semaphore the size of the
 # connection pool per process; a statement that cannot get a slot inside
 # `ch_pool_wait_ms` fails the request with 503 OVERLOADED instead of queueing
-# in the HTTP connector for the length of a read timeout. The counts below
-# feed the `loom.ch.pool.*` gauges, with the pool share's (`bulk_share()`).
+# in the HTTP connector for the length of a read timeout. The counts below, and
+# the share's (`bulk_share()`), feed the `loom.ch.pool.*` gauges.
 _POOL_IN_USE = 0
 _SHARE_IN_USE = 0
 _POOL_TIMEOUTS_TOTAL = 0
 _OVERLOADED_LOG_EVERY_S = 5.0
 # The Retry-After of a refused statement, and how long a share statement backs off
 # before its second pool wait.
-_POOL_RETRY_AFTER_S = 1
+_POOL_RETRY_AFTER_S = 1  # not a setting: the Retry-After every OVERLOADED answer names
 
 
 class _Refusals:
@@ -680,13 +680,14 @@ _bulk_share_var: ContextVar[bool] = ContextVar("ch_bulk_share", default=False)
 
 @contextmanager
 def bulk_share() -> Iterator[None]:
-    """Every statement in this block first takes one of the process's share slots (half
-    the pool), waiting for one up to its class deadline (`class_timeout_s`; 0 is no
-    ceiling) instead of the pool's `ch_pool_wait_ms`, then its pool slot as any statement.
-    A pool wait that runs out is tried once more after `_POOL_RETRY_AFTER_S`. For work that
-    starts more statements at once than the pool holds and needs every answer: the review
-    brief's build. A statement of a `best_effort()` block, a coordination session or a
-    heartbeat takes no share slot, and the share is off when the pool gate is."""
+    """Every statement in this block that takes a pool slot first takes one of the
+    process's share slots (half the pool), waiting for one up to its class deadline
+    (`class_timeout_s`; 0 is no ceiling) instead of the pool's `ch_pool_wait_ms`, then its
+    pool slot as any statement. A pool wait that runs out is tried once more after
+    `_POOL_RETRY_AFTER_S`. For work that starts more statements at once than the pool
+    holds and needs every answer: the review brief's build. A statement of a
+    `best_effort()` block, a coordination session or a heartbeat takes no share slot, and
+    the share is off when the pool gate is."""
     token = _bulk_share_var.set(True)
     try:
         yield
@@ -697,9 +698,10 @@ def bulk_share() -> Iterator[None]:
 def shared_context() -> Context:
     """A copy of the current context without its `best_effort()` or `bulk_share()` block,
     for a task whose work outlives the block or is shared beyond it: a load other requests
-    join, a deferred write. Its statements hold no slot of the block's share, are never
-    refused for it and keep no deadline of the block's; a `statement_timeout()` around the
-    block (a claim's bound) still applies."""
+    join, a deferred write. Its statements hold none of a best-effort claim's slots, are
+    never refused for them and keep no deadline of the claim's, and take no slot of the
+    pool's share; a `statement_timeout()` around the block (a claim's bound) still
+    applies."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)

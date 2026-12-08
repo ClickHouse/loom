@@ -1025,7 +1025,7 @@ async def test_a_rebuild_refused_by_the_pool_writes_no_marker(
     assert repo.inserted == [] and len(demo["mirror"]) == 1
     # held: served with the same cause and notes, nothing built, not "placement pending"
     clock.advance(PROBE_ERROR_TTL_S - 1)
-    again, held = await _read()
+    _again, held = await _read()
     assert held == notes and len(demo["mirror"]) == 1 and repo.inserted == []
     clock.advance(2)
     monkeypatch.setattr(h, "call_code_op", _demo_calls)
@@ -1036,27 +1036,41 @@ async def test_a_rebuild_refused_by_the_pool_writes_no_marker(
 
 
 @pytest.mark.asyncio
-async def test_a_refused_rebuild_serves_the_brief_another_replica_stored_meanwhile(
+async def test_a_refused_rebuild_serves_what_the_row_holds_after_it(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A refused rebuild reads the row again, as any unstored build does: a brief another
+    replica stored meanwhile is served, a marker written meanwhile is served with its own
+    notes, and an older brief written meanwhile is the one served stale."""
     from server.core.errors import OverloadedError
 
     repo = demo["repo"]
     stale = await _stale_row(demo)
-    fresh = {
-        **stale,
-        "payload": json.dumps({**json.loads(stale["payload"]), "v": rb.PAYLOAD_VERSION}),
-    }
-    reads = iter([stale, fresh])
-
-    async def _point_read(org: str, ns: str, **kw: Any) -> dict[str, Any] | None:
-        return next(reads)
-
-    monkeypatch.setattr(repo, "review_brief", _point_read)
+    old = json.loads(stale["payload"])
+    fresh = {**stale, "payload": json.dumps({**old, "v": rb.PAYLOAD_VERSION})}
+    mark = {h.REBUILT_FOR: rb.PAYLOAD_VERSION, h.REBUILD_NOTES: ["git_mirror: x"]}
+    marked = {**stale, "payload": json.dumps({**old, **mark})}
+    rewritten = {**stale, "payload": json.dumps({**old, "build_ms": 4242})}
     _impact_refused(monkeypatch, counted=False, error=OverloadedError(_BUSY, retry_after_s=1))
-    out, notes = await _read()
-    assert out.source == "precomputed" and notes == [] and repo.inserted == []
-    assert "brief:v2" not in out.verdict_causes
+    for after in (fresh, marked, rewritten):
+        h._HELD_REBUILDS.clear()
+        reads = iter([stale, after])
+
+        async def _point_read(
+            org: str, ns: str, *, _reads: Any = reads, **kw: Any
+        ) -> dict[str, Any] | None:
+            return next(_reads)
+
+        monkeypatch.setattr(repo, "review_brief", _point_read)
+        out, notes = await _read()
+        assert out.source == "precomputed" and repo.inserted == []
+        if after is fresh:
+            assert notes == [] and "brief:v2" not in out.verdict_causes
+        elif after is marked:
+            assert notes == [STALE, "git_mirror: x"]
+        else:
+            assert notes[:2] == [STALE, _REFUSED]
+            assert out.build_ms == 4242
 
 
 @pytest.mark.asyncio

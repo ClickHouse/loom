@@ -1252,9 +1252,9 @@ errors get the one reconnect-retry. A statement that gets no pool slot within
 `LOOM_CH_POOL_WAIT_MS` fails with 503 `OVERLOADED` (`LOOM_CH_POOL_MAXSIZE` slots per
 process).
 
-The request pool is one of five gates in the client. The pool's share stands in front of
-it for work that fans out wider than the pool. Each of the other three keeps one kind of
-work from waiting behind requests, and requests from waiting behind it:
+The request pool is one of five gates in the client. The pool's share stands in front of it
+for work that fans out wider than the pool. Each of the other three keeps one kind of work
+from waiting behind requests, and requests from waiting behind it:
 
 | Gate         | Slots per process              | What waits on it                                                                           | When it is full                                                   |
 | ------------ | ------------------------------ | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
@@ -1304,9 +1304,9 @@ so they run in the pool's share (`bulk_share()`): half the pool per process, at 
 slot, and none while the pool gate is off or on a record database's client. A statement past
 the share waits for one of its slots up to its class deadline (`LOOM_CH_TIMEOUT_READ_S` for
 a read; 0 is no ceiling), and is then refused with 503 `OVERLOADED` as any refusal: each
-holder ends inside that deadline, but the queue in front of a waiter grows with the briefs
-in flight on the process. With a share slot, a statement waits for its pool slot as any
-statement, and once more after 1 s when that wait runs out. Best-effort,
+holder is bounded by its own deadlines, but the queue in front of a waiter grows with the
+briefs in flight on the process. With a share slot, a statement waits for its pool slot as
+any statement, and once more after 1 s when that wait runs out. Best-effort,
 coordination-session, heartbeat and shared-work statements take no share slot. The other
 half of the pool stays free for the process's other requests, less the process-wide fills a
 brief awaits, which run outside the share (`shared_work()`, `shared_context()`). A
