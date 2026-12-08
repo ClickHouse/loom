@@ -37,10 +37,10 @@ def cited_turn_iso(indices: list[int] | None, stamps: list[str]) -> str | None:
 def apply_message_timestamps(
     facts: list[ExtractedFact], messages: list[dict[str, object]]
 ) -> list[ExtractedFact]:
-    """Deterministic per-turn anchoring: a fact whose cited
-    source messages all carry timestamps, and which the extractor left
-    unanchored or anchored only to the day, takes the latest cited
-    message's timestamp as temporal_anchor and valid_at. Never overrides an
+    """Deterministic per-turn anchoring: a fact that cites a
+    timestamped message, and which the extractor left
+    unanchored or anchored only to the day, takes the latest timestamped
+    cited message's time as temporal_anchor and valid_at. Never overrides an
     anchor with a time of day or a different date the model chose."""
     if not facts or not messages:
         return facts
@@ -99,8 +99,7 @@ def _apply_temporal_anchor_backstop(
     out: list[ExtractedFact] = []
     changed = False
     for f in facts:
-        idxs = [i for i in (f.source_message_indices or []) if 0 <= i < len(stamps) and stamps[i]]
-        said_on = max(stamps[i] for i in idxs)[:10] if idxs else (observation_date or "")[:10]
+        said_on = (cited_turn_iso(f.source_message_indices, stamps) or observation_date or "")[:10]
         # The phrase lives in the turn; the model's value may have dropped the
         # weekday ("happening on 2024-10-08 at 2:00 PM next week"). When a
         # cited turn names a weekday, the turn decides; otherwise the value.
