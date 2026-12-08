@@ -227,9 +227,10 @@ async def test_a_rejected_draft_is_not_drafted_again(
     assert done["new_status"] == "rejected"
     assert await learnings_store.open_curator_drafts(org.org, team, limit=21) == 0
 
-    # A second pass of the namespace, a second later than the first.
+    # A second pass of the namespace, a second later than the first, on a fleet that has
+    # the table of the finding counts, as the tick before it ran.
     (first,) = await org.passes(team)
-    await worker._recorded_pass(org.org, team, "assist", int(first["run_id"][4:]) + 1)
+    await worker._recorded_pass(org.org, team, "assist", int(first["run_id"][4:]) + 1, True)
     second = (await org.passes(team))[-1]
     assert second["run_id"] != first["run_id"]
     questions = second["metadata"]["questions"]

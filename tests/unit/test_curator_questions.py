@@ -493,7 +493,14 @@ async def test_a_namespace_with_no_gap_counts_zero_and_a_findings_pass_does_not_
     asked.gaps = [_gap(1)]
     asked.world.modes = {NS: "findings"}
     row = await asked.tick()
-    assert set(row["metadata"]) == {"mode", "outcome", "counts", "unavailable", "duration_ms"}
+    assert set(row["metadata"]) == {
+        "mode",
+        "outcome",
+        "counts",
+        "unavailable",
+        "duration_ms",
+        "findings_stored",
+    }
     assert asked.reads == []
 
 

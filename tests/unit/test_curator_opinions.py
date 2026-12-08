@@ -785,6 +785,7 @@ async def test_the_largest_assist_row_stays_under_the_metadata_bound(assist: _As
         "counts",
         "unavailable",
         "duration_ms",
+        "findings_stored",
         "prompt_version",
         "model",
         "llm_calls",
@@ -820,7 +821,14 @@ async def test_a_findings_pass_makes_no_model_step(assist: _Assist) -> None:
     assist.world.modes = {NS: "findings"}
     assist.proposals = [_proposal(1)]
     row = await assist.tick()
-    assert set(row["metadata"]) == {"mode", "outcome", "counts", "unavailable", "duration_ms"}
+    assert set(row["metadata"]) == {
+        "mode",
+        "outcome",
+        "counts",
+        "unavailable",
+        "duration_ms",
+        "findings_stored",
+    }
     assert assist.model.calls == [] and "call" not in assist.events
     assert codes.model_facts(row["metadata"]) == ("not_called", 0, 0.0)
 

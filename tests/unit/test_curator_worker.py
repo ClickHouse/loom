@@ -2,15 +2,18 @@
 stops a pass before it reads, and what the pass row holds.
 
 The tick runs over a run ledger kept in a list, with the registry, the lease, the
-classification, the erasure ledger and the clock answered by the test. The rule that
-lives in SQL, the version floor of `pass_rows`, is run on clickhouse-local against the
-real `loom.agent_runs`.
+classification, the erasure ledger, the namespace's three reports, the table of the
+finding counts and the clock answered by the test. The rule that lives in SQL, the
+version floor of `pass_rows`, is run on clickhouse-local against the real
+`loom.agent_runs`.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +21,15 @@ import pytest
 
 from server.auth.directory import ClassificationUnavailable
 from server.core.leases import LeaseBusy
+from server.identity.api.models_namespace_catalog import (
+    NamespaceAuditInput,
+    NamespaceValidateInput,
+)
 from server.memory.app import curator_gates as gates
-from server.memory.app import curator_opinions, curator_status
+from server.memory.app import curator_opinions, curator_status, finding_counts
 from server.memory.domain import curator as codes
+from server.memory.domain.worklist import Caller, Waiting
+from server.memory.store import finding_counts as counts_store
 from server.memory.workers import curator as worker
 from server.settings import Settings, settings
 from server.tasks.app import run
@@ -33,8 +42,10 @@ from server.tasks.domain.session_runs import (
 from server.tasks.store import runs as runs_store
 from server.workers import pass_context
 from server.workers.registry import enabled_worker_names
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.clock_fake import ManualClock
+from tests.unit.test_finding_counts import audit_answer, validate_answer, waiting_answer
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -45,6 +56,9 @@ ORG = "o"
 NOW = 1_800_000_000
 DAY = 86_400
 COUNTS = {"proposals": 3, "flagged": 2, "stale": 1, "pin": 4, "primer": 0, "unpin": 5}
+# What the three reports of the `world` fixture count: the row a pass stores of them.
+FOUND = finding_counts.fold(audit_answer(), validate_answer(), waiting_answer())
+ADMIN = Caller("admin", "")
 
 
 class _Ledger:
@@ -126,6 +140,23 @@ class _World:
         self.before_step: Any = lambda namespace: None
         # In order: ("lease" | "audit" | "step", namespace).
         self.events: list[tuple[str, str]] = []
+        # Whether every replica has the migration of the finding counts' table.
+        self.counts_fleet = True
+        # The migrations the fleet was asked about, in order.
+        self.fleet_reads: list[int] = []
+        # report -> "raise" for one that fails, "hang" for one that never answers.
+        self.reports: dict[str, str] = {}
+        # Seconds a report takes on the clock; the reports of a pass run side by side.
+        self.report_s = 0.0
+        # In order: (report, namespace) of each report a pass started.
+        self.reported: list[tuple[str, str]] = []
+        # What each worklist read was given: (caller, kinds, window_days, limit).
+        self.worklist_reads: list[tuple[Any, ...]] = []
+        # The namespaces each read barrier was opened for.
+        self.barriers: list[tuple[str, list[str]]] = []
+        # The rows of `loom.namespace_finding_counts`, as inserted.
+        self.stored: list[dict[str, Any]] = []
+        self.insert_fails = False
 
     def started(self) -> list[str]:
         """The namespaces whose pass took the lease, in order."""
@@ -137,8 +168,61 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     w = _World()
 
     async def fleet_at(ch: Any, migration: int) -> bool:
-        assert migration == codes.CURATOR_MODE_MIGRATION
-        return w.fleet
+        w.fleet_reads.append(migration)
+        return {
+            codes.CURATOR_MODE_MIGRATION: w.fleet,
+            codes.FINDING_COUNTS_MIGRATION: w.counts_fleet,
+        }[migration]
+
+    async def report(name: str, namespace: str, answer: Any) -> Any:
+        w.reported.append((name, namespace))
+        started = w.clock.t
+        await asyncio.sleep(0)  # the other reports of the pass start before this one ends
+        if w.reports.get(name) == "hang":
+            await asyncio.Event().wait()
+        w.clock.advance(max(0.0, started + w.report_s - w.clock.t))
+        if w.reports.get(name) == "raise":
+            raise RuntimeError(f"the {name} report failed")
+        return answer
+
+    async def audit_report(input: NamespaceAuditInput) -> Any:
+        # The op's default inputs, so a stored count is the number the op answers.
+        assert input == NamespaceAuditInput(org=ORG, namespace=input.namespace)
+        return await report("audit", input.namespace, audit_answer(input.namespace))
+
+    async def validate_report(input: NamespaceValidateInput) -> Any:
+        assert input == NamespaceValidateInput(org=ORG, namespace=input.namespace)
+        return await report("validate", input.namespace, validate_answer(input.namespace))
+
+    async def waiting(
+        org: str,
+        namespace: str,
+        window_days: int,
+        limit: int,
+        scope: Any,
+        *,
+        caller: Caller,
+        kinds: list[str] | None,
+    ) -> Waiting:
+        w.worklist_reads.append((caller, kinds, window_days, limit))
+        # As the read answers it: a kind above the caller's role is not counted, and a
+        # read that names no empty list of kinds lists rows.
+        found = waiting_answer(listed=kinds != [])
+        if caller.role != "admin":
+            found.kinds.pop()
+        return await report("worklist", namespace, found)
+
+    @asynccontextmanager
+    async def published_reads(org: str, namespaces: list[str], *_: Any, **__: Any) -> Any:
+        w.barriers.append((org, list(namespaces)))
+        yield
+
+    class _CountsTable:
+        async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+            assert table == "loom.namespace_finding_counts"
+            if w.insert_fails:
+                raise RuntimeError("the insert failed")
+            w.stored += [dict(r) for r in rows]
 
     async def opted_in(*, limit: int, **_: Any) -> list[dict[str, str]]:
         assert w.fleet, "a namespace was read before the fleet was ready"
@@ -200,6 +284,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(gates, "get_client", lambda: None)
     monkeypatch.setattr(run, "get_client", lambda: None)
     monkeypatch.setattr(gates, "fleet_at", fleet_at)
+    monkeypatch.setattr(finding_counts, "handle_namespace_audit", audit_report)
+    monkeypatch.setattr(finding_counts, "handle_namespace_validate", validate_report)
+    monkeypatch.setattr(finding_counts.worklist, "waiting", waiting)
+    monkeypatch.setattr(finding_counts.pg_validation, "published_reads", published_reads)
+    monkeypatch.setattr(counts_store, "get_client", _CountsTable)
     monkeypatch.setattr(worker.store, "opted_in", opted_in)
     monkeypatch.setattr(worker.store, "pass_mode", pass_mode)
     monkeypatch.setattr(worker, "cluster_lease", cluster_lease)
@@ -405,6 +494,7 @@ async def test_the_pass_row_is_the_servers_own(world: _World) -> None:
         "counts": COUNTS,
         "unavailable": {},
         "duration_ms": 1250,
+        "findings_stored": True,
     }
 
 
@@ -486,10 +576,17 @@ async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) ->
         codes.OUTCOME_ABANDONED,
         codes.OUTCOME_ERROR,
     ):
-        text = run._dumps(worker._metadata(outcome, counts, unavailable, 0.0))
+        text = run._dumps(worker._metadata(outcome, counts, unavailable, 0.0, findings_stored=True))
         assert len(text) < codes.PASS_METADATA_MAX
         assert secret not in text and "00000000-0000" not in text
-        assert set(json.loads(text)) == {"mode", "outcome", "counts", "unavailable", "duration_ms"}
+        assert set(json.loads(text)) == {
+            "mode",
+            "outcome",
+            "counts",
+            "unavailable",
+            "duration_ms",
+            "findings_stored",
+        }
     assert set(counts) == set(codes.SECTIONS) == {s for step in codes.PASS_STEPS for s in step}
 
 
@@ -749,3 +846,378 @@ async def test_a_planted_pass_shaped_row_changes_nothing(
     assert json.loads(newest["metadata"])["counts"] == COUNTS
     # The pass is the namespace's newest: the next tick finds nothing due.
     assert (await worker.run_pass())["due"] == 0
+
+
+# ---- the finding counts of a pass -------------------------------------------------------
+
+
+def _row(namespace: str, at_s: int = NOW, **changed: Any) -> dict[str, Any]:
+    """The row a pass of `namespace` that started at `at_s` stores when every report
+    answered, with `changed` in place of its values. `computed_at` is the wall clock."""
+    return {
+        "org": ORG,
+        "namespace": namespace,
+        "day": datetime.fromtimestamp(at_s, UTC).date(),
+        "counts": FOUND.counts,
+        "severity": FOUND.severity,
+        "rule_versions": FOUND.rule_versions,
+        "rules_run": FOUND.rules_run,
+        "rules_skipped": [],
+        "complete": 1,
+        "version": at_s,
+    } | changed
+
+
+def _stored(world: _World) -> list[dict[str, Any]]:
+    """The stored rows without `computed_at`, which is the wall clock of the pass."""
+    assert all(isinstance(r["computed_at"], datetime) for r in world.stored)
+    return [{k: v for k, v in r.items() if k != "computed_at"} for r in world.stored]
+
+
+# A row whose pass ran no report: every source skipped, no count.
+_NOTHING_RAN = {
+    "counts": {},
+    "severity": {},
+    "rule_versions": {},
+    "rules_run": [],
+    "rules_skipped": ["audit", "validate", "worklist"],
+    "complete": 0,
+}
+
+
+@pytest.mark.asyncio
+async def test_a_pass_stores_one_row_of_counts_for_its_namespace_and_day(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One row a namespace and UTC day, under the org and namespace the pass holds its
+    lease for: a row filed under another namespace, or two rows for one pass, would give
+    a namespace somebody else's counts or count its findings twice."""
+    world.modes = {"alpha": "findings", "beta": "assist"}
+    assert (await worker.run_pass())["passes"] == 2
+    assert _stored(world) == [_row("alpha"), _row("beta", NOW)]
+    # Each report ran once a pass, after the sections were counted.
+    assert sorted(world.reported) == sorted(
+        (name, ns) for ns in ("alpha", "beta") for name in ("audit", "validate", "worklist")
+    )
+    of_alpha = [what for what, ns in world.events if ns == "alpha"]
+    assert of_alpha == ["lease"] + ["step"] * len(codes.PASS_STEPS)
+
+    # A later pass of the same UTC day stores the day's row again under a higher
+    # version, so the newest pass is the one a read of the day finds.
+    monkeypatch.setattr(settings, "curator_cadence_seconds", 60)
+    world.clock.advance(300)
+    assert (await worker.run_pass())["passes"] == 2
+    again = _stored(world)[2:]
+    assert again == [_row("alpha", NOW + 300), _row("beta", NOW + 300)]
+    assert again[0]["day"] == _row("alpha")["day"]
+
+
+@pytest.mark.asyncio
+async def test_the_stored_row_counts_every_kind_including_an_admin_kind(world: _World) -> None:
+    """A worklist read below admin leaves out the kinds only an admin lists, and one
+    that names no kinds lists rows the pass has no use for: the stored count of an admin
+    kind would be absent, or the pass would read rows to count them."""
+    world.modes = {"team": "findings"}
+    await worker.run_pass()
+    defaults = finding_counts.NamespaceWorklistInput.model_fields
+    assert world.worklist_reads == [
+        (ADMIN, [], defaults["window_days"].default, defaults["limit"].default)
+    ]
+    assert (defaults["window_days"].default, defaults["limit"].default) == (30, 10)
+    (row,) = world.stored
+    # The admin kind's total, which is a floor: its read stopped at a scan cap.
+    assert row["counts"]["worklist.open_report"] == 1000
+    assert row["rule_versions"]["worklist.open_report"] == 4
+    assert "worklist.open_report" not in row["severity"]
+    # The worklist is read inside its own barrier.
+    assert world.barriers == [(ORG, ["team"])]
+
+
+@pytest.mark.asyncio
+async def test_a_report_that_failed_or_ran_out_of_time_is_in_rules_skipped_and_the_row_is_incomplete(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed report stored as zeros reads as a clean namespace, and one failure that
+    ended the step would lose the two reports that answered."""
+    monkeypatch.setattr(codes, "REPORT_SECONDS", 0.05)
+    world.modes = {"team": "findings"}
+    world.reports = {"audit": "raise", "validate": "hang"}
+    ctx = pass_context.begin(worker.WORKER)
+    try:
+        assert (await worker.run_pass())["failed"] == 0
+    finally:
+        pass_context.clear()
+    (row,) = _stored(world)
+    kept = {k: v for k, v in FOUND.counts.items() if k.startswith("worklist.")}
+    assert row == _row(
+        "team",
+        counts=kept,
+        severity={},
+        rule_versions={k: FOUND.rule_versions[k] for k in kept},
+        rules_run=list(kept),
+        rules_skipped=["audit", "validate"],
+        complete=0,
+    )
+    # Each failure is noted on the tick, which the supervisor counts.
+    assert [(what, cls) for what, cls, _ in ctx.failures] == [
+        ("findings", "RuntimeError"),
+        ("findings", "TimeoutError"),
+    ]
+    (closed,) = world.ledger.passes("team")
+    assert (closed["status"], closed["metadata"]["outcome"]) == ("completed", "ok")
+    assert closed["metadata"]["findings_stored"] is True
+
+    # All three failing still stores the day, with every source skipped.
+    world.reports = {name: "raise" for name in ("audit", "validate", "worklist")}
+    world.clock.advance(DAY + 1)
+    await worker.run_pass()
+    assert _stored(world)[1] == _row("team", NOW + DAY + 1, **_NOTHING_RAN)
+
+
+@pytest.mark.asyncio
+async def test_a_pass_that_ended_as_erasure_mode_change_or_error_stores_no_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Counts taken while an erasure ran can count what it deleted since; a namespace
+    whose admin turned the curator off is not read further; a pass that failed counted
+    an unknown part. A row of any of them would be read as the day's findings."""
+
+    async def run_step(org: str, namespace: str, began: float) -> Any:
+        # The mode left `assist` before the first model call.
+        return curator_opinions.ModelWork(mode_changed=True)
+
+    monkeypatch.setattr(curator_opinions, "run_step", run_step)
+    world.modes = {"erased": "findings", "left-assist": "assist", "broken": "findings"}
+    world.erasing = {"erased"}
+    world.failing = {"broken"}
+    done = await worker.run_pass()
+    assert (done["passes"], done["failed"]) == (2, 1)
+    outcomes = {ns: world.ledger.passes(ns)[0]["metadata"]["outcome"] for ns in sorted(world.modes)}
+    assert outcomes == {"broken": "error", "erased": "erasure", "left-assist": "mode_changed"}
+    assert world.stored == []
+    for ns in world.modes:
+        assert world.ledger.passes(ns)[0]["metadata"]["findings_stored"] is False
+    # The reports ran in the two passes that reached them: their counts were there to
+    # store, and were discarded.
+    assert {ns for _, ns in world.reported} == {"erased", "left-assist"}
+
+    # The same store keeps the row of a pass that ended `ok`.
+    world.modes = {"fine": "findings"}
+    await worker.run_pass()
+    assert _stored(world) == [_row("fine")]
+
+
+@pytest.mark.asyncio
+async def test_a_mode_turned_off_before_the_reports_runs_none_and_stores_no_row(
+    world: _World,
+) -> None:
+    """An admin who turns the curator off after the last section was counted expects no
+    further read: the three reports read the whole namespace."""
+    world.modes = {"team": "findings"}
+    steps: list[str] = []
+
+    def turn_off_in_the_last_step(namespace: str) -> None:
+        steps.append(namespace)
+        if len(steps) == len(codes.PASS_STEPS):
+            world.modes[namespace] = "off"
+
+    world.before_step = turn_off_in_the_last_step
+    await worker.run_pass()
+    (row,) = world.ledger.passes("team")
+    assert (row["status"], row["metadata"]["outcome"]) == ("completed", "mode_changed")
+    # Every section was counted: the mode was read again before the reports.
+    assert row["metadata"]["counts"] == COUNTS
+    assert (world.reported, world.stored) == ([], [])
+    assert row["metadata"]["findings_stored"] is False
+
+
+@pytest.mark.asyncio
+async def test_the_reports_start_only_inside_their_start_bound(world: _World) -> None:
+    """Reports started later would end past the model step's own start bound, and an
+    `assist` pass would give no opinion on a slow day."""
+    steps = len(codes.PASS_STEPS)
+    world.modes = {"late": "findings"}
+    world.step_s = codes.FINDINGS_START_SECONDS / steps  # 30 s old after counting
+    await worker.run_pass()
+    assert world.reported == []
+    assert world.ledger.passes("late")[0]["metadata"]["outcome"] == "ok"
+
+    # A pass a second younger runs all three.
+    world.modes = {"in-time": "findings"}
+    world.step_s = (codes.FINDINGS_START_SECONDS - 1) / steps
+    await worker.run_pass()
+    assert sorted(world.reported) == [
+        ("audit", "in-time"),
+        ("validate", "in-time"),
+        ("worklist", "in-time"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_pass_that_did_not_reach_the_reports_stores_a_row_with_all_three_skipped(
+    world: _World,
+) -> None:
+    """With no row, a day whose pass was too slow to run the reports reads the same as
+    a day the worker was off: the row says the day is known and incomplete."""
+    world.modes = {"late": "findings", "slow": "findings"}
+    began = world.clock.t
+    # `late` is 30 s old after counting; `slow` reaches the pass's time bound in it.
+    slow_s = {"late": codes.FINDINGS_START_SECONDS / len(codes.PASS_STEPS), "slow": 50.0}
+
+    def pace(namespace: str) -> None:
+        world.step_s = slow_s[namespace]
+
+    world.before_step = pace
+    assert (await worker.run_pass())["passes"] == 2
+    outcomes = [world.ledger.passes(ns)[0]["metadata"]["outcome"] for ns in ("late", "slow")]
+    assert outcomes == ["ok", "time_bound"]
+    assert world.reported == []
+    slow_started = int(began) + codes.FINDINGS_START_SECONDS
+    assert _stored(world) == [
+        _row("late", **_NOTHING_RAN),
+        _row("slow", slow_started, **_NOTHING_RAN),
+    ]
+    for ns in ("late", "slow"):
+        assert world.ledger.passes(ns)[0]["metadata"]["findings_stored"] is True
+
+
+@pytest.mark.asyncio
+async def test_no_counts_before_the_fleet_is_at_the_tables_migration(world: _World) -> None:
+    """A replica without the table's migration cannot serve or erase around it: a pass
+    writes the table only on a fleet that has it, and still runs as it did."""
+    world.modes = {"team": "findings"}
+    world.counts_fleet = False
+    assert (await worker.run_pass())["passes"] == 1
+    (row,) = world.ledger.passes("team")
+    assert (row["status"], row["metadata"]["outcome"]) == ("completed", "ok")
+    assert (row["metadata"]["counts"], row["metadata"]["findings_stored"]) == (COUNTS, False)
+    assert (world.reported, world.stored) == ([], [])
+
+    # The next pass on a fleet that has the migration stores its own.
+    world.counts_fleet = True
+    world.clock.advance(DAY + 1)
+    await worker.run_pass()
+    assert _stored(world) == [_row("team", NOW + DAY + 1)]
+
+
+@pytest.mark.asyncio
+async def test_the_fleet_gate_of_the_counts_is_read_once_a_tick(world: _World) -> None:
+    """The gate reads every live replica: read a pass, a tick over many namespaces
+    would repeat it for each."""
+    world.modes = {n: "findings" for n in ("a", "b", "c")}
+    assert (await worker.run_pass())["passes"] == 3
+    # After the mode's gate, which decides whether the tick reads anything.
+    assert world.fleet_reads == [codes.CURATOR_MODE_MIGRATION, codes.FINDING_COUNTS_MIGRATION]
+    assert len(world.stored) == 3
+
+    # A tick with no pass due does not read it.
+    world.fleet_reads.clear()
+    world.clock.advance(300)
+    assert (await worker.run_pass())["due"] == 0
+    assert world.fleet_reads == [codes.CURATOR_MODE_MIGRATION]
+
+
+@pytest.mark.asyncio
+async def test_the_reports_write_no_usage_audit_or_receipt_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reports run as the ops' handlers and not through a transport: a scheduled
+    read that wrote usage, audit or receipt rows would bill and log a namespace for
+    calls nobody made, once a pass."""
+    from server.observability import audit, events
+
+    ch = RecordingCH(strict=False).install(
+        monkeypatch,
+        "server.identity.app.namespace_audit",
+        "server.identity.app.namespace_validate",
+    )
+    emitted: list[str] = []
+
+    async def emit(*args: Any, **_: Any) -> str:
+        emitted.append(str(args[0]) if args else "audit")
+        return ""
+
+    for name in ("emit", "emit_strict"):
+        monkeypatch.setattr(audit, name, emit)
+    monkeypatch.setattr(events.get_emitter(), "emit", lambda *a, **k: emitted.append("usage"))
+    # A write through the same client is recorded: the list below is not empty by
+    # construction.
+    await ch.insert("loom.sentinel", [{"n": 1}])
+
+    found = await finding_counts.reports(ORG, "team")
+    # The three reports answered over the empty namespace: each rule that ran is 0.
+    assert found.rules_skipped == [] and found.complete
+    assert {key.split(".")[0] for key in found.counts} == {"audit", "validate", "worklist"}
+    assert set(found.counts.values()) == {0}
+    assert len(ch.statements()) > 10
+    writes = [s for s in ch.calls if s.kind in ("insert", "execute")]
+    assert [s.table for s in writes] == ["loom.sentinel"]
+    assert emitted == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_insert_of_the_counts_does_not_fail_the_pass(world: _World) -> None:
+    """The pass row is what `curator.status` and the next tick read: a failed insert
+    that failed the pass would close it as `error` over counts it did take."""
+    world.modes = {"team": "findings"}
+    world.insert_fails = True
+    ctx = pass_context.begin(worker.WORKER)
+    try:
+        done = await worker.run_pass()
+    finally:
+        pass_context.clear()
+    assert (done["passes"], done["failed"]) == (1, 0)
+    (row,) = world.ledger.passes("team")
+    assert (row["status"], row["metadata"]["outcome"]) == ("completed", "ok")
+    assert (row["metadata"]["counts"], row["metadata"]["findings_stored"]) == (COUNTS, False)
+    assert [(what, cls) for what, cls, _ in ctx.failures] == [("findings", "RuntimeError")]
+
+    # The next pass stores its own.
+    world.insert_fails = False
+    world.clock.advance(DAY + 1)
+    await worker.run_pass()
+    assert _stored(world) == [_row("team", NOW + DAY + 1)]
+    assert world.ledger.passes("team")[1]["metadata"]["findings_stored"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_pass_row_says_whether_the_counts_were_stored(world: _World) -> None:
+    """Every viewer of the namespace reads the pass row, and the stored counts include
+    kinds only an admin lists: the row says that they were stored and holds none."""
+    world.modes = {"team": "findings"}
+    await worker.run_pass()
+    opened, closed = world.ledger.versions
+    # Only the closing row: while the pass runs nothing is stored yet.
+    assert json.loads(opened["metadata"])["findings_stored"] is False
+    assert json.loads(closed["metadata"])["findings_stored"] is True
+    (row,) = world.stored
+    assert row["counts"]
+    for key in (*row["counts"], *row["rules_run"]):
+        source, code = key.split(".", 1)
+        assert key not in closed["metadata"] and code not in closed["metadata"]
+    assert set(json.loads(closed["metadata"])["counts"]) == set(COUNTS)
+
+
+@pytest.mark.asyncio
+async def test_three_reports_at_their_bound_leave_the_model_step_its_start(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reports run side by side: run one after the other, three that each use their
+    bound would end 59 s into the pass, and one slow statement more would cost the
+    `assist` pass its model step."""
+    ages: list[float] = []
+
+    async def run_step(org: str, namespace: str, began: float) -> Any:
+        ages.append(world.clock.t - began)
+        return curator_opinions.ModelWork()
+
+    monkeypatch.setattr(curator_opinions, "run_step", run_step)
+    world.modes = {"team": "assist"}
+    # The last moment the reports start: a second inside their start bound.
+    world.step_s = (codes.FINDINGS_START_SECONDS - 1) / len(codes.PASS_STEPS)
+    world.report_s = codes.REPORT_SECONDS
+    await worker.run_pass()
+    assert len(world.reported) == 3
+    assert ages == [pytest.approx(codes.FINDINGS_START_SECONDS - 1 + codes.REPORT_SECONDS)]
+    assert ages[0] < codes.OPINION_START_SECONDS
+    assert _stored(world) == [_row("team")]

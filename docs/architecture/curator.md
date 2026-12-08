@@ -319,7 +319,7 @@ The refusal judges the row the call writes, with no further read. A first row th
 
 ## The scheduled pass
 
-The worker `curator` runs a pass over each namespace whose mode is not `off`, once every `LOOM_CURATOR_CADENCE_SECONDS` (a day by default, an hour at the least; a runtime override reaches the next tick). A pass counts what `curator.status` reports for the namespace and writes one row of the [run ledger](../features/runs.md#curator-passes) that says when it ran, how it ended and what it counted. It changes no fact and stores no finding: the report is still computed when someone asks for it. In `findings` mode it calls no model. In `assist` mode it then runs [the model step](#the-model-step), and its row also holds the model's opinions. It then decides which of the questions people keep asking a shared document could answer ([the question walk](#the-question-walk)), and its row holds a count for each code. It then drafts an answer to the questions the walk left `draftable` ([the draft step](#the-draft-step)): each is a review candidate that only the namespace's administrators read, and no fact.
+The worker `curator` runs a pass over each namespace whose mode is not `off`, once every `LOOM_CURATOR_CADENCE_SECONDS` (a day by default, an hour at the least; a runtime override reaches the next tick). A pass counts what `curator.status` reports for the namespace and writes one row of the [run ledger](../features/runs.md#curator-passes) that says when it ran, how it ended and what it counted. It changes no fact and stores no finding: the report is still computed when someone asks for it. It also runs the namespace's usage report, its integrity report and its worklist and stores how many each rule counted, one row a namespace and day ([the finding counts](#the-finding-counts)): counts of findings, and still no finding. In `findings` mode it calls no model. In `assist` mode it then runs [the model step](#the-model-step), and its row also holds the model's opinions. It then decides which of the questions people keep asking a shared document could answer ([the question walk](#the-question-walk)), and its row holds a count for each code. It then drafts an answer to the questions the walk left `draftable` ([the draft step](#the-draft-step)): each is a review candidate that only the namespace's administrators read, and no fact.
 
 The worker is off until the operator sets `LOOM_CURATOR_ENABLED`. A stored mode this build does not know, which a later build wrote, runs the same pass as `findings`.
 
@@ -330,7 +330,8 @@ The worker ticks every 300 s. A tick:
 1. Does nothing until every live replica has the migration that adds the mode ([rolling upgrades](rolling-upgrades.md#the-rules), rule 83).
 2. Reads the namespaces that are active, of kind `memory` and hold a mode other than `off`, in one statement. A deployment where none does stops here.
 3. Reads the newest pass of each from the run ledger. A namespace is due when it has no pass, when its newest pass started more than the cadence ago, or when that pass is [abandoned](#an-abandoned-pass). A namespace whose mode is `assist` is also due when its newest pass is closed and ran in another mode: the mode was set since, and the namespace gets its first [model step](#the-model-step) at the next tick. A pass that ran as `assist` records that mode however it ended, so the rule runs one pass.
-4. Runs the due namespaces one after another, the longest without a pass first. A namespace with no pass in the last two cadences sorts with those that never had one.
+4. Reads, when a namespace is due, whether every live replica has the migration that adds `loom.namespace_finding_counts`. On a fleet below it the passes of the tick run and store no finding counts.
+5. Runs the due namespaces one after another, the longest without a pass first. A namespace with no pass in the last two cadences sorts with those that never had one.
 
 What is due is read from the ledger and the registry, so a restarted worker and a second replica need no state of their own.
 
@@ -344,22 +345,58 @@ For each due namespace the tick:
 4. Writes one `namespace.restricted_access` audit row when the namespace is restricted, under the actor `worker:curator`, before it counts a section. A row that cannot be written stops the pass.
 5. Writes the pass row as `active`.
 6. Counts the sections in five steps: `proposals`, `flagged`, `stale`, `pin`, then `primer` and `unpin` together, which share one read of the pinned facts. Each calls the function `curator.status` computes that section with, at 20 findings a section.
-7. In `assist` mode, and when every section was counted, runs [the model step](#the-model-step).
-8. In `assist` mode, and when the model step left the outcome `ok`, runs [the question walk](#the-question-walk).
-9. In `assist` mode, and when the walk left the outcome `ok`, runs [the draft step](#the-draft-step).
-10. Reads the erasure ledger. An erasure of the namespace that was open during the pass, or a ledger that cannot be read, closes the pass with no count, no opinion, no `unanswered` entry and no question.
-11. Writes the row again as `completed` or `failed`, with the outcome.
+7. When every section was counted, the fleet has the table of [the finding counts](#the-finding-counts) and the pass is less than 30 s old, reads the mode again and runs the namespace's three reports.
+8. In `assist` mode, and when every section was counted, runs [the model step](#the-model-step).
+9. In `assist` mode, and when the model step left the outcome `ok`, runs [the question walk](#the-question-walk).
+10. In `assist` mode, and when the walk left the outcome `ok`, runs [the draft step](#the-draft-step).
+11. Reads the erasure ledger. An erasure of the namespace that was open during the pass, or a ledger that cannot be read, closes the pass with no count, no finding counts, no opinion, no `unanswered` entry and no question.
+12. Stores the finding counts, when the fleet has their table and the outcome is `ok` or `time_bound`.
+13. Writes the row again as `completed` or `failed`, with the outcome.
 
-| `outcome`      | `status`    | When                                                                                                                                                                                                                       |
-| -------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ok`           | `completed` | Every section was counted. A namespace with nothing to find has every count at 0.                                                                                                                                          |
-| `time_bound`   | `completed` | The pass reached 120 s. The row holds the sections counted and the questions decided until then.                                                                                                                           |
-| `mode_changed` | `completed` | The mode was set to `off` during the pass, which is read before each step, or was no longer `assist` before a model call, a question of the walk or a call of the draft step. Later steps, calls and questions do not run. |
-| `erasure`      | `completed` | An erasure reached the namespace during the pass. The row holds no count.                                                                                                                                                  |
-| `error`        | `failed`    | A read failed. The row holds no count, and the worker notes a failed leg.                                                                                                                                                  |
-| `abandoned`    | `failed`    | The pass never closed its row, and a later tick closed it.                                                                                                                                                                 |
+| `outcome`      | `status`    | When                                                                                                                                                                                                                                                     |
+| -------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`           | `completed` | Every section was counted. A namespace with nothing to find has every count at 0. The finding counts are stored.                                                                                                                                         |
+| `time_bound`   | `completed` | The pass reached 120 s. The row holds the sections counted and the questions decided until then. The finding counts are stored, with each report the pass did not run skipped.                                                                           |
+| `mode_changed` | `completed` | The mode was set to `off` during the pass, which is read before each step, or was no longer `assist` before a model call, a question of the walk or a call of the draft step. Later steps, calls and questions do not run. No finding counts are stored. |
+| `erasure`      | `completed` | An erasure reached the namespace during the pass. The row holds no count, and no finding counts are stored.                                                                                                                                              |
+| `error`        | `failed`    | A read failed. The row holds no count, no finding counts are stored, and the worker notes a failed leg.                                                                                                                                                  |
+| `abandoned`    | `failed`    | The pass never closed its row, and a later tick closed it. It stored no finding counts.                                                                                                                                                                  |
 
 A pass that ends `error` is the namespace's pass of that cadence: the next one runs a cadence later.
+
+### The finding counts
+
+`namespace.audit`, `namespace.validate` and `namespace.worklist` say what is wrong in a namespace when someone asks. A pass runs the three and keeps how many each rule counted, so that one day's answer can be compared with another's. It keeps the counts in `loom.namespace_finding_counts`, one row a namespace and UTC day.
+
+The reports run in process, side by side, each with 10 s and each inside its own read barrier:
+
+- the usage report, as `namespace.audit` computes it at its default inputs;
+- the integrity report, as `namespace.validate` computes it at its default inputs, over the whole namespace;
+- the worklist, as `namespace.worklist` reads it for an admin at its default window, with every kind counted and no row listed.
+
+No transport runs, so a report writes no usage row, no audit row and no read receipt. A pass has no caller, so each report reads the whole namespace. A report that raises or runs out of its time is skipped by its name, the other two are kept, and the worker notes a failed leg. Under the Postgres memory authority a worklist that cannot be read at the authority's barrier is skipped the same way, and the two reports name the projection among the rules they skipped.
+
+The row holds, for a key `<source>.<code>` whose source is `audit`, `validate` or `worklist`:
+
+| Column          | Value                                                                                                                                                                                         |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `counts`        | The count of every finding code and check that ran, 0 for a clean one, and the total of every worklist kind that was counted. A kind whose read stopped at a scan cap stores its floor.       |
+| `severity`      | The severity the report gave each `audit` and `validate` key. A worklist kind has none.                                                                                                       |
+| `rule_versions` | The version of the rule behind each key of `counts`.                                                                                                                                          |
+| `rules_run`     | Every rule a report ran, and every worklist kind that was counted.                                                                                                                            |
+| `rules_skipped` | Every rule a report skipped, every worklist kind whose read failed, and the bare source name of a report that did not answer. A skipped rule has no key in `counts`: it is never stored as 0. |
+| `complete`      | 1 when `rules_skipped` is empty.                                                                                                                                                              |
+| `day`           | The UTC date the pass started.                                                                                                                                                                |
+| `version`       | The epoch second the pass started, which rises with every pass of a namespace: the newest pass of a day is the day's row, complete or not, whatever a replica's clock reads.                  |
+| `computed_at`   | When the pass started its reports, or closed for a pass that ran none.                                                                                                                        |
+
+The row holds no memory key, value, sample, evidence, user, agent or reason text: codes and kind names the server defines, numbers and severities.
+
+A pass that ends `ok` or `time_bound` stores one row. One that ran no report, because it was 30 s old after its sections or reached its time bound in them, stores every source as skipped: the day reads as incomplete, not as missing. A pass that ends `erasure`, `mode_changed` or `error` stores none, and neither does a pass that was stopped or lost its lease. An insert that fails is noted as a failed leg and leaves the pass as it ended; the next pass stores its own row.
+
+The table is a `ReplacingMergeTree` on the pass's start, partitioned by month, with `ttl_only_drop_parts`: rows leave a whole part at a time, once every row of the part is 400 days past its day. It is not live memory and stays in ClickHouse under both storage authorities. It holds no memory content, so no erasure reads or removes it, and the rows of a deleted or erased namespace stay until their TTL. At one row a namespace and day, 5,000 namespaces hold 2 million rows.
+
+A pass writes the table only once every live replica runs the migration that adds it ([rolling upgrades](rolling-upgrades.md#the-rules), the rule on the curator's scheduled pass). That gate stops no pass and is no entry of [what the curator needs](#what-the-curator-needs).
 
 ### The model step
 
@@ -494,16 +531,18 @@ One that cannot be read sends nothing. A pass makes at most 5 calls: the questio
 
 A pass is a row of `loom.agent_runs`, whose key is `(org, namespace, run_id)`:
 
-| Column                              | Value                                                                                                                                                        |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `run_id`                            | `cur-` and the pass's start as ten digits of epoch seconds, so a namespace's passes sort by time.                                                            |
-| `agent`, `user_id`, `session_id`    | `loom-curator`, `-`, `-`.                                                                                                                                    |
-| `environment`, `goal`               | `worker`, `Curator pass (scheduled)`.                                                                                                                        |
-| `memories_used`, `memories_written` | Empty.                                                                                                                                                       |
-| `metadata`                          | `mode`, `outcome`, `counts` by section, `unavailable` by section, `duration_ms`, and in `assist` mode the keys below. Under 6,000 characters at the largest. |
-| `version`                           | 4 × 10^18 plus the server's nanosecond clock.                                                                                                                |
+| Column                              | Value                                                                                                                                                                           |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_id`                            | `cur-` and the pass's start as ten digits of epoch seconds, so a namespace's passes sort by time.                                                                               |
+| `agent`, `user_id`, `session_id`    | `loom-curator`, `-`, `-`.                                                                                                                                                       |
+| `environment`, `goal`               | `worker`, `Curator pass (scheduled)`.                                                                                                                                           |
+| `memories_used`, `memories_written` | Empty.                                                                                                                                                                          |
+| `metadata`                          | `mode`, `outcome`, `counts` by section, `unavailable` by section, `duration_ms`, `findings_stored`, and in `assist` mode the keys below. Under 6,000 characters at the largest. |
+| `version`                           | 4 × 10^18 plus the server's nanosecond clock.                                                                                                                                   |
 
 `counts` holds one number a section: the pending proposals, the findings a list section holds (at most 20), and 1 for a `primer` over a startup budget. A section that cannot be computed has its code in `unavailable` and no count. The metadata of a pass in `findings` mode holds no key, no value, no memory id and no question, because `run.get` and `run.list` serve the row to every viewer of the namespace, while the findings themselves need the admin role.
+
+`findings_stored` is true on the closing row of a pass that stored [the finding counts](#the-finding-counts). The metadata holds none of those counts: they include worklist kinds only an admin lists.
 
 A pass in `assist` mode adds what [the model step](#the-model-step) did:
 
@@ -544,6 +583,8 @@ A pass the supervisor stops, or one that loses its lease, writes nothing more. I
 | Time a pass has                                   | 120 s, checked before each step.                                                                                                                                                                                                                                                                     |
 | Time a tick starts passes for                     | 720 s. The supervisor cuts a tick at 900 s, which leaves the last pass its 120 s.                                                                                                                                                                                                                    |
 | Passes at once                                    | One a namespace, by the lease, and one after another inside a tick.                                                                                                                                                                                                                                  |
+| Finding reports a pass                            | Three, side by side, none started after 30 s of the pass.                                                                                                                                                                                                                                            |
+| One finding report                                | 10 s, so the reports end 40 s into the pass at the latest, before the model step's own start bound.                                                                                                                                                                                                  |
 | Model calls a pass                                | 20, one at a time, none started after 60 s of the pass. Three in a row that raised or ran out of time end them.                                                                                                                                                                                      |
 | One model call                                    | 60 output tokens, a proposal text of 2,000 characters, and 15 s for the client's retries and fallback model together.                                                                                                                                                                                |
 | Questions a pass decides                          | 20, the most asked first, with 4 passages a question; none is started after the pass's 120 s.                                                                                                                                                                                                        |
@@ -563,6 +604,7 @@ A pass the supervisor stops, or one that loses its lease, writes nothing more. I
 - A pass reads with no caller, so its `stale` count includes a link into any repository of the org, where `curator.status` lists only those its caller may read.
 - Cadence is one setting for the deployment. No namespace has a schedule of its own, and no operation starts a pass on demand.
 - Pass rows follow the run ledger's retention.
+- A stored finding count is the number its op answers at default inputs: a worklist kind's count is cut where the op's is, and a day whose pass ran on a build without the table has no row.
 - A namespace with no daily cost cap, of its own or the deployment's, has no share to spend: its model calls are bound by the 20 a pass and the cadence.
 - An opinion older than the namespace's last 100 passes is asked again and no longer served.
 - A proposal past the newest `LOOM_MEMORY_PROPOSALS_SCAN_CAP` pending ones gets no opinion until the queue shortens.
@@ -759,6 +801,8 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 - `server/memory/domain/curator.py` (`Mode`, `stored_mode`, `CURATOR_MODE_MIGRATION`): the modes, the read of a stored one, and the number of the migration that adds the column.
 - `server/memory/workers/curator.py` (`run_pass`): the tick and the pass.
 - `server/memory/app/curator_status.py` (`count_sections`): what a pass stores of each section.
+- `server/memory/app/finding_counts.py` (`reports`, `fold`): the three reports of a pass and what is kept of their answers. `server/memory/domain/finding_counts.py` (`Counts`): the counts of one pass. `server/memory/store/finding_counts.py` (`store`): the insert into `loom.namespace_finding_counts`.
+- `server/memory/app/curator_gates.py` (`counts_ready`), `server/memory/domain/curator.py` (`FINDING_COUNTS_MIGRATION`, `FINDINGS_START_SECONDS`, `REPORT_SECONDS`): the fleet gate of the finding counts, the number of the migration that adds their table, and the bounds of the reports.
 - `server/memory/domain/curator.py` (`run_state`, `pass_facts`, `OVERDUE_SECONDS`) and `server/memory/app/curator_status.py` (`_running`): the state, the time the next pass is due and the last pass.
 - `server/memory/store/curator.py` (`opted_in`, `pass_mode`): the namespaces a pass may read, and one namespace's mode.
 - `server/tasks/app/run.py` (`open_pass`, `close_pass`, `pass_rows`) and `server/tasks/store/runs.py` (`pass_rows`): the pass row and the one statement that reads it.
@@ -778,7 +822,7 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 - `server/memory/app/definition_review.py` (`redact_candidates`): the candidate a redaction blanks.
 - `server/memory/domain/curator.py` (the `MODEL_` codes, `OPINIONS_A_PASS`, `OPINION_START_SECONDS`, `OPINION_LOOKBACK_ROWS`, `OPINION_TEXT_MAX`, `OPINION_CALL_SECONDS`, `OPINION_FAILURES_STOP`): the gates' codes and the bounds of the model step.
 - `server/memory/domain/curator.py` (`DRAFT_CALLS_A_PASS`, `DRAFT_OPEN_MAX`, `DRAFT_CALL_SECONDS`, `DRAFT_LOOKBACK_ROWS`, `DRAFT_DECIDED`): the bounds of the draft step and the codes a pass row remembers.
-- `tests/unit/test_curator_modules.py`: the check that the curator's modules name no operation's handler but `memory.set`'s, called as a dry run.
+- `tests/unit/test_curator_modules.py`: the check that the curator's modules name no operation's handler but `memory.set`'s, called as a dry run, and the handlers of the two reports a pass counts, which write nothing.
 
 ## Invariants
 
@@ -788,7 +832,7 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 - A write named in `apply` that changes or re-writes a fact's content carries the content hash a read of the fact served when the report ran, and a fact with no such hash names no such write.
 - The findings name Reinforce (`memory.pin`) and its reversal (`memory.unpin`) for a person to run. The operation performs neither.
 - A pin candidate is a served fact: a proposal that was not accepted is never one.
-- A scheduled pass performs no belief-revision verb: it writes its own run row, an audit row for a restricted namespace, the cost events of its model calls and of its searches, and in `assist` mode one `pending` review candidate for each answer it drafts. It writes nothing else, and it calls `memory.set` only as a dry run.
+- A scheduled pass performs no belief-revision verb: it writes its own run row, an audit row for a restricted namespace, one row of finding counts, the cost events of its model calls and of its searches, and in `assist` mode one `pending` review candidate for each answer it drafts. It writes nothing else, and it calls `memory.set` only as a dry run.
 - A chat model is sent only the guide, pending proposals of the shared scope that are not `high`, the questions people keep asking and the passages of shared documents that answer them, each inside a fence, and only while the org's model switch is on, the namespace's mode is `assist` and the curator's share of the cap is unspent. Each of the three is read before every call, and one that cannot be read sends nothing.
 - A pass sends the embedder only the text of each repeated question its walk searches with, which the gap build sent it before, and the text of each answer it drafted. The walk reads the org's model switch and the curator's share of the cap once, before its first question, and the mode before each question: one that cannot be read sends nothing.
 - An opinion is a verdict and a reason from closed sets. It changes no advice, no count and no decision, and no code reads it but `curator.status`.
@@ -802,6 +846,7 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 - A prerequisite is read by one function, which the worker, the model step, the question walk and `curator.status` all call, and one that cannot be read is not met.
 - The question walk searches only documents written for no one user, and what it stores of a question is a code under a keyed hash: no question, no gap id, no draft key and no passage.
 - A pass reads one namespace, and its row carries the identity `(org, namespace, loom-curator, -, -)`.
+- The finding counts of a pass are one row of the namespace the pass holds its lease for, keyed by the day the pass started. The row holds codes, kind names, numbers and severities, and nothing of a finding. A rule that did not run has no count, and a pass that an erasure reached, or that ran on a fleet below the table's migration, stores no row.
 - A pass does not run when the fleet is not at the mode's migration, the classification cannot be read or the lease is held, and it keeps no count when the erasure ledger cannot be read.
 - What is due and who runs it live in ClickHouse: the run ledger and the lease.
 - The state is computed on read and stored nowhere, and it reads `ok` only when the switch is set and the fleet was read at the mode's migration.

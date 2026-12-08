@@ -196,6 +196,18 @@ PASS_SECTION_LIMIT = 20
 PASS_METADATA_MAX = 6000
 
 
+# ---- the finding counts of a pass (`server/memory/app/finding_counts.py`) --------------
+
+# The number of the migration that adds `loom.namespace_finding_counts`, which a fleet
+# gate compares with every replica's schema version. tests/unit/test_finding_counts.py
+# ties it to the file.
+FINDING_COUNTS_MIGRATION = 159
+# No report starts in a pass older than this, and each has REPORT_SECONDS.
+# not a setting: with REPORT_SECONDS it ends the reports before OPINION_START_SECONDS
+FINDINGS_START_SECONDS = 30
+REPORT_SECONDS = 10  # not a setting: above three times the slowest report's latency budget
+
+
 # ---- the model step of an `assist` pass (`server/memory/app/curator_opinions.py`) ------
 
 # How the model work of a pass ended (`model` in its row's metadata), the first that holds:
