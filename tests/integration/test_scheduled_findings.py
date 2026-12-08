@@ -23,7 +23,6 @@ import asyncio
 import functools
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -489,24 +488,48 @@ _DAYS, _CODES, _READERS = 90, 60, 50
 _OLDER = range(125, 390)
 
 
-def _timed_history(org: _Org, namespace: str, request_id: str) -> tuple[dict[str, Any], float]:
+async def _timed_history(
+    org: _Org, namespace: str, request_id: str
+) -> tuple[dict[str, Any], float]:
     """The answer to one call with `days=90` and the milliseconds it took. A call the
     namespace's rate limit refuses waits the time the refusal names and is sent again;
     only the answered call is timed."""
-    with httpx.Client(base_url=str(org.client.base_url), timeout=60) as client:
-        for _ in range(20):
-            started = time.perf_counter()
-            response = client.post(
-                f"/v1/{HISTORY}",
-                json={"org": org.org, "namespace": namespace, "days": _DAYS},
-                headers={"Authorization": f"Bearer {org.token}", "X-Request-Id": request_id},
-            )
-            took = (time.perf_counter() - started) * 1000
-            if response.status_code != 429:
-                assert response.status_code == 200, response.text[:300]
-                return response.json(), took
-            time.sleep(float(response.json()["detail"].get("retry_after_s") or 1))
-    raise AssertionError(f"{HISTORY} was refused by the rate limit twenty times")
+    took = 0.0
+
+    async def send() -> httpx.Response:
+        nonlocal took
+        started = time.perf_counter()
+        response = await org.client.post(
+            f"/v1/{HISTORY}",
+            json={"org": org.org, "namespace": namespace, "days": _DAYS},
+            headers={"Authorization": f"Bearer {org.token}", "X-Request-Id": request_id},
+        )
+        took = (time.perf_counter() - started) * 1000
+        return response
+
+    response = await past_rate_limit(send)
+    assert response.status_code == 200, response.text[:300]
+    return response.json(), took
+
+
+def _read_of_every_day(ch_client: Any, org: str, namespace: str, since: datetime) -> int:
+    """The rows a read of the namespace with no day bound reads: its stored days in
+    every partition, and the rows of other namespaces that share their granules."""
+    comment = f"fh-every-day-{uuid.uuid4().hex}"
+    ch_client.query(
+        "SELECT day, counts FROM loom.namespace_finding_counts FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org, "ns": namespace},
+        settings={"log_comment": comment},
+    )
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    ((read_rows,),) = ch_client.query(
+        "SELECT read_rows FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND event_time >= {since:DateTime} "
+        "AND log_comment = {comment:String}",
+        parameters={"since": since, "comment": comment},
+    ).result_rows
+    return int(read_rows)
 
 
 async def test_ninety_days_for_fifty_parallel_readers_stay_inside_the_budget(
@@ -514,13 +537,18 @@ async def test_ninety_days_for_fifty_parallel_readers_stay_inside_the_budget(
 ) -> None:
     """A namespace with 90 stored days of 60 codes each, the day before them, and 265
     days long before. One caller at a time answers inside the op's budget. Fifty at
-    once wait for a turn in the server's processes, so their latency holds the wait and
-    follows the host's free cores: the slowest of them answers no later than fifty such
-    calls made one after another would, which a call that held the others up would not.
+    once wait for a turn in the server's processes and for a core in ClickHouse, so
+    their latency and their statements' durations hold the wait and follow the host's
+    free cores. What is held for each of the fifty is the processor time ClickHouse
+    logs for its statement, which holds no wait: it stays inside the budget. And the
+    slowest of them answers no later than fifty such calls made one after another
+    would, which a call that held the others up would not.
     Fails when a call fails or answers fewer days, when a call makes more than one
-    statement on the table, or when a statement reads the namespace's days before the
-    window: its rows read then pass the 91 of the window and its base, plus the rows of
-    other namespaces that share their granules."""
+    statement on the table, when a statement's work passes the budget, or when a
+    statement reads the namespace's days before the window. Those days are in other
+    monthly partitions than the window, so a read that leaves them alone reads at least
+    265 rows fewer than a read of the namespace with no day bound, whatever other
+    namespaces the table holds."""
     team = await org.namespace("off")
     today = datetime.now(UTC).date()
     keys = [f"audit.code_{n:02d}" for n in range(_CODES - 20)]
@@ -533,23 +561,16 @@ async def test_ninety_days_for_fifty_parallel_readers_stay_inside_the_budget(
     }
     _store_days(ch_client, org.org, team, today, stored)
     (since,) = ch_client.query("SELECT now()").result_rows[0]
+    since = since.replace(tzinfo=None)
 
-    def others() -> int:
-        """The rows of every other namespace in the table, unmerged versions included."""
-        (found,) = ch_client.query(
-            "SELECT count() FROM loom.namespace_finding_counts "
-            "WHERE NOT (org = {org:String} AND namespace = {ns:String})",
-            parameters={"org": org.org, "ns": team},
-        ).result_rows[0]
-        return int(found)
-
-    beside = others()
+    # Read before and after the calls: a row another namespace stores in between is in
+    # the later number, and a version a merge drops in between is in the earlier one.
+    every_day = _read_of_every_day(ch_client, org.org, team, since)
     mark = uuid.uuid4().hex[:8]
-    _timed_history(org, team, f"fh-{mark}-warm")  # warm the grant caches
-    alone = sorted(_timed_history(org, team, f"fh-{mark}-one-{n}")[1] for n in range(5))
+    await _timed_history(org, team, f"fh-{mark}-warm")  # warm the grant caches
+    alone = sorted([(await _timed_history(org, team, f"fh-{mark}-one-{n}"))[1] for n in range(5)])
     requests = [f"fh-{mark}-{n:02d}" for n in range(_READERS)]
-    with ThreadPoolExecutor(max_workers=_READERS) as pool:
-        answers = list(pool.map(lambda rid: _timed_history(org, team, rid), requests))
+    answers = await asyncio.gather(*(_timed_history(org, team, rid) for rid in requests))
     # A call that ran across midnight UTC answers one day fewer.
     whole = _DAYS if datetime.now(UTC).date() == today else _DAYS - 1
     for answer, _ in answers:
@@ -558,33 +579,40 @@ async def test_ninety_days_for_fifty_parallel_readers_stay_inside_the_budget(
     timings = sorted(ms for _, ms in answers)
     p99 = timings[len(timings) * 99 // 100 - 1]
     budget = OP_BUDGETS_P99_MS[HISTORY]
-    print(
-        "\nfindings-history-load "
-        f"one caller p50={alone[len(alone) // 2]:.0f}ms; fifty callers "
-        f"p50={timings[len(timings) // 2]:.0f}ms p99={p99:.0f}ms max={timings[-1]:.0f}ms"
-    )
     median = alone[len(alone) // 2]
-    assert budget == 300
-    assert median < budget, alone
-    assert p99 <= _READERS * median, (timings[-5:], alone)
 
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     logged = ch_client.query(
-        "SELECT splitByChar(' ', log_comment)[2] AS request, count(), max(read_rows) "
+        "SELECT splitByChar(' ', log_comment)[2] AS request, count(), max(read_rows), "
+        "max(query_duration_ms), "
+        "max(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'])"
+        " / 1000 "
         "FROM system.query_log "
         "WHERE type = 'QueryFinish' AND query_kind = 'Select' "
         "AND event_time >= {since:DateTime} "
         "AND has(tables, 'loom.namespace_finding_counts') "
         "AND startsWith(log_comment, {op:String}) AND request IN {requests:Array(String)} "
         "GROUP BY request",
-        parameters={"since": since.replace(tzinfo=None), "op": f"{HISTORY} ", "requests": requests},
+        parameters={"since": since, "op": f"{HISTORY} ", "requests": requests},
     ).result_rows
-    assert sorted(request for request, _, _ in logged) == requests
-    bound = _DAYS + 1 + max(beside, others())
-    assert bound < _DAYS + 1 + len(_OLDER), "the table holds too many other rows to tell"
-    for request, statements, read_rows in logged:
+    print(
+        "\nfindings-history-load "
+        f"one caller p50={median:.0f}ms; fifty callers "
+        f"p50={timings[len(timings) // 2]:.0f}ms p99={p99:.0f}ms max={timings[-1]:.0f}ms, "
+        f"statement max={max((ms for *_, ms, _ in logged), default=0)}ms "
+        f"cpu max={max((cpu for *_, cpu in logged), default=0):.0f}ms"
+    )
+    assert budget == 300
+    assert median < budget, alone
+    assert p99 <= _READERS * median, (timings[-5:], alone)
+    assert sorted(request for request, *_ in logged) == requests
+    every_day = max(every_day, _read_of_every_day(ch_client, org.org, team, since))
+    bound = every_day - len(_OLDER)
+    for request, statements, read_rows, _, cpu_ms in logged:
         assert statements == 1, (request, statements)
         assert read_rows <= bound, (request, read_rows, bound)
+        # A statement with no processor time logged would pass the budget unmeasured.
+        assert 0 < cpu_ms < budget, (request, cpu_ms)
 
 
 # ---------------------------------------------------------------- the weekly reminder
