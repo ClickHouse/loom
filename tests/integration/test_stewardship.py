@@ -589,8 +589,9 @@ def _timed_status(team: _Team) -> float:
     """The milliseconds one `curator.status` with no section named took. A call the
     namespace's rate limit refuses waits the time the refusal names and is sent again;
     only the answered call is timed. Every other answer is a 200 that holds the counts
-    and names no read it could not make: the server computes two calls at once, so a
-    call waits its turn and its statements are never refused for a connection."""
+    and names no read it could not make: each server process computes two calls at
+    once, so a call waits its turn and, while no call fails, its statements are not
+    refused for a connection."""
     for _ in range(20):
         started = time.perf_counter()
         response = team.refused("curator.status")
@@ -614,7 +615,8 @@ def test_curator_status_with_500_items_stays_inside_its_budget(
     answers inside the op's budget, as the list does at the ceiling. 200 calls, eight at
     a time, stay inside the budget the deployment holds the op to, which is the op's
     budget times the deployment's multiplier: eight callers share the server's
-    processes, so their latency follows the host's free cores and not the op alone.
+    processes, each of which computes two calls at once, so their latency holds the
+    wait for a turn and follows the host's free cores, not the op alone.
     Fails when the section makes a call at the ceiling cost more than the op may, or
     when one of the eight is refused or answers without a section it could not read."""
     team = _Team(control_plane_url, mint_test_token, "steward-status")

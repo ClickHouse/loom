@@ -109,9 +109,12 @@ class _Pin:
 
 # The calls a process computes at once; a call past them waits its turn. A call that
 # names no section holds 22 ClickHouse connections at its widest: two such calls leave
-# the other operations a third of a pool of 64, and three ask for more than the pool
-# holds, so a statement past it waits and is refused once it has waited `ch_pool_wait_ms`.
-CALLS_AT_ONCE = 2  # not a setting: one call's width against the pool sets it
+# the other operations a third of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`), and
+# three ask for more than that pool holds, so a statement past it waits and is refused
+# once it has waited `ch_pool_wait_ms`. The bound is on the calls that are computing: a
+# call that raises gives its turn back while the statements gathered beside the failed
+# one still run.
+CALLS_AT_ONCE = 2  # not a setting: one call's width against the default pool sets it
 _computing = asyncio.Semaphore(CALLS_AT_ONCE)
 
 
