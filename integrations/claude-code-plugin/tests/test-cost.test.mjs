@@ -1981,9 +1981,15 @@ test("a read that fails, or has not answered within its bound, prints no line an
   // request bound of twenty: the read is given up at its own bound, 2,500 ms,
   // which a higher request bound does not raise, and the pointers are printed
   // without the line.
-  const slow = await loom(t, { get: row(), getStall: 10000 });
+  const slow = await loom(t, { get: row(), getStall: 10000, mark: () => ({ at: Date.now() }) });
   const box = sandbox(t, slow);
   const extra = { LOOM_HOOK_TIMEOUT_MS: "20000" };
+  // The ms between the arrivals of the last two row reads, the test cost row's and the
+  // command conventions row's: one sent after the other's bound would come 2,500 ms later.
+  const apart = () => {
+    const [first, second] = slow.requests.filter((q) => q.op === "memory.get").slice(-2);
+    return second.at - first.at;
+  };
   const started = Date.now();
   const r = await ask(box, { extra });
   const took = Date.now() - started;
@@ -1992,6 +1998,9 @@ test("a read that fails, or has not answered within its bound, prints no line an
   assert.equal(slow.sent("memory.get").length, 1);
   // The prompt waited for the read as long as its bound, and not for the answer.
   assert.ok(took >= 2500 && took < 10000, `the hook returned after ${took} ms`);
+  // The two reads were sent together.
+  assert.equal(slow.requests.filter((q) => q.op === "memory.get").length, 2);
+  assert.ok(apart() < 2500, `the reads came ${apart()} ms apart`);
   // Nothing is kept of a read that did not answer: the next bug report asks again.
   assert.equal(fs.existsSync(box.row), false);
   // The row hook started alone gives the read up at the same bound and prints nothing.
@@ -1999,6 +2008,8 @@ test("a read that fails, or has not answered within its bound, prints no line an
   assert.deepEqual(await ask(box, { script: "loom-prompt-rows", extra }), QUIET);
   const alone = Date.now() - from;
   assert.ok(alone >= 2500 && alone < 10000, `the row hook returned after ${alone} ms`);
+  assert.equal(slow.requests.filter((q) => q.op === "memory.get").length, 4);
+  assert.ok(apart() < 2500, `the reads came ${apart()} ms apart`);
   assert.equal(fs.existsSync(box.row), false);
   await settled(box);
 });

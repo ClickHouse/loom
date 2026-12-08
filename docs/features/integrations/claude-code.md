@@ -1242,7 +1242,7 @@ also gets the lines of two memory rows of the checkout's repository: the test co
 ([what a whole run costs](#what-a-whole-run-costs)) and the command conventions lines
 ([command conventions](#command-conventions)). A script of their own reads the rows by key
 (`loom-prompt-rows.mjs`). It sends no prompt text and needs the memory plane and no code
-index, so each switch does one thing:
+index, so the switches act as follows:
 
 - `prompt_pack` off removes only the pointer block. The lines still come, and the
   session's shell commands are still counted for the conventions;
@@ -1948,12 +1948,12 @@ its place. `namespace.audit` leaves reads of the row's key out of its exact-key 
 (`exact_key_store` from rule version 3) and the mentor out of the agent's exact-key reads,
 so the sessions that run the plugin make neither their namespace read as a key-value store
 nor their agent as one that recalls by key alone; an older server counts one read a
-session and checkout in both. Before the read is sent the hook names the repository from
-the checkout's git remote. Where no other script of the prompt has done so, that is git
-calls bounded at 1,500 ms each, one `git config` where the index's match is cached. The
-line is made of the row's path and numbers, so a value someone rewrote is neither printed
-nor overwritten. A row whose whole run is under 60 s, or whose file the checkout does not
-hold, prints nothing.
+session and checkout in both. Before the read is sent that script names the repository
+from the checkout's git remote. Where no other script of the prompt has done so, that is
+git calls bounded at 1,500 ms each, one `git config` where the index's match is cached.
+The line is made of the row's path and numbers, so a value someone rewrote is neither
+printed nor overwritten. A row whose whole run is under 60 s, or whose file the checkout
+does not hold, prints nothing.
 
 What it does not do:
 
