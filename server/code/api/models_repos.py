@@ -280,8 +280,8 @@ class CodeRepoRemoveInput(BaseModel):
 class CodeRepoSetAccessInput(BaseModel):
     """A maintainer sets a repository's access — its classification (`standard` |
     `restricted`) and join policy (`open` | `approval` | `closed`). Widening a
-    restricted index to standard needs `confirm` equal to the namespace. A restricted
-    index is never `open`."""
+    restricted index to standard needs `confirm` equal to the namespace. This op never
+    sets a restricted index `open`."""
 
     org: str
     namespace: str

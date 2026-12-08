@@ -291,9 +291,9 @@ async def test_a_refused_entry_stays_listed_to_its_members_and_requesters(
 
 @pytest.mark.asyncio
 async def test_an_entry_whose_rule_is_unread_is_hidden(plane) -> None:
-    """A failed directory read (or no directory row) leaves the rule unknown; the entry
-    is then listed to nobody who may not read it, as browse and the join list or take
-    nothing. That holds for one restricted only by a row this process has not loaded."""
+    """An unread rule lists the entry to nobody who may not read it: with no directory
+    row the join takes nothing there, and after a failed read the rule is unknown. That
+    holds for one restricted only by a row this process has not loaded."""
     from server.code.api.models_repos import CodeReposInput
 
     entries, policies = plane

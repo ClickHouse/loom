@@ -791,7 +791,7 @@ async def handle_code_repo_set_access(input: Any) -> Any:
     joins the classification snapshot, a widening drops it), and every other
     process re-reads the row
     within `code_repos_refresh_seconds`. Widening restricted → standard
-    needs `confirm` = namespace; a restricted index is never `open`. The change
+    needs `confirm` = namespace; this op never sets a restricted index `open`. The change
     then syncs the repository's maintainers, quietly: a restriction's failed sync is
     finished by the ingest pass, a widening's by the next sync of the repository."""
     require_code_intel()

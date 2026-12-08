@@ -19,6 +19,7 @@ from server.code.store.index import CodeRepo
 from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT
 from server.observability import degradations
+from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
 
 logger = logging.getLogger(__name__)
@@ -306,7 +307,6 @@ async def _listing_gate(
     from server.auth.authz import check_authorized
     from server.identity.app.namespace_classification import is_restricted_cached
     from server.identity.domain.join_policy import CODE_KIND, listed_when_restricted
-    from server.operations.base import Role
 
     if auth is None:
         return True
@@ -325,26 +325,22 @@ async def _listing_gate(
             # a refusal is the answer; a check that could not run (a failed grant or
             # SCIM read) lists the entry request-only without knowing
             degradations.partial("identity", "listing_gate_unchecked", exc)
-        # A principal of the same org sees every
-        # repository it may ask to join — open (one click) or
-        # approval (a maintainer decides) — as a request-only entry:
-        # name, branch, rule, own standing; no counts, no freshness.
-        # Its members and requesters see their own row whatever the rule,
-        # as the join answers them there. Closed repositories, and every
-        # repository to a caller from another org, stay hidden. Flat-ADMIN
-        # callers still see a standard closed entry flagged unreadable (the
-        # adopt path). A restricted entry is listed to anyone else only when
-        # its rule is approval, as namespace.browse lists it and the join takes
-        # a stranger's request there. An unread rule lists nothing: with no
-        # directory row the join takes nothing there, and after a failed read
-        # the rule is unknown.
+        # A refused entry is listed request-only (name, branch, rule, own standing; no
+        # counts, no freshness) to a caller of its org who may ask to join it.
+        # An unread rule lists nothing: with no directory row the join takes nothing
+        # there, and after a failed read the rule is unknown.
         policy = policies.get(key)
         if policy is None or getattr(auth, "org", None) not in ("*", cfg.org):
             return None
+        # Its members and requesters see their own row whatever the rule, as the join
+        # answers them there.
         if key in standing:
             return False
+        # A restricted entry, only when its rule is approval: namespace.browse lists it
+        # and the join takes a stranger's request there.
         if is_restricted_cached(cfg.org, cfg.namespace):
             return False if listed_when_restricted(CODE_KIND, policy) else None
+        # A closed one only to a flat admin, flagged unreadable (the adopt path).
         if policy == "closed" and not auth.has_role(Role.ADMIN):
             return None
         return False
@@ -357,8 +353,6 @@ def _known_grant_kw(
     principal's granted role on `key` from the listing's one grants read, or
     None when that read found none; nothing (the gate reads for itself) when
     the grants read failed."""
-    from server.operations.base import Role  # the ops package imports this module
-
     if not grants_read:
         return {}
     by_name = {"viewer": Role.VIEWER, "writer": Role.WRITER, "admin": Role.ADMIN}
@@ -370,13 +364,12 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
     (`member` / `pending` / `none`), → the caller's active role, and the set
     of entries that HAVE an active admin (None when that read
     failed, which the caller renders as "maintained"), for every configured
-    code namespace. Three statements, fail-open to defaults: the repo list
-    must never fail because the directory could not be read."""
+    code namespace. Three statements; a failed read lists only what the caller
+    reads, and the listing never fails on it."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
     from server.identity.domain import join_policy as _jp
-    from server.operations.base import grant_rank  # the ops package imports this module
 
     keys = [(c.org, c.namespace) for c in configured_repos()]
     if not keys:
@@ -441,13 +434,15 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
                 role = str(g.get("role") or "")
                 if status == "active" and grant_rank(role) > grant_rank(roles.get(key)):
                     roles[key] = role
-                if status != "pending" or standing.get(key) != "member":
-                    standing[key] = "pending" if status == "pending" else "member"
+                if status == "pending":
+                    standing.setdefault(key, "pending")
+                else:
+                    standing[key] = "member"
         # Set only once the grants are read: a non-None `maintained` tells the
         # gate the listing read them, so a failed read must leave it None and
         # the gate reads each grant for itself.
         maintained = maintained_now
-    except Exception as err:  # noqa: BLE001 — directory state is an affordance, not a gate
+    except Exception as err:  # noqa: BLE001 — a failed read lists only what the caller reads
         degradations.partial("identity", "directory_state_unread", err)
         return policies, standing, roles, maintained
     return policies, standing, roles, maintained

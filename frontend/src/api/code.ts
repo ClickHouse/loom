@@ -166,7 +166,7 @@ export async function removeCodeRepo(org: string, namespace: string): Promise<Co
 
 /** A maintainer sets a repository's access — classification and join policy. Opening a
  *  restricted index needs `confirm` = namespace (the page passes it after the person
- *  types it); a restricted index is never `open`. */
+ *  types it); this op never sets a restricted index `open`. */
 export interface CodeRepoSetAccessResult {
   org: string;
   namespace: string;
