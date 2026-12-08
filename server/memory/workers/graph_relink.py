@@ -2,9 +2,10 @@
 
 One pass continues the sweep its cursor names (`memory.app.graph_relink`) for a share of
 its deadline and leaves the cursor on its `loom.worker_status` row, so another process
-resumes it. The pass repeats at `graph_relink_interval_s`: a write served by a build
-that links no row at a value's current hash is linked by the next sweep. Idempotent: a
-linked fact is no longer found, and a link written twice is one row.
+resumes it. A pass that stopped inside a sweep is followed by the next after the worker's
+short interval; one that finished a sweep, after `graph_relink_interval_s`: a write
+served by a build that links no row at a value's current hash is linked by the next
+sweep. Idempotent: a linked fact is no longer found, and a link written twice is one row.
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
 
+# The deadline of one pass.
+MAX_PASS_SECONDS = 900.0  # not a setting: a sweep is cut into passes of this length
 # The share of the pass deadline spent reading pages: the rest is for the page in hand.
 _BUDGET_SHARE = 0.8  # not a setting: derived from the pass deadline
 
@@ -33,23 +36,22 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     with record_pass(WORKER) as rec:
         progress = await relink(ch, cursor, seconds=pass_deadline_seconds(WORKER) * _BUDGET_SHARE)
         # The facts found with no link at their row's current value are the gauge
-        # `loom.integrity.graph_facts_unlinked`; the links written are the rows.
+        # `loom.integrity.graph_facts_unlinked`; the pass linked each of them.
         outcome = {
             "items_planned": progress.found,
-            "items_done": progress.written,
-            "rows_written": progress.written,
+            "items_done": progress.found,
+            "rows_written": progress.found,
             "sweeps": progress.cursor.sweeps,
             "swept": progress.swept,
         }
         rec.outcome = outcome
-    if not progress.found:
+    # Where the pass stopped, for the next: a budget stop is inside a page run.
+    pass_context.set_cursor(progress.cursor.text())
+    if progress.swept:
+        # The sweep is done: the next one waits the long interval.
         pass_context.mark_idle()
-    else:
-        log.info(
-            "graph_relink: %d facts found without a link, %d links written",
-            progress.found,
-            progress.written,
-        )
+    if progress.found:
+        log.info("graph_relink: %d facts found without a link, and linked", progress.found)
     return outcome
 
 

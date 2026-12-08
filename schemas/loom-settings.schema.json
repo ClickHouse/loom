@@ -3174,7 +3174,7 @@
           "default": 3600,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds between passes of the graph relink worker, which links each fact a memory holds by its key's link alone to the memory's row and value (loom.integrity.graph_facts_unlinked counts what a pass found). A write served by the previous build during a rolling upgrade is linked by the next pass."
+          "description": "Seconds between sweeps of the graph relink worker, which links each fact a memory holds by its key's link alone to the memory's row (at least 60)."
         },
         "hsts_max_age_seconds": {
           "default": 31536000,

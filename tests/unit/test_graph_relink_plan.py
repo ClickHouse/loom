@@ -3,12 +3,16 @@ the worker's place in the registry."""
 
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Any
+
 import pytest
 
 from server.memory.app import graph_support
 from server.memory.domain import graph_relink as plan
 from server.memory.domain import triples_follow_rows as tfr
 from server.memory.domain.graph_relink import Candidate, Cursor, PairLink
+from server.workers import pass_context, status_store
 
 JAZZ = ("user", "like", "jazz")
 ROCK = ("user", "like", "rock")
@@ -53,6 +57,46 @@ def test_a_pair_is_linked_at_the_rows_value_only_when_the_row_holds_it() -> None
     ]
 
 
+def test_a_pair_linked_at_another_value_is_linked_only_when_the_row_names_both() -> None:
+    # Fails when a pair one of whose entities the row no longer names, or a pair of a
+    # row that stores no entity, is linked at the row's current value.
+    candidates = [
+        _row("m1", ("alice", "bob")),
+        _row("m1", ("alice", "paris")),
+        _row("m2", ("alice", "bob")),
+    ]
+    links = plan.declared_pair_links(candidates, {"m1": ["alice", "bob"], "m2": []})
+    assert links == [PairLink("m1", SHA, "u1", ("alice", "bob"))]
+
+
+def test_a_page_that_reads_every_row_of_its_key_links_is_not_cut() -> None:
+    rows = [_row("m1", JAZZ, "k1"), _row("m2", JAZZ, "k1"), _row("m3", ROCK, "k2")]
+    assert plan.whole_key_links(rows, 3) == (rows, None)
+    assert plan.whole_key_links([], 3) == ([], None)
+
+
+def test_a_page_ends_between_two_key_links() -> None:
+    # Fails when a page judges some rows of a key link and leaves the others to the
+    # next page: the links the first page wrote would change how the others are judged.
+    rows = [
+        _row("m1", JAZZ, "k1"),
+        _row("m2", ROCK, "k2"),
+        _row("m3", ROCK, "k2"),  # one more than the page: its key link is cut
+    ]
+    kept, after = plan.whole_key_links(rows, 2)
+    assert kept == rows[:1]
+    assert after == (*JAZZ, "k1", "")  # the next page starts after the last whole key link
+
+
+def test_a_key_link_with_more_rows_than_a_page_is_read_a_page_at_a_time() -> None:
+    # Fails when a key more rows share than a page holds stops the leg, or gives one
+    # page all of its rows.
+    rows = [_row("m1", JAZZ, "k1"), _row("m2", JAZZ, "k1"), _row("m3", JAZZ, "k1")]
+    kept, after = plan.whole_key_links(rows, 2)
+    assert kept == rows[:2]
+    assert after == (*JAZZ, "k1", "m2")  # the rest of the key link, after its last row read
+
+
 def test_the_rows_to_complete_are_those_holding_a_pair() -> None:
     held = {("m1", "alice", "bob")}
     candidates = [_row("m1", ("alice", "bob")), _row("m2", ("alice", "cara"))]
@@ -81,6 +125,10 @@ def test_an_insert_never_cuts_a_rows_links() -> None:
         Cursor(0, "acme", "team", plan.PAIR_KEYS, ("alice", "bob", "k1")),
         Cursor(1, "acme", "team", plan.CARRIED, ("7f4d7a5e-3a0e-4c53-9c0c-1f6d2b9d2a11",)),
         Cursor(0, "acme", "team", plan.TRIPLE_KEYS, ("é", 'a"b', "c,d", "k")),
+        Cursor(0, "acme", "team", plan.TRIPLE_KEYS, ("user", "like", "jazz", "k", "")),
+        Cursor(1, "acme", "team", plan.KEPT, ("bot", "u1", "s1", "k")),
+        Cursor(2, "acme", "team", plan.DECLARED, (), "2031-05-01T10:00:00", "2031-05-01T08:00:00"),
+        Cursor(3, since="2031-05-01T10:00:00"),
     ],
 )
 def test_a_cursor_is_read_back_as_it_was_stored(cursor: Cursor) -> None:
@@ -96,6 +144,27 @@ def test_a_key_too_long_to_store_restarts_its_leg_and_keeps_the_namespace() -> N
     text = cursor.text()
     assert len(text) <= plan.MAX_CURSOR
     assert Cursor.parse(text) == Cursor(0, "acme", "team", plan.PAIR_KEYS)
+    # The sweep's times stay when the namespace itself is too long to store.
+    lost = Cursor(1, "o" * 600, "team", began="2031-05-01T10:00:00", since="2031-05-01T08:00:00")
+    assert Cursor.parse(lost.text()) == Cursor(
+        1, began="2031-05-01T10:00:00", since="2031-05-01T08:00:00"
+    )
+
+
+def test_the_stored_cursor_is_as_wide_as_the_status_row_keeps() -> None:
+    # Fails when the stored width shrinks: the cursor would be cut in the store, read
+    # back as none, and the count of finished sweeps would return to 0.
+    assert plan.MAX_CURSOR == pass_context.MAX_CURSOR == status_store._CURSOR_LIMIT
+
+
+def test_a_first_sweep_reads_every_row_and_a_later_one_those_written_since() -> None:
+    # Fails when a first sweep skips rows by their time, or a later sweep reads from
+    # the time it began itself, which would miss a row written while it ran.
+    assert Cursor().written_since() is None
+    assert Cursor(0, began="2031-05-01T10:00:00").written_since() is None
+    later = Cursor(1, began="2031-05-01T10:00:00", since="2031-05-01T08:00:00")
+    assert later.written_since() == datetime(2031, 5, 1, 7, 55)
+    assert Cursor(1, since="not a time").written_since() is None
 
 
 @pytest.mark.parametrize("text", ["", "not json", "{}", "[]", '["a"]', '[0, "acme"]', "[-3]"])
@@ -143,6 +212,115 @@ def test_the_worker_is_always_on_at_its_interval(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(settings, "graph_relink_interval_s", 120)
     (spec,) = [s for s in registry.enabled_workers() if s.name == plan.WORKER]
-    assert spec.interval_seconds == 120
+    # A pass that stopped inside a sweep is followed soon; a finished sweep waits the
+    # setting.
+    assert spec.idle_interval_seconds == 120
+    assert spec.interval_seconds < 120
     assert spec.first_pass_due is not None
     assert registry.worker_meta()[plan.WORKER]["enabled"] is True
+
+
+class _Store:
+    """The relink pass's reads over one namespace: `unlinked` triples its key links name
+    and no row link does, and nothing else to link."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, unlinked: list[Candidate]) -> None:
+        from server.memory.app import graph_relink, triple_follow, triple_projections
+        from server.memory.store import graph_relink as store
+
+        self.unlinked = {store.TRIPLES: unlinked, store.PAIRS: []}
+        self.linked: list[tfr.RowLink] = []
+        monkeypatch.setattr(store, "namespaces_from", self.namespaces_from)
+        monkeypatch.setattr(store, "unlinked_page", self.unlinked_page)
+        monkeypatch.setattr(store, "rows_linking_another_value", self.no_page)
+        monkeypatch.setattr(store, "retired_page", self.no_retired)
+        monkeypatch.setattr(store, "triple_links_of", self.none)
+        monkeypatch.setattr(triple_follow, "kept_links", self.none)
+        monkeypatch.setattr(graph_relink, "_triples_held_by_key", self.held)
+        monkeypatch.setattr(triple_projections, "link_rows", self.link_rows)
+
+    async def namespaces_from(self, ch: Any, *, org: str, namespace: str, limit: int) -> list:
+        return [n for n in [("acme", "team")] if n >= (org, namespace)][:limit]
+
+    async def unlinked_page(self, ch: Any, tables: Any, **_: Any) -> Any:
+        from server.memory.store.graph_relink import Page
+
+        return Page(False, (), self.unlinked[tables])
+
+    async def no_page(self, *a: Any, **k: Any) -> Any:
+        from server.memory.store.graph_relink import Page
+
+        return Page(False, (), [])
+
+    async def no_retired(self, *a: Any, **k: Any) -> Any:
+        from server.memory.store.graph_relink import Retired
+
+        return Retired(False, (), [])
+
+    async def none(self, *a: Any, **k: Any) -> list:
+        return []
+
+    async def held(self, ch: Any, at: Cursor, candidates: list[Candidate]) -> dict:
+        return {}
+
+    async def link_rows(self, scope: Any, links: list[tfr.RowLink], *, ch: Any) -> None:
+        self.linked += links
+
+
+def _deadline(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    from server.workers import registry
+
+    monkeypatch.setattr(registry, "pass_deadline_seconds", lambda name: seconds)
+
+
+async def test_a_pass_stopped_at_its_budget_stores_where_it_stopped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a pass cut at its budget leaves the cursor of its last full page, or
+    # none: the next pass would start at the first namespace again.
+    from server.memory.workers import graph_relink as worker
+
+    _Store(monkeypatch, [_row("m1", JAZZ)])
+    _deadline(monkeypatch, 0.0)
+    ctx = pass_context.begin(plan.WORKER)
+    try:
+        outcome = await worker.run_pass(ch=object())
+    finally:
+        pass_context.clear()
+
+    stopped = Cursor.parse(ctx.cursor)
+    assert (stopped.sweeps, stopped.org, stopped.namespace) == (0, "acme", "team")
+    assert stopped.began and not ctx.idle
+    assert (outcome["items_planned"], outcome["swept"]) == (0, False)
+
+
+async def test_the_gauge_reads_the_facts_a_pass_found_unlinked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The gauge is `items_planned` of the worker's last status row, which the
+    # supervisor fills from the pass's outcome. Fails when the outcome stops stating
+    # the facts found under that key, or a pass that found none is not `idle` (the
+    # gauge reads rows whose status is ok, idle or partial).
+    from server.memory.workers import graph_relink as worker
+
+    store = _Store(monkeypatch, [_row("m1", JAZZ), _row("m2", ROCK)])
+    _deadline(monkeypatch, 900.0)
+    ctx = pass_context.begin(plan.WORKER)
+    try:
+        outcome = await worker.run_pass(ch=object())
+        assert status_store.counts(outcome) == (2, 2, 2) and len(store.linked) == 2
+        assert status_store.classify(success=True, outcome=outcome) == "ok"
+        # A finished sweep waits the long interval, and its cursor starts the next.
+        after = Cursor.parse(ctx.cursor)
+        assert ctx.idle and (after.sweeps, after.org, after.began) == (1, "", "")
+        assert after.since
+
+        # The pass after one that linked everything finds nothing.
+        store.unlinked = dict.fromkeys(store.unlinked, [])
+        ctx = pass_context.begin(plan.WORKER, resume_cursor=ctx.cursor)
+        outcome = await worker.run_pass(ch=object())
+    finally:
+        pass_context.clear()
+    assert status_store.counts(outcome)[0] == 0
+    assert status_store.classify(success=True, outcome=outcome) == "idle"
+    assert Cursor.parse(ctx.cursor).sweeps == 2

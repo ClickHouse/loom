@@ -576,8 +576,9 @@ backlog: aggregate these gauges with `max`, not `sum`.
 
 ### Integrity invariants
 
-Each should read 0 forever. A non-zero value is a defect that has already happened and
-will not drain.
+Each should read 0 forever, except `loom.integrity.graph_facts_unlinked`. A non-zero
+value of any other is a defect that has already happened and will not drain; that gauge
+is what the last `graph_relink` pass linked, and reads 0 on the pass after.
 
 | Metric                                                          | A non-zero value means                                                                                      | Repair                                          |
 | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |

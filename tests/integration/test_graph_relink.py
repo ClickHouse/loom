@@ -4,6 +4,7 @@ Each test drives the pass on its own namespace by calling it."""
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -15,10 +16,12 @@ from tests.integration._resources import unique_org
 from tests.integration.same_key._rows import (
     NS,
     USER,
+    _bulk_in,
     _legacy_stated,
     _mentions,
     _mutations_done,
     _revise,
+    _row,
     _stated,
 )
 
@@ -49,17 +52,19 @@ def org() -> str:
 
 
 class _Inserts:
-    """A client that counts the rows each table is sent."""
+    """A client that counts the rows each table is sent, and the rows of each insert."""
 
     def __init__(self, ch: Any) -> None:
         self._ch = ch
         self.rows: dict[str, int] = {}
+        self.sizes: list[int] = []
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._ch, name)
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> Any:
         self.rows[table] = self.rows.get(table, 0) + len(rows)
+        self.sizes.append(len(rows))
         return await self._ch.insert(table, rows, **kw)
 
 
@@ -152,7 +157,7 @@ async def test_a_fact_only_a_key_link_holds_gets_a_row_link_at_the_rows_current_
         (org, NS, mid, USER, _sha(row), ("alice", "know", "bob"), True)
     ]
     assert await _pair_links(ch, org) == [(org, NS, mid, USER, _sha(row), ("alice", "bob"))]
-    assert (done.found, done.written) == (2, 2)
+    assert done.found == 2
 
 
 async def test_a_fact_the_row_no_longer_states_is_linked_at_the_empty_hash(ch, org) -> None:
@@ -228,7 +233,7 @@ async def test_a_carried_relation_of_an_older_revision_is_linked_at_the_current_
     assert await _triple_links(ch, org) == sorted(
         [at_first, (org, NS, mid, USER, sha256_value(SAID_AGAIN), PARIS, False)]
     )
-    assert (done.found, done.written) == (1, 1)
+    assert done.found == 1
 
 
 async def test_a_relation_a_revision_dropped_is_not_linked_at_the_current_value(ch, org) -> None:
@@ -299,13 +304,13 @@ async def test_a_second_pass_writes_nothing(ch, org) -> None:
     await _legacy_naming(ch, org, "Alice knows Bob", "held", "alice", "bob")
     await _legacy_stated(ch, org, "I no longer like jazz", JAZZ, "denied")
     first = await _pass(ch, org)
-    assert first.written == 3
+    assert first.found == 3
     before = (await _triple_links(ch, org), await _pair_links(ch, org))
     inserts = _Inserts(ch)
 
     second = await _pass(inserts, org)
 
-    assert (second.found, second.written, inserts.rows) == (0, 0, {})
+    assert (second.found, inserts.rows) == (0, {})
     assert (await _triple_links(ch, org), await _pair_links(ch, org)) == before
 
 
@@ -374,15 +379,16 @@ async def test_the_rule_applies_to_a_namespace_only_after_the_pass_reached_it(
     assert not done.swept
     assert not await graph_support.applies(org, NS) and not await graph_support.applies(other, NS)
 
-    # Stopped inside the second: the first has switched, the second has not.
-    done = await graph_relink.relink(ch, done.cursor, pages=3)
+    # Stopped inside the second: the first has switched, the second has not. Four
+    # pages end the first namespace's other legs.
+    done = await graph_relink.relink(ch, done.cursor, pages=5)
     stored["cursor"] = done.cursor.text()
     assert (done.cursor.org, done.swept) == (other, False)
     assert await graph_support.applies(org, NS) and not await graph_support.applies(other, NS)
 
     done = await graph_relink.relink(ch, done.cursor)
     stored["cursor"] = done.cursor.text()
-    assert done.swept and done.cursor == Cursor(1)
+    assert done.swept and (done.cursor.sweeps, done.cursor.org) == (1, "")
     assert await graph_support.applies(org, NS) and await graph_support.applies(other, NS)
 
     # A cursor row that is lost, or older, switches nothing back.
@@ -391,8 +397,9 @@ async def test_the_rule_applies_to_a_namespace_only_after_the_pass_reached_it(
     graph_support.forget()
 
 
-async def test_the_gauge_reads_zero_after_a_full_pass(ch, org) -> None:
-    # The gauge is the facts a pass found without a link at their row's current value.
+async def test_a_pass_after_one_that_linked_everything_finds_nothing(ch, org) -> None:
+    # The gauge is the facts a pass found without a link at their row's current value
+    # (`tests/unit/test_graph_relink_plan.py` checks the count the gauge reads).
     # Fails when a pass that linked them all still finds some on the next pass.
     row = await _stated(ch, org, "s1", SAID)
     await _legacy_naming(ch, org, "Alice knows Bob", "held", "alice", "bob")
@@ -404,3 +411,193 @@ async def test_the_gauge_reads_zero_after_a_full_pass(ch, org) -> None:
 
     assert (first.found, first.finished) == (3, True)
     assert (second.found, second.finished) == (0, True)
+
+
+async def test_a_facet_of_a_row_gets_no_link_from_a_pass(ch, org) -> None:
+    # Fails when the pass links a row to a facet edge its key names: the build before
+    # this one reads such a link as a stated triple's and closes the edge at the row's
+    # next revision. The legacy row's link shows the pass ran, and the count that the
+    # facet was not found.
+    await _bulk_in(
+        org, "s1", {"memory_key": "trip", "value": "Notes on the spring trip", "topics": ["travel"]}
+    )
+    keyed = await ch.query_all(
+        "SELECT subject, relation, object, memory_key FROM loom.entity_triple_memories FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": NS},
+    )
+    assert [tuple(r.values()) for r in keyed] == [("bot", "about", "travel", "trip")]
+    legacy = await _legacy_stated(ch, org, "I like folk", FOLK, "legacy")
+
+    done = await _pass(ch, org)
+    again = await _pass(ch, org)
+
+    assert await _triple_links(ch, org) == [
+        (org, NS, str(legacy["memory_id"]), USER, _sha(legacy), FOLK, True)
+    ]
+    assert (done.found, again.found) == (1, 0)
+
+
+async def _retired_behind(ch: Any, loser: dict[str, Any], winner: dict[str, Any]) -> None:
+    """`loser` retired behind `winner`, with no follow of the retirement."""
+    from server.memory import store as M
+
+    retired = {**loser, "version": M.next_version(), "status": "superseded"}
+    retired["superseded_by"] = str(winner["memory_id"])
+    retired["updated_at"] = naive_utc_now()
+    await M.insert_memory_versions([retired], ch=ch)
+
+
+async def test_a_triple_a_past_supersession_kept_is_linked_to_its_winner(ch, org) -> None:
+    # Fails when a triple a retirement kept open for the row that replaced its holder
+    # has no link at that row's current value: the retired row holds nothing, and the
+    # winner's key names no triple, so a read by row links would hide the fact.
+    from server.memory import store as M
+
+    knows = ("alice", "know", "bob")
+    loser = await _legacy_stated(ch, org, "Alice knows Bob", knows, "old")
+    winner = _row(org, "s1", "Alice knows Bob well", naive_utc_now(), memory_key="new")
+    await M.insert_memory_versions([winner], ch=ch)
+    await _retired_behind(ch, loser, winner)
+
+    done = await _pass(ch, org)
+    again = await _pass(ch, org)
+
+    assert await _triple_links(ch, org) == sorted(
+        [
+            (org, NS, str(loser["memory_id"]), USER, NO_VALUE, knows, False),
+            (org, NS, str(winner["memory_id"]), USER, _sha(winner), knows, True),
+        ]
+    )
+    assert (done.found, again.found) == (2, 0)
+
+
+async def test_a_triple_the_winner_does_not_keep_is_not_linked_to_it(ch, org) -> None:
+    # Fails when the pass links every triple of a retired row to the row it was
+    # retired behind, kept or not. The retired row's link shows the pass ran.
+    from server.memory import store as M
+
+    knows = ("alice", "know", "bob")
+    loser = await _legacy_stated(ch, org, "Alice knows Bob", knows, "old")
+    winner = _row(org, "s1", "Alice moved to Rome", naive_utc_now(), memory_key="new")
+    await M.insert_memory_versions([winner], ch=ch)
+    await _retired_behind(ch, loser, winner)
+
+    await _pass(ch, org)
+
+    assert await _triple_links(ch, org) == [
+        (org, NS, str(loser["memory_id"]), USER, NO_VALUE, knows, False)
+    ]
+
+
+async def test_a_declared_pair_linked_only_at_a_replaced_value_is_linked_at_the_current_one(
+    ch, org
+) -> None:
+    # Fails when the pair of two entities a row stores and its value still names keeps
+    # its only link at the value the row was revised from (a revision by a build that
+    # paired only the names it mined), or when a pair the new value no longer names is
+    # linked to it.
+    import json
+
+    from server.memory import store as M
+
+    was, now = "Alice met Bob in Paris", "Alice met Bob in Rome"
+    row = _row(
+        org,
+        "s1",
+        was,
+        naive_utc_now(),
+        content_sha256=sha256_value(was),
+        entities=["alice", "bob", "paris"],
+    )
+    await M.insert_memory_versions([row], ch=ch)
+    await _mentions(ch, org, row, "alice", "bob", "paris")
+    mid = str(row["memory_id"])
+    at_first = [
+        (org, NS, mid, USER, sha256_value(was), p) for p in _pairs_of("alice", "bob", "paris")
+    ]
+    assert await _pair_links(ch, org) == at_first
+    revised = {**row, "version": M.next_version(), "value": json.dumps(now)}
+    revised["value_json"] = json.dumps({"v": now})
+    revised["content_sha256"] = sha256_value(now)
+    revised["updated_at"] = naive_utc_now()
+    await M.insert_memory_versions([revised], ch=ch)
+
+    done = await _pass(ch, org)
+    again = await _pass(ch, org)
+
+    assert await _pair_links(ch, org) == sorted(
+        [*at_first, (org, NS, mid, USER, sha256_value(now), ("alice", "bob"))]
+    )
+    assert (done.found, again.found) == (1, 0)
+
+
+async def test_a_key_many_rows_share_is_read_a_page_of_rows_at_a_time(ch, org) -> None:
+    # Fails when a page returns, judges and inserts every row of its keys: a key that
+    # many rows share would give one page all of them. Five rows share the key here and
+    # a page is two.
+    from server.memory import store as M
+    from server.memory.app.graph_relink import relink_namespace
+    from server.memory.app.projections import entity_triple_row
+
+    now = naive_utc_now()
+    rows = []
+    for i in range(5):
+        row = _row(org, f"s{i}", "I like jazz", now, memory_key="shared")
+        row["created_at"] = row["updated_at"] = datetime(2020, 1, 1)  # before row links
+        rows.append(row)
+    await M.insert_memory_versions(rows, ch=ch)
+    await ch.insert(
+        "loom.entity_triples",
+        [
+            entity_triple_row(
+                org, NS, *JAZZ, provenance="", confidence=1.0, adapter_name="legacy",
+                last_seen=now, seen_at=now,
+            )
+        ],
+    )  # fmt: skip
+    link = dict(zip(("subject", "relation", "object"), JAZZ, strict=True))
+    await ch.insert(
+        "loom.entity_triple_memories",
+        [{"org": org, "namespace": NS, **link, "memory_key": "shared", "seen_at": now}],
+    )
+    inserts = _Inserts(ch)
+
+    done = await relink_namespace(inserts, Cursor(0, org, NS), page=2)
+
+    assert await _triple_links(ch, org) == sorted(
+        (org, NS, str(row["memory_id"]), USER, _sha(row), JAZZ, True) for row in rows
+    )
+    assert (done.found, done.finished, inserts.sizes) == (5, True, [2, 2, 1])
+
+
+async def test_a_later_sweep_judges_only_the_rows_written_since_the_sweep_before_began(
+    ch, org, monkeypatch
+) -> None:
+    # Fails when a sweep after the first reads every row again for the legs that judge
+    # a row by its text, or skips a row written since the sweep before it began.
+    from server.memory.app import after_write, triple_projections
+    from server.memory.app.graph_relink import relink_namespace
+
+    async def no_links(*a: Any, **k: Any) -> None:
+        return None
+
+    row = await _stated(ch, org, "s1", SAID)
+    with monkeypatch.context() as previous_build:
+        previous_build.setattr(triple_projections, "link_rows", no_links)
+        await _revise("memory.update_by_id", org, row, SAID_AGAIN)
+        await after_write.drain()
+    mid = str(row["memory_id"])
+    at_first = (org, NS, mid, USER, sha256_value(SAID), PARIS, False)
+    began_after = (naive_utc_now() + timedelta(hours=1)).isoformat()
+    began_before = (naive_utc_now() - timedelta(hours=1)).isoformat()
+
+    later = await relink_namespace(ch, Cursor(1, org, NS, since=began_after))
+    assert (later.found, await _triple_links(ch, org)) == (0, [at_first])
+
+    since = await relink_namespace(ch, Cursor(1, org, NS, since=began_before))
+    assert since.found == 1
+    assert await _triple_links(ch, org) == sorted(
+        [at_first, (org, NS, mid, USER, sha256_value(SAID_AGAIN), PARIS, False)]
+    )

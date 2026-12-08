@@ -409,26 +409,37 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The relink pass's reads: the namespaces holding key links, a page of key links
-    with no row link (the first page and one after a key), the rest of what a page's
-    keys name, the rows linking a triple at another value, and the write path's
-    judgement of the pairs a row holds by its key's link."""
+    with the rows that lack a link (the first page, one after a key link and one inside
+    a key link), the rest of what a page's rows lack, the rows linking a fact at another
+    value (every row, and those written since a time), the rows retired behind another,
+    the links and values of a page's rows, and the write path's judgement of the pairs a
+    row holds by its key's link."""
+    from datetime import datetime
+
     from server.memory.app import projections
     from server.memory.store import graph_relink as store
 
     scope = {"org": ORG, "namespace": NS}
+    row = "7f4d7a5e-3a0e-4c53-9c0c-1f6d2b9d2a11"
+    since = datetime(2031, 5, 1)
     await store.namespaces_from(ch, org="", namespace="", limit=10)
-    for tables, after in (
+    for tables, key in (
         (store.TRIPLES, ("alice", "know", "bob", "k1")),
         (store.PAIRS, ("alice", "bob", "k1")),
     ):
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10)
-        await store.unlinked_page(ch, tables, **scope, after=after, limit=10)
-        await store.unlinked_of_keys(ch, tables, **scope, keys=["k1"])
-    for row in ("", "7f4d7a5e-3a0e-4c53-9c0c-1f6d2b9d2a11"):
-        await store.rows_linking_another_value(ch, **scope, after=row, limit=10)
-    await projections.pairs_held_by_key(
-        ch, **scope, pairs=[("alice", "bob")], rows=["7f4d7a5e-3a0e-4c53-9c0c-1f6d2b9d2a11"]
-    )
+        await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10)
+        await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10)
+        await store.rows_linking_another_value(ch, tables, **scope, after="", limit=10, since=None)
+        await store.rows_linking_another_value(
+            ch, tables, **scope, after=row, limit=10, since=since
+        )
+    await store.unlinked_of_rows(ch, store.PAIRS, **scope, rows=[row])
+    await store.retired_page(ch, **scope, after=(), limit=10, since=None)
+    await store.retired_page(ch, **scope, after=("bot", "u1", "s1", "k1"), limit=10, since=since)
+    await store.triple_links_of(ch, **scope, rows=[row])
+    await store.values_of(ch, **scope, rows=[row])
+    await projections.pairs_held_by_key(ch, **scope, pairs=[("alice", "bob")], rows=[row])
 
 
 async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:

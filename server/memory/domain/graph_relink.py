@@ -4,8 +4,9 @@ plans for the facts it finds without one."""
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from server.memory.domain import triples_follow_rows as tfr
@@ -14,7 +15,8 @@ WORKER = "graph_relink"
 
 # The legs of one namespace, in the order a sweep runs them.
 TRIPLE_KEYS, PAIR_KEYS, CARRIED = "triple_keys", "pair_keys", "carried"
-LEGS = (TRIPLE_KEYS, PAIR_KEYS, CARRIED)
+KEPT, DECLARED = "kept", "declared_pairs"
+LEGS = (TRIPLE_KEYS, PAIR_KEYS, CARRIED, KEPT, DECLARED)
 
 # The hash of a link that says a row's key named a fact the row does not hold now.
 NO_VALUE = ""
@@ -22,32 +24,48 @@ NO_VALUE = ""
 # The longest cursor the status row keeps (`pass_context.MAX_CURSOR`).
 MAX_CURSOR = 512  # not a setting: the width the status row stores
 
+# How far the clock of the process that wrote a row may run behind the worker's.
+_CLOCK_MARGIN = timedelta(minutes=5)  # not a setting: a bound on clock skew
+
 
 @dataclass(frozen=True)
 class Cursor:
     """Where the pass stands: the sweeps over every namespace it has finished, and in
     the sweep under way the namespace it is in, the leg of that namespace and the last
-    key that leg read. Every namespace that sorts before (`org`, `namespace`) is done."""
+    key that leg read. Every namespace that sorts before (`org`, `namespace`) is done.
+    `began` is when the sweep under way began and `since` when the one before it did
+    (ISO, UTC; empty for none)."""
 
     sweeps: int = 0
     org: str = ""
     namespace: str = ""
     leg: str = TRIPLE_KEYS
     after: tuple[str, ...] = ()
+    began: str = ""
+    since: str = ""
 
     def passed(self, org: str, namespace: str) -> bool:
         """Whether a first sweep has gone past the namespace."""
         return self.sweeps > 0 or (org, namespace) < (self.org, self.namespace)
 
+    def written_since(self) -> datetime | None:
+        """The time from which the legs that judge a row by its text read rows: a row
+        whose head was written since the sweep before this one began, less the clock
+        margin. None in a first sweep, which reads every row."""
+        try:
+            return datetime.fromisoformat(self.since) - _CLOCK_MARGIN if self.since else None
+        except ValueError:
+            return None
+
     def text(self) -> str:
         """The cursor as the status row stores it. A key too long to store is left out:
         the next pass reads that leg of the namespace from its start again."""
-        where = [self.sweeps, self.org, self.namespace]
+        where = [self.sweeps, self.began, self.since, self.org, self.namespace]
         for parts in ([*where, self.leg, list(self.after)], [*where, self.leg, []], where):
             text = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
             if len(text) <= MAX_CURSOR:
                 return text
-        return json.dumps([self.sweeps])
+        return json.dumps([self.sweeps, self.began, self.since])
 
     @classmethod
     def parse(cls, text: str) -> Cursor:
@@ -60,11 +78,14 @@ class Cursor:
         if not isinstance(parts, list) or not parts or not isinstance(parts[0], int):
             return cls()
         sweeps = max(parts[0], 0)
-        if len(parts) < 3 or not all(isinstance(p, str) for p in parts[1:3]):
+        if len(parts) < 3 or not all(isinstance(p, str) for p in parts[1:5]):
             return cls(sweeps)
-        leg = parts[3] if len(parts) > 3 and parts[3] in LEGS else TRIPLE_KEYS
-        after = parts[4] if len(parts) > 4 and isinstance(parts[4], list) else []
-        return cls(sweeps, parts[1], parts[2], leg, tuple(str(a) for a in after))
+        began, since = parts[1], parts[2]
+        if len(parts) < 5:
+            return cls(sweeps, began=began, since=since)
+        leg = parts[5] if len(parts) > 5 and parts[5] in LEGS else TRIPLE_KEYS
+        after = parts[6] if len(parts) > 6 and isinstance(parts[6], list) else []
+        return cls(sweeps, parts[3], parts[4], leg, tuple(str(a) for a in after), began, since)
 
 
 class Candidate(NamedTuple):
@@ -91,6 +112,30 @@ class PairLink(NamedTuple):
 def _triple(candidate: Candidate) -> tfr.Triple:
     subject, relation, obj = candidate.fact
     return (subject, relation, obj)
+
+
+def key_link(candidate: Candidate) -> tuple[str, ...]:
+    """The key link a candidate was read through: the fact and the memory key."""
+    return (*candidate.fact, candidate.memory_key)
+
+
+def whole_key_links(
+    rows: Sequence[Candidate], limit: int
+) -> tuple[Sequence[Candidate], tuple[str, ...] | None]:
+    """The rows of one page to judge, and where the next page starts when the page was
+    cut. `rows` are the (key link, row of its key) pairs read, in the order (fact,
+    memory key, row), one more than `limit` when there are more. A page ends between
+    two key links, so every row of a key link is judged before a link of any of them
+    lands; a key link with more rows than a page is read `limit` rows at a time. The
+    place to start from is a key link and the last row read of it, empty for a key
+    link read whole. None: nothing was cut."""
+    if len(rows) <= limit:
+        return rows, None
+    cut = key_link(rows[limit])
+    whole = [row for row in rows[:limit] if key_link(row) != cut]
+    if whole:
+        return whole, (*key_link(whole[-1]), "")
+    return rows[:limit], (*cut, rows[limit - 1].memory_id)
 
 
 def key_triple_links(
@@ -140,6 +185,20 @@ def key_pair_links(
                 (c.fact[0], c.fact[1]),
             )
             for c in candidates
+        }
+    )
+
+
+def declared_pair_links(
+    candidates: Iterable[Candidate], named: Mapping[str, Collection[str]]
+) -> list[PairLink]:
+    """A link at the row's current value for each pair it links only at another value
+    whose two entities the row stores and its value still names (`named`, by row id)."""
+    return sorted(
+        {
+            PairLink(c.memory_id, c.content_sha256, c.user_id, (c.fact[0], c.fact[1]))
+            for c in candidates
+            if set(c.fact) <= set(named.get(c.memory_id, ()))
         }
     )
 

@@ -310,11 +310,14 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="memory_conflict_resolver_max_pass_seconds",
     ),
     # Always on: links the facts a row holds by its memory key's link alone to the row.
+    # A sweep is cut into passes a minute apart; the next sweep waits the setting.
     _Worker(
         "graph_relink",
         "server.memory.workers.graph_relink",
         None,
-        "graph_relink_interval_s",
+        60,
+        idle_interval="graph_relink_interval_s",
+        max_pass_attr="MAX_PASS_SECONDS",
         first_pass_due="first_pass_due",
     ),
     _Worker(

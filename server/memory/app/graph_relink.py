@@ -4,15 +4,24 @@ A value written before rows were linked to facts (`loom.entity_triple_rows`,
 `loom.entity_edge_rows`) is tied to its facts by its memory key only, and the write path
 judges what such a row holds from its text or its age (`graph_holders.unlinked_holders`,
 `projections.pairs_held_by_key`). The pass turns each such judgement into a link, by
-inserts only. A sweep visits the namespaces that hold key links in order and runs three
+inserts only. A sweep visits the namespaces that hold key links in order and runs five
 legs in each:
 
-- every triple a key names and no link of the key's row does: a link at the row's current
-  value when the row holds the triple now, at no value (`NO_VALUE`) otherwise;
+- every triple a key names and no link of the key's row does, facet edges aside: a link
+  at the row's current value when the row holds the triple now, at no value
+  (`NO_VALUE`) otherwise;
 - the same for every pair of entities;
 - every triple a live row links only at a value it no longer holds and still holds: a
   link at its current value (`live_holders`' carried links, and the key's link for a
-  row linked at no value that came back to life).
+  row linked at no value that came back to life);
+- every triple a row retired behind another held and the live end of its chain keeps:
+  that row's link, as the follow of a retirement writes it (`triple_follow.kept_links`);
+- every pair a live row links only at a value it no longer holds, of two entities the
+  row stores and its value still names: a link at its current value, as a revision
+  that sends no entities keeps them (`set_entities.revision_entities`).
+
+The last three read a row's text. A first sweep reads every row for them; a later one
+reads the rows whose head was written since the sweep before it began.
 
 The judgement is the write path's, read where the write path reads it. A fact of a row
 that was erased gets no link: the candidates are read from the rows as they are."""
@@ -20,18 +29,35 @@ that was erased gets no link: the candidates are read from the rows as they are.
 from __future__ import annotations
 
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
 
-from server.memory.app import graph_holders, projections, triple_projections
+from server.core.datetimes import naive_utc_now
+from server.memory.app import (
+    graph_holders,
+    projections,
+    set_entities,
+    triple_follow,
+    triple_projections,
+)
 from server.memory.domain import graph_relink as plan
 from server.memory.domain import triples_follow_rows as tfr
-from server.memory.domain.graph_relink import CARRIED, LEGS, PAIR_KEYS, TRIPLE_KEYS, Cursor
+from server.memory.domain.graph_relink import (
+    CARRIED,
+    DECLARED,
+    KEPT,
+    LEGS,
+    PAIR_KEYS,
+    TRIPLE_KEYS,
+    Cursor,
+)
 from server.memory.store import graph_relink as store
+from server.memory.store.rows import parse_memory_value
 from server.workers import pass_context
 
-# Key links, or rows, one page reads.
+# Key links, rows of their keys, or rows, one page reads.
 PAGE = 1000  # not a setting: the page size of one read
 # Namespaces one listing reads.
 _NAMESPACES = 200  # not a setting: the page size of one read
@@ -42,12 +68,11 @@ _INSERT = 5000  # not a setting: the size of one insert
 @dataclass
 class Progress:
     """What one pass did: where it stands, the facts it found with no link at their
-    row's current value, the links it wrote, whether it finished the namespace it was
-    asked for (`relink_namespace`) and whether it finished a sweep (`relink`)."""
+    row's current value, each of which it linked, whether it finished the namespace it
+    was asked for (`relink_namespace`) and whether it finished a sweep (`relink`)."""
 
     cursor: Cursor
     found: int = 0
-    written: int = 0
     finished: bool = False
     swept: bool = False
 
@@ -81,6 +106,9 @@ async def relink(
     pages were read. A sweep that ends leaves the cursor at the start of the next."""
     budget = _Budget(None if seconds is None else time.monotonic() + seconds, pages)
     progress = Progress(cursor)
+    if not cursor.began:
+        began = naive_utc_now().replace(microsecond=0).isoformat()
+        progress.cursor = replace(cursor, began=began)
     while True:
         at = progress.cursor
         names = await store.namespaces_from(
@@ -88,18 +116,28 @@ async def relink(
         )
         for org, namespace in names[:_NAMESPACES]:
             if (org, namespace) != (progress.cursor.org, progress.cursor.namespace):
-                progress.cursor = Cursor(at.sweeps, org, namespace)
+                progress.cursor = _at_namespace(at, org, namespace)
             pass_context.set_namespace(namespace)
             if not await _relink_namespace(ch, progress, budget, page):
                 return progress
         if len(names) <= _NAMESPACES:
-            progress.cursor = Cursor(at.sweeps + 1)
+            # The next sweep reads the rows written since this one began.
+            progress.cursor = Cursor(at.sweeps + 1, since=at.began)
             progress.swept = True
         else:
-            progress.cursor = Cursor(at.sweeps, *names[_NAMESPACES])
+            progress.cursor = _at_namespace(at, *names[_NAMESPACES])
         pass_context.set_cursor(progress.cursor.text())
         if progress.swept:
             return progress
+
+
+# One leg's read of a page: the client, the place, the pass's count and the page size.
+_Leg = Callable[[Any, Cursor, Progress, int], Awaitable["store.Page | store.Retired"]]
+
+
+def _at_namespace(at: Cursor, org: str, namespace: str) -> Cursor:
+    """The start of a namespace in the sweep `at` is in."""
+    return Cursor(at.sweeps, org, namespace, began=at.began, since=at.since)
 
 
 async def relink_namespace(
@@ -114,7 +152,13 @@ async def relink_namespace(
 async def _relink_namespace(ch: Any, progress: Progress, budget: _Budget, page: int) -> bool:
     """Run the legs the cursor's namespace has left. False when the budget ran out: the
     cursor then names the page to read next."""
-    legs = {TRIPLE_KEYS: _link_key_triples, PAIR_KEYS: _link_key_pairs, CARRIED: _link_carried}
+    legs: dict[str, _Leg] = {
+        TRIPLE_KEYS: _link_key_triples,
+        PAIR_KEYS: _link_key_pairs,
+        CARRIED: _link_carried,
+        KEPT: _link_kept,
+        DECLARED: _link_declared_pairs,
+    }
     for leg in LEGS[LEGS.index(progress.cursor.leg) :]:
         if progress.cursor.leg != leg:
             progress.cursor = replace(progress.cursor, leg=leg, after=())
@@ -123,9 +167,9 @@ async def _relink_namespace(ch: Any, progress: Progress, budget: _Budget, page: 
                 return False
             at = progress.cursor
             read = await legs[leg](ch, at, progress, page)
-            if read.size < page:
+            if not read.more:
                 break
-            progress.cursor = replace(at, after=read.last)
+            progress.cursor = replace(at, after=read.after)
             pass_context.set_cursor(progress.cursor.text())
     return True
 
@@ -143,7 +187,6 @@ async def _link_key_triples(ch: Any, at: Cursor, progress: Progress, page: int) 
         links = plan.key_triple_links(read.candidates, held)
         await triple_projections.link_rows(_scope(at), links, ch=ch)
         progress.found += len(links)
-        progress.written += len(links)
     return read
 
 
@@ -183,13 +226,19 @@ async def _link_key_pairs(ch: Any, at: Cursor, progress: Progress, page: int) ->
     if owed:
         # The rest of what those rows' keys name, which later pages hold: read and
         # judged before the rows' first link lands, and written with it.
-        keys = sorted({c.memory_key for c in candidates if c.memory_id in owed})
-        rest = await store.unlinked_of_keys(
-            ch, store.PAIRS, org=at.org, namespace=at.namespace, keys=keys
+        rest = await store.unlinked_of_rows(
+            ch, store.PAIRS, org=at.org, namespace=at.namespace, rows=sorted(owed)
         )
         candidates = sorted({*candidates, *rest})
         held = await _pairs_held_by_key(ch, at, candidates)
     links = plan.key_pair_links(candidates, held)
+    await _insert_pair_links(ch, at, links)
+    progress.found += len(links)
+    return read
+
+
+async def _insert_pair_links(ch: Any, at: Cursor, links: list[plan.PairLink]) -> None:
+    """Write `links`, every link of one row in one insert."""
     for batch in plan.batches(links, _INSERT):
         await store.insert_pair_links(
             ch,
@@ -203,14 +252,17 @@ async def _link_key_pairs(ch: Any, at: Cursor, progress: Progress, page: int) ->
                 for link in batch
             ],
         )
-    progress.found += len(links)
-    progress.written += len(links)
-    return read
 
 
 async def _link_carried(ch: Any, at: Cursor, progress: Progress, page: int) -> store.Page:
     read = await store.rows_linking_another_value(
-        ch, org=at.org, namespace=at.namespace, after=at.after[0] if at.after else "", limit=page
+        ch,
+        store.TRIPLES,
+        org=at.org,
+        namespace=at.namespace,
+        after=at.after[0] if at.after else "",
+        limit=page,
+        since=at.written_since(),
     )
     if read.candidates:
         scope = _scope(at)
@@ -222,5 +274,57 @@ async def _link_carried(ch: Any, at: Cursor, progress: Progress, page: int) -> s
         links = plan.held_triple_links(read.candidates, held)
         await triple_projections.link_rows(scope, links, ch=ch)
         progress.found += carried + len(links)
-        progress.written += carried + len(links)
+    return read
+
+
+async def _link_kept(ch: Any, at: Cursor, progress: Progress, page: int) -> store.Retired:
+    read = await store.retired_page(
+        ch,
+        org=at.org,
+        namespace=at.namespace,
+        after=at.after,
+        limit=page,
+        since=at.written_since(),
+    )
+    scope = _scope(at)
+    # What the follow of each retirement links to the live end of its chain.
+    links = await triple_follow.kept_links(scope, read.pairs, ch=ch)
+    have = await store.triple_links_of(
+        ch, org=at.org, namespace=at.namespace, rows=sorted({link.memory_id for link in links})
+    )
+    owed = [
+        link for link in links if (link.memory_id, link.content_sha256, link.triple) not in have
+    ]
+    await triple_projections.link_rows(scope, owed, ch=ch)
+    progress.found += len(owed)
+    return read
+
+
+async def _link_declared_pairs(ch: Any, at: Cursor, progress: Progress, page: int) -> store.Page:
+    read = await store.rows_linking_another_value(
+        ch,
+        store.PAIRS,
+        org=at.org,
+        namespace=at.namespace,
+        after=at.after[0] if at.after else "",
+        limit=page,
+        since=at.written_since(),
+    )
+    if read.candidates:
+        values = await store.values_of(
+            ch,
+            org=at.org,
+            namespace=at.namespace,
+            rows=sorted({c.memory_id for c in read.candidates}),
+        )
+        # The stored entities a revision that sends none keeps for the value.
+        named = {
+            row: set_entities.declared_entities(
+                set_entities.revision_entities(None, entities, parse_memory_value(value))
+            )
+            for row, (value, entities) in values.items()
+        }
+        links = plan.declared_pair_links(read.candidates, named)
+        await _insert_pair_links(ch, at, links)
+        progress.found += len(links)
     return read
