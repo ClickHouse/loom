@@ -312,16 +312,16 @@ class _Reader:
                 stack.append((kid, nxt, kid_doc, kid_lead, frames))
 
     def _frames_in(self, node: Any, ctx: _Context, nxt: _Context) -> tuple[int, ...]:
-        """The hidden scopes the node's children read in: a hidden class or singleton class
-        body opens one of its own, a block or `def` keeps the one around it."""
-        if nxt[2] != _HIDDEN:
-            return ()
-        if ctx[2] != _HIDDEN:
+        """The hidden scopes the node's children read in. A hidden class body and a singleton
+        class body in one open one of their own, a named class or module body leaves them,
+        and a block or `def` body keeps them, as it opens no constant scope."""
+        if nxt[2] == _HIDDEN and ctx[2] != _HIDDEN:
             self.hidden.add(node.id)
-            return (node.id,)
-        if node.type in ("class", "module", "singleton_class"):
+        if node.type not in ("class", "module", "singleton_class"):
+            return self.frames
+        if nxt[2] == _HIDDEN or (node.type == "singleton_class" and self.frames):
             return (*self.frames, node.id)
-        return self.frames
+        return ()
 
     def _visit(self, node: Any, ctx: _Context, doc: str) -> _Context:
         """The context the node's children read under."""
@@ -336,7 +336,7 @@ class _Reader:
                 if self_is in (_INSTANCE, *_NAMELESS):
                     return names, True, _HIDDEN
                 return names, True, _META
-            owner = self._owner(value, names, self_is == _HIDDEN)
+            owner = self._owner(value, names)
             return (owner, True, _META) if owner else (names, True, _HIDDEN)
         if t == "method":
             if self_is in _NAMELESS:
@@ -374,10 +374,11 @@ class _Reader:
             if self_is in (_INSTANCE, _UNNAMED):
                 return names, single, _UNNAMED
             return names, self_is == _META or on_singleton, self_is
-        owner = self._owner(receiver, names, self_is == _HIDDEN)
+        owner = self._owner(receiver, names)
         if owner:
             return owner, on_singleton, _CLASS
-        return names, single, _HIDDEN if self_is == _HIDDEN else _UNNAMED
+        hidden = self_is == _HIDDEN or self._hidden_constant(receiver)
+        return names, single, _HIDDEN if hidden else _UNNAMED
 
     def _built_class(self, call: Any, ctx: _Context) -> _Context:
         """`Point = Struct.new(:x) do … end` defines in Point, through a call chained on the
@@ -398,11 +399,15 @@ class _Reader:
         parts, rooted = _const_parts(left, self.source) if left is not None else ([], False)
         if not parts:
             return names, False, unnamed
-        if ctx[2] == _HIDDEN and not rooted and self._vanishes(parts):
+        if self.frames and not rooted and self._vanishes(parts):
             return names, False, _HIDDEN
         built = self._declared(parts, rooted, names)
         self.defined.add(built)
         return built, False, _CLASS
+
+    def _hidden_constant(self, node: Any) -> bool:
+        parts, rooted = _const_parts(node, self.source)
+        return bool(parts) and not rooted and self._hides(parts)
 
     def _hides(self, parts: list[str]) -> bool:
         """Whether the first name of a path read in a hidden scope is a constant one of the
@@ -417,7 +422,7 @@ class _Reader:
         self.vanished.setdefault(self.frames[-1], set()).add(parts[0])
         return True
 
-    def _owner(self, node: Any, names: tuple[str, ...], hidden: bool = False) -> tuple[str, ...]:
+    def _owner(self, node: Any, names: tuple[str, ...]) -> tuple[str, ...]:
         """The class a constant names where the reader stands, () for any other expression.
         Ruby looks up its first name from the innermost namespace out: the first this file
         defined above wins. Else a lone name takes the innermost one and a path (`A::B`) is
@@ -425,7 +430,7 @@ class _Reader:
         parts, rooted = _const_parts(node, self.source)
         if rooted or not parts:
             return tuple(parts)
-        if hidden and self._hides(parts):
+        if self._hides(parts):
             return ()
         return self._lookup(parts, names, len(parts) == 1)
 
@@ -465,7 +470,7 @@ class _Reader:
         )
         if not parts:
             return ctx
-        if ctx[2] == _HIDDEN and not rooted and self._vanishes(parts):
+        if self.frames and not rooted and self._vanishes(parts):
             return ctx[0], False, _HIDDEN
         inner = self._declared(parts, rooted, ctx[0])
         self.defined.add(inner)
@@ -500,9 +505,9 @@ class _Reader:
             owner = None if self_is in (_INSTANCE, *_NAMELESS) or target is None else names
             body_self = self_is
         else:
-            owner = self._owner(target, names, self_is == _HIDDEN) or None
+            owner = self._owner(target, names) or None
             body_self = _CLASS if owner is not None else _INSTANCE
-            if owner is None and self_is == _HIDDEN:
+            if owner is None and (self_is == _HIDDEN or self._hidden_constant(target)):
                 body_self = _HIDDEN  # on a hidden class or object: nothing names it
         if name_node is not None and owner is not None:
             name = node_text(name_node, self.source)

@@ -382,6 +382,38 @@ end
     ]
 
 
+def test_a_block_or_method_body_in_an_unnamed_singleton_class_keeps_its_hidden_constants() -> None:
+    # A block or a `def` body opens no constant scope: a class it declares is the
+    # singleton class's, and a singleton class it opens looks `Panel` up there first.
+    src = b"""module Owner
+  class Panel; end
+  class Target; end
+  class << first
+    class Panel; end
+    Target.class_eval do
+      class << second
+        class Panel::Child
+          def hidden; end
+        end
+      end
+      class Local; end
+    end
+    def Target.build
+      class << third
+        class Panel::Grand; end
+      end
+    end
+  end
+end
+"""
+    assert [s.qualified_name for s in parse_ruby("owner.rb", src).symbols] == [
+        "root.owner::Owner",
+        "root.owner::Owner::Panel",
+        "root.owner::Owner::Target",
+        "root.owner::Owner::Target.build",
+    ]
+
+
 def test_the_sites_of_a_class_in_an_unnamed_singleton_class_bind_to_no_outer_symbol() -> None:
     # Its heritage, `new` and call sites belong to a class the index does not hold, so none
     # may bind to Admin or `build`; a class named `::Top` inside it keeps its own.
