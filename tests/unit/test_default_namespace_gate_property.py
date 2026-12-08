@@ -24,9 +24,9 @@ nothing the whole gate refuses. A platform admin's default, and each name it is 
 is one a claim covers or a grant or share of the person reaches, from the world alone,
 and a write default whenever one of the candidates is surely theirs to write. With
 `LOOM_CELL` set and the org held nowhere, no default places it unless the token is one
-that places its own org. The claims the assistant toolset reads from are the ones
-`readable_named_claims` gives (with the role lowered), but for the personal namespace
-being given to a delegated token whose creator is its own subject."""
+that places its own org. The assistant toolset reads the first claim
+`readable_named_claims` gives (with the role lowered), else the default, but for the
+personal namespace being given to a delegated token whose creator is its own subject."""
 
 from __future__ import annotations
 
@@ -524,25 +524,33 @@ async def _resolve_violation(token: AuthInfo) -> str:
     return f"resolve leaves out {missed}, which the gate admits" if missed else ""
 
 
-async def _assistant_violation(token: AuthInfo, own: AuthInfo) -> str:
-    """Whether the claims the assistant toolset reads from are those the whole gate lets
-    the token read (`readable_named_claims`), for a platform admin with the role lowered.
-    One more is allowed: the personal namespace `gates.authorize` gives before the gate
-    runs, to a delegated token whose creator is its own subject (the gate reads the
-    creator's grants, and the default counts the one being given)."""
+async def _assistant_violation(token: AuthInfo, own: AuthInfo, default: str) -> str:
+    """Whether the assistant toolset reads the first claim the whole gate lets the token
+    read (`readable_named_claims`), for a platform admin with the role lowered, else the
+    default. One more claim may come first: the personal namespace `gates.authorize`
+    gives before the gate runs, to a delegated token whose creator is its own subject
+    (the gate reads the creator's grants, and the default counts the one being given)."""
     from server.auth.context import readable_named_claims
     from server.identity.app.caller_home import default_and_readable
 
-    _, claimed = await default_and_readable(token, ORG, assistant=True)
+    namespace, listed = await default_and_readable(token, ORG, assistant=True)
     whole = await readable_named_claims(own, ORG)
     provisioned = _provisioned(token)
     own_creator = bool(token.creator) and token.creator.lower() == token.subject.lower()
-    may_gain = [provisioned] if provisioned and own_creator else []
-    lost = [ns for ns in whole if ns not in claimed]
-    gained = [ns for ns in claimed if ns not in whole]
-    if lost or gained not in ([], may_gain):
-        return f"assistant reads {claimed}, the gate {whole}"
+    gain = provisioned if provisioned and own_creator and provisioned not in whole else ""
+    firsts = [ns for ns in _claims(token) if ns in whole]
+    first = firsts[0] if firsts else default
+    allowed = {first}
+    if gain in _claims(token) and (not firsts or _before(token, gain, firsts[0])):
+        allowed.add(gain)
+    if listed or namespace not in allowed:
+        return f"assistant reads {namespace!r} and lists {listed}, the gate's first {first!r}"
     return ""
+
+
+def _before(token: AuthInfo, a: str, b: str) -> bool:
+    claims = _claims(token)
+    return claims.index(a) < claims.index(b)
 
 
 async def _violation(token: AuthInfo) -> str:
@@ -564,7 +572,7 @@ async def _violation(token: AuthInfo) -> str:
         lowered = await default_and_readable(own, ORG)
         if (default, readable) != lowered:
             return f"{(default, readable)}, with platform_admin lowered to writer {lowered}"
-    if problem := await _assistant_violation(token, own):
+    if problem := await _assistant_violation(token, own, default):
         return problem
     _provision(token)
     if platform_admin and (

@@ -85,6 +85,13 @@ def is_own_platform_admin(auth: AuthorizationClaims) -> bool:
     )
 
 
+def wields_platform_reach(auth: AuthorizationClaims) -> bool:
+    """Whether `auth` reaches by platform authority (`_platform_covers`): its own platform
+    admin role (`is_own_platform_admin`), outside a third-party client's sign-in session,
+    whose admin reach over every org would let it grant lasting access anywhere."""
+    return is_own_platform_admin(auth) and (not auth.session_id or auth.first_party)
+
+
 def acts_in_other_orgs(auth: AuthorizationClaims) -> bool:
     """Whether `auth` may act outside its own org: an org-wide (`*`) token or a platform
     admin, the cross-org part of `may_act_in_org`."""
@@ -701,12 +708,9 @@ async def _platform_covers(
     above (a write, or a read's admin check), a check outside the token's `ns_write` claim
     is not covered, and the registry row is read at the call; when that registry read
     fails it raises `ClassificationUnavailable`, which the gate answers with a 503 unless
-    a grant admits the call. A blank, `-` or `*` org is no tenant. A third-party client's
-    sign-in session gets none of it: an admin reach over every org would let it grant
-    lasting access anywhere."""
-    if org in ORG_FREE or not is_own_platform_admin(auth):
-        return False
-    if auth.session_id and not auth.first_party:
+    a grant admits the call. A blank, `-` or `*` org is no tenant. Only a token that
+    wields the role has it (`wields_platform_reach`)."""
+    if org in ORG_FREE or not wields_platform_reach(auth):
         return False
     if required_role.value < Role.WRITER.value:
         return not _is_code_namespace(org, namespace)

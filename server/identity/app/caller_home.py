@@ -18,7 +18,7 @@ from typing import Any
 from server.auth.context import delegated_reach, named_claims, readable_named_claims
 from server.auth.personal_namespace import derive_personal_slug
 from server.auth.sharing import is_collection
-from server.core.errors import BackendUnavailableError, WrongCellError
+from server.core.errors import BACKEND_NOT_NOW, WrongCellError
 from server.identity.app import caller_defaults
 from server.operations.base import Role
 
@@ -50,15 +50,16 @@ def home_namespace(accessible: list[str], subject: str, fallback: str = "") -> s
 async def search_home(auth: Any, org: str, fanout: list[str], default: str) -> str:
     """Where an unaddressed `all_mine` search is addressed among its fan-out: the caller's
     own namespace, else `default` (the one filled in), else the first (`home_namespace`).
-    A platform admin's fan-out also lists names only platform reach opens, so for one with
-    no creator a pick other than `default` stands only where the default's view of the
-    gate lets it read (`_gate_view`); else the search stays on `default`."""
-    subject = str(getattr(auth, "subject", "") or "") if auth is not None else ""
-    pick = home_namespace(fanout, subject, default)
+    A platform admin's fan-out also lists names the role alone opens, so for one with no
+    creator a pick other than `default` stands only where the gate lets them read it
+    without platform reach, as for the default; else the search stays on `default`."""
+    from server.auth.authz import CachedGate
+
+    pick = home_namespace(fanout, str(getattr(auth, "subject", "") or ""), default)
     if pick == default or auth is None or auth.creator or not auth.has_role(Role.PLATFORM_ADMIN):
         return pick
-    admits, _ = await _gate_view(auth, org, home_subject(auth))
-    return pick if await admits(pick, Role.VIEWER) else default
+    reads = await CachedGate(auth, org).admits_without_platform_reach(pick, Role.VIEWER)
+    return pick if reads else default
 
 
 def _login(subject: str) -> str:
@@ -129,9 +130,9 @@ async def default_and_readable(
     lists them).
 
     On the assistant toolset (`assistant`) a call that names none reads the first of
-    those claims, and the list is all of them; with none, it lands in the default: an
-    answer's token names the namespace it was minted for, and the assistant writes
-    nothing, so the first namespace the token may write is not where it reads.
+    those claims, else lands in the default: an answer's token names the namespace it
+    was minted for, and the assistant writes nothing, so the first namespace the token
+    may write is not where it reads.
 
     Single-user mode serves exactly ONE namespace (LOOM_DEFAULT_NAMESPACE): the
     SPA pins its identity to it and the boot-time bootstrap provisions only it,
@@ -145,9 +146,10 @@ async def default_and_readable(
     (`_gate_view`), so a platform admin's calls land where their own claims and grants
     reach, as anyone else's do.
 
-    Fails closed: a cached grant map ClickHouse cannot read reaches the
-    transport as BackendUnavailableError (a retryable 503); any other failure
-    is logged and answers no default and nothing readable."""
+    Fails closed: a read the gate answers with a retry (`BACKEND_NOT_NOW`: a cached
+    grant map ClickHouse cannot read, a collection tree the cluster sheds) reaches the
+    transport as raised; any other failure is logged and answers no default and nothing
+    readable."""
     from server.settings import settings
 
     home = home_subject(auth) or "you"
@@ -158,10 +160,10 @@ async def default_and_readable(
         admits, extra = await _gate_view(auth, org, home)
         named = [] if auth is None else named_claims(auth, org)
         if assistant and (claimed := [ns for ns in named if await admits(ns, Role.VIEWER)]):
-            return claimed[0], claimed
+            return claimed[0], []
         default = await _pick_default(auth, org, home, named, admits, extra)
         return default, [] if default else [ns for ns in named if await admits(ns, Role.VIEWER)]
-    except BackendUnavailableError:
+    except BACKEND_NOT_NOW:  # a retry, as the gate raises it
         raise
     except WrongCellError:
         # The token's org is placed in another cell: it has no default here, and a call
@@ -269,7 +271,7 @@ async def _ranked_subjects(auth: Any, org: str, home: str) -> list[str]:
 
 
 async def _gate_view(auth: Any, org: str, home: str) -> tuple[Admits, list[str]]:
-    """What the gate admits this token on, worked out once for the call
+    """What the gate admits this token on, worked out once for `default_and_readable`
     (one `authz.CachedGate`, which every step asks), and the namespaces to fall back to: a
     delegated token's readable reach (`delegated_reach`), else its personal
     namespace. Platform reach counts at no step: the gate also admits a platform admin

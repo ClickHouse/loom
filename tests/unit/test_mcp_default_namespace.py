@@ -1170,6 +1170,66 @@ def test_a_collection_is_the_default_only_where_a_share_of_the_persons_lets_them
     assert asyncio.run(home.default_namespace(token, "o")) == default
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [{"session_id": "s-1"}, {"ns_roles": (("team", "admin"),)}],
+    ids=["third-party session", "scoped"],
+)
+def test_a_platform_admin_token_without_platform_reach_is_not_told_to_name_any_namespace(
+    _inputs, monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]
+) -> None:
+    """A third-party client's sign-in session, or a scoped token, holds the role without
+    platform reach (`authz.wields_platform_reach`): the gate refuses a name its claims
+    and grants do not open, so with no default it is not told to name any namespace."""
+    import dataclasses
+
+    from server.transport import mcp_identity
+
+    _grants(monkeypatch, {"team": 0})
+    _inputs["kinds"].update({"team": "memory"})
+    token = dataclasses.replace(_platform_admin(), namespaces=("team",), **extra)
+    defaults = asyncio.run(mcp_identity._caller_defaults(token, assistant=False))
+    assert defaults is not None and defaults["namespace"] == ""
+    assert "names_any" not in defaults
+
+
+def test_a_platform_admins_third_party_session_is_lowered_too(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such a session has no platform reach, but the gate still admits it to every
+    collection by the role (`sharing.check`): its default is asked with the role
+    lowered too, so a saved collection no share of theirs opens is passed over."""
+    import dataclasses
+
+    _collections(monkeypatch, {})
+    _grants(monkeypatch, {}, others={"everyone": {}})
+    _inputs["saved"] = "col-x"
+    token = dataclasses.replace(_platform_admin(), session_id="s-1")
+    assert asyncio.run(home.default_namespace(token, "o")) == "alice"
+
+
+def test_a_collection_read_the_cluster_sheds_is_a_retry_never_another_namespace(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every error a caller retries (`BACKEND_NOT_NOW`) reaches the transport, as the gate
+    raises it: an overloaded collection-tree read for a platform admin's saved collection
+    is never logged as a bug and answered with no default."""
+    import dataclasses
+
+    from server.auth import sharing
+    from server.core.errors import OverloadedError
+
+    async def _shed(org: str) -> sharing.Tree:
+        raise OverloadedError("too many queries")
+
+    monkeypatch.setattr(sharing, "load_tree", _shed)
+    _grants(monkeypatch, {}, others={"everyone": {}})
+    _inputs["saved"] = "col-x"
+    token = dataclasses.replace(_platform_admin(), namespaces=("alice",))
+    with pytest.raises(OverloadedError):
+        asyncio.run(home.default_and_readable(token, "o"))
+
+
 @pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])
 def test_a_service_account_reaches_no_collection_through_its_creator(
     _inputs, monkeypatch: pytest.MonkeyPatch, role: Role
