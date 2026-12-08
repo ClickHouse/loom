@@ -5,15 +5,15 @@ code namespace is one click from access — the refusal text must say so, and so
 refusal of a member's own write on a repository that a scoped token's write claim or a
 delegated token's claim reaches, which a join admits at any ceiling (a delegated token's
 where its creator's join would make its subject a member). A caller whose live grant there
-is below the role is a member already, whose remedy is a raised grant; for a delegated token,
-the grant is its creator's. A scoped token whose grant allows the role is refused by its own
-role, whose remedy is a token minted with it. A join does not help a scoped token whose own role refuses any other op, or a
-delegated token whose ceiling refuses any op but a member's write its claim reaches. Their
-refusals say nothing of it, nor does a refusal on an ordinary memory namespace or a
-restricted one. A role refusal on a repository or a memory namespace also says how the role
-is held. Pure unit: the repo config and the grant lookup are patched; no CH (the
-scoped-resolve path is CH-free by invariant and this pins that it makes no read: the fake CH
-client raises on any use)."""
+is below the role is a member already, whose remedy is a raised grant; for a delegated
+token, the grant is its creator's. A scoped token whose grant allows the role is refused
+by its own role, whose remedy is a token minted with it. A join does not help a scoped
+token whose own role refuses any other op, or a delegated token whose ceiling refuses any
+op but a member's write its claim reaches. Their refusals say nothing of it, nor does a
+refusal on an ordinary memory namespace or a restricted one. A role refusal on a
+repository or a memory namespace also says how the role is held. Pure unit: the repo
+config and the grant lookup are patched; no CH (the scoped-resolve path is CH-free by
+invariant and this pins that it makes no read: the fake CH client raises on any use)."""
 
 from __future__ import annotations
 
@@ -497,7 +497,9 @@ async def test_each_namespace_role_refusal_says_how_to_hold_the_role(
     grant is below the role or not live, the scoped refusal names both limits, as either
     may be the lower, and where it allows the role, only the token's own role. A
     token whose write claim leaves the namespace out is told that claim refuses it, and,
-    as a token minted anew is capped at the grant there too, a grant below the role."""
+    as a token minted anew is capped at the grant there too, a grant below the role or,
+    where its grant row is not live, that it holds no access there and needs a grant
+    that allows the role."""
 
     async def _cap(auth: AuthInfo, org: str, namespace: str) -> int | None:
         return None if grant is None else grant_rank(grant)
@@ -775,7 +777,6 @@ async def test_a_refusal_below_the_role_reads_no_grant(
 ) -> None:
     """A listing's gate refuses each namespace where the grant is below the role; the
     refusal's text is the same whoever holds the grant, so it reads nothing more."""
-    import server.auth.service_accounts as service_accounts
     import server.core.grant_cache as grant_cache
 
     reads: list[tuple[object, ...]] = []
