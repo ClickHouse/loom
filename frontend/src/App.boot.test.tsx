@@ -630,32 +630,53 @@ describe("a link's namespace", () => {
     expect(calls.filter((c) => c.path === "memory.list").every((c) => c.body?.namespace === NS)).toBe(true);
   });
 
-  it("opens a platform admin's link to a namespace it holds nothing on, reading it there", async () => {
+  // A platform admin's link to a namespace it holds nothing on, which namespace.get finds.
+  async function bootReached(listed: unknown[] = [...MINE]) {
     window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
-    const listed: unknown[] = [...MINE];
     serve(listed, ["PLATFORM_ADMIN"], {
       "group-b-shared": { found: true, active: true, kind: "memory", visibility: "private" },
     });
     render(<App />);
     await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === "group-b-shared"));
-    expect(useStore.getState()).toMatchObject({ identity: { namespace: "group-b-shared" }, deniedNamespace: null });
-    expect(screen.queryByRole("heading", { name: /No access/ })).toBeNull();
-    // The next visit does not remember its kind: namespace.get is asked again.
-    expect(JSON.parse(localStorage.getItem("loom_kinds_v1") || "{}")).not.toHaveProperty("group-b-shared");
-    // A later membership read keeps its row, and the picker lists it.
-    useStore.getState().setMyNamespaces(MINE as MyNamespaceEntry[]);
-    expect(useStore.getState().myNamespaces?.find((m) => m.namespace === "group-b-shared")?.kind).toBe("memory");
-    // The picker's own read keeps it too: that read alone names joined-later.
+  }
+  // Opens the picker after a membership change only the picker's own read sees.
+  async function openPickerPastItsRead(listed: unknown[]) {
     listed.push({ ...MINE[0], namespace: "joined-later", role: "writer" });
     invalidateShared();
     fireEvent.click(screen.getByRole("button", { name: "Namespace: group-b-shared" }));
     await until(() => document.querySelector('[data-nav="ns:joined-later"]') !== null);
+  }
+
+  it("opens a platform admin's link to a namespace it holds nothing on, reading it there", async () => {
+    await bootReached();
+    expect(useStore.getState()).toMatchObject({ identity: { namespace: "group-b-shared" }, deniedNamespace: null });
+    expect(screen.queryByRole("heading", { name: /No access/ })).toBeNull();
+    // The next visit does not remember its kind: namespace.get is asked again.
+    expect(JSON.parse(localStorage.getItem("loom_kinds_v1") || "{}")).not.toHaveProperty("group-b-shared");
+  });
+
+  it("keeps a platform admin's reached namespace through a later membership read and the picker's own", async () => {
+    const listed: unknown[] = [...MINE];
+    await bootReached(listed);
+    useStore.getState().setMyNamespaces(MINE as MyNamespaceEntry[]);
+    expect(useStore.getState().myNamespaces?.find((m) => m.namespace === "group-b-shared")?.kind).toBe("memory");
+    await openPickerPastItsRead(listed);
     expect(document.querySelector('[data-nav="ns:group-b-shared"]')).not.toBeNull();
-    // A second boot's row (StrictMode's) adds nothing.
+  });
+
+  it("lists a platform admin's reached namespace once when a second boot (StrictMode's) reaches it again", async () => {
+    await bootReached();
     const [row] = useStore.getState().reachedNamespaces;
     useStore.getState().addReachedNamespace({ ...row });
     expect(useStore.getState().reachedNamespaces).toEqual([row]);
     expect(useStore.getState().myNamespaces?.filter((m) => m.namespace === "group-b-shared")).toHaveLength(1);
+  });
+
+  it("drops a platform admin's reached namespace from the store and the open picker when whoami loses the role", async () => {
+    const listed: unknown[] = [...MINE];
+    await bootReached(listed);
+    const [row] = useStore.getState().reachedNamespaces;
+    await openPickerPastItsRead(listed);
     // A whoami that keeps the role keeps the row; one without it drops the row at once,
     // with no membership read.
     const w = useStore.getState().whoami;
@@ -663,7 +684,6 @@ describe("a link's namespace", () => {
     expect(useStore.getState().reachedNamespaces).toEqual([row]);
     if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"] });
     expect(useStore.getState()).toMatchObject({ myNamespaces: MINE, reachedNamespaces: [] });
-    // The open picker, past its own read, drops it too.
     await until(() => document.querySelector('[data-nav="ns:group-b-shared"]') === null);
     expect(document.querySelector('[data-nav="ns:joined-later"]')).not.toBeNull();
   });

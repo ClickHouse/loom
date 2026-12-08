@@ -1235,7 +1235,9 @@ routes serve the dashboard; they are not an integration surface.
   after the question about unsent work saves the pick made before the switch, if any.
   When that question or a tracker's Back puts back a namespace that is not saved
   server-side (a link's namespace with no earlier pick, or a platform admin's namespace no
-  claim or grant names), the server-side default stays on the namespace switched to.
+  claim or grant names), the server-side default keeps what the switch saved there: the
+  namespace switched to, or, when that is a platform admin's namespace no claim or grant
+  names, the default from before the switch.
 - Boot trusts the token's claims, as for every account: a platform admin's link to a
   namespace a claim still names after its grant went opens without `namespace.get`, and
   its pages treat it as a memory namespace.
