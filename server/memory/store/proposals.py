@@ -90,8 +90,9 @@ async def locate_pending(
     oldest_first: bool = False,
 ) -> list[dict[str, Any]]:
     """The newest `cap` pending proposals that match, newest first, or with `oldest_first`
-    the oldest `cap`, oldest first; within one second of `created_at`, in the order their
-    versions were written. Each comes without its text: the key, the id (`mid`),
+    the oldest `cap`, oldest first. `created_at` holds whole seconds: those of one second
+    by their version, the nanosecond of each row's last write, in the same direction, and
+    those of one version by id. Each comes without its text: the key, the id (`mid`),
     the version, the stored hash, agent, actor, type, sensitivity, tags, `created`,
     `conflict_with`, the namespace in its lineage (`copied_from`) and `source_trace`."""
     where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
@@ -104,7 +105,7 @@ async def locate_pending(
                cross_promoted_from_namespace AS copied_from, source_trace
         FROM loom.memory FINAL
         WHERE {where}
-        ORDER BY created_at {direction}, version {direction}
+        ORDER BY created_at {direction}, version {direction}, memory_id
         LIMIT {{cap:UInt32}}
         """,
         params=params,

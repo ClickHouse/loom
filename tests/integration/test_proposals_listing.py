@@ -58,12 +58,11 @@ async def test_each_page_carries_the_previews_of_its_own_rows(
         assert every["total"] == 3
         assert {p["memory_key"]: p["value_preview"] for p in every["proposals"]} == previews
 
-        # A page of one or two rows: each with its own text. Which rows is not asserted,
-        # since proposals written in one second have no order among them.
+        # A page of one or two rows from the newest end, each with its own text.
         for limit in (1, 2):
             page = await post("memory.proposals", {**scope, "limit": limit})
             assert page["total"] == 3
-            assert len({p["memory_key"] for p in page["proposals"]}) == limit
+            assert [p["memory_key"] for p in page["proposals"]] == list(_TEXTS)[::-1][:limit]
             for p in page["proposals"]:
                 assert p["value_preview"] == previews[p["memory_key"]]
 

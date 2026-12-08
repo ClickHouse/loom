@@ -175,7 +175,7 @@ _ONE_STATEMENT = """
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String}
       AND tombstoned_at IS NULL AND status = 'proposed'
-    ORDER BY created_at DESC
+    ORDER BY created_at DESC, version DESC, memory_id
     LIMIT {cap:UInt32}
 """
 
@@ -532,6 +532,48 @@ async def test_order_oldest_lists_the_longest_waiting_first(
     assert capped.total == 2
     newest = await listing(ch, usage=True)
     assert [p.memory_key for p in newest.proposals] == ["lesson_deploy", "lesson_secret"]
+
+
+# The namespace `ties`: proposals of one `created_at` second, whose versions are not in
+# the order of their keys, and two of them at one version.
+_TIES = "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, " + (
+    "memory_key, memory_type, value, status, sensitivity, actor, content_sha256, tags, "
+    "conflict_with, created_at, version, tombstoned_at) VALUES "
+    + ", ".join(
+        _memory_row(mid, key, "a tie", ns="ties", created="2026-01-07 00:00:00", version=v)
+        for mid, key, v in (
+            (_DEPLOY, "a", 2),
+            (_SECRET, "b", 1),
+            (_TEA, "c", 3),
+            (_MINE, "d", 4),
+            (_LONG, "e", 4),
+        )
+    )
+)
+
+
+@needs_clickhouse
+async def test_proposals_of_one_second_are_ordered_by_version_then_id() -> None:
+    """Fails when the proposals of one `created_at` second come back in the order they are
+    stored, not by version from the end `order` names, and those of one version by id."""
+    ch = LocalCH(*_SETUP, _TIES)
+
+    async def keys(oldest_first: bool) -> list[str]:
+        rows = await store.locate_pending(
+            ch,
+            "o",
+            "ties",
+            prefix="",
+            tags=[],
+            keys=[],
+            scope=WHOLE_NAMESPACE,
+            cap=10,
+            oldest_first=oldest_first,
+        )
+        return [r["memory_key"] for r in rows]
+
+    assert await keys(oldest_first=True) == ["b", "a", "c", "e", "d"]
+    assert await keys(oldest_first=False) == ["e", "d", "c", "a", "b"]
 
 
 async def test_count_only_ignores_order(listing: Any) -> None:
