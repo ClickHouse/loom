@@ -14,10 +14,12 @@ claim reaches. Their refusals say nothing of it, nor does a refusal on an ordina
 memory namespace or a restricted one. A role refusal on a repository or a memory
 namespace also says how the role is held. Pure unit: the repo config and the grant
 lookup are patched; no CH (the scoped-resolve path is CH-free by invariant and this pins
-that it makes no read: the fake CH client raises on any use)."""
+that it makes no read: the `plane` fixture fails a test that reached the fake CH
+client)."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -113,9 +115,11 @@ def _flat_viewer(namespace: str = "personal") -> AuthInfo:
 
 
 @pytest.fixture
-def plane(monkeypatch: pytest.MonkeyPatch) -> None:
+def plane(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """`code-clickhouse` is the one configured repository; nobody holds a
-    grant; nothing is restricted; ClickHouse is unreachable on purpose."""
+    grant; nothing is restricted; ClickHouse is unreachable on purpose, and a test that
+    reached it fails at teardown, since the reads that catch the error only mark the
+    refusal unverified."""
     import server.code.domain.index.repos as repos
     import server.core.ch as ch
 
@@ -138,10 +142,15 @@ def plane(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(authz, "_lookup_grant", _no_grant)
     monkeypatch.setattr(authz, "may_be_restricted", _not_restricted)
 
+    reads: list[None] = []
+
     def _no_ch():
+        reads.append(None)
         raise AssertionError("authz refusal must not read ClickHouse")
 
     monkeypatch.setattr(ch, "get_client", _no_ch)
+    yield
+    assert not reads, "the gate read ClickHouse"
 
 
 @pytest.mark.asyncio

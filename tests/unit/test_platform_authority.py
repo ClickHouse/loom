@@ -244,7 +244,7 @@ async def test_a_refusal_says_why_a_held_platform_admin_does_not_count(
         assert authz.with_unwielded_note("refused", auth) == "refused"
 
     async def _grant(org: str, namespace: str, subject: str) -> Role | None:
-        return Role.WRITER if namespace in ("granted", "personal") else None
+        return Role.WRITER if namespace == "granted" else None
 
     async def _cap(auth: AuthInfo, org: str, namespace: str) -> int | None:
         return grant_rank("writer") if namespace == "personal" else None
