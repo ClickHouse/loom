@@ -97,6 +97,18 @@ def auth_account_lifecycle(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_vector_index_state() -> Iterator[None]:
+    """A knowledge write asks which namespaces have a vector index, and the answer is
+    kept per org for a cache period: without this a test would be served the state
+    another test's fake answered, and only the first write of an org would read it."""
+    from server.knowledge.app import vector_index_state
+
+    vector_index_state.reset_cache()
+    yield
+    vector_index_state.reset_cache()
+
+
+@pytest.fixture(autouse=True)
 def mirror_latch_world(monkeypatch):
     """A fresh control-plane store, separate from a test's business-domain client.
 
@@ -602,6 +614,27 @@ def _no_deleted_value_read(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Every memory commit reads the required regression suites for the rows it would
+    serve (`suite_gate.read`). A unit test's client holds no suite, so the read answers
+    every pair as covered by none unless a test is marked `suite_gate`. No `monkeypatch`:
+    requesting it would set it up ahead of the settings guard."""
+    if request.node.get_closest_marker("suite_gate"):
+        yield
+        return
+    from server.memory.domain.suite_gate import SuiteAnswer
+    from server.memory.store import suite_gate
+
+    async def _none_covered(org: str, namespace: str, pairs: Any) -> SuiteAnswer:
+        return SuiteAnswer(answered=frozenset((org, namespace, k, sha) for k, sha in pairs))
+
+    before = suite_gate._reader
+    suite_gate.use_reader(_none_covered)
+    yield
+    suite_gate.use_reader(before)
+
+
+@pytest.fixture(autouse=True)
 def _no_code_lead(request: pytest.FixtureRequest) -> Iterator[None]:
     """code.symbol and code.grep lead with three op reads per definition, each run
     in-process through its own handler and repository (`server.code.app.lead`). A unit
@@ -676,20 +709,24 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     """Platform authority covers a check at writer or above only where the repository
     registry holds no active row for the namespace that is not a maintainer's access row
-    (`repo_registry.registered`, read at the check). Unit fakes answer statements by
-    shape, so the registry holds no row beyond the configured entries unless a test is
-    marked `registry_rows`."""
+    (`repo_registry.registered`, read at the check, or `registered_namespaces` once per
+    org for a rollup). Unit fakes answer statements by shape, so the registry holds no
+    row beyond the configured entries unless a test is marked `registry_rows`."""
     from server.code.app.index import repo_registry
 
-    before = repo_registry.registered
+    before = repo_registry.registered, repo_registry.registered_namespaces
     if not request.node.get_closest_marker("registry_rows"):
 
         async def _none(org: str, namespace: str) -> bool:
             return False
 
+        async def _no_namespaces(org: str) -> frozenset[str]:
+            return frozenset()
+
         repo_registry.registered = _none  # type: ignore[assignment]
+        repo_registry.registered_namespaces = _no_namespaces  # type: ignore[assignment]
     yield
-    repo_registry.registered = before  # type: ignore[assignment]
+    repo_registry.registered, repo_registry.registered_namespaces = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

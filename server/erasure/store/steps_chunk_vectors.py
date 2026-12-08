@@ -12,6 +12,10 @@ parameter: ClickHouse derives it as a hash of the partition tuple, so no org or
 namespace name reaches the statement. The drop carries
 `max_partition_size_to_drop = 0`: ClickHouse refuses a drop above its size limit
 otherwise, and an erasure must not wait for an operator to lift it.
+
+The saga step that calls these (`server/erasure/app/saga_steps.py`) asks for the
+index to be built again before and after the drop, and waits out a fill statement
+that may still commit.
 """
 
 from __future__ import annotations
@@ -27,8 +31,8 @@ from server.erasure.store.predicates import ORG_NS, ORG_UID
 TABLE = "loom.chunk_vectors"
 
 # Every namespace of the org that holds a row of the user.
-_USER_NAMESPACES = (
-    f"org = {{org:String}} AND namespace IN (SELECT namespace FROM {TABLE} WHERE {ORG_UID})"
+USER_NAMESPACES = (
+    f"SELECT DISTINCT namespace FROM loom.chunk_vectors WHERE {ORG_UID} ORDER BY namespace"
 )
 _PARTITIONS = (
     f"SELECT _partition_id AS partition_id, count() AS n FROM {TABLE} "
@@ -67,8 +71,11 @@ async def drop_partitions_by_namespace(
     )
 
 
-async def drop_partitions_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
-    """Every partition of each namespace of the org that holds a row of the user. The
-    other rows of those partitions leave too: they are copies of chunks `loom.chunks`
-    still holds."""
-    return await _drop_partitions(_USER_NAMESPACES, {"org": org, "uid": user_id}, ch)
+async def namespaces_of_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> list[str]:
+    """Every namespace of the org whose index holds a row of the user: the namespaces
+    a user erasure drops. The other rows of their partitions leave too: they are copies
+    of chunks `loom.chunks` still holds."""
+    rows = await (ch or _default_client()).query_all(
+        USER_NAMESPACES, params={"org": org, "uid": user_id}
+    )
+    return [str(row["namespace"]) for row in rows]

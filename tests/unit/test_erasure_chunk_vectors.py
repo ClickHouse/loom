@@ -2,9 +2,11 @@
 
 A defect these fail on: a drop ClickHouse refuses above its size limit, a caller's
 value rendered into the statement, a user erasure that leaves a namespace holding the
-user's vectors, a row deleted one by one (which stops the graph of its part), or an
-`ALTER` issued against an empty table. CH-free; the statements run on a real
-ClickHouse in tests/integration/test_erasure_chunk_vectors.py.
+user's vectors, a row deleted one by one (which stops the graph of its part), an
+`ALTER` issued against an empty table, a drop with no reset request before or after
+it, a drop inside a fill statement's time limit, and a namespace erasure that leaves
+its index state. CH-free; the statements run on a real ClickHouse in
+tests/integration/test_erasure_chunk_vectors.py.
 """
 
 from __future__ import annotations
@@ -16,8 +18,10 @@ import pytest
 
 from server.erasure.app import saga_steps
 from server.erasure.store import census as erasure_census
+from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_chunk_vectors as steps
 from server.erasure.store.predicates import UID
+from server.knowledge.store import vector_index as vector_index_repo
 
 
 class _StubCH:
@@ -88,52 +92,60 @@ def test_a_partition_id_that_is_not_hexadecimal_is_refused(partition_id: str) ->
     assert ch.executed == []
 
 
-def test_the_user_scope_drops_each_namespace_that_holds_the_user() -> None:
-    """The read names every partition of each namespace of the org that holds a row of
+def test_the_user_scope_reads_each_namespace_that_holds_the_user() -> None:
+    """The step drops every partition of each namespace of the org that holds a row of
     the user, so the whole namespace's index leaves, not only the user's rows."""
-    ch = _StubCH([(_A, 5), (_B, 7)])
-    assert asyncio.run(steps.drop_partitions_by_user("o", "alice", ch=ch)) == 12
+
+    class _Namespaces(_StubCH):
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            self.reads.append((sql, params or {}))
+            return [{"namespace": "shared"}, {"namespace": "alices"}]
+
+    ch = _Namespaces([])
+    assert asyncio.run(steps.namespaces_of_user("o", "alice", ch=ch)) == ["shared", "alices"]
     ((sql, params),) = ch.reads
     assert sql == (
-        "SELECT _partition_id AS partition_id, count() AS n FROM loom.chunk_vectors "
-        "WHERE org = {org:String} AND namespace IN (SELECT namespace FROM loom.chunk_vectors "
-        "WHERE org = {org:String} AND user_id = {uid:String}) "
-        "GROUP BY _partition_id ORDER BY _partition_id"
+        "SELECT DISTINCT namespace FROM loom.chunk_vectors "
+        "WHERE org = {org:String} AND user_id = {uid:String} ORDER BY namespace"
     )
     assert params == {"org": "o", "uid": "alice"}
-    assert [p["partition_id"] for _, p in ch.executed] == [_A, _B]
-    assert all(s == steps.DROP_PARTITION for s, _ in ch.executed)
 
 
 def test_an_empty_table_issues_no_alter() -> None:
     for run in (
         steps.drop_partitions_by_namespace("o", "ns", ch=_StubCH([])),
         steps.drop_partitions_by_namespace("o", ["a", "b"], ch=_StubCH([])),
-        steps.drop_partitions_by_user("o", "alice", ch=_StubCH([])),
     ):
         assert asyncio.run(run) == 0
     ch = _StubCH([])
-    asyncio.run(steps.drop_partitions_by_user("o", "alice", ch=ch))
+    asyncio.run(steps.drop_partitions_by_namespace("o", "ns", ch=ch))
     assert len(ch.reads) == 1 and ch.executed == []
 
 
 def test_no_row_of_the_table_is_deleted_one_by_one() -> None:
     """A deleted row stops ClickHouse searching the graph of its part: the module holds
-    no row delete, lightweight or by mutation."""
+    no row delete, lightweight or by mutation, and the one delete of the step is on the
+    state table."""
     import inspect
 
     source = inspect.getsource(steps)
     assert "DELETE FROM" not in source and " DELETE WHERE" not in source
-    assert "loom.chunk_vectors" not in erasure_census.STEP_ONLY_TABLES
+    assert "run_lightweight_delete" not in source and "run_mutation" not in source
+    assert "loom.chunk_vectors" not in sum(erasure_census.STEP_ONLY_TABLES.values(), ())
+    assert erasure_census.STEP_ONLY_TABLES["chunk_vectors.drop"] == ("loom.chunk_vector_state",)
 
 
 def test_the_step_follows_the_chunk_step_in_both_scopes_and_owns_its_census_row() -> None:
     for saga in (saga_steps.USER_STEPS, saga_steps.NAMESPACE_STEPS):
         names = [name for name, _ in saga]
         assert names.index("chunk_vectors.drop") == names.index("chunks.supersede") + 1
-    assert dict(saga_steps.USER_STEPS)["chunk_vectors.drop"] is steps.drop_partitions_by_user
     assert (
-        dict(saga_steps.NAMESPACE_STEPS)["chunk_vectors.drop"] is steps.drop_partitions_by_namespace
+        dict(saga_steps.USER_STEPS)["chunk_vectors.drop"]
+        is saga_steps._step_drop_chunk_vectors_by_user
+    )
+    assert (
+        dict(saga_steps.NAMESPACE_STEPS)["chunk_vectors.drop"]
+        is saga_steps._step_drop_chunk_vectors_by_ns
     )
     (row,) = [s for s in erasure_census._CENSUS if s.table == "loom.chunk_vectors"]
     # every row counts, in both scopes, and a plain MergeTree is never read FINAL
@@ -144,3 +156,163 @@ def test_the_step_follows_the_chunk_step_in_both_scopes_and_owns_its_census_row(
         assert erasure_census.steps_to_reopen({"loom.chunk_vectors": 1}, scope) == {
             "chunk_vectors.drop"
         }
+    assert erasure_census.classified_tables()["loom.chunk_vector_state"] == "step_only"
+
+
+# ---------------------------------------------------------------------------
+# The saga step: the reset requests, the wait and the state rows
+# ---------------------------------------------------------------------------
+
+
+class _SagaCH:
+    """The client a saga step reads and writes through: the user's namespaces, the
+    pending drops, the wait and one partition per namespace; every call in order."""
+
+    def __init__(
+        self, *, user: list[str] = (), pending: list[str] = (), wait_ms: int = 0, state: int = 0
+    ) -> None:
+        self.user, self.pending, self.wait_ms, self.state = user, pending, wait_ms, state
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        if sql == steps.USER_NAMESPACES:
+            return [{"namespace": ns} for ns in self.user]
+        if sql == vector_index_repo.PENDING_DROPS:
+            return [{"namespace": ns} for ns in self.pending]
+        assert sql.startswith("SELECT _partition_id AS partition_id"), sql
+        self.events.append(("partitions", dict(params or {})))
+        scope = params["ns"] if isinstance(params["ns"], list) else [params["ns"]]
+        return [{"partition_id": f"{i:032x}", "n": 2} for i, _ in enumerate(scope)]
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        if sql == vector_index_repo.FILL_WAIT:
+            self.events.append(("wait_read", dict(params or {})))
+            return {"wait_ms": self.wait_ms}
+        assert sql.startswith("SELECT count() AS n FROM loom.chunk_vector_state WHERE "), sql
+        return {"n": self.state}
+
+    async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+        kind = {vector_index_repo.WRITE_RESET: "reset", steps.DROP_PARTITION: "drop"}[sql]
+        self.events.append((kind, dict(params or {})))
+
+    def order(self) -> list[str]:
+        return [kind for kind, _ in self.events]
+
+
+@pytest.fixture
+def saga(monkeypatch: pytest.MonkeyPatch):
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    def install(ch: _SagaCH) -> tuple[_SagaCH, list[float], Any]:
+        monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+        return ch, slept, sleep
+
+    return install
+
+
+async def test_the_user_scope_writes_a_reset_before_and_after_the_drop(saga: Any) -> None:
+    """Each namespace that holds the user gets a reset that marks its drop as to come,
+    then the drop of its partitions, then a reset that marks it done: a build that
+    overlapped the drop names an older request than the newest."""
+    ch, slept, sleep = saga(_SagaCH(user=["alices", "shared"]))
+
+    dropped = await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep)
+
+    assert dropped == 4
+    assert ch.order() == ["reset", "wait_read", "partitions", "drop", "drop", "reset"]
+    first, last = ch.events[0][1], ch.events[-1][1]
+    assert first == {
+        "org": "o",
+        "ns": ["alices", "shared"],
+        "detail": '{"drop": "pending", "reason": "erasure"}',
+        "actor": "process:erasure",
+    }
+    assert last == {**first, "detail": '{"drop": "done", "reason": "erasure"}'}
+    assert ch.events[2][1] == {"org": "o", "ns": ["alices", "shared"]}
+    assert slept == []  # no build row: nothing to wait for
+
+
+async def test_a_user_with_no_vector_and_no_pending_drop_writes_nothing(saga: Any) -> None:
+    ch, slept, sleep = saga(_SagaCH())
+    assert await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep) == 0
+    assert ch.events == [] and slept == []
+
+
+async def test_a_resumed_user_step_writes_the_second_reset(saga: Any) -> None:
+    """A saga that stopped after its drop finds no row of the user; the namespaces
+    whose first reset still says the drop is to come get the wait, the drop and the
+    second reset all the same."""
+    ch, slept, sleep = saga(_SagaCH(pending=["shared"]))
+    await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep)
+    assert ch.order() == ["reset", "wait_read", "partitions", "drop", "reset"]
+    assert ch.events[-1][1]["ns"] == ["shared"]
+    assert ch.events[-1][1]["detail"] == '{"drop": "done", "reason": "erasure"}'
+
+
+async def test_the_step_waits_out_a_recent_fill(saga: Any) -> None:
+    """A fill statement that read a chunk before the erasure reached it may still
+    commit: the drop waits what is left of the statement's time limit, in both scopes,
+    after the first reset and before the drop."""
+    ch, slept, sleep = saga(_SagaCH(user=["shared"], wait_ms=37_250))
+    await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep)
+    assert slept == [37.25]
+    assert ch.order() == ["reset", "wait_read", "partitions", "drop", "reset"]
+    assert ch.events[1][1] == {"org": "o", "ns": ["shared"]}
+
+    ch, slept, sleep = saga(_SagaCH(wait_ms=120_000))
+    del slept[:]
+    await saga_steps._step_drop_chunk_vectors_by_ns("o", ["team", "acl-team"], sleep=sleep)
+    assert slept == [120.0]
+    assert ch.order() == ["wait_read", "partitions", "drop", "drop"]
+    assert ch.events[0][1] == {"org": "o", "ns": ["team", "acl-team"]}
+
+    # no build filled inside the limit: the step does not sleep at all
+    ch, slept, sleep = saga(_SagaCH(wait_ms=0))
+    del slept[:]
+    await saga_steps._step_drop_chunk_vectors_by_ns("o", "team", sleep=sleep)
+    assert slept == []
+
+
+async def test_the_namespace_scope_deletes_the_state_rows(
+    saga: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the drop, the namespace's method, reset and build rows leave with a
+    lightweight delete under the scope's own predicate; no reset is written for a
+    namespace that is going."""
+    deleted: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def lightweight(table: str, *, where: str, params: dict[str, Any], ch: Any) -> None:
+        deleted.append((table, where, params))
+
+    monkeypatch.setattr(erasure_mutations, "run_lightweight_delete", lightweight)
+    ch, slept, sleep = saga(_SagaCH(state=3))
+
+    assert await saga_steps._step_drop_chunk_vectors_by_ns("o", "team", sleep=sleep) == 2
+    assert ch.order() == ["wait_read", "partitions", "drop"]
+    assert deleted == [
+        (
+            "loom.chunk_vector_state",
+            "org = {org:String} AND namespace = {ns:String}",
+            {"org": "o", "ns": "team"},
+        )
+    ]
+
+    # a namespace and its mirrors: one delete over the list
+    del deleted[:]
+    await saga_steps._step_drop_chunk_vectors_by_ns("o", ["team", "acl-team"], sleep=sleep)
+    assert deleted == [
+        (
+            "loom.chunk_vector_state",
+            "org = {org:String} AND namespace IN {ns:Array(String)}",
+            {"org": "o", "ns": ["team", "acl-team"]},
+        )
+    ]
+
+    # no state row: no delete is issued, so a step that runs again costs one count
+    del deleted[:]
+    ch, slept, sleep = saga(_SagaCH(state=0))
+    await saga_steps._step_drop_chunk_vectors_by_ns("o", "team", sleep=sleep)
+    assert deleted == []

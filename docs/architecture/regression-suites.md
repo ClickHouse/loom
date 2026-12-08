@@ -286,10 +286,10 @@ what each suite's current revision covers (no case kind, id or text), then, only
 listed key is covered, one aggregate over the sets of the covered keys, grouped by key,
 suite, content hash and revision, that selects each group's deciding outcomes and no
 case id, baseline or `config`. The keys are bound a slice at a time, so a page of long
-keys takes one statement a slice. A slice that holds more than 20,000 groups is not cut:
-the read fails, since a cut read could drop the group that decides. `count_only` reads
-neither table. The reads are plain: a set recorded on another replica shows on the next
-listing.
+keys takes one statement a slice. A slice that holds more than 20,000 groups is not cut,
+since a cut read could drop the group that decides: it is read again in two halves, and
+the read fails only when one key alone holds more. `count_only` reads neither table. The
+reads are plain: a set recorded on another replica shows on the next listing.
 
 The listing never fails on the checks. When either read fails it answers with `checks`
 null on every row and `checks_unread` in `degraded`: an unread state is never served as
@@ -322,10 +322,68 @@ This narrows Expand: where an owner required a suite, a proposal becomes a serve
 only with a record that its exact text did not break the suite's cases. It adds no
 revision operator and changes no stored fact. A reviewer's read of the text and the
 runner's results are different evidence: without the check an acceptance can be sent
-with the results failed, outdated or absent. The check is on the acceptance alone,
-because that is the one path where a person's decision is asked for: a direct write by a
-writer of the namespace, a definition draft approved in the review queue and a promotion
-are not checked, and the maintainer's guide says so.
+with the results failed, outdated or absent.
+
+### Every write of a memory row
+
+The same condition holds for every write, at the commit boundary of both storage
+authorities. Each commit function (`checked_write` under ClickHouse, `commit_versions`
+under the Postgres memory authority) admits its rows through one function,
+`server/memory/domain/admission.py::admit`, which runs the checks in a fixed order: the
+pending-content permit first, the required suite last. A row both refuse answers the
+permit's 403.
+
+- **What is held.** New served content under a covered key. For each identity key of a
+  batch the check looks at the batch's newest row. The row is a candidate when it would
+  be served (`active` or `conflicted`, not tombstoned, not redacted) and the hash of the
+  value it serves differs from the hash its key serves now; a head that is not served
+  serves nothing, so a restored row and a duplicate made active are candidates. A
+  candidate passes when no required suite covers its key, or when the state of its hash
+  under the covering suite is `satisfied` at the suite's current revision. The identity
+  of the row does not matter: a covered key is held under every agent, user and session.
+- **What never is.** A pin, a tag, a lock, an expiry, a change between `active` and
+  `conflicted`, a deletion, a rejection and a proposal write no new served content.
+- **The read.** The commit function reads the suites before it takes its fences or
+  opens its transaction, once for each namespace of the batch, and hands the answer to
+  the admission: the selections of the namespace's suites, then the counts of the
+  deciding sets only when a required suite covers an asked key. Both statements are
+  sequentially consistent. Nothing is cached: a process that remembered that a
+  namespace has no required suite would write unchecked after another replica served the
+  publish. A batch with no row that would be served makes no read. A requirement
+  published while a write is between its read and its commit holds the next write.
+  The cost is one statement on a write of an uncovered key and two on a covered one.
+  Against the same writes of an uncovered key with a reader that reads nothing
+  (`pytest tests/integration/test_required_suite_write_gate.py -m slow -s`), on a machine
+  that ran other work, the median write took 13 ms more under the ClickHouse authority
+  and 29 ms more under the Postgres memory authority, which is above the 20 ms the
+  stress test allows before it applies the latency budget multiplier. The write of a
+  covered key, with its second statement, is not timed.
+- **Total.** An answer names every pair it was asked about. A candidate the answer does
+  not name refuses with 503 `BACKEND_UNAVAILABLE`: a read that failed, a process that
+  wired no reader and a commit path that made no read all refuse new served content and
+  still write a row that holds none.
+- **The refusal.** 409 `CHECKS_REQUIRED`, raised before any insert under both
+  authorities. `detail.held` lists up to 50 held keys with the suite, its revision, the
+  state, the counts and the content hash that results are recorded under, and
+  `detail.held_total` counts them all. A token narrowed below the namespace is served no
+  state and no counts, and the hash of a row graded `high` is served only to a request
+  that carried the row's value. Any other request reads it: a copy or a move from the
+  row it named, a restore from the key's newest version in `memory.history`, since the
+  key holds no live row. No audit row is written for a pass or a refusal: the write's
+  own audit row and the result sets reconstruct both.
+- **An acceptance.** `memory.proposal_decide` keeps its own read, so its answer is the
+  per-key `checks_required` above. A requirement published during the call is met at the
+  commit: the keys it holds are answered `checks_required`, and the others are written.
+
+One admission at the commit boundary, and not a check in each write operation, because
+the write funnel has more than sixty callers: a check per operation would leave the next
+operation unchecked. A held direct write is refused and never stored as a proposal: a
+writer that asked to revise a fact would otherwise be answered as if it had. Expand and
+Revise of a covered key gain one precondition; Contract, Reinforce and Refuse are not
+held.
+
+A promotion to shared memory is not checked: `memory.promote` copies a served row into
+the shared layer and writes no memory row.
 
 A requirement is lowered by turning it off, or by removing a key, a prefix or a case
 from a required suite. Each of those, and turning it on, writes
