@@ -109,6 +109,7 @@ import {
   CONFIGURED_NOTE,
   retireAllMessage,
   retireAllSummary,
+  retireAllTargets,
   retireMessage,
   type CodeFacet,
 } from "../lib/repositoryCard";
@@ -533,10 +534,9 @@ function RepositoriesHome({
     }
   };
   const removeRepository = async (g: CodeFacet) => {
-    const anchor = g.branches.find((b) => b.my_role === "admin");
+    const mine = retireAllTargets(g.branches);
+    const anchor = mine[0];
     if (!anchor) return;
-    // The server matches the repository's name as written; the card groups it case-blind.
-    const mine = g.branches.filter((b) => b.my_role === "admin" && b.repo === anchor.repo);
     const ok = await confirmAction({
       title: `Remove ${anchor.repo}?`,
       message: retireAllMessage(anchor.repo, mine),

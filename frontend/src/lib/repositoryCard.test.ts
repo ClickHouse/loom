@@ -8,6 +8,7 @@ import {
   primaryAction,
   retireAllMessage,
   retireAllSummary,
+  retireAllTargets,
   retireMessage,
   verbForState,
 } from "./repositoryCard";
@@ -315,5 +316,17 @@ describe("retireAllMessage and retireAllSummary", () => {
         refused: [{ namespace: "code-w-1-2", code: "REPO_FROM_CONFIG" }],
       }),
     ).toBe("Retired 2 branches of acme/w · not retired: code-w-1-2 (REPO_FROM_CONFIG)");
+  });
+
+  it("retires the branches the caller administers, under the anchor's exact name", () => {
+    const b = (namespace: string, repo: string, my_role: string) => ({ namespace, repo, my_role });
+    const branches = [
+      b("code-w-1-1", "acme/w", "viewer"),
+      b("code-w", "acme/w", "admin"),
+      b("code-w-2", "Acme/W", "admin"),
+      b("code-w-1-2", "acme/w", "admin"),
+    ];
+    expect(retireAllTargets(branches).map((r) => r.namespace)).toEqual(["code-w", "code-w-1-2"]);
+    expect(retireAllTargets([b("code-w", "acme/w", "writer")])).toEqual([]);
   });
 });

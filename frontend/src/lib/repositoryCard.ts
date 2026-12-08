@@ -334,6 +334,15 @@ export function retireAllMessage(repo: string, branches: readonly RetiredBranch[
     : base;
 }
 
+/** The branches **Remove repository…** retires: those the caller administers, under the
+ *  name the first of them is written with, which is the call's anchor. The server
+ *  matches the repository's name exactly; a card groups names case-blind. */
+export function retireAllTargets<T extends { repo: string; my_role?: string }>(branches: readonly T[]): T[] {
+  const anchor = branches.find((b) => b.my_role === "admin");
+  if (!anchor) return [];
+  return branches.filter((b) => b.my_role === "admin" && b.repo === anchor.repo);
+}
+
 /** The toast after a repository's retirement: what was retired, then each branch that was not. */
 export function retireAllSummary(out: {
   repo: string;

@@ -990,3 +990,12 @@ async def test_remove_all_reports_a_configured_branch_on_a_shared_namespace(
         ("code-widgets-26-1", "REPO_NAMESPACE_SHARED")
     ]
     assert _erased(widgets) == ["code-widgets-1-2", "code-widgets"]
+
+
+@pytest.mark.parametrize("namespaces", [[], ["x"] * 1001, ["x" * 129]])
+def test_remove_all_bounds_the_namespaces_it_echoes(namespaces) -> None:
+    """Each listed name comes back in the answer and the audit row."""
+    import pydantic
+
+    with pytest.raises(pydantic.ValidationError):
+        _remove_all(namespaces)

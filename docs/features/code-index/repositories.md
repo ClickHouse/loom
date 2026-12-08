@@ -170,16 +170,16 @@ Rules:
   that had no directory row of its own are not told apart. Retiring the entry of
   `LOOM_CODE_NAMESPACE` also ends that default: a code call that names no namespace is
   refused with `DEFAULT_NAMESPACE_REFUSED`.
-- `code.repo.remove_all` retires the branches of a repository listed in `namespaces`, in
-  one call: `namespace` is any branch's index and `confirm` is the repository's name. No
-  unlisted branch is retired. ADMIN is checked on each listed branch's namespace; one
-  the caller does not administer is listed in `refused` as `NOT_A_REPO`, as a namespace
-  that is no branch of the repository is, and a role that cannot be verified refuses the
-  call before anything is retired. A branch that cannot be retired is listed in
-  `refused` with the code `code.repo.remove` would answer, and the others are retired.
-  The dashboard offers it as **Remove repository…** in the repository's menu and
-  **Retire every branch…** on the Access tab, and sends the namespaces its confirmation
-  names.
+- `code.repo.remove_all` retires the branches of a repository listed in `namespaces` (up
+  to 1000), in one call: `namespace` is any branch's index and `confirm` is the
+  repository's name. No unlisted branch is retired. ADMIN is checked on each listed
+  branch's namespace; one the caller does not administer is listed in `refused` as
+  `NOT_A_REPO`, as a namespace that is no branch of the repository is, and a role that
+  cannot be verified refuses the call before anything is retired. A branch that cannot
+  be retired is listed in `refused` with the code `code.repo.remove` would answer, and
+  the others are retired. The dashboard offers it as **Remove repository…** in the
+  repository's menu and **Retire every branch…** on the Access tab, and sends the
+  namespaces its confirmation names.
 - Adding the repository again from the page re-indexes it from scratch under the
   namespace the page derives for the repository and branch. When that is the retired
   namespace, the retirement ends there; an entry retired under another name stays

@@ -592,7 +592,7 @@ OPERATIONS: list[Operation] = [
         required_role=Role.ADMIN,
         audit=True,
         audit_subject=repo_remove_all_audit_subject,
-        # One retirement per branch, each starting its erasure: past the SDKs' 60 s default.
+        # One retirement per branch, each starting its erasure: past a 60 s client default.
         client_timeout_s=300,
     ),
     Operation(

@@ -136,7 +136,7 @@ describe("AccessTab's Retire every branch", () => {
     await vi.waitFor(() => expect(onRetired).toHaveBeenCalled());
   });
 
-  it("stays on a branch the server refused to retire", async () => {
+  it("stays on a branch the server refused to retire, and re-reads its siblings", async () => {
     removeCodeRepoAll.mockResolvedValue({
       org: "dev",
       repo: "acme/app",
@@ -144,6 +144,7 @@ describe("AccessTab's Retire every branch", () => {
       refused: [{ namespace: "code-app", branch: "main", code: "REPO_NAMESPACE_SHARED", message: "" }],
     });
     const onRetired = vi.fn();
+    const onChanged = vi.fn();
     const row = (namespace: string, branch: string) =>
       ({ org: "dev", namespace, repo: "acme/app", branch, source: "config", my_role: "admin" }) as never;
     const repo = row("code-app", "main");
@@ -153,12 +154,12 @@ describe("AccessTab's Retire every branch", () => {
         repo={repo}
         siblings={[repo, row("code-app-1-2", "1.2")]}
         onRetired={onRetired}
+        onChanged={onChanged}
       />,
     );
     await screen.findByRole("region", { name: "Waiting for approval" });
     fireEvent.click(screen.getByRole("button", { name: "Retire every branch…" }));
-    await vi.waitFor(() => expect(removeCodeRepoAll).toHaveBeenCalled());
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(onRetired).not.toHaveBeenCalled();
   });
 
