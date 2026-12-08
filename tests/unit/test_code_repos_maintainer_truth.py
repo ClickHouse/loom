@@ -10,6 +10,7 @@ Request buttons speak (token_scope | not_member | closed)."""
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -594,8 +595,6 @@ async def test_an_org_wide_token_reads_its_account_rows_a_few_at_a_time(monkeypa
     """An org-wide token reaches every configured org. Its account-row and grant-map reads
     each hold a ClickHouse connection, so one listing runs a few at a time
     (`repos._READS_AT_ONCE`) and leaves the pool to other requests."""
-    import asyncio
-
     import server.core.grant_cache as grant_cache
     from server.auth import service_accounts
 
