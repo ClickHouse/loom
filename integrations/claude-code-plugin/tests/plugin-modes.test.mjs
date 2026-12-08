@@ -199,7 +199,7 @@ const rowReads = (s) =>
 // conventions row, on a POSIX host only.
 const CONVENTIONS = process.platform === "win32" ? [] : ["command-flags/shell"];
 
-test("in an indexed checkout the prompt's text goes to the code index unless the install or the mode rules it out", async () => {
+test("in an indexed checkout the prompt's text goes to the code index unless the install or the mode rules it out, and a bug report reads the conventions row unless code mode or the prompt's context does", async () => {
   const [on, code, memory, memoryOn, silenced, off, codeOff] = await Promise.all([
     runSession({ pointers: "on" }),
     runSession({ mode: "code", pointers: "auto" }),
@@ -233,7 +233,7 @@ const PROMPT_OPS = ["code.search", "code.symbol", "code.callers", "code.impact"]
 /** The requests to the code index that hold any of the scripted prompt's text. */
 const withPromptText = (s) => codeRequests(s).filter((r) => /returns its index|public behaviour|Fix f1/.test(r.raw));
 
-test("in a checkout no index holds, a session at the default sends the code requests of one with the pointers off", async () => {
+test("in a checkout no index holds, a session at the default sends the code requests of one with the pointers off, and each session reads the conventions row", async () => {
   const [auto, off, on, memory] = await Promise.all([
     runSession({ indexed: false }),
     runSession({ indexed: false, pointers: "off" }),

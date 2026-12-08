@@ -1149,7 +1149,9 @@ in.
   nothing, one in another checkout reads that repository's row in its place,
   and the session's end writes to the key of the row kept. A read that
   failed, or had not answered within its bound, keeps nothing and is asked
-  again at the next bug report.
+  again at the next bug report. The Codex plugin and `hooks.generic.json` do
+  not wire the script: a client wired by hand that got the lines from
+  `loom-prompt-pack` adds it at UserPromptSubmit.
   **The test cost line.** The first line, where an earlier session stored
   what a whole run of a slow test file costs in the repository
   (**loom-test-report**, below, **The cost of a run**):
@@ -1793,11 +1795,13 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
   `prompt_context` not off, and where its end can store them, with the
   memory plane on, LOOM_SESSION_MEMORY not off and a credential: with the
   code pointers off, in memory mode and in a checkout no index holds too.
-  Any other session notes no run, and its start writes no state. One whose
-  prompts are told still reads the row at a bug report and keeps its copy.
-  The session needs no test report. The reader refuses a shape it does not
-  know: a missed convention costs nothing, and a wrong line is read by every
-  later session. The lists named here are written out in the feature page
+  Any other session notes no run, and its start writes no state. One with
+  LOOM_SESSION_MEMORY off still reads the row at a bug report and keeps its
+  copy; one with `prompt_context` off, the memory plane off or no credential
+  reads none. The session needs no test report. The reader refuses a shape
+  it does not know: a missed convention costs nothing, and a wrong line is
+  read by every later session. The lists named here are written out in the
+  feature page
   ([command conventions](../../../docs/features/integrations/claude-code.md#command-conventions)).
   - **A call that is not read.** No run of a call is read where it holds a
     backquote, `$(` or `$'` outside single quotes, a `$"` outside quotes, a

@@ -12,7 +12,7 @@ export const MIN_PROMPT_CHARS = 12;
 
 // The bound, in ms, of a prompt that asks the code index for no pick, where
 // LOOM_PROMPT_PACK_TIMEOUT_MS names no other (hooks/loom-prompt-pack.mjs). A
-// bug report's repository rows are waited for no longer
+// bug report's repository rows are waited for no longer than that
 // (hooks/loom-prompt-rows.mjs).
 export const PROMPT_TIMEOUT_MS = 2500;
 

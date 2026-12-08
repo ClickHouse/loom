@@ -2015,7 +2015,7 @@ test("a row that answers after the search, inside its bound, prints its line; a 
   assert.equal(server.sent("memory.get").length, 2);
 });
 
-test("a bug report carries the cost line with the code pointers off, in memory mode and in a checkout no index holds", {
+test("a bug report carries the cost line with the code pointers off, in memory mode and in a checkout no index holds, and a question or a slash command carries none", {
   skip: WINDOWS,
 }, async (t) => {
   const server = await loom(t, { get: row() });
