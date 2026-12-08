@@ -114,6 +114,32 @@ async def test_a_row_with_two_values_is_named_once_with_both() -> None:
     assert delete.params["named"] == []
 
 
+async def test_a_row_with_more_values_than_one_parameter_carries_is_split_by_value() -> None:
+    # Fails when a row's values are bound whole: ClickHouse refuses the form field, the
+    # drop is owed and its replay sends the same statement, so the links never go. Fails
+    # too when a slice travels without the row's entities, which would take kept links.
+    (row,) = _ids(1)
+    values = [(row, f"{n:064x}") for n in range(2000)]
+    ch = RecordingCH()
+    await edge_row_links.delete_links_outside(
+        ch,
+        org="o",
+        namespace="ns",
+        values=values,
+        kept={row: {"alice", "bob"}},
+        named={row: {"alice", "carol"}},
+    )
+    deletes = ch.statements(_DELETE, kind="execute")
+    assert len(deletes) > 1
+    assert sorted(v for d in deletes for v in d.params["values"]) == values
+    for delete in deletes:
+        params = delete.params
+        assert all(fits(params[name]) for name in ("ids", "values", "kept", "named"))
+        assert params["ids"] == [row]
+        assert params["kept"] == [(row, "alice"), (row, "bob")]
+        assert params["named"] == [(row, "alice"), (row, "carol")]
+
+
 @pytest.mark.parametrize(
     ("kept", "named", "bound"),
     [

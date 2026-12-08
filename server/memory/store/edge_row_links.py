@@ -90,13 +90,12 @@ async def delete_links_outside(
     rows = []
     for memory_id, shas in sorted(by_row.items()):
         first, second = _lists(kept.get(memory_id, ()), named.get(memory_id, ()))
-        rows.append(
-            (
-                [(memory_id, sha) for sha in sorted(set(shas))],
-                [(memory_id, entity) for entity in first],
-                [(memory_id, entity) for entity in second],
-            )
-        )
+        row_kept = [(memory_id, entity) for entity in first]
+        row_named = [(memory_id, entity) for entity in second]
+        # A row revised often holds more values than one parameter carries: they go in
+        # slices, each with the row's entities.
+        for row_values in chunks([(memory_id, sha) for sha in sorted(set(shas))]):
+            rows.append((row_values, row_kept, row_named))
     # A chunk of rows is measured whole, so each of its three lists fits one parameter.
     for part in chunks(rows):
         await ch.execute(
