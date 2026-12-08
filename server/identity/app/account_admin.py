@@ -541,17 +541,28 @@ async def admit_bot_move(name: str, org: str, admit: Admit) -> frozenset[str]:
     return frozenset({org, found["org"]})
 
 
+class SaveUnfinished(Exception):
+    """`create_bot` failed once its save had begun: the bot is saved, or may be, and the
+    tokens of the bot it replaced may not be cut off yet. `cause` is the failure. Anything
+    else `create_bot` raises came before the save, so nothing of the bot was written."""
+
+    def __init__(self, name: str, cause: Exception) -> None:
+        super().__init__(f"bot {name!r} may be saved, its old tokens not yet cut off: {cause}")
+        self.cause = cause
+
+
 async def create_bot(
     bot: machines.Machine, *, by: str, replace: bool, admitted: frozenset[str] | None = None
 ) -> None:
     """Save `bot`, over the one of its name when `replace` (or a disabled one), and end the
-    tokens the one it replaces holds. `admitted`, the orgs `admit_bot_move` admitted (the
-    host CLI passes none), is checked under the bot's lock against the org of the bot saved
-    under the name: GrantBusyError (retry) when a replace moved it to another org since."""
+    tokens the one it replaces holds; SaveUnfinished for a failure from the save on, which
+    a caller tells apart by type, not by the failure's own. `admitted`, the orgs
+    `admit_bot_move` admitted (the host CLI passes none), is checked under the bot's lock
+    against the org of the bot saved under the name: GrantBusyError (retry) when a replace
+    moved it to another org since."""
     from server.core.ch import get_client
-    from server.identity.store import namespaces
 
-    name, org = bot["name"], bot["org"]
+    name = bot["name"]
     if bot["max_access_token_s"] != machines.TOKEN_TTL and not (
         await machines.access_token_maximum_ready(get_client())
     ):
@@ -562,55 +573,97 @@ async def create_bot(
         )
     if await revocation.revoked_outright(machines.subject(name)):
         raise ValueError(f"{machines.subject(name)} is revoked outright; it could never sign in")
-    async with AsyncExitStack() as held:
-        # Each namespace held from its check to the save (in grant_claims'
-        # order): a release finishing between them would leave the bot naming
-        # a namespace it had dropped from every bot.
-        for ns in sorted({ns for ns, _ in bot["ns_roles"]}):
-            await held.enter_async_context(account_change(org, ns))
-        missing = [ns for ns, _ in bot["ns_roles"] if not await namespaces.is_active(org, ns)]
-        if missing:
-            raise ValueError(f"no namespace {', '.join(missing)} in org {org!r}; register it first")
-        if bot["issuer"]:  # its checks against the other trusts and its save, at once
-            await held.enter_async_context(trusts_change())
-        await held.enter_async_context(bot_change(name))
-        live = await machines.get(name)
-        if live is not None and not replace:
-            raise ValueError(f"bot {name!r} exists; replace it to change it")
-        # A disabled one too: its disable may have saved the row and stopped
-        # before its cutoff, so its tokens end here as a replace's do.
-        existing = live or await machines.get(name, active_only=False)
-        if admitted is not None and existing is not None and existing["org"] not in admitted:
-            raise machines.moved(name)
-        if bot["agent_claim"]:
-            await _refuse_overlap(name)
-        if bot["issuer"]:
-            await _refuse_shared_tokens(bot)
-        await machines.save(bot, by=by)
+    existing = await _save_checked(bot, by=by, replace=replace, admitted=admitted)
     if existing is not None:
         # Tokens from its old key or wider roles end now, not when they expire.
         # The cutoff is taken after the save, so a request that read the old
         # row falls under it; returning once it has passed lets the new key's
-        # first token live.
-        await revocation.wait_out(
-            await end_tokens(machines.subject(name), by=by, reason="bot replaced")
-        )
+        # first token live. Another revocation of the subject running now refuses
+        # it (GRANT_BUSY), which leaves the saved bot standing.
+        try:
+            await revocation.wait_out(
+                await end_tokens(machines.subject(name), by=by, reason="bot replaced")
+            )
+        except Exception as e:
+            raise SaveUnfinished(name, e) from e
+    await _audit_created(bot, existing, by=by)
+
+
+async def _save_checked(
+    bot: machines.Machine, *, by: str, replace: bool, admitted: frozenset[str] | None
+) -> machines.Machine | None:
+    """Save `bot` under the claims its checks need, and return the bot of its name it
+    replaces, active or disabled. SaveUnfinished for a failure once the save began, the
+    release of those claims among them."""
+    from server.identity.store import namespaces
+
+    name, org = bot["name"], bot["org"]
+    saving = False
     try:
-        await audit.emit(
-            "auth.machine_created",
-            org=org,
-            namespace="-",
-            actor=by,
-            subject={
-                "name": name,
-                "key": bool(bot["public_keys"]),
-                "issuer": bot["issuer"],
-                "max_access_token_s": bot["max_access_token_s"],
-                "platform_admin": bool(bot.get("platform_admin", False)),
-            },
-        )
-    except Exception as e:  # noqa: BLE001 — the bot is saved; its caller must keep the key
-        log.warning("bot %s saved, but its audit row was not: %s", log_value(name), log_value(e))
+        async with AsyncExitStack() as held:
+            # Each namespace held from its check to the save (in grant_claims'
+            # order): a release finishing between them would leave the bot naming
+            # a namespace it had dropped from every bot.
+            for ns in sorted({ns for ns, _ in bot["ns_roles"]}):
+                await held.enter_async_context(account_change(org, ns))
+            missing = [ns for ns, _ in bot["ns_roles"] if not await namespaces.is_active(org, ns)]
+            if missing:
+                raise ValueError(
+                    f"no namespace {', '.join(missing)} in org {org!r}; register it first"
+                )
+            if bot["issuer"]:  # its checks against the other trusts and its save, at once
+                await held.enter_async_context(trusts_change())
+            await held.enter_async_context(bot_change(name))
+            live = await machines.get(name)
+            if live is not None and not replace:
+                raise ValueError(f"bot {name!r} exists; replace it to change it")
+            # A disabled one too: its disable may have saved the row and stopped
+            # before its cutoff, so its tokens end here as a replace's do.
+            existing = live or await machines.get(name, active_only=False)
+            if admitted is not None and existing is not None and existing["org"] not in admitted:
+                raise machines.moved(name)
+            if bot["agent_claim"]:
+                await _refuse_overlap(name)
+            if bot["issuer"]:
+                await _refuse_shared_tokens(bot)
+            saving = True
+            await machines.save(bot, by=by)
+    except Exception as e:
+        if saving:  # a write that raised may have landed
+            raise SaveUnfinished(name, e) from e
+        raise
+    return existing
+
+
+async def _audit_created(
+    bot: machines.Machine, existing: machines.Machine | None, *, by: str
+) -> None:
+    """The `auth.machine_created` row in the bot's org and, when the create took the name
+    from another org, in that org too, each naming the other."""
+    name, org = bot["name"], bot["org"]
+    subject = {
+        "name": name,
+        "key": bool(bot["public_keys"]),
+        "issuer": bot["issuer"],
+        "max_access_token_s": bot["max_access_token_s"],
+        "platform_admin": bool(bot.get("platform_admin", False)),
+    }
+    rows = [(org, subject)]
+    left = org if existing is None else existing["org"]
+    if left != org:
+        rows = [(org, {**subject, "moved_from": left}), (left, {**subject, "moved_to": org})]
+    for where, said in rows:
+        try:
+            await audit.emit(
+                "auth.machine_created", org=where, namespace="-", actor=by, subject=said
+            )
+        except Exception as e:  # noqa: BLE001 — the bot is saved; its caller must keep the key
+            log.warning(
+                "bot %s saved, but its audit row in %s was not: %s",
+                log_value(name),
+                log_value(where),
+                log_value(e),
+            )
 
 
 async def _refuse_overlap(name: str) -> None:

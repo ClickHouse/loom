@@ -247,10 +247,62 @@ def test_a_bot_moved_after_its_create_was_admitted_is_left(world) -> None:
     assert world["bots"]["triage"]["org"] == "gamma" and world["revoked"] == []
 
 
+def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(world, monkeypatch) -> None:
+    """The org a create takes the bot from gets its `auth.machine_created` row too, naming
+    where the bot went, and the org it is saved in names where it came from."""
+    asyncio.run(
+        account_admin.create_bot(
+            {**_bot(["triage=writer"]), "org": "beta"}, by="ops", replace=False
+        )
+    )
+    audited: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        audited.append((event_type, kw["org"], kw["subject"]))
+        return ""
+
+    async def admit(org: str) -> None:
+        return None
+
+    async def create() -> None:
+        orgs = await account_admin.admit_bot_move("triage", "acme", admit)
+        await account_admin.create_bot(
+            _bot(["triage=viewer"]), by="ops", replace=True, admitted=orgs
+        )
+
+    monkeypatch.setattr(account_admin.audit, "emit", emit)
+    asyncio.run(create())
+    assert [(e, org, s.get("moved_from"), s.get("moved_to")) for e, org, s in audited] == [
+        ("auth.machine_created", "acme", "beta", None),
+        ("auth.machine_created", "beta", None, "acme"),
+    ]
+
+
+def test_a_cutoff_refused_after_the_save_says_the_bot_may_be_saved(world, monkeypatch) -> None:
+    """The cutoff a replace takes once its bot is saved can find another revocation of the
+    bot's subject running: that is no refusal of the create, whose bot stands, so it is
+    raised as an unfinished save carrying the busy claim, never as the claim itself."""
+    asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+
+    async def busy(subject: str, **kw: Any) -> None:
+        raise GrantBusyError("another revocation of this subject is running; retry shortly")
+
+    monkeypatch.setattr(revocation, "cut_off", busy)
+    with pytest.raises(account_admin.SaveUnfinished, match="may be saved") as unfinished:
+        asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
+    assert isinstance(unfinished.value.cause, GrantBusyError)
+    assert world["bots"]["triage"]["ns_roles"] == [("triage", "viewer")]
+
+
 def _agent_trust(**changed: Any) -> dict[str, Any]:
     return {
         "name": "fleet",
         "org": "acme",
+        "issuer": "https://issuer.example",
+        "audience": "loom",
+        "jwks_uri": "",
+        "claims": {"tenant_id": "t1"},
+        "max_token_s": 3600,
         "agent_claim": "sub",
         "active": True,
         "max_agents": 5,

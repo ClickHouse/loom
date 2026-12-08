@@ -432,8 +432,9 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   `warning` to send the request again if saving it may not have finished),
   `/v1/admin/bots.list` and `/v1/admin/bots.disable`; `/v1/admin/sso.adopt`,
   `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`. A
-  `bots.create` whose name is a bot's in another org, active or disabled, moves
-  it out of that org, so the admin must be allowed to act there too. On a
+  `bots.create` whose name is a bot's in another org, with `replace`, or over a
+  disabled one, moves it out of that org; either way the admin must be allowed to
+  act there, and the `auth.machine_created` row lands in both orgs. On a
   [cell](../architecture/cells.md#invariants) whose Postgres does not answer, these
   calls answer 503 for an org the server has not seen held and 409 `WRONG_CELL` for
   one it knows is placed in another cell, and every call answers 503 once the outage

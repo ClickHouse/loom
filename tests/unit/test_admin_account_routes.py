@@ -209,7 +209,7 @@ def test_generating_a_key_and_giving_one_is_refused(calls) -> None:
 
 def test_a_late_failure_still_hands_back_the_generated_key(calls, monkeypatch) -> None:
     async def half_done(bot: Any, *, by: str, replace: bool, admitted: Any = None) -> None:
-        raise RuntimeError("Keeper away after the save")
+        raise account_admin.SaveUnfinished("t", RuntimeError("Keeper away after the save"))
 
     monkeypatch.setattr(account_admin, "create_bot", half_done)
     r = _client().post(
@@ -220,13 +220,73 @@ def test_a_late_failure_still_hands_back_the_generated_key(calls, monkeypatch) -
     assert "send this again" in r.json()["warning"]
 
 
+def test_a_replace_whose_cutoff_waits_on_another_revocation_hands_back_its_key(
+    monkeypatch,
+) -> None:
+    """The cutoff a replace takes after its save can find another revocation of the bot's
+    subject running (`GRANT_BUSY`). The bot stands on the generated key by then, so the key
+    comes back with the warning to send the request again, never lost to a 503."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import revocation
+    from server.core.errors import GrantBusyError
+    from server.identity.store import namespaces
+    from server.insights.app import admin_routes
+
+    bots: dict[str, Any] = {
+        "triage": {"name": "triage", "org": "acme", "ns_roles": [("triage", "writer")]}
+    }
+
+    async def get(name: str, *, active_only: bool = True) -> Any:
+        return bots.get(name)
+
+    async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
+        bots[m["name"]] = dict(m)
+
+    async def busy(subject: str, **kw: Any) -> None:
+        raise GrantBusyError("another revocation of this subject is running; retry shortly")
+
+    monkeypatch.setattr(machines, "get", get)
+    monkeypatch.setattr(machines, "save", save)
+    monkeypatch.setattr(namespaces, "is_active", AsyncMock(return_value=True))
+    monkeypatch.setattr(revocation, "revoked_outright", AsyncMock(return_value=False))
+    monkeypatch.setattr(revocation, "cut_off", busy)
+    monkeypatch.setattr(account_admin.audit, "emit", AsyncMock(return_value=""))
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: False)
+    body = {
+        "name": "triage",
+        "org": "acme",
+        "namespace_roles": ["triage=viewer"],
+        "generate_key": True,
+        "replace": True,
+    }
+    r = _client().post("/v1/admin/bots.create", json=body)
+    assert r.status_code == 200, r.text
+    assert "PRIVATE KEY" in r.json()["private_key_pem"]
+    assert "send this again with replace" in r.json()["warning"]
+    assert bots["triage"]["ns_roles"] == [("triage", "viewer")] and bots["triage"]["public_keys"]
+
+
+def test_a_malformed_bot_is_refused_before_the_bot_of_its_name_is_read(calls, monkeypatch) -> None:
+    """What a body may hold is public: a malformed one answers 422 before Loom reads which
+    org holds a bot of that name, or checks the admin there."""
+
+    async def get(name: str, **kw: Any) -> Any:
+        raise AssertionError("the bot of the name was read")
+
+    monkeypatch.setattr(machines, "get", get)
+    body = {"name": "triage", "org": "acme", "namespace_roles": ["*=writer"], "generate_key": True}
+    r = _client().post("/v1/admin/bots.create", json=body)
+    assert r.status_code == 422 and not calls
+
+
 def test_a_failure_with_no_key_to_hand_back_is_an_error(calls, monkeypatch) -> None:
     async def down(bot: Any, *, by: str, replace: bool, admitted: Any = None) -> None:
-        raise RuntimeError("ClickHouse away")
+        raise account_admin.SaveUnfinished("t", RuntimeError("ClickHouse away"))
 
     monkeypatch.setattr(account_admin, "create_bot", down)
     pem = machines.generate_key()[1].decode()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="ClickHouse away"):
         _client().post(
             "/v1/admin/bots.create",
             json={
@@ -277,11 +337,17 @@ def test_a_bot_moved_to_another_org_during_its_disable_answers_a_retry(monkeypat
     assert saved.await_count == 0
 
 
-def test_a_bot_whose_claim_was_never_had_hands_out_no_key(calls, monkeypatch) -> None:
+def test_a_create_that_failed_before_its_save_hands_out_no_key(calls, monkeypatch) -> None:
+    """Only an unfinished save keeps the key: anything else `create_bot` raises came before
+    the bot was saved (its claim not had, a read that failed), so the key is worth nothing."""
     from server.auth.grant_claims import NotClaimed
-    from server.core.errors import GrantBusyError
+    from server.core.errors import BackendUnavailableError, GrantBusyError
 
-    for refusal in (GrantBusyError("another change to the bot t is running"), NotClaimed("x")):
+    for refusal in (
+        GrantBusyError("another change to the bot t is running"),
+        NotClaimed("x"),
+        BackendUnavailableError("ClickHouse away"),
+    ):
 
         async def not_had(
             bot: Any, *, by: str, replace: bool, admitted: Any = None, refusal: Exception = refusal

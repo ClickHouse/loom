@@ -157,10 +157,15 @@ def _cmd_create(args: argparse.Namespace) -> int:
                 f.write(private)
         try:
             await account_admin.create_bot(bot, by=f"cli:{getpass.getuser()}", replace=args.replace)
-        except (ValueError, GrantBusyError, NotClaimed) as e:  # nothing was saved
+        except account_admin.SaveUnfinished as e:  # it may stand on the key: keep it
+            kept = f"; its key stays in {args.generate_key}" if args.generate_key else ""
+            return _fail(f"{e}{kept}: run this again with --replace")
+        except Exception as e:  # anything else came before the save: the key is worth nothing
             if args.generate_key:
                 os.remove(args.generate_key)
-            return _fail(str(e))
+            if isinstance(e, (ValueError, GrantBusyError, NotClaimed)):
+                return _fail(str(e))
+            raise
         print(f"bot {args.name}: tokens for {machines.subject(args.name)} in {args.org}")
         if bot.get("platform_admin", False):
             print("  ! platform_admin: its tokens act in every org")
