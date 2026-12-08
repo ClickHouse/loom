@@ -72,7 +72,9 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
     if page.resolution == "shortlist":
         group = await lexical.tie_group(ch, where, scored, bits=page.bits, places=page.places)
         tied = [_key(r) for r in group]
-        scores.update(dict.fromkeys(tied, float(ranking[page.start]["lexical"])))
+        # A key the ranking returned keeps the score it has there: the best of its
+        # rows, which is above the group's when another row of it is in the group.
+        scores = dict.fromkeys(tied, float(ranking[page.start]["lexical"])) | scores
     rows = await _rows(ch, list(dict.fromkeys([*head, *tied])), where, common)
     if page.resolution == "rows":
         # The whole group was read: its nearest rows fill its places.

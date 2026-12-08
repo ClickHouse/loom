@@ -761,6 +761,9 @@ scores them with BM25 and returns the first `2 × top_k` keys by score, then key
 key `(namespace, source_uri, chunk_idx, doc_version)`, the score and the score's 64
 bits. `chunks` is a plain MergeTree, so one key can hold several rows: `LIMIT 1 BY` the
 key, after the order, keeps the best-scored row of each, and a key takes one place.
+With a `LIMIT BY` between the order and the limit ClickHouse sorts every candidate and
+not the first `2 × top_k`, so the statement's memory grows with the candidates of the
+query's words, by one key and one score for each.
 It names no vector, no `content` and no text-index function. A candidate is
 decided on the words the score counts, so no candidate scores 0: the text indexes'
 tokenizer splits at `~` and at control bytes, where the `splitByNonAlpha` function the

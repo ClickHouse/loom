@@ -321,6 +321,22 @@ async def test_a_key_repeated_in_an_overflowing_group_fills_its_places_once() ->
     assert _page(page.hits) == [(_key(i), 5.0, i / 100) for i in range(3)]
 
 
+async def test_a_key_ranked_above_an_overflowing_group_keeps_its_score() -> None:
+    """One key holds a row that scores above the tie group and a row that scores inside
+    it, the group's nearest; the group runs past the ranked keys. Fails when the row
+    the group statement returns for that key replaces the score the ranking gave it:
+    the hit would sort inside the group, below chunks it outranks."""
+    above = _key(0)
+    rows = [(above, 9.0, 0.9), (above, 5.0, 0.0)]
+    rows += [(_key(i), 5.0, i / 100) for i in range(1, 41)]
+    ch = Chunks(rows)
+    page = await lexical_leg.rank(_q(top_k=4), ch=ch)
+    assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
+    # The key's second row is one of the three the group statement returns.
+    assert ch.calls[1][2]["places"] == 3
+    assert _page(page.hits) == [(above, 9.0, 0.9), (_key(1), 5.0, 0.01), (_key(2), 5.0, 0.02)]
+
+
 async def test_the_row_read_sends_at_most_64_keys_a_statement() -> None:
     rows = [(_key(i), 1000.0 - i, 0.5) for i in range(200)]
     ch = Chunks(rows)
