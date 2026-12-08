@@ -328,6 +328,27 @@ end
     assert [s.qualified_name for s in pf.symbols] == ["root.admin::Admin", "root.admin::Top"]
 
 
+def test_a_singleton_method_on_a_hidden_class_is_hidden_too() -> None:
+    # `def Panel.render` defines on the singleton class's own `Panel`, so neither it nor
+    # the calls in its body belong to the outer `Panel`.
+    src = b"""module Owner
+  class Panel; end
+  def self.setup; end
+  class << object
+    class Panel; end
+    def Panel.render = setup
+  end
+end
+"""
+    pf = parse_ruby("owner.rb", src)
+    assert [s.qualified_name for s in pf.symbols] == [
+        "root.owner::Owner",
+        "root.owner::Owner::Panel",
+        "root.owner::Owner.setup",
+    ]
+    assert bind_sites(pf, reference_sites(pf), _table(pf), SITE_RULES) == []
+
+
 def test_each_unnamed_singleton_class_hides_only_its_own_constants() -> None:
     # Ruby looks a constant up from the innermost scope out: `Panel::Child` takes the
     # singleton class's `Panel` over the module's, and a `Library` one singleton class

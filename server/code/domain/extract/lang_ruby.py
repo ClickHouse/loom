@@ -500,8 +500,10 @@ class _Reader:
             owner = None if self_is in (_INSTANCE, *_NAMELESS) or target is None else names
             body_self = self_is
         else:
-            owner = self._owner(target, names) or None
-            body_self = _INSTANCE if owner is None else _CLASS
+            owner = self._owner(target, names, self_is == _HIDDEN) or None
+            body_self = _CLASS if owner is not None else _INSTANCE
+            if owner is None and self_is == _HIDDEN:
+                body_self = _HIDDEN  # on a hidden class or object: nothing names it
         if name_node is not None and owner is not None:
             name = node_text(name_node, self.source)
             qn = self._method_qn(owner, True, name)
