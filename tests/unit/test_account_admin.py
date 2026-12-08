@@ -245,12 +245,13 @@ def test_a_saved_bot_stands_when_its_audit_row_fails(world, monkeypatch) -> None
 
 
 def _cutoff_read_at(monkeypatch) -> float:
-    """Pins the clock the cutoff reads just before a second, where the cutoff is closest to it."""
+    """Pins the clock `from_now_on` reads at 1000.999 and returns that instant: just before
+    a second, the cutoff is nearest the read plus the skew."""
     read_at = datetime.fromtimestamp(1_000.999, UTC)
 
     class Pinned(datetime):
         @classmethod
-        def now(cls, tz=None):
+        def now(cls, tz: Any = None) -> datetime:
             return read_at
 
     monkeypatch.setattr(revocation, "datetime", Pinned)
