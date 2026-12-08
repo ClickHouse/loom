@@ -154,15 +154,18 @@ async def test_a_platform_admins_skill_reach_reads_the_registry_once(registry: R
     assert len(registry.statements(REGISTRY_READS)) == 1
 
 
-async def test_a_platform_admins_approvals_bell_reads_the_registry_once(
+@pytest.mark.claim_cap
+async def test_a_platform_admins_approvals_bell_reads_the_registry_and_grants_once(
     registry: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The bell asks the gate at admin about each namespace with no admin that a window
-    holds: one registry read for all of them, and it keeps the requests the checks one
-    namespace at a time keep."""
+    holds: one registry read for all of them and, with the gate refusing two of them (a
+    repository from the page and an operator's), one read of the caller's grants (the
+    cached grant map), not one per refused namespace. It keeps the requests the checks
+    one namespace at a time keep."""
     from datetime import datetime
 
-    from server.auth import aliases
+    from server.auth import aliases, service_accounts
     from server.identity.api.models_grants import GrantsPendingForMeInput
     from server.identity.app.grants import handle_grants_pending_for_me
     from server.identity.domain.grants import PendingGrant
@@ -187,10 +190,12 @@ async def test_a_platform_admins_approvals_bell_reads_the_registry_once(
     ]
     monkeypatch.setattr(grants_repo, "pending_to_decide", AsyncMock(return_value=(requests, None)))
     monkeypatch.setattr(aliases, "subject_aliases", AsyncMock(return_value=["ops"]))
+    monkeypatch.setattr(service_accounts, "inheriting_creator", AsyncMock(return_value=None))
     with acting_as(_platform_admin()):
         out = await handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
     assert [r.namespace for r in out.rows] == PLATFORM_ADMIN_SEES
     assert _reads(registry) == ["org"]
+    assert len(registry.statements("loom.namespace_grants")) == 1
 
 
 def _member() -> AuthInfo:

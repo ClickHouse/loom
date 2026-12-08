@@ -179,9 +179,8 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
             from server.core.errors import PreconditionFailedError
 
             raise PreconditionFailedError(
-                f"{input.namespace!r} has no admin yet (for a repository, a maintainer), and "
-                "as it is restricted no one else can approve a request; ask again once it "
-                "has one",
+                f"{input.namespace!r} has no {_jp.role_word(kind, 'admin')} yet, and as it is "
+                "restricted no one else can approve a request; ask again once it has one",
                 reason="no_admin",
             )
         # No active grant → status='pending' row (zero access until an

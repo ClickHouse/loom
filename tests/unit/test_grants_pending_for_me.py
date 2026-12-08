@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 import server.identity.app.grants as grants_mod
-from server.auth.authz import row_in_scope as _REAL_ROW_IN_SCOPE
+from server.auth.authz import CachedGate as _REAL_GATE
 from server.auth.jwt import AuthInfo
 from server.identity.api.models_grants import GrantsPendingForMeInput
 from server.identity.domain.grants import PendingGrant
@@ -103,13 +103,17 @@ def _wire(
     async def _aliases(org: str, subject: str, *, ch: Any = None) -> list[str]:
         return [subject, subject + "@x"]
 
-    async def _in_scope(org: str, namespace: str, role: Role = Role.VIEWER, **_: Any) -> bool:
-        checked.append((org, namespace, role))
-        return namespace in admitted
+    class _Gate:
+        def __init__(self, auth: AuthInfo, org: str) -> None:
+            self.org = org
+
+        async def admits(self, namespace: str, role: Role) -> bool:
+            checked.append((self.org, namespace, role))
+            return namespace in admitted
 
     monkeypatch.setattr(grants_repo, "pending_to_decide", store)
     monkeypatch.setattr(aliases, "subject_aliases", _aliases)
-    monkeypatch.setattr(authz, "row_in_scope", _in_scope)
+    monkeypatch.setattr(authz, "CachedGate", _Gate)
     monkeypatch.setattr(ctx, "current_auth", lambda: auth)
     return store, checked
 
@@ -128,17 +132,19 @@ def _token(**kw: Any) -> AuthInfo:
 
 
 def _real_gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The gate itself decides, with no grant held and no org-readable code namespace."""
+    """The gate itself decides, with no grant held (the grant map is empty in unit
+    tests), no inheriting creator and no org-readable code namespace."""
     import server.auth.authz as authz
+    import server.auth.service_accounts as service_accounts
 
-    async def _no_grant(*_: Any) -> None:
+    async def _none(*_: Any) -> None:
         return None
 
     async def _not_code(*_: Any) -> bool:
         return False
 
-    monkeypatch.setattr(authz, "row_in_scope", _REAL_ROW_IN_SCOPE)
-    monkeypatch.setattr(authz, "_lookup_grant", _no_grant)
+    monkeypatch.setattr(authz, "CachedGate", _REAL_GATE)
+    monkeypatch.setattr(service_accounts, "inheriting_creator", _none)
     monkeypatch.setattr(authz, "is_org_readable_code_namespace", _not_code)
 
 
@@ -357,15 +363,24 @@ async def test_a_poll_reads_at_most_four_windows_then_the_callers_own_requests(
         (_token(namespaces=("a", "b")), True, ["a", "b"]),
         (_token(namespaces=("a",), write_namespaces=("b",)), True, ["b"]),
         (_token(), True, []),
-        # A platform admin's own authority reaches past its claim, except the
-        # `write_namespaces` the gate holds it to.
+        # A platform admin's own authority reaches past its claim, in any org, except the
+        # `write_namespaces` the gate holds it to: those names in its own org, and no
+        # namespace of another org.
         (_token(org="home", namespaces=("a",), roles=(Role.PLATFORM_ADMIN,)), True, []),
+        (_token(write_namespaces=("b",), roles=(Role.PLATFORM_ADMIN,)), True, ["b"]),
+        (_token(org="home", write_namespaces=("b",), roles=(Role.PLATFORM_ADMIN,)), False, []),
+        # A third-party client's sign-in session carries no platform authority to the gate:
+        # its claim's names in its own org, none in another.
         (
-            _token(org="home", write_namespaces=("b",), roles=(Role.PLATFORM_ADMIN,)),
+            _token(
+                namespaces=("a",),
+                roles=(Role.PLATFORM_ADMIN,),
+                session_id="s1",
+                first_party=False,
+            ),
             True,
-            ["b"],
+            ["a"],
         ),
-        # A third-party client's sign-in session carries no platform authority to the gate.
         (
             _token(
                 org="home",
@@ -374,8 +389,8 @@ async def test_a_poll_reads_at_most_four_windows_then_the_callers_own_requests(
                 session_id="s1",
                 first_party=False,
             ),
-            True,
-            ["a"],
+            False,
+            [],
         ),
         (
             _token(

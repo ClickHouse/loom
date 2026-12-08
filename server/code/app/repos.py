@@ -299,6 +299,7 @@ async def _listing_gate(
     read per repository. A failed grants read leaves the gate to its own."""
     from server.auth.authz import check_authorized
     from server.identity.app.namespace_classification import is_restricted_cached
+    from server.identity.domain.join_policy import CODE_KIND, listed_when_restricted
     from server.operations.base import Role
 
     if auth is None:
@@ -325,14 +326,15 @@ async def _listing_gate(
         # Closed repositories, and every repository to a caller from
         # another org, stay hidden. Flat-ADMIN callers still see a
         # standard closed entry flagged unreadable (the adopt path).
-        # A restricted entry is listed only when its
-        # rule is approval — the request path the user asked for —
-        # and never to another org.
+        # A restricted entry (by its directory row or its config) is listed only when
+        # its rule is approval — the request path the user asked for, and where
+        # `namespace.join` takes a stranger's request — and never to another org.
         policy = policies.get(key, "approval")
         if getattr(auth, "org", None) not in ("*", cfg.org):
             return None
-        restricted = is_restricted_cached(cfg.org, cfg.namespace)
-        if policy == "closed" and (restricted or not auth.has_role(Role.ADMIN)):
+        if is_restricted_cached(cfg.org, cfg.namespace):
+            return False if listed_when_restricted(CODE_KIND, policy) else None
+        if policy == "closed" and not auth.has_role(Role.ADMIN):
             return None
         return False
 

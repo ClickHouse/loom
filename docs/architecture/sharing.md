@@ -270,7 +270,9 @@ requests wait on the org's admins, the principals who can already adopt it
 the requests in the namespaces the caller administers, one pass over the org's grants that
 counts each namespace's live admins, when the caller holds `org_admin` (a platform admin
 too) on a token with no per-namespace roles. The statement leaves out the namespaces the
-directory restricts and, for a claim that names namespaces, those it does not name; the
+directory restricts, those whose directory row is inactive or missing and, for a claim
+that names namespaces, those it does not name, except where a platform admin's own
+authority reaches past the claim (a `write_namespaces` claim still holds it); the
 handler then keeps a request only where the gate admits the caller at admin, the same
 check `grants.approve` makes, once per namespace. So every row listed is one its reader
 can decide, and these rows say `has_admin: false`. Rows the gate refuses are skipped by
