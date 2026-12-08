@@ -296,6 +296,15 @@ CANDIDATES = (
     "FROM loom.chunk_vectors WHERE org = {org:String} AND namespace IN {idx:Array(String)} "
     "AND embedding_model = {model:String} ORDER BY distance ASC LIMIT {c:UInt32}"
 )
+# What a reader keeps of those candidates: the nearest `k` keys, each once, without the
+# retired versions and without the chunk the vector came from. The candidate statement
+# is the subquery, as it is: ClickHouse reads the graph for the inner `LIMIT` and
+# filters the rows it returned, so a retired row still takes one of the candidates.
+NEAREST_KEYS = (
+    f"SELECT {_KEY} FROM ({CANDIDATES}) WHERE NOT retired "
+    f"AND ({_KEY}) != ({{but_uri:String}}, {{but_idx:UInt32}}, {{but_v:UInt64}}) "
+    f"ORDER BY distance ASC LIMIT 1 BY {_KEY} LIMIT {{k:UInt32}}"
+)
 # The nearest live chunks of a vector by the exact scan of `loom.chunks`, without
 # codes, the chunk the vector came from left out: what the recall check compares with.
 EXACT_NEIGHBOURS = (
@@ -623,12 +632,51 @@ async def candidates(
             "q": list(vector),
             "c": count,
         },
-        settings={
-            "vector_search_with_rescoring": 1,
-            "hnsw_candidate_list_size_for_search": candidate_list,
-            "max_execution_time": seconds,
-        },
+        settings=_search_settings(candidate_list, seconds),
     )
+
+
+def _search_settings(candidate_list: int, seconds: int) -> dict[str, Any]:
+    """What a read through the index's graph is sent with."""
+    return {
+        "vector_search_with_rescoring": 1,
+        "hnsw_candidate_list_size_for_search": candidate_list,
+        "max_execution_time": seconds,
+    }
+
+
+async def nearest_keys(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    vector: Sequence[float],
+    count: int,
+    candidate_list: int,
+    seconds: int,
+    but: tuple[str, int, int],
+    keys: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, int, int]]:
+    """The nearest `keys` keys among the `count` candidates of `vector` in the
+    namespace's index, nearest first and each once, without the retired versions and
+    without the chunk `but`."""
+    rows = await (ch or _default_client()).query_all(
+        NEAREST_KEYS,
+        params={
+            "org": org,
+            "idx": [namespace],
+            "model": model,
+            "q": list(vector),
+            "c": count,
+            "but_uri": but[0],
+            "but_idx": but[1],
+            "but_v": but[2],
+            "k": keys,
+        },
+        settings=_search_settings(candidate_list, seconds),
+    )
+    return [(str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])) for r in rows]
 
 
 async def exact_neighbours(

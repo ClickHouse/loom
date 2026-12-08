@@ -6,7 +6,8 @@ index holding the namespace's live keys.
 A defect these fail on: a build that never reaches `ready`, a live chunk with no index
 row, a key the index holds twice, a retired or deleted chunk's vector copied by a
 build, an audit that leaves a chunk a write skipped out of the index or does not count
-it, dead rows past their bound that start no build, a stamp written for an index that
+it, dead rows past their bound that start no build, retired copies that fill a
+vector's candidates and leave the index `failed`, a stamp written for an index that
 was not checked, a partition left after the method is turned off, and a statement
 ClickHouse refuses.
 
@@ -76,6 +77,30 @@ _OTHER_VECTORS = (
     "AND L2Distance(v.embedding, c.embedding) > 0.001"
 )
 _HOURS_AGO = "SELECT toString(now64(3, 'UTC') - toIntervalHour({h:UInt32})) AS t"
+# `versions` ingestions, from version `first`, of one document of ten chunks whose text
+# did not change: every chunk of every version holds one vector, `shift` away from the
+# document's own, in the chunk table and, as a write to an indexed namespace leaves it,
+# in the index. The recall check samples by the hash of the key, and with this address
+# four of its thirty vectors are retired copies.
+HOT = "doc://hot/00004"
+_HOT_VECTOR = (
+    "arrayMap(i -> toFloat32(cityHash64(i, 'hot') % 2000) / 1000 - 1 "
+    "+ if(i % 7 = 0, {shift:Float32}, 0), range({dim:UInt16}))"
+)
+_HOT_ROWS = "FROM numbers({first:UInt32} * 10, {versions:UInt32} * 10)"
+_INSERT_HOT_CHUNKS = (
+    "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, "
+    "embedding_model, embedding_dim, embedding, doc_version, agent, user_id, session_id) "
+    "SELECT {org:String}, {ns:String}, {uri:String}, number % 10, 'unchanged', "
+    f"{{model:String}}, {{dim:UInt16}}, {_HOT_VECTOR}, intDiv(number, 10), "
+    f"'writer', 'u-1', 's-1' {_HOT_ROWS}"
+)
+_INSERT_HOT_INDEX_ROWS = (
+    "INSERT INTO loom.chunk_vectors (org, namespace, embedding_model, source_uri, chunk_idx, "
+    "doc_version, agent, user_id, session_id, embedding) "
+    "SELECT {org:String}, {ns:String}, {model:String}, {uri:String}, number % 10, "
+    f"intDiv(number, 10), 'writer', 'u-1', 's-1', {_HOT_VECTOR} {_HOT_ROWS}"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -157,6 +182,31 @@ class _Namespace:
             self.ns,
             vi.READY,
             detail=json.dumps({**state.detail, vi.AUDITED_AT: old, vi.FILL_STARTED_AT: old}),
+            actor="test",
+        )
+
+    async def add_versions(self, first: int, versions: int, *, shift: float) -> None:
+        """Ingestions of the hot document, each with its index rows."""
+        params = {**self.params, "uri": HOT, "dim": await repo.declared_width()}
+        params.update(first=first, versions=versions, shift=shift)
+        await get_client().execute(_INSERT_HOT_CHUNKS, params)
+        await get_client().execute(
+            _INSERT_HOT_INDEX_ROWS, params, settings=repo.INDEX_INSERT_SETTINGS
+        )
+
+    async def found_stale(self) -> None:
+        """Write the row a pass leaves that found the stamp older than ten minutes and
+        ran out of budget in its catch-up walk: `building`, with the times of the ready
+        row, and no fill statement of the build still able to commit."""
+        state = await self.state()
+        assert state.build == vi.READY
+        old = (await get_client().query_all(_HOURS_AGO, {"h": 2}))[0]["t"]
+        walk = {"phase": vi.PHASE_CATCH_UP, "cursor": "", "inserted": 0}
+        await repo.write_build(
+            self.org,
+            self.ns,
+            vi.BUILDING,
+            detail=json.dumps({**state.detail, vi.FILL_STARTED_AT: old, **walk}),
             actor="test",
         )
 
@@ -245,6 +295,50 @@ async def test_retiring_deleting_and_restoring_leave_the_index_the_live_chunks()
     assert again.detail[vi.DROPPED_AT] == rebuilt.detail[vi.DROPPED_AT]
     assert again.ages_ms[vi.AUDITED_AT] < 60_000
     assert await ns.index_is_the_live_chunks() == 220 * CHUNKS_PER_DOC
+
+
+async def test_retired_copies_that_crowd_the_candidates_start_a_build_not_a_failure() -> None:
+    """A document ingested forty-one times with the same text leaves 400 retired index
+    rows on one vector, under the dead-row bound. They fill the candidates of a sampled
+    vector among them, so the check of a stale index finds none of its live
+    neighbours. The index is built again from the live chunks and is ready."""
+    ns = _Namespace("idx-crowd")
+    await ns.add_documents("a", 300)
+    await ns.set_method(vi.HNSW)
+    first = await ns.until_ready()
+    await ns.add_versions(1, 40, shift=0.0)
+    await ns.add_versions(41, 1, shift=0.05)
+    await chunks_repo.retire_versions(
+        ns.org,
+        ns.ns,
+        [(HOT, version) for version in range(1, 41)],
+        embedding_models=[MODEL],
+        when=datetime.now(UTC),
+    )
+    counts = await repo.counts(ns.org, ns.ns, model=MODEL)
+    assert counts["dead"] == 400 and counts["dead"] < vi.DEAD_ROWS_SHARE * counts["n"]
+    sampled = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=vi.RECALL_SAMPLE_VECTORS)
+    retired = [r for r in sampled if r["source_uri"] == HOT and int(r["doc_version"]) <= 40]
+    assert retired, "no sampled vector is a retired copy: the check would not see the crowd"
+    # The candidates of a retired copy are retired copies, all of them.
+    crowd = await repo.candidates(
+        ns.org,
+        [ns.ns],
+        model=MODEL,
+        vector=retired[0]["embedding"],
+        count=vi.CANDIDATE_COUNT,
+        candidate_list=vi.SEARCH_CANDIDATE_LIST,
+        seconds=vi.VERIFY_READ_SECONDS,
+    )
+    assert len(crowd) == vi.CANDIDATE_COUNT and all(c["retired"] for c in crowd)
+
+    await ns.found_stale()
+    rebuilt = await ns.until_ready()
+
+    assert rebuilt.detail[vi.DROPPED_AT] > first.detail[vi.DROPPED_AT]
+    assert rebuilt.detail["checked_recall"] >= vi.RECALL_FLOOR and "reason" not in rebuilt.detail
+    assert (rebuilt.detail["missing"], rebuilt.detail["dead"]) == (0, 0)
+    assert await ns.index_is_the_live_chunks() == 301 * CHUNKS_PER_DOC
 
 
 async def test_turning_the_method_off_drops_the_partitions() -> None:

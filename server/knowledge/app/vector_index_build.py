@@ -24,10 +24,11 @@ A namespace's turn, by its `build` row:
   index cache, recall against the exact scan.
 - `ready`: verify. A process below the migration that beat since the stamp starts
   the build again once it is gone. A stamp older than ten minutes goes back to the
-  catch-up walk. Otherwise the pass reads the parts, runs one candidate read, which
-  keeps the graph loaded, and writes the row again. Hourly it also audits: chunks
-  the index lacks are copied and counted, and dead rows past their bound start the
-  build again.
+  catch-up walk and the checks, and a recall under the floor there, in an index that
+  holds dead rows, starts the build again instead of failing it. Otherwise the pass
+  reads the parts, runs one candidate read, which keeps the graph loaded, and writes
+  the row again. Hourly it also audits: chunks the index lacks are copied and
+  counted, and dead rows past their bound start the build again.
 - `failed`: nothing, until a newer reset.
 
 A reset whose partition drop is still to come belongs to an erasure: the build waits
@@ -308,6 +309,12 @@ async def _settle(turn: _Turn) -> str:
     checked = await _recall(turn)
     d["checked_recall"] = checked
     if checked < vi.RECALL_FLOOR:
+        if counts["dead"] and not turn.fresh and vi.READY_AT in turn.state.ages_ms:
+            # A dead row takes a candidate from a live one, and enough of them near a
+            # sampled vector leave its live neighbours out. That is the index's wear, not
+            # its graph: an index that has been ready is built again from the live
+            # chunks, and the check of that build decides.
+            return await turn.begin()
         d["reason"] = vi.RECALL_CHECK_FAILED
         return await turn.write(vi.FAILED)
     d.update(missing=0, dead=counts["dead"])
@@ -333,24 +340,29 @@ async def _candidates(turn: _Turn, vector: Sequence[float]) -> list[dict[str, An
 
 async def _recall(turn: _Turn) -> float:
     """Recall@10 of the index on the namespace's own vectors: each sampled vector's
-    nearest chunks through the candidate statement against the exact scan of
-    `loom.chunks`, the vector's own chunk left out of both."""
+    nearest keys among its candidates against the exact scan of `loom.chunks`, the
+    vector's own chunk left out of both. A search takes spare keys beyond its page,
+    which the rows whose chunk is gone use up, so an exact neighbour is found when it
+    is among them."""
     env = turn.env
     org, namespace = turn.scope
     found: list[list[tuple[str, int, int]]] = []
     exact: list[list[tuple[str, int, int]]] = []
     for row in await repo.sample(org, namespace, model=env.model, vectors=vi.RECALL_SAMPLE_VECTORS):
         own = (str(row["source_uri"]), int(row["chunk_idx"]), int(row["doc_version"]))
-        near = [
-            (str(c["source_uri"]), int(c["chunk_idx"]), int(c["doc_version"]))
-            for c in await _candidates(turn, row["embedding"])
-            if not c["retired"]
-        ]
-        # The candidates come nearest first, each with its exact distance, and a key is
-        # kept once. A search takes spare keys beyond its page, which the rows whose
-        # chunk is gone use up, so an exact neighbour is found when it is among them.
-        taken = vi.RECALL_NEIGHBOURS + vi.CANDIDATE_SPARE_KEYS
-        found.append([k for k in dict.fromkeys(near) if k != own][:taken])
+        found.append(
+            await repo.nearest_keys(
+                org,
+                namespace,
+                model=env.model,
+                vector=row["embedding"],
+                count=vi.CANDIDATE_COUNT,
+                candidate_list=vi.SEARCH_CANDIDATE_LIST,
+                seconds=vi.VERIFY_READ_SECONDS,
+                but=own,
+                keys=vi.RECALL_NEIGHBOURS + vi.CANDIDATE_SPARE_KEYS,
+            )
+        )
         exact.append(
             await repo.exact_neighbours(
                 org,

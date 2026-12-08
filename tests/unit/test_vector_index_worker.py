@@ -10,11 +10,13 @@ erasure's reset, an index called ready before a catch-up walk copied nothing, a 
 without a graph counted as if it had one, a duplicate key, a graph larger than
 ClickHouse's cache or a recall under the floor called ready, an index vouched for after
 a process below the migration was live, a stale stamp renewed without a catch-up, a
-missing chunk the audit does not copy or count, dead rows left past their bound, a
-partition kept after the method is turned off or its namespace has no method row, a
-row deleted or a merge asked for on the index table, and a pass that costs more than
-the state read when no namespace has an index. The statements run on a real ClickHouse
-in tests/integration/test_vector_index_build.py.
+missing chunk the audit does not copy or count, dead rows left past their bound, an
+index that dead rows hold under the recall floor marked failed, a retired version or
+the vector's own chunk among the keys the recall check compares, a partition kept
+after the method is turned off or its namespace has no method row, a row deleted or a
+merge asked for on the index table, and a pass that costs more than the state read
+when no namespace has an index. The statements run on a real ClickHouse in
+tests/integration/test_vector_index_build.py.
 """
 
 from __future__ import annotations
@@ -171,11 +173,28 @@ class _CH:
                 {"source_uri": u, "chunk_idx": i, "doc_version": v, "embedding": [0.5] * WIDTH}
                 for u, i, v in keys
             ]
-        if sql == repo.CANDIDATES:
-            keys = [] if self.blind_index else sorted(self.index.get((p["org"], p["idx"][0]), []))
+        if sql in (repo.CANDIDATES, repo.NEAREST_KEYS):
+            of = (p["org"], p["idx"][0])
+            keys = [] if self.blind_index else sorted(self.index.get(of, []))
+            live = self.chunks.get(of, {})
+            rows = [
+                {"source_uri": k[0], "chunk_idx": k[1], "doc_version": k[2]}
+                | {"retired": int(not live.get(k, False))}
+                for k in keys[: p["c"]]
+            ]
+            if sql == repo.CANDIDATES:
+                return rows
+            # What the statement keeps of its candidates: the live keys, each once,
+            # without the vector's own chunk, up to `k` of them.
+            own = (p["but_uri"], p["but_idx"], p["but_v"])
+            kept = dict.fromkeys(
+                (r["source_uri"], r["chunk_idx"], r["doc_version"])
+                for r in rows
+                if not r["retired"]
+            )
             return [
-                {"source_uri": u, "chunk_idx": i, "doc_version": v, "retired": 0}
-                for u, i, v in keys[: p["c"]]
+                {"source_uri": u, "chunk_idx": i, "doc_version": v}
+                for u, i, v in [k for k in kept if k != own][: p["k"]]
             ]
         if sql == repo.EXACT_NEIGHBOURS:
             own = (p["uri"], p["idx"], p["v"])
@@ -567,13 +586,39 @@ async def test_a_recall_check_below_the_floor_fails_with_the_value(ch: _CH) -> N
 
     d = ch.state().detail
     assert (d["reason"], d["checked_recall"]) == (vi.RECALL_CHECK_FAILED, 0.0)
-    candidates = [c for c in ch.calls if c[1] == repo.CANDIDATES]
-    assert len(candidates) == 6  # every stored vector, up to thirty
-    assert candidates[0][3] == {
+    searched = [c for c in ch.calls if c[1] == repo.NEAREST_KEYS]
+    assert len(searched) == 6  # every stored vector, up to thirty
+    assert searched[0][3] == {
         "vector_search_with_rescoring": 1,
         "hnsw_candidate_list_size_for_search": vi.SEARCH_CANDIDATE_LIST,
         "max_execution_time": vi.VERIFY_READ_SECONDS,
     }
+    # Each asks for the candidates of a search's default page and keeps its page and
+    # the spare keys of them, without the vector's own chunk.
+    params = searched[0][2]
+    assert (params["c"], params["k"]) == (vi.CANDIDATE_COUNT, 20)
+    assert (params["but_uri"], params["but_idx"], params["but_v"]) == _doc(1)[0]
+
+
+async def test_a_ready_index_whose_dead_rows_crowd_the_candidates_is_built_again(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dead rows nearer a sampled vector than its live neighbours fill the candidate
+    read, and recall falls under the floor. That is the index's wear, not its graph:
+    an index that was ready is built again from the live chunks, and it is ready."""
+    monkeypatch.setattr(vi, "CANDIDATE_COUNT", 40)
+    ch.add(*range(100, 200))
+    ch.method(vi.HNSW)
+    ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1)  # stale: checked again before `ready`
+    ch.add(*range(20), live=False)  # 40 retired rows, under the dead-row bound
+    ch.index[SCOPE] += [key for n in range(20) for key in _doc(n)]
+
+    await build.run_once()
+
+    assert ch.written()[0] == vi.BUILDING and vi.FAILED not in ch.written()
+    assert _drops(ch) == 1 and len(ch.index[SCOPE]) == 200
+    await _until(ch, vi.READY)
+    assert ch.state().detail["checked_recall"] == 1.0
 
 
 def test_recall_is_the_share_of_the_exact_neighbours_found() -> None:
@@ -928,6 +973,64 @@ def test_the_fill_copies_live_chunks_of_the_index_width_only(tmp_path: Path) -> 
     assert {k: int(v) for k, v in counts.items()} == {"n": 4, "keys": 4, "dead": 1}
     (end,) = ch.run(repo.BATCH_END, org="o", ns="docs", model="m", after="doc://d", n=3)
     assert (end["upto"], int(end["n"])) == ("doc://g-other-width", 3)
+
+
+# An index row whose vector is `turn` away from the first axis: the larger, the farther
+# from a vector along that axis.
+_TURNED = (
+    "INSERT INTO loom.chunk_vectors (org, namespace, embedding_model, source_uri, chunk_idx, "
+    "doc_version, embedding) SELECT 'o', {ns:String}, {model:String}, {uri:String}, 0, "
+    "{v:UInt64}, arrayMap(i -> toFloat32(multiIf(i = 0, 1, i = 1, {turn:Float32}, 0)), "
+    "range(3072)) SETTINGS materialize_skip_indexes_on_insert = 0"
+)
+
+
+@needs_clickhouse
+def test_the_nearest_keys_are_the_live_candidates_each_once_without_the_own_chunk(
+    tmp_path: Path,
+) -> None:
+    """Of a vector's candidates the statement keeps the keys nearest first, each once,
+    without a retired version and without the chunk the vector came from; a retired
+    row still takes one of the candidates, so fewer of them leave fewer keys."""
+    ch = _Local(tmp_path, "chunk_supersessions", "chunk_vectors")
+
+    def row(uri: str, turn: float, **over: Any) -> None:
+        ch.run(_TURNED, uri=uri, turn=turn, **{"ns": "docs", "model": "m", "v": 1, **over})
+
+    row("doc://own", 0.0, v=2)
+    row("doc://own", 0.0)  # the version before it, retired
+    ch.run(_RETIRE, uri="doc://own")
+    row("doc://a", 0.1)
+    row("doc://a", 0.1)  # the key in two index rows: kept once
+    row("doc://b-retired", 0.2)
+    ch.run(_RETIRE, uri="doc://b-retired")
+    row("doc://c", 0.3)
+    row("doc://d", 0.4)
+    row("doc://other-namespace", 0.0, ns="other")
+    row("doc://other-model", 0.0, model="m2")
+    asked = {"org": "o", "idx": ["docs"], "model": "m", "q": [1.0] + [0.0] * 3071}
+    own = {"but_uri": "doc://own", "but_idx": 0, "but_v": 2}
+
+    def nearest(c: int, k: int) -> list[tuple[str, int]]:
+        rows = ch.run(repo.NEAREST_KEYS, **asked, **own, c=c, k=k)
+        assert all(int(r["chunk_idx"]) == 0 for r in rows)
+        return [(r["source_uri"], int(r["doc_version"])) for r in rows]
+
+    assert nearest(160, 20) == [("doc://a", 1), ("doc://c", 1), ("doc://d", 1)]
+    assert nearest(160, 2) == [("doc://a", 1), ("doc://c", 1)]
+    # Four candidates are the two versions of the own chunk and the key held twice.
+    assert nearest(4, 20) == [("doc://a", 1)]
+    flagged = ch.run(repo.CANDIDATES, **asked, c=160)
+    assert len(flagged) == 7 and sum(int(r["retired"]) for r in flagged) == 2
+
+
+def test_the_recall_check_filters_the_rows_the_candidate_statement_returned() -> None:
+    """The candidate statement is the subquery, as it is: its `WHERE` holds
+    partition-key columns only, and the retired rows leave after its `LIMIT`. A filter
+    inside it would be applied after the graph and return a short page."""
+    assert f" FROM ({repo.CANDIDATES}) WHERE NOT retired " in repo.NEAREST_KEYS
+    after_scope = repo.CANDIDATES.split("AND embedding_model = {model:String} ")[1]
+    assert after_scope == "ORDER BY distance ASC LIMIT {c:UInt32}"
 
 
 _INDEX_ROWS = (

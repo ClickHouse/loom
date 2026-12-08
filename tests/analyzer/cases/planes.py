@@ -747,6 +747,18 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
         seconds=60,
         ch=ch,
     )
+    await V.nearest_keys(
+        ORG,
+        NS,
+        model="m",
+        vector=SMALL_VEC,
+        count=160,
+        candidate_list=256,
+        seconds=60,
+        but=("doc://a", 0, 1),
+        keys=20,
+        ch=ch,
+    )
     await V.exact_neighbours(
         ORG, NS, model="m", dim=8, vector=SMALL_VEC, but=("doc://a", 0, 1), count=10, ch=ch
     )

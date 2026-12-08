@@ -868,8 +868,13 @@ process runs the next pass:
    again by every read. Recall holds: 30 stored vectors of the namespace are searched
    through the candidate statement and by the exact scan of `chunks` without codes, the
    vector's own chunk left out, and recall@10 reaches 0.97; otherwise the build is
-   `failed` with `recall_check_failed` and the value. A `failed` build is left as it is
-   until a newer `reset`.
+   `failed` with `recall_check_failed` and the value. The check reads what a search
+   reads: of each vector's 160 candidates it keeps the 20 nearest keys that are not
+   retired, so a dead row takes a candidate from a live one, and enough of them near a
+   sampled vector leave its live neighbours out. An index that has been ready, holds
+   dead rows and falls under the floor is therefore built again from the live chunks
+   instead of failed, and the check of that build decides. A `failed` build is left as
+   it is until a newer `reset`.
 
 A namespace with no live chunk of the serving model builds an empty, `ready` index.
 
@@ -884,6 +889,13 @@ text: ClickHouse 26.4 refuses a bound parameter in a `SETTINGS` clause. On 26.4 
 26.11, with 6,000 synthetic 3,072-wide vectors merged into one part, the plan read the
 `embedding_hnsw` index with the flag in the select list, and the recall check through
 the graph returned 1.0.
+
+The recall check reads the candidate statement as a subquery and keeps, in the outer
+query, the nearest keys that are not retired, each once, without the sampled vector's
+own chunk. The filter runs on the rows the statement returned, after its `LIMIT`: on
+both releases, over 6,400 such vectors in one part, the plan kept the inner `LIMIT` of
+160 and read the same index, and the outer query returned the keys the flagged rows
+give in the same order.
 
 **The stamp.** A `ready` row is written again on every pass that verified the index,
 and a row written in the last ten minutes is what says the index is whole. A pass
