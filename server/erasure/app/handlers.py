@@ -41,6 +41,7 @@ from server.erasure.domain.scopes import applied_purge, names_reserved, only_res
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.rows import RequestStatusRow
+from server.memory.app.copy_rule_audit import readable_sources
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.sensitivity import reads_high
 from server.observability import audit
@@ -237,9 +238,18 @@ async def _export_audit_log(
         rows = await erasure_exports.export_audit_by_subject_substring(
             org, scope_value, limit=limit + 1, shown=shown
         )
-    # An erasure failure an older build wrote with the driver's text is cut here too.
+    # An erasure failure an older build wrote with the driver's text is cut here too,
+    # and a copy rule run's source counts go only to a caller who reads that source.
+    readable = await readable_sources(
+        org, ((str(r.get("event_type")), str(r.get("subject"))) for r in rows), op="erasure.export"
+    )
     rows = [
-        {**r, "subject": caller_audit_subject(str(r.get("event_type")), str(r.get("subject")))}
+        {
+            **r,
+            "subject": caller_audit_subject(
+                str(r.get("event_type")), str(r.get("subject")), readable_sources=readable
+            ),
+        }
         for r in rows
     ]
     return _page(rows, limit)

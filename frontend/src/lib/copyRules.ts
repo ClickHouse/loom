@@ -330,14 +330,25 @@ export interface PastRun {
   revision: number;
   /** True only for a record that says it wrote. */
   run: boolean;
-  /** What the run proposed, or what the preview would have. */
-  proposed: number;
-  held: number;
+  /** What the run proposed, or what the preview would have; null when the record
+   *  withholds it. */
+  proposed: number | null;
+  /** Null when the record withholds it. */
+  held: number | null;
   failed: number;
+  /** True when the server withheld the counts of the rule's source namespace: the
+   *  reader does not read that namespace. */
+  withheld: boolean;
 }
 
+/** What a cell of Past runs reads for a count the record withholds, and the mark such a
+ *  record's subject carries as `source_counts`. */
+export const WITHHELD = "withheld";
+
 /** What the record of a preview or a run says, from its audit subject; null for a subject
- *  this dashboard cannot read, whose row then shows when and by whom alone. */
+ *  this dashboard cannot read, whose row then shows when and by whom alone. A record
+ *  without its source counts still says its rule and revision, and what a run proposed
+ *  into this namespace. */
 export function pastRun(subject: Record<string, unknown>): PastRun | null {
   const count = (field: string) => {
     const v = subject[field];
@@ -345,20 +356,29 @@ export function pastRun(subject: Record<string, unknown>): PastRun | null {
   };
   const rule = subject.rule_id;
   const revision = count("revision");
+  const run = subject.dry_run === false;
+  if (typeof rule !== "string" || rule === "" || revision === null) return null;
+  const failed = count("failed") ?? 0;
+  if (subject.source_counts === WITHHELD) {
+    const applied = run ? count("applied") : null;
+    if (run && applied === null) return null;
+    return { rule, revision, run, proposed: applied, held: null, failed, withheld: true };
+  }
   const noop = count("noop");
   const refused = count("refused");
-  const run = subject.dry_run === false;
   const proposed = count(run ? "applied" : "would_apply");
-  if (typeof rule !== "string" || rule === "" || revision === null) return null;
   if (noop === null || refused === null || proposed === null) return null;
   const reasons = isRecord(subject.reasons) ? subject.reasons : {};
-  return { rule, revision, run, proposed, held: heldBack({ noop, refused, reasons }), failed: count("failed") ?? 0 };
+  return { rule, revision, run, proposed, held: heldBack({ noop, refused, reasons }), failed, withheld: false };
 }
 
 /** A past record's kind, and its count of proposals: a preview proposed none, so its count
  *  says so. */
 export const pastKind = (past: PastRun) => (past.run ? "Run" : "Preview");
-export const pastProposed = (past: PastRun) => (past.run ? fmtInt(past.proposed) : `${fmtInt(past.proposed)} would be`);
+export const pastProposed = (past: PastRun) => {
+  if (past.proposed === null) return WITHHELD;
+  return past.run ? fmtInt(past.proposed) : `${fmtInt(past.proposed)} would be`;
+};
 
 /** What Past runs says with no record in its window of `days`. */
 export const noPastRuns = (days: number) => `No previews or runs in the last ${fmtInt(days)} days.`;

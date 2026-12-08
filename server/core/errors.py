@@ -221,14 +221,18 @@ class UnknownBranchError(LoomServerError):
 
 
 class PreconditionFailedError(LoomServerError):
-    """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that
-    landed while a `namespace.restore` ran, or a copy rule saved with another source or
-    past the 100 its namespace holds. A mismatch returns the live hash so the caller can
-    retry without a separate read; for `approved_sha256`, show the current text again
-    and approve that, never resend the returned hash unseen. An allow of two definitions
-    (`conflicts.resolve`) returns the second one's live hash as `peer_current_sha256`. A
-    copy rule's refusal carries no hash: delete the rule and save another, or delete a
-    rule first. A category register's refusal carries no hash: list the categories again.
+    """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure during a
+    `namespace.restore`, or a copy rule refused for its source, its ceiling of 100 or
+    its schedule's revision. A schedule is refused when it is sent with a save that
+    stores a new revision, or for a revision the rule is not at. A mismatch returns the
+    live hash so the caller can retry without a separate read; for `approved_sha256`,
+    show the current text again and approve that, never resend the returned hash unseen.
+    An allow of two definitions (`conflicts.resolve`) returns the second one's live hash
+    as `peer_current_sha256`. A copy rule's refusal carries no hash: delete the rule and
+    save another, or delete a rule first; for a schedule, save the rule without one
+    when the message says its revision is not stored, preview the revision the message
+    names, then consent to it. A category register's refusal carries no hash: list the
+    categories again.
     `knowledge.corrections.open` answers it with `reason:
     "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with
