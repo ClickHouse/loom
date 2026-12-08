@@ -101,7 +101,11 @@ async def apply_rollback(
     stub_vector: list[float] = []
 
     def _stub(
-        row: store.MemoryRow, *, version: int, tombstoned_at: datetime | None
+        row: store.MemoryRow,
+        *,
+        version: int,
+        tombstoned_at: datetime | None,
+        conflict_checked_at: datetime | None = None,
     ) -> dict[str, Any]:
         serialized = row.value if isinstance(row.value, str) else json.dumps(row.value, default=str)
         return store.build_embedding_row(
@@ -142,14 +146,22 @@ async def apply_rollback(
             concepts=list(row.concepts),
             # The reinstated version's attestation, if it still binds its content.
             verified=int(attests(row.verified_by, row.verified_sha256, row.content_sha256)),
+            conflict_checked_at=conflict_checked_at,
         )
 
     # --- reinstate: the historical row becomes the head again ---------------
     for i in range(0, len(plan.reinstate), _INSERT_BATCH):
         batch: list[_Planned] = []
-        for h, head in await _reinstated(
-            org, namespace, plan.reinstate[i : i + _INSERT_BATCH], ch=ch
-        ):
+        reinstated = await _reinstated(org, namespace, plan.reinstate[i : i + _INSERT_BATCH], ch=ch)
+        # The stub replaces its key's live vector row, and the fill keeps the stub's
+        # resolver mark: a reinstated text that row holds keeps the row's mark, owed or
+        # judged. Another text's mark does not apply to it.
+        marks = await store.conflict_marks(
+            [store.identity_key(h) for h, head in reinstated if head and not h.tombstoned_at],
+            model=embedder.model_name,
+            ch=ch,
+        )
+        for h, head in reinstated:
             if head is None:
                 continue  # erased since the plan: a rollback never brings it back
             # Above the key's head now, a delete included: one whose writer's clock runs
@@ -169,8 +181,16 @@ async def apply_rollback(
             )
             # A version the authority holds redacted serves no search document.
             embedded = is_embedded(h.memory_type, h.sensitivity) and h.redacted_at is None
+            held, mark = marks.get(store.identity_key(h), ("", None))
             stub = (
-                _stub(h, version=new_version, tombstoned_at=h.tombstoned_at) if embedded else None
+                _stub(
+                    h,
+                    version=new_version,
+                    tombstoned_at=h.tombstoned_at,
+                    conflict_checked_at=mark if held == h.content_sha256 else None,
+                )
+                if embedded
+                else None
             )
             source = None if h.redacted_at else (str(h.memory_id), h.version)
             batch.append(_Planned(row, head, _reinstate_event(h, head), stub, source))

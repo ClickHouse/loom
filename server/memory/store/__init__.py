@@ -50,6 +50,7 @@ from server.memory.store.delete_checks import (
     record_delete_check,
 )
 from server.memory.store.embeddings import (
+    conflict_marks,
     divergent_namespaces,
     embedding_mirror_for_keys,
     embedding_stub_row,
@@ -322,6 +323,7 @@ __all__ = [
     "overlay_usage_totals_many",
     "live_embedding_rows_for_key",
     "live_rows_for_keys",
+    "conflict_marks",
     "live_ids_in_scope",
     "live_keys",
     "live_writer_record",

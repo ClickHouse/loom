@@ -471,6 +471,34 @@ async def stub_heads(
     return heads
 
 
+async def conflict_marks(
+    keys: list[IdentityKey], *, model: str, ch: _CHClient | None = None
+) -> dict[IdentityKey, tuple[str, datetime | None]]:
+    """The content hash and conflict resolver mark of each identity key's live private
+    row of `model`, the row a stub of the key replaces (absent when there is none),
+    `_HEAD_READ_BATCH` keys per statement."""
+    ch = ch or _default_client()
+    marks: dict[IdentityKey, tuple[str, datetime | None]] = {}
+    for start in range(0, len(keys), _HEAD_READ_BATCH):
+        rows = await _live_rows_for_keys(
+            ch,
+            keys[start : start + _HEAD_READ_BATCH],
+            columns=(
+                *IDENTITY_COLUMNS,
+                "scope",
+                "embedding_model",
+                "content_sha256",
+                "conflict_checked_at",
+            ),
+        )
+        marks |= {
+            identity_key(r): (hash_text(r["content_sha256"]), r["conflict_checked_at"])
+            for r in rows
+            if r["scope"] == _STUB_SCOPE and r["embedding_model"] == model
+        }
+    return marks
+
+
 async def _live_rows_for_keys(
     ch: _CHClient,
     keys: list[IdentityKey],

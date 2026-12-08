@@ -114,6 +114,15 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
     monkeypatch.setattr(high_fence, "tombstone_set_chunks", _no_chunks)
     monkeypatch.setattr("server.memory.store.lifecycle.insert_memory_versions", _memory)
+
+    # Each key's live vector row as (key, content hash, resolver mark); none by default.
+    seen["marks"] = []
+
+    async def _marks(keys: list[Any], *, model: str, **_: Any) -> dict[Any, Any]:
+        held = {key: (sha, mark) for key, sha, mark in seen["marks"]}
+        return {k: held[k[-1]] for k in keys if k[-1] in held}
+
+    monkeypatch.setattr(store, "conflict_marks", _marks)
     return seen
 
 
@@ -191,6 +200,40 @@ async def test_a_reinstated_stub_carries_its_memory_rows_version(
     [stub] = calls["stubs"]
     [mem] = calls["memory"]
     assert stub["version"] == mem["version"]
+
+
+async def test_a_reinstated_text_keeps_its_live_vectors_resolver_mark(
+    calls: dict[str, list[Any]],
+) -> None:
+    """The stub replaces its key's live vector row and the embedding worker's fill keeps
+    the stub's mark, so a reinstated text that row holds keeps the row's mark, and a
+    judgement the resolver owes it is not dropped; another text's mark is not carried."""
+    from server.memory.store.conflict_resolver import JUDGED_MARK, OWED_MARK
+
+    text, other = "a" * 64, "b" * 64
+    calls["historical"][:] = [
+        _row("owed", 10, content_sha256=text),
+        _row("judged", 11, content_sha256=text),
+        _row("changed", 12, content_sha256=text),
+    ]
+    calls["marks"] += [
+        ("owed", text, OWED_MARK),
+        ("judged", text, JUDGED_MARK),
+        ("changed", other, OWED_MARK),
+    ]
+    plan = RollbackPlan(
+        reinstate=[
+            _action("owed", "reinstate", 10),
+            _action("judged", "reinstate", 11),
+            _action("changed", "reinstate", 12),
+        ],
+        remove=[],
+    )
+    await rb.apply_rollback(
+        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
+    )
+    marks = {s["memory_key"]: s["conflict_checked_at"] for s in calls["stubs"]}
+    assert marks == {"owed": OWED_MARK, "judged": JUDGED_MARK, "changed": None}
 
 
 # The mirror's columns, less those a stub fills itself: its excerpt, time and `verified`.
