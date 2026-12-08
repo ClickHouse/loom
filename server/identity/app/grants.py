@@ -343,18 +343,20 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
 
 # The bell reads windows of at least this many rows.
 _WINDOW = 500
-# ponytail: at most 4 windows (2,000 rows) a poll; a longer backlog of requests the gate
-# refuses this caller hides older ones until it shrinks. Pre-filter that refusal in the
-# statement, as the claim and the restricted mark are, if one ever grows that long.
+# ponytail: at most 4 windows (2,000 rows at the default limit) a poll; a longer backlog of
+# requests the gate refuses this caller hides older ones until it shrinks. Pre-filter that
+# refusal in the statement, as the claim and the restricted mark are, if one ever grows
+# that long.
 _MAX_WINDOWS = 4
 
 
 async def handle_grants_pending_for_me(
     input: GrantsPendingForMeInput,
 ) -> GrantsPendingForMeOutput:
-    """Every pending request the caller can decide, newest first: those in the
+    """The newest pending requests the caller can decide, up to `limit`: those in the
     namespaces they administer and, for an org admin on a token with no per-namespace
     roles, those on a namespace with no admin where the gate admits them as its admin.
+    Behind a long run of requests the gate refuses them, older ones wait for a later poll.
 
     One statement reads both (`grants_repo.pending_to_decide`). The caller is the
     request's principal (all spellings); their own requests are not approvals."""
@@ -362,10 +364,9 @@ async def handle_grants_pending_for_me(
     from server.auth.context import current_auth
 
     auth = current_auth()
-    subject = str(getattr(auth, "subject", "") or "")
-    if auth is None or not subject:
+    if auth is None or not auth.subject:
         return GrantsPendingForMeOutput(rows=[])
-    subjects = await subject_aliases(input.org, subject)
+    subjects = await subject_aliases(input.org, auth.subject)
     org_admin = auth.has_role(Role.ORG_ADMIN) and not auth.has_ns_roles()
     claim = _claim_names(auth) if org_admin else None
     rows = await _decidable(
@@ -393,13 +394,14 @@ def _pending_entry(r: PendingGrant) -> _PendingForMeEntry:
 def _claim_names(auth: AuthInfo) -> list[str] | None:
     """The namespaces a flat token's claim names at admin, as the gate's `can_write`
     reads it (`write_namespaces`, else `namespaces`); empty for a claim of `*` or a
-    platform admin, whose own authority reaches past the claim; None for a claim of no
+    platform admin with no `write_namespaces`, whose own authority reaches past the claim
+    (the gate holds one to the `write_namespaces` it names); None for a claim of no
     namespace, which admits nothing. The statement then reads no namespace the gate
     would refuse for the claim alone."""
     from server.auth.authz import is_own_platform_admin
 
     names = list(auth.write_namespaces or auth.namespaces)
-    if "*" in names or is_own_platform_admin(auth):
+    if "*" in names or (not auth.write_namespaces and is_own_platform_admin(auth)):
         return []
     return names or None
 
@@ -432,9 +434,11 @@ async def _decidable(
                 admitted[r.namespace] = await authz.row_in_scope(org, r.namespace, Role.ADMIN)
             if r.has_admin or admitted[r.namespace]:
                 kept.append(r)
-        if len(kept) >= limit or after is None:
+                if len(kept) >= limit:
+                    return kept
+        if after is None:
             break
-    return kept[:limit]
+    return kept
 
 
 async def _live_grant_rows(

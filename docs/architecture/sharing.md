@@ -274,7 +274,9 @@ directory restricts and, for a claim that names namespaces, those it does not na
 handler then keeps a request only where the gate admits the caller at admin, the same
 check `grants.approve` makes, once per namespace. So every row listed is one its reader
 can decide, and these rows say `has_admin: false`. Rows the gate refuses are skipped by
-reading further windows of at least 500 rows, at most four a poll. The gate keeps out
+reading further windows of at least 500 rows, at most four a poll; behind a longer run of
+refused rows, older requests the caller could decide are not listed until that run
+shrinks. The gate keeps out
 another org's admins and every restricted namespace, which no org authority reaches, so
 the list never names one to an org admin who may not know of it. With no one able to decide it, `namespace.join` refuses
 a request on a restricted namespace with no admin (409, `reason: "no_admin"`) instead of

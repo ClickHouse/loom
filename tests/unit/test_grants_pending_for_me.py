@@ -200,7 +200,7 @@ async def test_an_org_admin_is_shown_the_requests_on_a_namespace_with_no_admin(
     """A request on a namespace no one administers waits on the org's admins: each one the
     gate admits as an admin of that namespace, where `grants.approve` will take their
     decision. A namespace the gate refuses them is not listed, and their own namespaces'
-    requests take no gate check."""
+    requests take no gate check. The gate is not asked past `limit` rows kept."""
     _, checked = _wire(
         monkeypatch,
         _token(),
@@ -209,6 +209,7 @@ async def test_an_org_admin_is_shown_the_requests_on_a_namespace_with_no_admin(
             _request("orphan", "bob", datetime(2026, 9, 18, 12)),
             _request("hidden", "dan", datetime(2026, 9, 18, 13)),
             _request("orphan", "eve", datetime(2026, 9, 18, 10)),
+            _request("later", "ivy", datetime(2026, 9, 18, 9)),
         ],
         admitted={"orphan"},
     )
@@ -219,12 +220,18 @@ async def test_an_org_admin_is_shown_the_requests_on_a_namespace_with_no_admin(
         ("orphan", "eve", False),
     ]
     # One gate check per namespace, at the role grants.approve needs.
-    assert sorted(checked) == [(ORG, "hidden", Role.ADMIN), (ORG, "orphan", Role.ADMIN)]
+    assert sorted(checked) == [
+        (ORG, "hidden", Role.ADMIN),
+        (ORG, "later", Role.ADMIN),
+        (ORG, "orphan", Role.ADMIN),
+    ]
 
+    checked.clear()
     limited = await grants_mod.handle_grants_pending_for_me(
         GrantsPendingForMeInput(org=ORG, limit=2)
     )
     assert [r.subject for r in limited.rows] == ["bob", "carol"]
+    assert sorted(checked) == [(ORG, "hidden", Role.ADMIN), (ORG, "orphan", Role.ADMIN)]
 
 
 @pytest.mark.asyncio
@@ -343,8 +350,14 @@ async def test_a_poll_reads_at_most_four_windows(monkeypatch: pytest.MonkeyPatch
         (_token(namespaces=("a", "b")), True, ["a", "b"]),
         (_token(namespaces=("a",), write_namespaces=("b",)), True, ["b"]),
         (_token(), True, []),
-        # A platform admin's own authority reaches past its claim.
+        # A platform admin's own authority reaches past its claim, except the
+        # `write_namespaces` the gate holds it to.
         (_token(org="home", namespaces=("a",), roles=(Role.PLATFORM_ADMIN,)), True, []),
+        (
+            _token(org="home", write_namespaces=("b",), roles=(Role.PLATFORM_ADMIN,)),
+            True,
+            ["b"],
+        ),
         # A claim of no namespace admits nothing; a namespace admin everywhere by claim is
         # not an org admin; a scoped token carries no org authority, whatever its roles.
         (_token(namespaces=()), False, []),
@@ -367,8 +380,9 @@ async def test_the_statement_on_clickhouse_local() -> None:
     elevation) carry `has_admin`. With `without_admin` it adds the requests on namespaces
     with no live admin (`orphan`'s admin grant is revoked), within the claim, never on a
     directory row that is restricted, inactive or missing, never boss's own request, and
-    never on a namespace someone else administers. A full window's cursor starts the next
-    after its last row."""
+    never on a namespace someone else administers; a namespace boss administers is read
+    with no directory row (`bare`). A full window's cursor starts the next after its last
+    row, requests in the same second ordered by namespace, then subject."""
     from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
     if CLICKHOUSE is None:
@@ -388,10 +402,14 @@ async def test_the_statement_on_clickhouse_local() -> None:
         ("own", "hal", "viewer", "07:00", "NULL", "'active', 'writer', '2026-09-18 10:00:00'"),
         ("orphan", "old", "admin", "06:00", "'2026-09-18 07:00:00'", admin),
         ("orphan", "bob", "writer", "12:00", "NULL", f"{pending}, '2026-09-18 12:00:00'"),
+        ("orphan", "ivy", "writer", "12:00", "NULL", f"{pending}, '2026-09-18 12:00:00'"),
         ("orphan", "boss", "writer", "13:00", "NULL", f"{pending}, '2026-09-18 13:00:00'"),
         ("adminned", "ann", "admin", "08:00", "NULL", admin),
         ("adminned", "carol", "writer", "11:00", "NULL", f"{pending}, '2026-09-18 11:00:00'"),
         ("other", "fay", "writer", "11:30", "NULL", f"{pending}, '2026-09-18 11:30:00'"),
+        ("other", "kim", "writer", "12:00", "NULL", f"{pending}, '2026-09-18 12:00:00'"),
+        ("bare", "boss", "admin", "08:00", "NULL", admin),
+        ("bare", "jo", "writer", "08:30", "NULL", f"{pending}, '2026-09-18 08:30:00'"),
         ("secret", "dan", "writer", "14:00", "NULL", f"{pending}, '2026-09-18 14:00:00'"),
         ("gone", "eve", "writer", "15:00", "NULL", f"{pending}, '2026-09-18 15:00:00'"),
         ("nodir", "gus", "writer", "16:00", "NULL", f"{pending}, '2026-09-18 16:00:00'"),
@@ -419,21 +437,22 @@ async def test_the_statement_on_clickhouse_local() -> None:
         assert cursor is None
         return [(r.namespace, r.subject, r.has_admin) for r in rows]
 
-    own = [("own", "hal", True), ("own", "req", True)]
+    own = [("own", "hal", True), ("own", "req", True), ("bare", "jo", True)]
+    noon = [("other", "kim", False), ("orphan", "ivy", False), ("orphan", "bob", False)]
     assert await read(False, []) == own
-    assert await read(True, []) == [("orphan", "bob", False), ("other", "fay", False), *own]
-    assert await read(True, ["orphan"]) == [("orphan", "bob", False), *own]
+    assert await read(True, []) == [*noon, ("other", "fay", False), *own]
+    assert await read(True, ["orphan"]) == [*noon[1:], *own]
 
     paged: list[tuple[str, str]] = []
     after: grants_repo.PendingCursor | None = None
-    for _ in range(6):
+    for _ in range(10):
         rows, after = await grants_repo.pending_to_decide(
             ORG, ["boss"], without_admin=True, claim=[], after=after, limit=1, ch=ch
         )
         paged += [(r.namespace, r.subject) for r in rows]
         if after is None:
             break
-    assert paged == [("orphan", "bob"), ("other", "fay"), ("own", "hal"), ("own", "req")]
+    assert paged == [(n, s) for n, s, _ in [*noon, ("other", "fay", False), *own]]
 
 
 @pytest.mark.asyncio

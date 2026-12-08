@@ -41,17 +41,17 @@ async def handle_namespace_join(
     """Self-grant a role on a namespace, or ask its admins for it.
 
     Under the namespace's resolved rule (`join_policy.join_gate`), `viewer` on an open
-    namespace whose directory row is not restricted is active at once and a join for more
-    than the caller holds waits for an admin: a caller with no live grant has no access
-    meanwhile, and a member keeps the role they hold. A request for more stays on file when
-    `viewer` is granted at once beside it. A closed namespace refuses the join, and to a
-    caller with no grant or request there it answers as an absent name does. One whose row
-    is restricted also answers a caller with no grant or request there as an absent name
-    does, unless it is a repository whose rule resolves to `approval`. A collection and a
-    repository `writer` join are refused. A new request emails the namespace's admins
-    (`invites.tell_admins`). On a namespace with no admin it waits on the org's admins
-    (`grants.pending_for_me`), and one on a restricted namespace with no admin, which no
-    org authority reaches, is refused.
+    namespace that is not restricted (by its directory row or its repository config) is
+    active at once and a join for more than the caller holds waits for an admin: a caller
+    with no live grant has no access meanwhile, and a member keeps the role they hold. A
+    request for more stays on file when `viewer` is granted at once beside it. A closed
+    namespace refuses the join, and to a caller with no grant or request there it answers
+    as an absent name does. A restricted one also answers a caller with no grant or
+    request there as an absent name does, unless it is a repository whose rule resolves
+    to `approval`. A collection and a repository `writer` join are refused. A new request
+    emails the namespace's admins (`invites.tell_admins`). On a namespace with no admin it
+    waits on the org's admins (`grants.pending_for_me`), and one on a restricted namespace
+    with no admin, which no org authority reaches, is refused.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -132,8 +132,7 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
             f"namespace {input.namespace!r} is closed to self-join; ask an admin for a grant",
             join_policy=policy,
         )
-    # A namespace whose directory row is restricted grants nothing by itself, whatever its
-    # rule says.
+    # A restricted namespace grants nothing by itself, whatever its rule says.
     gated = decision == "pending" or restricted
     now = datetime.now(UTC).replace(tzinfo=None)
 

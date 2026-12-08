@@ -233,7 +233,7 @@ Self-join a namespace or ask its admins for a role, writer unless role names ano
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `role` | `Literal['viewer', 'writer', 'admin']` | `'writer'` | Role to self-grant or ask for, writer by default: viewer on an open namespace whose directory row is not restricted is active at once, and a join for more than the caller holds waits for an admin's grants.approve. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | `'writer'` | Role to self-grant or ask for, writer by default: viewer on an open namespace that is not restricted (by its directory row or its repository config) is active at once, and a join for more than the caller holds waits for an admin's… |
 | `subject` | `str \| None` | `None` | Dev-mode override; ignored when a JWT is present. |
 
 | Output field | Type | Meaning |

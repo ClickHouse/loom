@@ -691,7 +691,7 @@ export async function listGrants(
   );
 }
 
-/** Every pending request in the namespaces the caller administers, org-wide, in one call
+/** The newest pending requests in the namespaces the caller administers, org-wide, in one call
  *  — instead of a `grants.list` per administered namespace. An org admin also gets the
  *  requests on namespaces with no admin that they may decide (`has_admin: false`). */
 export interface PendingApproval {

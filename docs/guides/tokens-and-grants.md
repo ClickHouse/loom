@@ -474,8 +474,9 @@ be admitted at once on an open namespace) and decides as below:
 | `approval` | pending        | pending                 |
 | `closed`   | refused        | refused                 |
 
-A namespace whose directory row is restricted admits nobody at once: unless its rule is
-`closed`, a join for more than a caller holds there waits for an admin, as on `approval`,
+A restricted namespace (by its directory row or, for a repository, its config) admits
+nobody at once: unless its rule is `closed`, a join for more than a caller holds there
+waits for an admin, as on `approval`,
 and to a caller with no grant or request there it answers as for an absent name, except a
 repository whose rule resolves to `approval`, which takes their request.
 
