@@ -45,7 +45,11 @@ from typing import Any, Literal
 from server.core import pg
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
-from server.core.errors import PastTimeUnsupportedError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    PastTimeUnsupportedError,
+    ValidationError,
+)
 from server.core.past_time import (
     Coverage,
     Gap,
@@ -880,6 +884,11 @@ _READ_KEYS_MAX = 4096
 # A key the guards drop is not counted, so a dropped key moves no page's end.
 # not a setting: bounds what one request reads of a scope whose keys it does not list
 _UNLISTED_KEYS_MAX = 1000
+# The most times one request reads a page whose runs read different erasure fences. Two
+# erasures may land during one page; while more keep landing, each reading would send
+# the naming statement again, whose cost is the scope's.
+# not a setting: bounds the scope-wide statements one request sends while erasures land
+_PAGE_READINGS_MAX = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -1084,7 +1093,10 @@ async def read_scope(
     fence of an earlier run lacked. The page is then read again from `after`: no entry
     judged before an erasure the page has read is served, and a page that reads an
     erasure of the namespace answers as the first page of an erased namespace does. A
-    page of one run reads the ledger once.
+    page of one run reads the ledger once. A page is read at most `_PAGE_READINGS_MAX`
+    times: when every reading met an erasure the reading before it lacked, the request
+    is refused with a 503 the caller retries, since nothing else ends a request while
+    erasures keep landing in the org.
 
     Under the Postgres authority the page first waits at the barrier a read by key waits
     at (`_admit`), so a key whose write answered a moment ago is named. The statements
@@ -1092,10 +1104,15 @@ async def read_scope(
     never read in part. A store that fails fails the request."""
     page = _PageRead(query, instants, stated_dates_only, rule, int(time.time()), utc_now())
     await _admit(query.org, query.namespace)
-    while True:
+    for _ in range(_PAGE_READINGS_MAX):
         answer = await _under_one_fence(page, after, limit, lists)
         if answer is not None:
             return answer
+    raise BackendUnavailableError(
+        f"the erasure ledger changed during each of {_PAGE_READINGS_MAX} readings of the "
+        "page; retry shortly",
+        operation="erasure_ledger",
+    )
 
 
 async def _under_one_fence(

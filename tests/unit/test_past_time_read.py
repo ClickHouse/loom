@@ -2164,6 +2164,41 @@ async def test_an_erasure_that_lands_between_two_reads_of_a_page_fences_the_whol
     assert (one_run.listed, one_run.more, len(reads)) == ((("a", "Bob", "-", "k1"),), True, 1)
 
 
+async def test_a_page_whose_every_reading_meets_a_new_erasure_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page of two runs of keys while the org's users are erased one after another:
+    every read of the ledger holds a user the read before it lacked, so no reading of
+    the page ends under one fence. The page is read a bounded number of times and the
+    request is then refused with a 503 the caller retries. A page read until the
+    erasures stop would send the naming statement, whose cost is the scope's, for as
+    long as they arrive."""
+    from server.core.errors import BackendUnavailableError
+
+    held = {
+        ("a", "Bob", "-", "k1"): "live",
+        ("a", "Carol", "-", "k2"): "behind",
+        ("a", "Carol", "-", "k3"): "behind",
+        ("a", "Carol", "-", "k4"): "live",
+        ("a", "Carol", "-", "k5"): "live",
+    }
+    sent = _stub_scope(monkeypatch, held)
+    reads: list[int] = []
+
+    async def _ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
+        reads.append(1)
+        erased = [("user_id", f"erased-{n}") for n in range(len(reads))]
+        return erased, [[] for _ in probes]
+
+    monkeypatch.setattr(past_time.store, "ledger_and_sizes", _ledger)
+    with pytest.raises(BackendUnavailableError) as refused:
+        await _page(limit=2)
+    assert (refused.value.status_code, refused.value.code) == (503, "BACKEND_UNAVAILABLE")
+    # Each reading names the three keys a page of two reads first, then the keys after.
+    assert sent.named == [3, 4096] * 3
+    assert len(reads) == 2 * 3
+
+
 async def test_the_cursor_continues_after_the_last_key_listed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

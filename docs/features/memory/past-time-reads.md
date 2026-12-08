@@ -96,7 +96,8 @@ call and a `verdict` for each key; `missing` lists the keys with `found: false`.
 
 A gap of a list carries `count`, the number of the page's keys it applies to. A list
 counts a key under `below_precision` when the two rows differ in status, delete stamp
-or content hash, or in what a filter of the request tests: `memory_type`, `tags`,
+or content hash. A list with `known_as_of` and no `as_of` also counts a key whose two
+rows differ in what a filter of the request tests: `memory_type`, `tags`,
 `source_trace` or `pinned_only`. The key is then judged as a read of it is, never by
 either row alone.
 
@@ -220,7 +221,10 @@ several runs reads the ledger after each run, and when a later run finds an eras
 runs before it did not, the page is read again from its position. No entry judged
 before that erasure is returned, and under an erasure that may reach the namespace the
 page is empty with no `next_cursor`, as the first page of such a namespace is. A page
-of one run reads the ledger once.
+of one run reads the ledger once. A page is read at most three times: while erasures
+keep arriving in the org, so that each of the three readings finds one the reading
+before it did not, the request fails with a 503 `BACKEND_UNAVAILABLE`; send it again
+once the erasures have landed.
 
 Measured on namespaces of keys with ten versions each, written by five agents for
 1,000 users, for the first page of 100 of the whole namespace with no filter, over 20

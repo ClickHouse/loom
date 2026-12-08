@@ -18,7 +18,7 @@ statements above, which do read with `FINAL`.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -410,7 +410,7 @@ _UNFENCED = f"""
               WHERE org = {{org:String}} AND scope_type = 'user_id' AND {UNFINISHED_SINCE})"""
 
 
-def _state(tested: Sequence[str] = ()) -> str:
+def _state(tested: Iterable[str]) -> str:
     """A row's state, as one number: rows that share a key and a version and differ in
     status, delete stamp, content hash or any of `tested`, the columns a list's head
     filters test, differ in it. A row's state then covers every column the statement
@@ -507,7 +507,7 @@ def scope_reduction(
         if head.tag_filter is not None:
             tested["head_tags"] = "tags"
             having.append(tag_where(head.tag_filter, params, "head_tags"))
-    state = _state(list(tested.values()))
+    state = _state(tested.values())
     columns = ",\n               ".join(
         f"{_head_of(c, state)} AS {name}" for name, c in (heads | tested).items()
     )
