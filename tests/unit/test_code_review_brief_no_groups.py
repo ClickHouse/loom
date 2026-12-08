@@ -178,6 +178,9 @@ class _Repo:
             {"from_symbol_id": "s-parse", "to_symbol_id": "s-outside", "edge_kind": "calls"},
         ]
 
+    async def symbol_stats(self, org: str, ns: str, ids: list[str]) -> dict[str, dict[str, Any]]:
+        return {}  # the weekly fan-in statistics are off
+
     async def unit_risk_rows(self, org: str, ns: str, ids: list[str]) -> dict[str, dict[str, Any]]:
         self.calls.append(("unit_risk_rows", sorted(ids)))
         return {}

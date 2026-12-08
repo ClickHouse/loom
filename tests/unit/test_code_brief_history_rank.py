@@ -1,5 +1,5 @@
 """The review brief's history section is ordered by what the PR changed: a regression PR
-that last touched the changed lines first, and a hub's record, whose fixes are mostly its
+that last touched the lines it deletes or replaces first, and a hub's record, whose fixes are mostly its
 callers', last (`review_brief_build._rank_history`)."""
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ def _blame(path: str, blamed: dict[int, int]) -> dict[str, Any]:
     return {"rows": [{"path": path, "candidates": candidates}]}
 
 
-def test_a_regression_pr_that_last_touched_the_changed_lines_ranks_first():
+def test_a_regression_pr_that_last_touched_the_replaced_lines_ranks_first():
     hub = _row("DB::Exception::Exception", "src/Common/Exception.cpp", [11, 12])
     masking = _row("DB::mask", "src/Parsers/mask.cpp", [21, 22, 23])
     history = {"rows": [hub, masking]}
@@ -47,7 +47,7 @@ def test_a_row_with_a_blamed_pr_moves_ahead_of_a_row_the_counts_put_first():
     assert [r["qualified_name"] for r in history["rows"]] == ["DB::g", "DB::f"]
 
 
-def test_a_hub_that_shares_a_changed_line_keeps_its_place():
+def test_a_hub_that_shares_a_blamed_line_keeps_its_place():
     hub = _row("DB::Exception::Exception", "src/Common/Exception.cpp", [11])
     other = _row("DB::f", "src/f.cpp", [31])
     history = {"rows": [hub, other]}
@@ -62,6 +62,18 @@ def test_a_hub_that_shares_a_changed_line_keeps_its_place():
     }
     review_brief_build._rank_history(history, blame, {(hub["qualified_name"], hub["path"])})
     assert [r["qualified_name"] for r in history["rows"]] == ["DB::Exception::Exception", "DB::f"]
+
+
+def test_lines_blamed_sums_the_files_ranges():
+    row = _row("DB::f", "src/f.cpp", [31])
+    blame = {
+        "rows": [
+            {"path": "src/f.cpp", "candidates": [{"pr_number": 31, "lines_blamed": 2}]},
+            {"path": "src/f.cpp", "candidates": [{"pr_number": 31, "lines_blamed": 3}]},
+        ]
+    }
+    review_brief_build._rank_history({"rows": [row]}, blame, set())
+    assert row["regression_prs"][0]["lines_blamed"] == 5
 
 
 def test_a_candidate_that_blames_no_line_ranks_nothing():

@@ -1012,6 +1012,28 @@ async def test_a_name_count_reaches_the_row_through_another_id_of_its_key() -> N
     assert "fan_in_name" not in rows["DB::Settings::dump"]
 
 
+class _StatsDownRepo(_Repo):
+    async def symbol_stats(self, org: str, ns: str, ids: list[str]) -> dict[str, dict[str, Any]]:
+        raise RuntimeError("stats down")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_fan_in_read_keeps_the_brief_unstored_and_decides_nothing() -> None:
+    """Without the stats no row is a hub, so the history is read in hop-1 order: the read
+    is named, which keeps the brief unstored, and no verdict rests on it."""
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_Calls(),
+        repo=_StatsDownRepo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    symbols = payload["sections"]["symbols"]
+    assert symbols["failed"] == ["symbol_stats:RuntimeError"]
+    assert "symbol_stats:RuntimeError" not in symbols["causes"]
+    assert symbols["rows"][0]["callers_hop1"] == 7 and "fan_in_name" not in symbols["rows"][0]
+
+
 class _BlamedHistoryCalls(_Calls):
     """`_Calls` whose loadDataParts record names the PR the blame section blames too."""
 
