@@ -1291,6 +1291,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("namespace.snapshot", true, false, &["org"], &["namespace"]),
     ("namespace.restore", true, false, &["org"], &[]),
     ("namespace.rollback", false, false, &["org"], &[]),
+    (
+        "namespace.history_coverage",
+        true,
+        true,
+        &["org"],
+        &["namespace"],
+    ),
     ("namespace.taxonomy", true, true, &["org"], &["namespace"]),
     (
         "namespace.register_category",
@@ -2312,6 +2319,11 @@ pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
     ),
     ("memory.get_by_id", &["known_as_of", "as_of"], "coverage"),
     ("memory.list", &["known_as_of", "as_of"], "coverage"),
+    (
+        "namespace.history_coverage",
+        &["known_as_of", "as_of"],
+        "coverage",
+    ),
 ];
 
 pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
@@ -54899,6 +54911,123 @@ impl NamespaceGuideSetInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceHistoryCoverageOutput {
+    pub coverage: Coverage,
+    #[serde(default = "default_namespace_history_coverage_output_coverage_start")]
+    pub coverage_start: Option<Coverage>,
+    #[serde(default = "default_namespace_history_coverage_output_changes")]
+    pub changes: Option<std::collections::HashMap<String, Integer>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceHistoryCoverageInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub known_as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+}
+impl Default for NamespaceHistoryCoverageInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl NamespaceHistoryCoverageInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            known_as_of: None,
+            as_of: None,
+            since: None,
+            until: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn known_as_of(mut self, known_as_of: impl Into<String>) -> Self {
+        self.known_as_of = Some(Some(known_as_of.into()));
+        self
+    }
+    pub fn known_as_of_null(mut self) -> Self {
+        self.known_as_of = Some(None);
+        self
+    }
+    pub fn as_of(mut self, as_of: impl Into<String>) -> Self {
+        self.as_of = Some(Some(as_of.into()));
+        self
+    }
+    pub fn as_of_null(mut self) -> Self {
+        self.as_of = Some(None);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<NamespaceHistoryCoverageOutput>, crate::CallFailure> {
+        client
+            .call("namespace.history_coverage", &self, options)
+            .await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum InventoryScopeReadScope {
@@ -80134,6 +80263,13 @@ fn default_namespace_guide_set_output_namespace_guide_get_output_updated_at() ->
 }
 fn default_namespace_guide_set_output_current(
 ) -> Option<NamespaceGuideSetOutputNamespaceGuideGetOutput> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_history_coverage_output_coverage_start() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_history_coverage_output_changes(
+) -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_inventory_section_reason() -> String {

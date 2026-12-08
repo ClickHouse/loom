@@ -4845,6 +4845,57 @@ def test_memory_changes_other_namespace(control_plane_url, seed, tokens) -> None
         )
 
 
+def test_coverage_other_namespace_is_missing(control_plane_url, seed, tokens) -> None:
+    """namespace.history_coverage states where tenant A's history starts and how many
+    keys changed. A caller of another namespace or another org is answered for A's
+    namespace as it is for a namespace that does not exist: the same status and code,
+    and on a 200 the same block with no bound and no count. Fails when the answer for a
+    namespace the caller may not read differs from that, or carries a bound or count."""
+    since = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    scope = {"org": seed.org, "namespace": seed.ns_a}
+    own = _post(control_plane_url, tokens["a_writer"], "namespace.history_coverage", scope)
+    assert own.status_code == 200, own.text
+    assert own.json()["coverage"]["kinds"][0]["retained_from"] is not None, own.text
+    counted = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "namespace.history_coverage",
+        {**scope, "since": since},
+    )
+    assert counted.status_code == 200 and sum(counted.json()["changes"].values()) > 0, counted.text
+    absent = f"never-registered-{uuid.uuid4().hex[:8]}"
+
+    def unnamed(r: httpx.Response, namespace: str) -> typing.Any:
+        """The answer with the namespace it was asked about, and the times of the
+        request, left out: the status, the code and every bound and count remain."""
+        if r.status_code != 200:
+            return r.status_code, r.json()["detail"]["code"]
+        body = r.json()
+        for block in (body["coverage"], body["coverage_start"]):
+            if block is None:
+                continue
+            assert block["namespace"] == namespace, r.text
+            assert block["kinds"][0]["retained_from"] is None, r.text
+            for field in ("namespace", "summary", "known_as_of", "precision"):
+                del block[field]
+        assert set((body["changes"] or {}).values()) <= {0}, r.text
+        return 200, body
+
+    for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+        for asked in ({}, {"since": since}):
+            held = _post(
+                control_plane_url, tokens[who], "namespace.history_coverage", {**scope, **asked}
+            )
+            missing = _post(
+                control_plane_url,
+                tokens[who],
+                "namespace.history_coverage",
+                {"org": seed.org, "namespace": absent, **asked},
+            )
+            assert not seed.leaked(held.text), (who, held.text)
+            assert unnamed(held, seed.ns_a) == unnamed(missing, absent), (who, held.text)
+
+
 def _narrowed_changes(
     control_plane_url: str, ch_client, scope: str
 ) -> tuple[typing.Callable[..., httpx.Response], str, str]:
