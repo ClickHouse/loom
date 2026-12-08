@@ -35,6 +35,7 @@ _WRITES = {
     "code.repo.add",
     "code.repo.add_branch",
     "code.repo.remove",
+    "code.repo.remove_all",
     "tracker.source.add",
     "tracker.source.check",
     "tracker.source.rotate",

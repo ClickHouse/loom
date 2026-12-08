@@ -6,6 +6,10 @@ import {
   buildRecordFacet,
   maintainsOutOfScope,
   primaryAction,
+  retireAllMessage,
+  retireAllSummary,
+  retireAllTargets,
+  retireMessage,
   verbForState,
 } from "./repositoryCard";
 import type { TrackerSource, TrackerSourceNamespace } from "./trackerSources";
@@ -274,5 +278,55 @@ describe("maintaining out of scope (`unreadable_reason`)", () => {
     expect(maintainsOutOfScope({ unreadable_reason: "token_scope", my_role: "viewer" })).toBe(false);
     expect(maintainsOutOfScope({ unreadable_reason: "not_member", my_role: "admin" })).toBe(false);
     expect(maintainsOutOfScope({ my_role: "admin" })).toBe(false);
+  });
+});
+
+describe("retireMessage", () => {
+  it("a configured index's confirmation says its configuration still lists it", () => {
+    const added = retireMessage({ namespace: "code-w", source: "registry" }, "branch");
+    expect(added).toContain("The index code-w is retired now");
+    expect(added).not.toContain("deployment config");
+    const configured = retireMessage({ namespace: "code-w", source: "config" }, "repository");
+    expect(configured).toContain("adding the repository again re-indexes from scratch");
+    expect(configured).toContain("The deployment config still lists this index");
+    expect(configured).toContain("an operator should remove its entry there");
+  });
+});
+
+describe("retireAllMessage and retireAllSummary", () => {
+  it("names every branch's namespace, and the configured ones' operator step", () => {
+    const branches = [
+      { namespace: "code-w", branch: "main", source: "registry" },
+      { namespace: "code-w-1-2", branch: "1.2", source: "config" },
+    ] as const;
+    const text = retireAllMessage("acme/w", branches);
+    expect(text).toContain("Every branch of acme/w you maintain is retired now: code-w (main), code-w-1-2 (1.2).");
+    expect(text).toContain("an operator should remove their entries there");
+    expect(retireAllMessage("acme/w", [branches[0]])).not.toContain("deployment config");
+  });
+
+  it("reports what was retired, then each branch that was not", () => {
+    expect(retireAllSummary({ repo: "acme/w", removed: [{ namespace: "code-w" }], refused: [] })).toBe(
+      "Retired 1 branch of acme/w · its rows are purging in the background",
+    );
+    expect(
+      retireAllSummary({
+        repo: "acme/w",
+        removed: [{ namespace: "code-w" }, { namespace: "code-w-2" }],
+        refused: [{ namespace: "code-w-1-2", message: "retired, and not erased" }],
+      }),
+    ).toBe("Retired 2 branches of acme/w · code-w-1-2: retired, and not erased");
+  });
+
+  it("retires the branches the caller administers, under the anchor's exact name", () => {
+    const b = (namespace: string, repo: string, my_role: string) => ({ namespace, repo, my_role });
+    const branches = [
+      b("code-w-1-1", "acme/w", "viewer"),
+      b("code-w", "acme/w", "admin"),
+      b("code-w-2", "Acme/W", "admin"),
+      b("code-w-1-2", "acme/w", "admin"),
+    ];
+    expect(retireAllTargets(branches).map((r) => r.namespace)).toEqual(["code-w", "code-w-1-2"]);
+    expect(retireAllTargets([b("code-w", "acme/w", "writer")])).toEqual([]);
   });
 });

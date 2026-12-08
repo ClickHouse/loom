@@ -77,7 +77,8 @@ chunks carry a vector; until then `code.search` answers lexically
 | `code.repo.add_branch`      | admin  | index another branch of a repository you maintain; it inherits remote, token, prefixes and access, and reuses its source's embeddings                     |
 | `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                       |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))           |
-| `code.repo.remove`          | admin  | retire a self-service index; `confirm` must equal the namespace                                                                                           |
+| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                 |
+| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                            |
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
@@ -155,9 +156,39 @@ Rules:
 - A private repository's token is stored encrypted with a key derived from
   `LOOM_JWT_SECRET` and never returned. Rotating that secret makes stored tokens
   unusable until a maintainer enters them again.
-- `code.repo.remove` retires the registry rows and purges every `code_*` row of the
-  namespace through a resumable erasure saga. The mirror is deleted when no other branch
-  uses it. An operator-configured entry is refused with `REPO_FROM_CONFIG`.
+- `code.repo.remove` retires the registry rows, deletes the namespace and erases
+  everything in it, the `code_*` rows and any memories and documents stored there,
+  through a resumable erasure saga. The mirror is deleted when no other branch uses it.
+- An admin of an operator-configured entry (`LOOM_CODE_REPOS_JSON` or `LOOM_CODE_REPO`)
+  retires it the same way. The retirement is a removed page row for the namespace in
+  `loom.code_repos`, so every replica stops listing, indexing and serving the entry
+  while the configuration still lists it, and logs once that it skips the entry. An
+  operator then removes the entry from the configuration. An entry whose namespace's
+  directory row is missing or not `kind = code` is refused with `REPO_NAMESPACE_SHARED`.
+  The code plane writes a `code` row only for a name with no directory row, so a
+  namespace registered for something else first is refused. Rows written under a name
+  that had no directory row of its own are not told apart. Retiring the entry of
+  `LOOM_CODE_NAMESPACE` also ends that default: a code call that names no namespace is
+  refused with `DEFAULT_NAMESPACE_REFUSED`.
+- `code.repo.remove_all` retires the listed `namespaces` (up to 500), branches of one
+  repository, in one call: `namespace` is any branch's index and `confirm` is the
+  repository's name. No unlisted branch is retired. ADMIN is checked on each listed
+  branch's namespace; one the caller does not administer is listed in `refused` as
+  `NOT_A_REPO`, as a namespace that is no branch of the repository is, and a role that
+  cannot be verified refuses the call before anything is retired. A branch that cannot
+  be retired is listed in `refused` with the code `code.repo.remove` would answer, and
+  the others are retired. One erasure saga purges every retired branch; if it cannot
+  start, each of them is listed in `refused`, and `erasure.request` erases it. The
+  dashboard offers it as **Remove repository…** in the repository's menu and **Retire
+  every branch…** on the Access tab, and sends the namespaces its confirmation names.
+- Adding the repository again from the page re-indexes it from scratch under the
+  namespace the page derives for the repository and branch. When that is the retired
+  namespace, the retirement ends there; an entry retired under another name stays
+  skipped until it leaves the configuration.
+- With self-service off no registry is read: `code.repo.remove` refuses an operator
+  entry with `REPO_FROM_CONFIG`, and an entry retired earlier is listed and indexed
+  again. Remove a retired entry from the configuration before switching self-service
+  off.
 - `LOOM_CODE_SELF_SERVICE_ENABLED=false` removes the feature (`SELF_SERVICE_OFF`).
 - `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` leaves `code.repo.remote_branches`,
   `code.repo.add` and `code.repo.add_branch` to platform admins, beyond the role each op
@@ -168,10 +199,11 @@ Rules:
   with auth off, when no transport asks for a token. With auth on it is refused like any
   caller that is not a platform admin. The other `code.repo.*` ops keep their namespace
   admin gate, and the platform admin who added a repository is its first maintainer.
-- `LOOM_CODE_INTEL_ENABLED=false` refuses every `code.repo.*` op but `code.repo.remove`,
-  with `PRECONDITION_FAILED`, as it does every other `code.*` op. A retirement with the
-  switch off purges the index and this replica's mirror; the other replicas sweep their
-  copy of the mirror only once code intelligence is on again.
+- `LOOM_CODE_INTEL_ENABLED=false` refuses every `code.repo.*` op but `code.repo.remove`
+  and `code.repo.remove_all`, with `PRECONDITION_FAILED`, as it does every other
+  `code.*` op. A retirement with the switch off purges the index and this replica's
+  mirror; the other replicas sweep their copy of the mirror only once code intelligence
+  is on again.
 
 Add a public repository and a release branch in one call:
 
@@ -245,7 +277,7 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 
 | Symptom                                           | Cause and fix                                                                                                                                                                                                                                                          |
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A configured entry never indexes                  | no `git_head` watermark: run `loom code init` and `loom code backfill`; or the namespace was added from the page (removed since or not), and the log says the entry is skipped: list it under another namespace                                                        |
+| A configured entry never indexes                  | no `git_head` watermark: run `loom code init` and `loom code backfill`; or the namespace was added or retired on the page, and the log says the entry is skipped: remove it from the configuration, or list it under another namespace                                 |
 | Adding a repository answers `SANDBOX_UNAVAILABLE` | this deployment cannot run the sandbox: list the repository in `LOOM_CODE_REPOS_JSON` instead (unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which skips those too), or see the [sandbox requirements](../../operations/code-index-operations.md#repository-job-sandbox) |
 | Adding a repository answers `AUTH_INSUFFICIENT`   | the message names `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`: only platform admins add repositories and branches on this deployment, with a token of their own that is not scoped to namespaces                                                                      |
 | A self-service card stays at `error`              | read `stage_detail` in `code.repos`; a failed clone retries next pass (timeout `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S`)                                                                                                                                                  |

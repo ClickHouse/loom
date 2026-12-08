@@ -202,7 +202,8 @@ async def begin_erasure(
     `in_progress` checkpoint and the `erasure.started` audit row. Returns what
     `run_saga` needs. Authorization is the caller's — `erasure.request`
     checks admin on the target first; `code.repo.remove` has
-    already passed the transport's ADMIN gate on the namespace it retires."""
+    already passed the transport's ADMIN gate on the namespace it retires, and
+    `code.repo.remove_all` checks ADMIN on each branch's namespace."""
     # A CLI process configured for another deployment's Postgres is refused here,
     # before the ledger row a recovery worker would later run.
     await pg.verify_deployment()
@@ -291,9 +292,9 @@ async def run_erasure_detached(input: ErasureRequestInput) -> str:
     """Register the saga and run it in the background; the
     caller gets the erasure id at once. Every step checkpoints, so a process
     that dies mid-saga leaves an `in_progress` row the erasure_recovery worker
-    resumes; `erasure.status` follows it. Used by `code.repo.remove`, whose
-    caller is a maintainer clicking a button, not an operator waiting on a
-    mutation."""
+    resumes; `erasure.status` follows it. Used by `code.repo.remove` and
+    `code.repo.remove_all`, whose caller is a maintainer clicking a button, not
+    an operator waiting on a mutation."""
     input, row, erasure_id, now = await begin_erasure(input)
     task = asyncio.create_task(
         run_saga(

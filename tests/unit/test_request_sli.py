@@ -1258,6 +1258,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/symbol/symbol.py", "_dependency_presence", never),
         # (a remote's indexed branches, naming only namespaces the caller reads)
         ("server/code/app/repo_admin.py", "_indexed_branches", never),
+        # (a repository's branches to retire; a role it cannot verify answers a 503)
+        ("server/code/app/repo_admin.py", "handle_code_repo_remove_all", never),
         # (a listing the caller did not scope; an unread restricted set marks)
         ("server/auth/context.py", "restricted_hidden", cond),
         # The linked trackers, noted by the tracker gates (`identity: tracker_unverified`)

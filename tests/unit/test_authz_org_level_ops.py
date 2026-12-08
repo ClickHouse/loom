@@ -121,6 +121,7 @@ def test_no_viewer_starts_an_index_or_changes_who_reads_one() -> None:
         "code.repo.set_access",
         "code.repo.set_source",
         "code.repo.remove",
+        "code.repo.remove_all",
     ):
         op = OPERATIONS_BY_NAME[name]
         assert op.required_role >= Role.WRITER and not op.read_only, name

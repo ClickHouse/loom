@@ -845,17 +845,17 @@ def test_the_default_code_namespace_never_lands_on_a_member_branch(monkeypatch) 
     monkeypatch.setattr(repos, "_page_namespaces", frozenset())
     assert resolve_code_identity("", "") == (ORG, "code-weave")
     assert gate_ns("code.search") == "code-weave"
-    # A member added that namespace from the page: no call naming none lands there, and
-    # an op that takes no namespace is not refused for it.
+    # A member added that namespace from the page, or a maintainer retired it there: no
+    # call naming none lands there, and an op that takes no namespace is not refused for it.
     monkeypatch.setattr(repos, "_page_namespaces", frozenset({(ORG, "code-weave")}))
-    with pytest.raises(ValidationError, match="added from the Repositories page"):
+    with pytest.raises(ValidationError, match="added or retired on the Repositories page"):
         resolve_code_identity("", "")
     for op in ("code.search", "code.repos", "code.repo.add", "code.repo.remote_branches"):
         assert gate_ns(op) is None, op
     assert resolve_code_identity("", "code-weave") == (ORG, "code-weave")  # named: authz ran
     _, ns, why = asyncio.run(test_signal._code_namespace_authorized(ORG, ""))
-    assert ns == "" and "added from the Repositories page" in why
-    with pytest.raises(SystemExit, match="added from the Repositories page"):
+    assert ns == "" and "added or retired on the Repositories page" in why
+    with pytest.raises(SystemExit, match="added or retired on the Repositories page"):
         code_run._identity(argparse.Namespace(org="", namespace=""))
     # Unread, a member's namespace is not known yet.
     monkeypatch.setattr(repos, "_page_namespaces", frozenset())

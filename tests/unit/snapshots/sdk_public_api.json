@@ -455,6 +455,10 @@
               "body",
               "options"
             ],
+            "repo_remove_all": [
+              "body",
+              "options"
+            ],
             "repo_set_access": [
               "body",
               "options"

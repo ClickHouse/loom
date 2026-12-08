@@ -71,6 +71,8 @@ from server.code.api.models_repos import (
     CodeRepoAddOutput,
     CodeRepoRemoteBranchesInput,
     CodeRepoRemoteBranchesOutput,
+    CodeRepoRemoveAllInput,
+    CodeRepoRemoveAllOutput,
     CodeRepoRemoveInput,
     CodeRepoRemoveOutput,
     CodeRepoSetAccessInput,
@@ -171,9 +173,11 @@ from server.code.app.repo_admin import (
     handle_code_repo_add_branch,
     handle_code_repo_remote_branches,
     handle_code_repo_remove,
+    handle_code_repo_remove_all,
     handle_code_repo_set_access,
     handle_code_repo_set_source,
     repo_add_audit_subject,
+    repo_remove_all_audit_subject,
 )
 from server.code.app.repos import handle_code_repos
 from server.code.app.review_brief import handle_code_review_brief
@@ -578,6 +582,18 @@ OPERATIONS: list[Operation] = [
         idempotent=True,
         required_role=Role.ADMIN,
         audit=True,
+    ),
+    Operation(
+        name="code.repo.remove_all",
+        input_model=CodeRepoRemoveAllInput,
+        output_model=CodeRepoRemoveAllOutput,
+        handler=handle_code_repo_remove_all,
+        idempotent=True,
+        required_role=Role.ADMIN,
+        audit=True,
+        audit_subject=repo_remove_all_audit_subject,
+        # One retirement per branch, then one erasure: past a 60 s client default.
+        client_timeout_s=300,
     ),
     Operation(
         name="code.repo.set_access",

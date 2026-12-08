@@ -130,7 +130,7 @@ show whether members do.
 | `AUTH_INSUFFICIENT` on a member's `code.*` read | the entry is not org-readable, and the member holds no grant on its namespace and no token whose claim covers it | set `org_readable` on the entry and restart, or give the member a `viewer` grant (`grants.create`) |
 | `REPO_NOT_INDEXED` on `code.repo.add_branch`    | the entry of `LOOM_CODE_REPOS_JSON` has no first index                                                           | run `loom code backfill` for it (step 3)                                                           |
 | `REPO_EXISTS` on `code.repo.add`                | the branch is indexed here already, by an entry of either route, or its namespace is taken                       | members read or join the index that exists                                                         |
-| `REPO_FROM_CONFIG` on `code.repo.remove`        | the index comes from `LOOM_CODE_REPOS_JSON`, which the operation does not retire                                 | take the entry out of `LOOM_CODE_REPOS_JSON`                                                       |
+| `REPO_FROM_CONFIG` on `code.repo.remove`        | the index comes from `LOOM_CODE_REPOS_JSON` and self-service is off, so no retirement would hold                 | take the entry out of `LOOM_CODE_REPOS_JSON`                                                       |
 
 Each code is in the [error reference](../reference/errors.md#error-codes).
 

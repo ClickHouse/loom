@@ -143,6 +143,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.repo.remove_all": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.repo.set_access": (
         "sdk_method",
         "dashboard",

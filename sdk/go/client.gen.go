@@ -500,11 +500,20 @@ type CodeRepoRemoteBranchesInput = wire.CodeRepoRemoteBranchesInput
 // CodeRepoRemoteBranchesOutput is the response from code.repo.remote_branches.
 type CodeRepoRemoteBranchesOutput = wire.CodeRepoRemoteBranchesOutput
 
+// CodeRepoRemoveAllInput is the request to code.repo.remove_all.
+type CodeRepoRemoveAllInput = wire.CodeRepoRemoveAllInput
+
+// CodeRepoRemoveAllOutput is the response from code.repo.remove_all.
+type CodeRepoRemoveAllOutput = wire.CodeRepoRemoveAllOutput
+
 // CodeRepoRemoveInput is the request to code.repo.remove.
 type CodeRepoRemoveInput = wire.CodeRepoRemoveInput
 
 // CodeRepoRemoveOutput is the response from code.repo.remove.
 type CodeRepoRemoveOutput = wire.CodeRepoRemoveOutput
+
+// CodeRepoRemoveRefused is a model used by Loom operations.
+type CodeRepoRemoveRefused = wire.CodeRepoRemoveRefused
 
 // CodeRepoSetAccessInput is the request to code.repo.set_access.
 type CodeRepoSetAccessInput = wire.CodeRepoSetAccessInput
@@ -2680,6 +2689,9 @@ type Message = wire.Message
 
 // MineEntry is a model used by Loom operations.
 type MineEntry = wire.MineEntry
+
+// ModelCodeRepoRemoveOutput is a model used by Loom operations.
+type ModelCodeRepoRemoveOutput = wire.ModelCodeRepoRemoveOutput
 
 // ModelMemoryGetOutput is a model used by Loom operations.
 type ModelMemoryGetOutput = wire.ModelMemoryGetOutput
@@ -4992,6 +5004,17 @@ func (s CodeService) RepoRemove(ctx context.Context, opts ...Option[CodeRepoRemo
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CodeRepoRemoveOutput](s.client, ctx, "code.repo.remove", in)
+}
+
+// RepoRemoveAll calls code.repo.remove_all.
+func (s CodeService) RepoRemoveAll(ctx context.Context, in CodeRepoRemoveAllInput) (*CodeRepoRemoveAllOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CodeRepoRemoveAllOutput](s.client, ctx, "code.repo.remove_all", in)
 }
 
 // RepoSetAccess calls code.repo.set_access.
@@ -10461,6 +10484,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.repo.add_branch":               {idempotent: false, readOnly: false},
 	"code.repo.remote_branches":          {idempotent: true, readOnly: true},
 	"code.repo.remove":                   {idempotent: true, readOnly: false},
+	"code.repo.remove_all":               {idempotent: true, readOnly: false},
 	"code.repo.set_access":               {idempotent: true, readOnly: false},
 	"code.repo.set_source":               {idempotent: true, readOnly: false},
 	"code.repos":                         {idempotent: true, readOnly: true},

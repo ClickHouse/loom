@@ -17,9 +17,9 @@ class CodeReposMixin(CodeRepoBase):
 
     async def registry_rows(self) -> list[dict[str, Any]]:
         """The rows the registry snapshot is read from, in one statement: every active
-        row, the columns a `RepoConfig` is built from, and the removed branches a member
-        added from the page, which an operator entry is never listed for
-        (`repos._with_registry`)."""
+        row, the columns a `RepoConfig` is built from, and the removed page rows (a branch
+        a member added, or an operator entry a maintainer retired), which an operator
+        entry is never listed for (`repos._with_registry`)."""
         rows: list[dict[str, Any]] = await self._ch.query_all(
             """
             -- A removed row's repository, remote, branch, paths, token, git proxy

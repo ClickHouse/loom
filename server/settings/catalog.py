@@ -6639,6 +6639,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.add_branch": 30000,
     "code.repo.remote_branches": 30000,
     "code.repo.remove": 30000,
+    # one retirement per branch the caller administers
+    "code.repo.remove_all": 120000,
     "code.repo.set_access": 5000,
     "code.repo.set_source": 3000,
     "code.repos": 800,

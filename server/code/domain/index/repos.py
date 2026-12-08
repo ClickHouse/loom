@@ -314,7 +314,8 @@ def registry_repos() -> list[RepoConfig]:
 
 
 _registry_namespaces: frozenset[tuple[str, str]] = frozenset()
-# Namespaces a member added from the page, active or removed (`set_registry_repos`).
+# Namespaces the page owns (`set_registry_repos`): a branch a member added, active or
+# removed, and an operator entry a maintainer retired (`repo_registry.retire_operator_entry`).
 _page_namespaces: frozenset[tuple[str, str]] = frozenset()
 # A read of loom.code_repos has reached the snapshot since the process started.
 _registry_loaded = False
@@ -333,7 +334,8 @@ def registry_namespaces() -> frozenset[tuple[str, str]]:
 
 def set_registry_repos(entries: list[RepoConfig], page: frozenset[tuple[str, str]]) -> None:
     """Replace the registry snapshot with a fresh read: the active entries, and the
-    (org, namespace) of every branch a member added from the page, removed ones too."""
+    (org, namespace) of every page row, removed ones too: a branch a member added, or an
+    operator entry a maintainer retired."""
     global _registry_repos, _registry_namespaces, _page_namespaces, _registry_loaded
     _registry_repos = list(entries)
     # An access row is not a branch (`_with_registry`).
@@ -345,8 +347,8 @@ def set_registry_repos(entries: list[RepoConfig], page: frozenset[tuple[str, str
 
 
 def page_namespaces() -> frozenset[tuple[str, str]]:
-    """(org, namespace) of every branch added from the page, removed ones too (no I/O);
-    empty while self-service is off."""
+    """(org, namespace) of every branch added from the page, removed ones too, and of every
+    operator entry retired there (no I/O); empty while self-service is off."""
     return _page_namespaces if settings.code_self_service_enabled else frozenset()
 
 
@@ -395,16 +397,17 @@ def require_registry_read() -> None:
 def default_code_namespace(org: str) -> str:
     """The deployment's code namespace (`code_namespace`), the default of a code call
     in `org` that names none. ValidationError when a member added that namespace from
-    the page: its operator entry is skipped (`_with_registry`), so the default never
-    lands on the member's branch. RegistryUnread while that is not known yet."""
+    the page or a maintainer retired it there: its operator entry is skipped
+    (`_with_registry`), so the default never lands on the member's branch or on a retired
+    index. RegistryUnread while that is not known yet."""
     ns = str(settings.code_namespace)
     if not ns:
         return ""
     require_registry_read()
     if (org, ns) in page_namespaces():
         raise ValidationError(
-            f"the default code namespace {org}/{ns} was added from the Repositories page "
-            "and is not this deployment's default; name the code namespace to read "
+            f"the default code namespace {org}/{ns} was added or retired on the Repositories "
+            "page and is not this deployment's default; name the code namespace to read "
             "(code.repos lists them)",
             code="DEFAULT_NAMESPACE_REFUSED",
         )
@@ -442,7 +445,8 @@ def config_entry(org: str, namespace: str) -> RepoConfig | None:
 def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
     """The operator's entries first, then the registry's. An entry whose namespace a
     member added from the page, even one removed since, is skipped: that member's
-    grants there must not become an operator entry's. A registry row for an entry's
+    grants there must not become an operator entry's. So is an entry a maintainer
+    retired, which leaves the same removed page row. A registry row for an entry's
     own namespace is a maintainer's ACCESS row: its classification and join policy win
     over the entry's (the entry keeps every other field), so the maintainer's decision
     survives every boot. An access row whose entry is gone is dropped."""
@@ -462,8 +466,9 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
             if c.label not in _skipped_logged:
                 _skipped_logged.add(c.label)
                 logger.warning(
-                    "code repo %s skipped: a member added that namespace from the "
-                    "Repositories page; list the entry under another namespace",
+                    "code repo %s skipped: its namespace was added or retired on the "
+                    "Repositories page; remove the entry from the deployment "
+                    "configuration, or list it under another namespace",
                     c.label,
                 )
             continue
