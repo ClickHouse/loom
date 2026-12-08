@@ -1091,9 +1091,8 @@ _RAISE_GRANT = "An admin of the namespace can raise the grant."
 _JOIN_READER = (
     "join it from the dashboard's Repositories page or with namespace.join and role viewer"
 )
-# The request is named as namespace.join alone, which replaces a request waiting there: the
-# dashboard asks for maintainer access on a repository's primary branch only, and on none
-# while a request waits.
+# The request is named as namespace.join alone: on the dashboard a branch whose request waits
+# offers only Withdraw, and namespace.join replaces that request.
 _ASK_MAINTAINERS = (
     "ask the repository's maintainers for maintainer access with namespace.join and role admin"
 )
@@ -1103,14 +1102,21 @@ def _join_hint(auth: AuthorizationClaims, *, reader: bool) -> str:
     """A repository's join as a refusal's remedy: a reader's, or where only a maintainer's
     grant admits the call, a request for it. A delegated token is admitted through its
     creator's grant, so its creator joins. A scoped token cannot call namespace.join, which
-    names no namespace for its per-namespace roles (`_check_scoped_without_target`), so its
-    subject joins with another token. A closed repository takes no join, and its rule is
-    not read here (`_refused` reads nothing), so each hint says so."""
+    names no namespace for its per-namespace roles (`_check_scoped_without_target`), and its
+    subject is most often a bot's or an agent's, which holds no other token: a maintainer's
+    grant to the subject admits it, on a closed repository too. A closed repository takes
+    no join, and its rule is not read here (`_refused` reads nothing), so each join hint
+    says so."""
+    if auth.has_ns_roles() and not auth.creator:
+        op = "grants.create" if auth.is_service_account else "grants.invite"
+        role = "viewer" if reader else "admin"
+        return (
+            " This is a repository namespace: a maintainer of it can grant the token's "
+            f"subject {role} there with {op}."
+        )
     how = _JOIN_READER if reader else _ASK_MAINTAINERS
     if auth.creator:
         how = f"the account that created this token can {how}"
-    elif auth.has_ns_roles():
-        how = f"the token's subject can {how} from a token without per-namespace roles"
     elif reader:
         how += ", or call code.repos to see what you can join"
     return f" This is a repository namespace: unless it is closed, {how}."

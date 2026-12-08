@@ -17,6 +17,7 @@ invariant and this pins that it makes no read: the fake CH client raises on any 
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -38,14 +39,12 @@ JOIN = (
     "you can join."
 )
 SCOPED_JOIN = (
-    " This is a repository namespace: unless it is closed, the token's subject can join it from "
-    "the dashboard's Repositories page or with namespace.join and role viewer from a token "
-    "without per-namespace roles."
+    " This is a repository namespace: a maintainer of it can grant the token's subject viewer "
+    "there with grants.create."
 )
 SCOPED_ASK = (
-    " This is a repository namespace: unless it is closed, the token's subject can ask the "
-    "repository's maintainers for maintainer access with namespace.join and role admin from a "
-    "token without per-namespace roles."
+    " This is a repository namespace: a maintainer of it can grant the token's subject admin "
+    "there with grants.create."
 )
 SCOPED_HOW = "To hold it: a token minted with {role} on that namespace; a grant does not raise a scoped token."
 # Where the token does not name the namespace, it never read the grant that caps a new one.
@@ -143,12 +142,26 @@ def plane(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_scoped_token_refused_on_a_repository_names_the_join(plane) -> None:
+@pytest.mark.parametrize(
+    ("auth", "hint"),
+    [
+        # A bot's or an agent's scoped token: its subject holds no other token to join with.
+        pytest.param(_scoped(), SCOPED_JOIN, id="service-account"),
+        pytest.param(
+            replace(_scoped(), subject="alice@example.com", is_service_account=False),
+            SCOPED_JOIN.replace("grants.create", "grants.invite"),
+            id="person",
+        ),
+    ],
+)
+async def test_scoped_token_refused_on_a_repository_names_the_grant(
+    plane, auth: AuthInfo, hint: str
+) -> None:
     with pytest.raises(PermissionError) as ei:
-        await authz.check_authorized(_scoped(), Role.VIEWER, org=ORG, namespace=CODE_NS)
+        await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
     msg = str(ei.value)
     assert f"cannot access {ORG}/{CODE_NS}" in msg
-    assert msg.endswith(SCOPED_JOIN)
+    assert msg.endswith(hint)
 
 
 @pytest.mark.asyncio
@@ -178,7 +191,7 @@ async def test_scoped_token_refused_a_write_on_a_repository_is_not_told_to_join(
     ],
 )
 @MEMBER_WRITES
-async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
+async def test_a_scoped_token_s_member_write_on_a_repository_names_the_grant(
     plane,
     monkeypatch: pytest.MonkeyPatch,
     auth: AuthInfo,
@@ -186,9 +199,10 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
     said: str,
     op: SimpleNamespace,
 ) -> None:
-    """A join admits a repository member's own write (`member_writes`), so a scoped token's
+    """A grant admits a repository member's own write (`member_writes`), so a scoped token's
     memory.set, memory.update or memory.delete on the repository it names is refused with
-    the join, and admitted once it holds a grant, through the transports' gate. Capped at a
+    a maintainer's grant to its subject, and admitted once it holds one, through the
+    transports' gate. Capped at a
     grant that is gone, it holds no access there whatever role it was minted with, and so
     would a token minted anew: only a token whose subject never held a grant there is told
     to mint one."""
@@ -842,7 +856,7 @@ async def test_a_repository_member_is_never_told_to_join(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("own", "offered"), [("viewer", False), ("admin", True)])
-async def test_a_scoped_token_with_no_live_grant_is_told_to_join_only_if_its_role_reaches(
+async def test_a_scoped_token_with_no_live_grant_is_told_of_a_grant_only_if_its_role_reaches(
     plane, monkeypatch: pytest.MonkeyPatch, own: str, offered: bool
 ) -> None:
     """A scoped token whose subject's grant on the repository is gone holds nothing there.
