@@ -232,12 +232,13 @@ def _seed(subject: str, role: str, status: str = "active", pending_role: str = "
 
 
 @pytest.mark.asyncio
-async def test_a_join_reads_the_grant_held_under_another_spelling_before_a_request(
+async def test_a_join_for_less_than_a_grant_held_under_another_spelling_changes_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Signed in as `alice`, she holds admin under `alice@x.com`, and a writer request of
-    hers waits under `alice`. A viewer join reads the admin grant, which holds more than
-    she asks for, changes nothing, and answers with the request still waiting."""
+    hers waits under `alice`. A viewer join reads the admin grant as well as the row it
+    would write, the request's, which holds more than she asks for: it changes nothing,
+    and answers with the request still waiting."""
     import server.identity.app.namespace_membership as ns
     from server.identity.api.models import NamespaceJoinInput
 
@@ -262,7 +263,7 @@ async def test_a_join_reads_the_grant_held_under_another_spelling_before_a_reque
         "alice": _row("writer", "ops", status="pending", pending_since=_ASKED),
         "alice@x.com": _row("admin", "ops"),
     }
-    assert claims == ["alice@x.com"]
+    assert claims == ["alice"]
 
 
 @pytest.mark.asyncio
@@ -304,7 +305,144 @@ async def test_a_join_for_a_role_a_request_under_another_spelling_waits_on_chang
         "alice@x.com": _row("viewer", "ops"),
         "ann": _row("admin", "ann"),
     }
-    assert (mailed, claims) == ([], ["alice@x.com"])
+    assert (mailed, claims) == ([], ["alice"])
+
+
+@pytest.mark.asyncio
+async def test_a_join_replaces_the_request_held_under_another_spelling(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Signed in as `alice`: her admin request waits under `alice`, and she holds viewer
+    under `alice@x.com`. Asking for writer replaces that request, as a second request
+    replaces the first, rather than file one beside it on the viewer grant: one request is
+    left for the admins to decide, and they are told of it."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.api.models import NamespaceJoinInput
+
+    ch, claims = _wired(
+        monkeypatch,
+        tmp_path,
+        "approval",
+        f"{_ANN}, {_seed('alice', 'admin', 'pending')}, {_seed('alice@x.com', 'viewer')}",
+        "alice",
+    )
+    mailed: list[dict[str, Any]] = []
+
+    async def _mail(*_a: object, **k: Any) -> None:
+        mailed.append(k)
+
+    monkeypatch.setattr(ns, "tell_admins", _mail)
+    since = _now()
+    joined = await ns.handle_namespace_join(
+        NamespaceJoinInput(org=ORG, namespace=NS, role="writer")
+    )
+    assert (joined.joined, joined.status, joined.requested_role, joined.pending_admins) == (
+        False,
+        "pending",
+        "writer",
+        ["ann"],
+    )
+    assert await _rows(ch, since) == {
+        "alice": _row("writer", "alice", status="pending", pending_since="now", written=True),
+        "alice@x.com": _row("viewer", "ops"),
+        "ann": _row("admin", "ann"),
+    }
+    assert [(m["requester"], m["role"]) for m in mailed] == [("alice", "writer")]
+    assert claims == ["alice"]
+
+
+@pytest.mark.asyncio
+async def test_a_join_for_more_files_it_on_the_highest_grant_held(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Signed in as `alice`, she holds viewer under `alice` and writer under
+    `alice@x.com`. Her admin request is filed on the writer grant, and the answer names
+    writer as the role she keeps meanwhile."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.api.models import NamespaceJoinInput
+
+    ch, claims = _wired(
+        monkeypatch,
+        tmp_path,
+        "approval",
+        f"{_ANN}, {_seed('alice', 'viewer')}, {_seed('alice@x.com', 'writer')}",
+        "alice",
+    )
+    since = _now()
+    joined = await ns.handle_namespace_join(NamespaceJoinInput(org=ORG, namespace=NS, role="admin"))
+    assert (joined.joined, joined.role, joined.status, joined.requested_role) == (
+        True,
+        "writer",
+        "pending",
+        "admin",
+    )
+    assert await _rows(ch, since) == {
+        "alice": _row("viewer", "ops"),
+        "alice@x.com": _row(
+            "writer", "alice@x.com", pending_role="admin", pending_since="now", written=True
+        ),
+        "ann": _row("admin", "ann"),
+    }
+    assert claims == ["alice@x.com"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op", "alice", "email"),
+    [
+        # The leave takes the grant under `alice`; the request under the email is no grant.
+        ("namespace.leave", ("viewer", "active"), ("writer", "pending")),
+        # The cancel takes the request under `alice`; the grant under the email asks nothing.
+        ("namespace.cancel_request", ("writer", "pending"), ("viewer", "active")),
+    ],
+)
+async def test_a_call_that_takes_one_row_under_the_callers_spelling_audits_it_once(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    op: str,
+    alice: tuple[str, str],
+    email: tuple[str, str],
+) -> None:
+    """Signed in as `alice`, with rows under `alice` and `alice@x.com`, a leave or a cancel
+    that takes only the row under her own spelling writes no audit row of its own for
+    it, since the op's audit row names it, and claims only that row."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.api.models import NamespaceCancelRequestInput, NamespaceLeaveInput
+
+    ch, claims = _wired(
+        monkeypatch,
+        tmp_path,
+        "approval",
+        f"{_ANN}, {_seed('alice', *alice)}, {_seed('alice@x.com', *email)}",
+        "alice",
+    )
+    audited: list[tuple[str, Any]] = []
+
+    async def _emit(event: str, **k: Any) -> str:
+        audited.append((event, k["subject"]))
+        return ""
+
+    monkeypatch.setattr("server.observability.audit.emit", _emit)
+    since = _now()
+    if op == "namespace.leave":
+        assert (await ns.handle_namespace_leave(NamespaceLeaveInput(org=ORG, namespace=NS))).left
+    else:
+        out = await ns.handle_namespace_cancel_request(
+            NamespaceCancelRequestInput(org=ORG, namespace=NS)
+        )
+        assert out.cancelled
+    (role, status), (other, its_status) = alice, email
+    assert await _rows(ch, since) == {
+        "alice": _row(role, "ops", status=status, revoked_at="now", written=True),
+        "alice@x.com": _row(
+            other,
+            "ops",
+            status=its_status,
+            pending_since=_ASKED if its_status == "pending" else None,
+        ),
+        "ann": _row("admin", "ann"),
+    }
+    assert (audited, claims) == ([], ["alice"])
 
 
 @pytest.mark.asyncio
@@ -431,7 +569,8 @@ async def test_the_callers_rows_are_read_past_a_write_another_replica_just_made(
     """A join or an admin grant served by one replica, then a leave, a cancel or another
     join served by another: the reads of the rows the caller holds, and the leave's count
     of the admins, read with sequential consistency, as the reads under a grant's claim
-    do, so they find the row just written. The leave's caller is an admin."""
+    do, so they find the row just written. The caller holds one row under `alice`: an
+    admin grant, or for the cancel a request."""
     import server.identity.app.namespace_membership as ns
     from server.core.ch import sequential_reads_var
     from server.identity.api.models import (
@@ -445,22 +584,25 @@ async def test_the_callers_rows_are_read_past_a_write_another_replica_just_made(
 
     wire_join(monkeypatch, directory_row(kind="memory"))
     sequential: list[bool] = []
-    held = ["alice"] if op == "leave" else []
+    row = {"role": "admin", "status": "active", "granted_by": "ann"}
+    if op == "cancel":
+        row = {"role": "writer", "status": "pending", "granted_by": "alice"}
 
     async def _stored(*_a: Any, **_k: Any) -> list[str]:
         sequential.append(sequential_reads_var.get())
-        return held
+        return ["alice"]
 
-    async def _admin(*_a: Any, **_k: Any) -> GrantState:
+    async def _held(*_a: Any, **_k: Any) -> GrantState:
         sequential.append(sequential_reads_var.get())
-        return GrantState.from_row({"role": "admin", "status": "active", "granted_by": "ann"})
+        return GrantState.from_row(row)
 
     async def _two_admins(*_a: Any, **_k: Any) -> int:
         sequential.append(sequential_reads_var.get())
         return 2
 
     monkeypatch.setattr(grants_repo, "stored_spellings", _stored)
-    monkeypatch.setattr(grants_repo, "find_active_grant", _admin)
+    monkeypatch.setattr(grants_repo, "find_any_grant", _held)
+    monkeypatch.setattr(grants_repo, "find_active_grant", _held)
     monkeypatch.setattr(grants_repo, "count_active_admins", _two_admins)
     if op == "join":
         await ns.handle_namespace_join(NamespaceJoinInput(org=ORG, namespace=NS, role="viewer"))

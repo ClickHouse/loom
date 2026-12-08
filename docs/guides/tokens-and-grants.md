@@ -502,11 +502,12 @@ complete the self-service surface.
 `namespace.join`, `namespace.leave` and `namespace.cancel_request` act on the caller's rows
 under any of their spellings: the login handle and the verified emails tied to it, matched
 in any case, as the gate matches them. A join decides over all of them, so asking for a
-role held or already requested under another spelling changes nothing, and it writes over
-the row it finds instead of filing a second one: an active grant first, then a row spelled
-as the caller. A leave revokes each active grant, leaving a request with no grant beside
-it, and is refused before any write when those grants are every admin grant on the
-namespace; a cancel clears the request on each.
+role held or already requested under another spelling changes nothing. Otherwise it writes
+over one of those rows instead of filing a second one: a row that already holds a request,
+which the new request replaces, then the highest active grant, then a row spelled as the
+caller. A leave revokes each active grant, leaving a request with no grant beside it, and
+is refused before any write when those grants are every admin grant on the namespace; a
+cancel clears the request on each row that holds one.
 
 **Code namespaces** (`kind=code`, one per indexed repository and branch) have readers
 (`viewer`) and maintainers (`admin`). `visibility=public` makes one joinable, not readable:

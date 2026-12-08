@@ -467,6 +467,19 @@ async def test_the_statement_reads_what_the_claim_leaves_the_gate_to_admit(
     assert [(r.namespace, r.has_admin) for r in out.rows] == [("team", True)]
 
 
+@pytest.mark.parametrize("org", ["", "-", "*"])
+def test_platform_authority_reaches_past_the_claim_in_a_tenant_org_only(org: str) -> None:
+    """A platform admin's own authority reaches past its claim in a tenant org
+    (`authz.platform_reach`), never in an org of `''`, `-` or `*`: there the bell reads no
+    namespace with no admin for a token of another org."""
+    from server.auth.authz import platform_reach
+
+    auth = _token(org="home", namespaces=("a",), roles=(Role.PLATFORM_ADMIN,))
+    assert platform_reach(auth, ORG) and not platform_reach(auth, org)
+    assert grants_mod._claim_names(auth, ORG) is None
+    assert grants_mod._claim_names(auth, org) == []
+
+
 @pytest.mark.asyncio
 async def test_the_statement_on_clickhouse_local() -> None:
     """The one pass on real SQL. `boss` administers `own`, so its requests (a join and an

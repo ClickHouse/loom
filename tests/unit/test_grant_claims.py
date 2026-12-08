@@ -351,6 +351,8 @@ def test_a_leave_whose_grant_became_admin_meanwhile_counts_the_admins(
     async def _left(input: Any, caller: str, audit_as: str | None) -> NamespaceLeaveOutput:
         return left
 
+    # The read before the claim and the one under it, in that order.
+    monkeypatch.setattr(grants_repo, "find_any_grant", _find)
     monkeypatch.setattr(grants_repo, "find_active_grant", _find)
     monkeypatch.setattr(namespace_membership, "admins_change", _admins)
     monkeypatch.setattr(namespace_membership, "_leave", _left)

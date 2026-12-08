@@ -59,6 +59,7 @@ async def test_leave_refuses_the_last_live_admin(monkeypatch: pytest.MonkeyPatch
     async def one_admin(*_a: Any, **_k: Any) -> int:
         return 1
 
+    monkeypatch.setattr(grants_repo, "find_any_grant", active)
     monkeypatch.setattr(grants_repo, "find_active_grant", active)
     monkeypatch.setattr(grants_repo, "count_active_admins", one_admin)
     monkeypatch.setattr(namespace, "get_client", lambda: _Recorder())
