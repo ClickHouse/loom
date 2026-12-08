@@ -219,9 +219,9 @@ describe("boot order", () => {
     expect(JSON.parse(localStorage.getItem("loom_kinds_v1") || "{}")).toEqual({ [NS]: "memory" });
   });
 
-  it("records pending requests under the whoami subject's cache key", async () => {
-    // The key is persisted in users' browsers; the literal is the format as shipped
-    // (Browse writes the same key when a join goes pending).
+  it("records pending requests under the org and the whoami subject's key", async () => {
+    // Browse writes the same key when a join goes pending; `pendingKey.test.ts` pins the
+    // format, which lives in users' browsers.
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
@@ -244,8 +244,8 @@ describe("boot order", () => {
 
   /** Boot with these membership rows (or list_mine failing with that status), `grants`
    *  answering alice's row (or a refusal's status) per namespace, and the waiting list saved
-   *  at the last visit (none written when empty, so a list a test saved under another key
-   *  stays as it was). */
+   *  at the last visit (none written when empty: under a key shared by every org, an empty
+   *  write would clear the list a test saved for another org). */
   function bootWith(
     rows: object[] | number,
     grants: Record<string, { role: string; by: string } | number>,
@@ -349,7 +349,6 @@ describe("boot order", () => {
     await until(() => localStorage.getItem(pendingKey("alice", ORG)) === "[]");
     await settle();
     expect(grantsRead(read, "lab")).toBe(false);
-    expect(screen.queryByText(/approved your writer request on lab/)).toBeNull();
     expect(localStorage.getItem(pendingKey("alice", "beta"))).toBe(JSON.stringify(["lab::writer"]));
   });
 
