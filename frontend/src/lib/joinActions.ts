@@ -1,4 +1,5 @@
-import { joinNamespace, cancelNamespaceRequest, leaveNamespace, type JoinResponse } from "../api";
+import type { JoinResponse } from "../api";
+import { joinMembership, leaveMembership, withdrawRequest } from "./waitingRequests";
 import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { invalidateShared } from "./sharedReads";
@@ -44,7 +45,7 @@ export type JoinRole = "viewer" | "admin";
 /** `namespace.join`; the toast says whether the reader is in or queued. */
 export async function joinTarget(t: JoinTarget, role: JoinRole = "viewer"): Promise<JoinResponse | null> {
   try {
-    const res = await joinNamespace(t.org, t.namespace, { role });
+    const res = await joinMembership(t.org, t.namespace, { role });
     invalidateShared("mine:");
     if (res.status === "pending") {
       const n = (res.pending_admins || []).length;
@@ -71,7 +72,7 @@ export async function withdrawTarget(t: JoinTarget): Promise<boolean> {
   )
     return false;
   try {
-    await cancelNamespaceRequest(t.org, t.namespace);
+    await withdrawRequest(t.org, t.namespace);
     invalidateShared("mine:");
     toast(`Request withdrawn for ${t.label}`, "ok");
     return true;
@@ -92,7 +93,7 @@ export async function leaveTarget(t: JoinTarget): Promise<boolean> {
   )
     return false;
   try {
-    await leaveNamespace(t.org, t.namespace);
+    await leaveMembership(t.org, t.namespace);
     invalidateShared("mine:");
     toast(`Left ${t.label}`, "ok");
     return true;

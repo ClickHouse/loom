@@ -50,13 +50,13 @@ def home_namespace(accessible: list[str], subject: str, fallback: str = "") -> s
 async def search_home(auth: Any, org: str, fanout: list[str], default: str) -> str:
     """Where an unaddressed `all_mine` search is addressed among its fan-out: the caller's
     own namespace, else `default` (the one filled in), else the first (`home_namespace`).
-    A platform admin's fan-out also lists names the role alone opens, so for one with no
-    creator a pick other than `default` stands only where the gate lets them read it
-    without platform reach, as for the default; else the search stays on `default`."""
+    A platform admin's fan-out also lists names the role alone opens, so for such a token
+    a pick other than `default` stands only where the gate lets them read it without
+    platform reach, as for the default; else the search stays on `default`."""
     from server.auth.authz import CachedGate
 
     pick = home_namespace(fanout, str(getattr(auth, "subject", "") or ""), default)
-    if pick == default or auth is None or auth.creator or not auth.has_role(Role.PLATFORM_ADMIN):
+    if pick == default or auth is None or not auth.has_role(Role.PLATFORM_ADMIN):
         return pick
     reads = await CachedGate(auth, org).admits_without_platform_reach(pick, Role.VIEWER)
     return pick if reads else default
@@ -159,10 +159,17 @@ async def default_and_readable(
             return (claimed[0] if claimed else settings.default_namespace), claimed
         admits, extra = await _gate_view(auth, org, home)
         named = [] if auth is None else named_claims(auth, org)
-        if assistant and (claimed := [ns for ns in named if await admits(ns, Role.VIEWER)]):
-            return claimed[0], []
+
+        async def readable() -> list[str]:  # asked at most once: first on the assistant
+            return [ns for ns in named if await admits(ns, Role.VIEWER)]
+
+        reads = await readable() if assistant else None
+        if reads:
+            return reads[0], []
         default = await _pick_default(auth, org, home, named, admits, extra)
-        return default, [] if default else [ns for ns in named if await admits(ns, Role.VIEWER)]
+        if default:
+            return default, []
+        return "", await readable() if reads is None else reads
     except BACKEND_NOT_NOW:  # a retry, as the gate raises it
         raise
     except WrongCellError:

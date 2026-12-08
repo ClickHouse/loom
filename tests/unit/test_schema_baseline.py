@@ -203,6 +203,8 @@ def test_the_journal_files() -> None:
         "154_chunk_vectors.sql",
         "155_chunk_vector_state.sql",
         "156_instance_transfers.sql",
+        "157_knowledge_schema_checks.sql",
+        "158_query_history_sources_query_log.sql",
     ]
 
 

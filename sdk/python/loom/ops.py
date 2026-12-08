@@ -223,6 +223,7 @@ OpName = Literal[
     "knowledge.reports.submit",
     "knowledge.reports.update",
     "knowledge.restore",
+    "knowledge.schema_checks.set",
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
@@ -363,6 +364,7 @@ OpName = Literal[
     "namespace.guide_get",
     "namespace.guide_history",
     "namespace.guide_set",
+    "namespace.history_coverage",
     "namespace.inventory",
     "namespace.join",
     "namespace.leave",
@@ -422,6 +424,7 @@ OpName = Literal[
     "run.list",
     "run.reliance",
     "run.retract_credit",
+    "run.revision_runs",
     "search.query",
     "session.brief_delete",
     "session.brief_get",
@@ -672,6 +675,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.reports.submit",
     "knowledge.reports.update",
     "knowledge.restore",
+    "knowledge.schema_checks.set",
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
@@ -812,6 +816,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.guide_get",
     "namespace.guide_history",
     "namespace.guide_set",
+    "namespace.history_coverage",
     "namespace.inventory",
     "namespace.join",
     "namespace.leave",
@@ -871,6 +876,7 @@ OP_NAMES: tuple[str, ...] = (
     "run.list",
     "run.reliance",
     "run.retract_credit",
+    "run.revision_runs",
     "search.query",
     "session.brief_delete",
     "session.brief_get",
@@ -3106,6 +3112,18 @@ OPS: dict[str, OpSpec] = {
         False,
         client_timeout_s=300,
     ),
+    "knowledge.schema_checks.set": OpSpec(
+        "knowledge.schema_checks.set",
+        "KnowledgeSchemaChecksSetInput",
+        "KnowledgeSchemaChecksSetBody",
+        "KnowledgeSchemaChecksSetOutput",
+        True,
+        "admin",
+        "experimental",
+        800,
+        True,
+        False,
+    ),
     "knowledge.search": OpSpec(
         "knowledge.search",
         "KnowledgeSearchInput",
@@ -4788,6 +4806,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "namespace.history_coverage": OpSpec(
+        "namespace.history_coverage",
+        "NamespaceHistoryCoverageInput",
+        "NamespaceHistoryCoverageBody",
+        "NamespaceHistoryCoverageOutput",
+        True,
+        "viewer",
+        "experimental",
+        500,
+        False,
+        True,
+    ),
     "namespace.inventory": OpSpec(
         "namespace.inventory",
         "NamespaceInventoryInput",
@@ -5495,6 +5525,18 @@ OPS: dict[str, OpSpec] = {
         800,
         True,
         False,
+    ),
+    "run.revision_runs": OpSpec(
+        "run.revision_runs",
+        "RunRevisionRunsInput",
+        "RunRevisionRunsBody",
+        "RunRevisionRunsOutput",
+        True,
+        "viewer",
+        "experimental",
+        500,
+        False,
+        True,
     ),
     "search.query": OpSpec(
         "search.query",
@@ -6330,6 +6372,13 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
         "coverage",
     ),
     "memory.list": (
+        (
+            "known_as_of",
+            "as_of",
+        ),
+        "coverage",
+    ),
+    "namespace.history_coverage": (
         (
             "known_as_of",
             "as_of",
@@ -12489,7 +12538,7 @@ class CitationAnswer(TypedDict, total=False):
 
 
 class KnowledgeCorrectionsApplyInput(TypedDict, total=False):
-    "Accept a change plan by its hash: each item is published as your own memory write,"
+    "Accept a change plan by its hash: each item is published as your own write, under"
 
     org: Required[str]
     namespace: Required[str]
@@ -12498,7 +12547,7 @@ class KnowledgeCorrectionsApplyInput(TypedDict, total=False):
 
 
 class KnowledgeCorrectionsApplyBody(TypedDict, total=False):
-    "Accept a change plan by its hash: each item is published as your own memory write,"
+    "Accept a change plan by its hash: each item is published as your own write, under"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -12546,10 +12595,11 @@ class CorrectionPlanItemServed(TypedDict, total=False):
     "One change of a plan as you read it now. `existing`, the citations' verdicts and"
 
     item: Required[str]
-    action: Required[Literal["revise", "add"]]
+    action: Required[Literal["revise", "add", "procedure"]]
     target: Required["CorrectionPlanTargetServed"]
     proposed: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     redacted: NotRequired[bool]
+    proposed_steps: NotRequired[list[str]]
     existing: NotRequired[Optional["CorrectionPlanExisting"]]
     target_changed: NotRequired[Optional[bool]]
     citations: NotRequired[list["CorrectionPlanCitation"]]
@@ -12575,15 +12625,20 @@ class CorrectionPlanTargetServed(TypedDict, total=False):
     agent: NotRequired[str]
     user_id: NotRequired[str]
     session_id: NotRequired[str]
+    graph_digest: NotRequired[str]
 
 
 class CorrectionPlanExisting(TypedDict, total=False):
-    "What the row an item revises holds now, as you read it."
+    "What the row an item revises holds now, as you read it: its value, version and"
 
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
-    version: Required[int]
+    version: NotRequired[int]
     version_text: NotRequired[str]
-    content_sha256: Required[str]
+    content_sha256: NotRequired[str]
+    graph: NotRequired[Optional[dict[str, Any]]]
+    revision: NotRequired[int]
+    digest: NotRequired[str]
+    steps: NotRequired[list[str]]
 
 
 class CorrectionPlanCitation(TypedDict, total=False):
@@ -12605,10 +12660,11 @@ class CorrectionPlanReference(TypedDict, total=False):
 
 
 class CorrectionPlanAffected(TypedDict, total=False):
-    kind: NotRequired[Literal["memory"]]
+    kind: NotRequired[Literal["memory", "shared_definition", "procedure"]]
     memory_id: NotRequired[str]
     memory_key: Required[str]
     version_text: NotRequired[str]
+    revision: NotRequired[int]
 
 
 class CorrectionOutcome(TypedDict, total=False):
@@ -12622,6 +12678,12 @@ class CorrectionOutcome(TypedDict, total=False):
     content_sha256: NotRequired[str]
     code: NotRequired[str]
     reason: NotRequired[str]
+    promoted: NotRequired[bool]
+    promotion_event: NotRequired[str]
+    memory_key: NotRequired[str]
+    revision: NotRequired[int]
+    digest: NotRequired[str]
+    under_test: NotRequired[bool]
 
 
 class CorrectionLimits(TypedDict, total=False):
@@ -12770,7 +12832,7 @@ class CorrectionPlanItem(TypedDict, total=False):
     "One change a plan proposes, as its author submits it."
 
     item: Required[str]
-    action: Required[Literal["revise", "add"]]
+    action: Required[Literal["revise", "add", "procedure"]]
     target: Required["CorrectionPlanTarget"]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
     citations: NotRequired[list["Citation"]]
@@ -12790,6 +12852,7 @@ class CorrectionPlanTarget(TypedDict, total=False):
     agent: NotRequired[str]
     user_id: NotRequired[str]
     session_id: NotRequired[str]
+    graph_digest: NotRequired[str]
 
 
 class KnowledgeCorrectionsCloseBody(TypedDict, total=False):
@@ -13867,7 +13930,7 @@ class QuerySnapshot(TypedDict, total=False):
 
 
 class KnowledgeQueryHistoryAddInput(TypedDict, total=False):
-    "Register a read-only ClickHouse query-history source for definition drafts."
+    "Register a read-only ClickHouse source: for definition drafts from its query log,"
 
     org: Required[str]
     namespace: Required[str]
@@ -13879,10 +13942,11 @@ class KnowledgeQueryHistoryAddInput(TypedDict, total=False):
     password: Required[str]
     databases: Required[list[str]]
     cluster: NotRequired[str]
+    query_log: NotRequired[bool]
 
 
 class KnowledgeQueryHistoryAddBody(TypedDict, total=False):
-    "Register a read-only ClickHouse query-history source for definition drafts."
+    "Register a read-only ClickHouse source: for definition drafts from its query log,"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -13894,6 +13958,7 @@ class KnowledgeQueryHistoryAddBody(TypedDict, total=False):
     password: Required[str]
     databases: Required[list[str]]
     cluster: NotRequired[str]
+    query_log: NotRequired[bool]
 
 
 class KnowledgeQueryHistoryAddOutput(TypedDict, total=False):
@@ -13906,6 +13971,7 @@ class KnowledgeQueryHistoryAddOutput(TypedDict, total=False):
     user: Required[str]
     databases: Required[list[str]]
     cluster: NotRequired[str]
+    query_log: NotRequired[bool]
     created_at: Required[str]  # date-time as ISO-8601 text
 
 
@@ -14220,6 +14286,58 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
     revision: NotRequired[Optional[int]]
     chunks_restored: NotRequired[int]
     original: NotRequired[Literal["kept", "gone", "none"]]
+
+
+class KnowledgeSchemaChecksSetInput(TypedDict, total=False):
+    "Attach a schema check to a shared memory or a document: the tables and columns of"
+
+    org: Required[str]
+    namespace: Required[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    if_match_sha256: NotRequired[Optional[str]]
+    source: NotRequired[str]
+    objects: Required[list["SchemaCheckObject"]]
+
+
+class SchemaCheckObject(TypedDict, total=False):
+    "One column the content depends on."
+
+    database: Required[str]
+    table: Required[str]
+    column: Required[str]
+    type: NotRequired[str]
+
+
+class KnowledgeSchemaChecksSetBody(TypedDict, total=False):
+    "Attach a schema check to a shared memory or a document: the tables and columns of"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    if_match_sha256: NotRequired[Optional[str]]
+    source: NotRequired[str]
+    objects: Required[list["SchemaCheckObject"]]
+
+
+class KnowledgeSchemaChecksSetOutput(TypedDict, total=False):
+    changed: Required[bool]
+    item: NotRequired[Optional["SchemaCheckItem"]]
+
+
+class SchemaCheckItem(TypedDict, total=False):
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    source: Required[str]
+    objects: Required[list["SchemaCheckObject"]]
+    definition_id: Required[str]
+    defined_by: Required[str]
+    defined_at: Required[str]  # date-time as ISO-8601 text
+    of_current_content: Required[bool]
 
 
 class KnowledgeSearchInput(TypedDict, total=False):
@@ -21187,6 +21305,34 @@ class NamespaceGuideSetOutput(TypedDict, total=False):
     current: NotRequired[Optional["NamespaceGuideGetOutput"]]
 
 
+class NamespaceHistoryCoverageInput(TypedDict, total=False):
+    "State what a read of a namespace at another time can answer for, without reading"
+
+    org: Required[str]
+    namespace: Required[str]
+    known_as_of: NotRequired[Optional[str]]
+    as_of: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+
+
+class NamespaceHistoryCoverageBody(TypedDict, total=False):
+    "State what a read of a namespace at another time can answer for, without reading"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    known_as_of: NotRequired[Optional[str]]
+    as_of: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+
+
+class NamespaceHistoryCoverageOutput(TypedDict, total=False):
+    coverage: Required["Coverage"]
+    coverage_start: NotRequired[Optional["Coverage"]]
+    changes: NotRequired[Optional[dict[str, int]]]
+
+
 class NamespaceInventoryInput(TypedDict, total=False):
     "What one namespace holds and who appears in it, with what was not counted."
 
@@ -23472,6 +23618,7 @@ class RunRelianceInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     run_id: Required[str]
+    namespaces: NotRequired[list[str]]
 
 
 class RunRelianceBody(TypedDict, total=False):
@@ -23480,6 +23627,7 @@ class RunRelianceBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     run_id: NotRequired[str]
+    namespaces: NotRequired[list[str]]
 
 
 class RunRelianceOutput(TypedDict, total=False):
@@ -23489,6 +23637,7 @@ class RunRelianceOutput(TypedDict, total=False):
 
 
 class RunRelianceItem(TypedDict, total=False):
+    namespace: NotRequired[str]
     kind: Required[str]
     key: Required[str]
     state: Required[Literal["returned", "reported", "reported_and_served", "not_recorded"]]
@@ -23530,6 +23679,57 @@ class RunRetractCreditOutput(TypedDict, total=False):
     events_written: NotRequired[int]
     more: NotRequired[bool]
     dry_run: NotRequired[bool]
+
+
+class RunRevisionRunsInput(TypedDict, total=False):
+    "The revisions of one memory, document or skill that reads were served in a window,"
+
+    org: Required[str]
+    namespace: Required[str]
+    kind: NotRequired[Literal["memory", "document", "skill"]]
+    key: Required[str]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    limit: NotRequired[int]
+
+
+class RunRevisionRunsBody(TypedDict, total=False):
+    "The revisions of one memory, document or skill that reads were served in a window,"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    kind: NotRequired[Literal["memory", "document", "skill"]]
+    key: Required[str]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    limit: NotRequired[int]
+
+
+class RunRevisionRunsOutput(TypedDict, total=False):
+    found: Required[bool]
+    kind: Required[str]
+    key: Required[str]
+    since: Required[str]
+    until: Required[str]
+    revisions: NotRequired[list["RunRevisionRunsRevision"]]
+    revisions_total: NotRequired[Optional[int]]
+    truncated: NotRequired[bool]
+    statement: Required[str]
+
+
+class RunRevisionRunsRevision(TypedDict, total=False):
+    versions: NotRequired[list[str]]
+    written_at: NotRequired[Optional[str]]
+    comparable: Required[bool]
+    revision_recorded: Required[bool]
+    first_served_at: Required[str]
+    last_served_at: Required[str]
+    receipts: Required[int]
+    unlabelled_receipts: Required[int]
+    runs: Required[int]
+    session_runs: Required[int]
+    readers: Required[int]
+    statement: Required[str]
 
 
 class SearchQueryInput(TypedDict, total=False):

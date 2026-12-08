@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pydantic
@@ -46,6 +47,25 @@ def _add(name: str, key: str, **target: Any) -> dict[str, Any]:
     item["target"] = {**item["target"], "memory_id": "", "version": 0, "content_sha256": ""}
     item["target"] |= {"memory_key": key, **target}
     return item
+
+
+DIGEST = "0123456789abcdef"
+
+
+def _graph(*steps: str) -> dict[str, Any]:
+    """A linear procedure graph of `steps`."""
+    nodes = [{"id": f"n{n}", "kind": "step", "text": text} for n, text in enumerate(steps)]
+    edges = [{"src": f"n{n}", "dst": f"n{n + 1}"} for n in range(len(steps) - 1)]
+    return {"nodes": nodes, "edges": edges}
+
+
+def _procedure(name: str, **changed: Any) -> dict[str, Any]:
+    """A `procedure` item on `procedure_refund` as its request states it."""
+    value = changed.pop("value", _graph("Check", "Refund"))
+    target = {"memory_id": "", "version": 0, "content_sha256": "", "memory_type": "semantic"}
+    target |= {"memory_key": "procedure_refund", "agent": "cli", "user_id": "-"}
+    target |= {"session_id": "-", "graph_digest": DIGEST, **changed}
+    return _item(name, action="procedure", target=target, value=value)
 
 
 def _stored(item: dict[str, Any], *references: dict[str, Any]) -> dict[str, Any]:
@@ -154,6 +174,16 @@ def test_two_items_on_one_target_are_refused() -> None:
         assert refused.value.item == "b"
     # The same key for another user is another row.
     rules.check_items([_add("a", "pricing/new"), _add("b", "pricing/new", user_id="u1")], 50)
+    # A procedure key and a definition key named twice are refused as any target is.
+    definition = {"memory_type": "definition"}
+    for pair in (
+        [_procedure("a"), _procedure("b", value=_graph("Charge", "Send"))],
+        [_add("a", "definition/arr", **definition), _add("b", "definition/arr", **definition)],
+    ):
+        with pytest.raises(CorrectionRefused) as refused:
+            rules.check_items(pair, 50)
+        assert (refused.value.reason, refused.value.item) == ("duplicate_target", "b")
+    rules.check_items([_procedure("a"), _procedure("b", agent="other")], 50)
 
 
 @pytest.mark.parametrize("name", ["", "-a", ".a", "a b", "a/b", "é", "a" * 65, "a\n"])
@@ -180,16 +210,108 @@ def test_a_target_of_another_form_or_type_is_refused() -> None:
         with pytest.raises(CorrectionRefused) as refused:
             rules.check_items([item], 50)
         assert refused.value.item == item["item"]
-    for unsupported in (
-        _add("a", "k", memory_type="definition"),
-        _add("a", "k", memory_type="procedural"),
-        _add("a", "definition/term"),
-    ):
+    with pytest.raises(CorrectionRefused) as refused:
+        rules.check_items([_add("a", "k", memory_type="procedural")], 50)
+    assert refused.value.reason == "type_not_supported" and refused.value.item == "a"
+    # The 422 names the item, as every refusal of a check does.
+    assert plans._refused(refused.value).extra == {"reason": "type_not_supported", "item": "a"}
+
+
+def test_the_plan_model_admits_a_definition_and_a_procedure_item() -> None:
+    """Fails when the namespace-wide definition row or a `procedure` item is refused, or
+    a definition outside the scope the shared layer governs is admitted or refused with
+    another reason than `definition_scope`."""
+    definition = {"term": "ARR", "aliases": [], "body": "Yearly revenue."}
+    governed = _add("term", "definition/arr", memory_type="definition")
+    governed["value"] = definition
+    asked = [
+        CorrectionPlanItem(**{k: governed[k] for k in ("item", "action", "target", "value")}),
+        CorrectionPlanItem(
+            item="steps",
+            action="procedure",
+            target={"memory_key": "procedure_refund", "agent": "cli", "graph_digest": DIGEST},
+            value=_graph("Check", "Refund"),
+        ),
+    ]
+    items = [item.model_dump(mode="json") for item in asked]
+    rules.check_items(items, 50)
+    assert rules.is_definition(items[0]["target"]) and not rules.is_definition(items[1]["target"])
+    assert items[1]["target"]["graph_digest"] == DIGEST
+    outside = (
+        _add("a", "definition/arr", memory_type="definition", agent="cli"),
+        _add("a", "definition/arr", memory_type="definition", user_id="u1"),
+        _add("a", "definition/arr", memory_type="definition", session_id="s1"),
+        _add("a", "terms/arr", memory_type="definition"),
+        _add("a", "definition/", memory_type="definition"),
+        _add("a", "definition/arr"),
+    )
+    for item in outside:
         with pytest.raises(CorrectionRefused) as refused:
-            rules.check_items([unsupported], 50)
-        assert refused.value.reason == "type_not_supported" and refused.value.item == "a"
-        # The 422 names the item, as every refusal of a check does.
-        assert plans._refused(refused.value).extra == {"reason": "type_not_supported", "item": "a"}
+            rules.check_items([item], 50)
+        assert (refused.value.reason, refused.value.item) == ("definition_scope", "a")
+        assert "a definition" in str(refused.value) or "type definition" in str(refused.value)
+    # The row a `revise` names is held to the same scope once it is read.
+    row = {"memory_key": "definition/arr", "memory_type": "definition"}
+    rules.check_type("a", {**row, "agent": "-", "user_id": "-", "session_id": "-"})
+    with pytest.raises(CorrectionRefused) as refused:
+        rules.check_type("a", {**row, "agent": "cli", "user_id": "-", "session_id": "-"})
+    assert refused.value.reason == "definition_scope"
+
+
+def test_a_procedure_target_names_a_digest() -> None:
+    """Fails when a `procedure` item passes without the 16 hex characters of the graph
+    it was written against, with a memory id, without a key, for every agent or with a
+    value that is no object, or when a moved digest does not make the item stale."""
+    rules.check_items([_procedure("a")], 50)
+    bad = [
+        _procedure("a", graph_digest=""),
+        _procedure("a", graph_digest="0" * 15),
+        _procedure("a", graph_digest="G" * 16),
+        _procedure("a", graph_digest=SHA),
+        _procedure("a", memory_id=MEMORY_ID),
+        _procedure("a", memory_key=""),
+        _procedure("a", agent="*"),
+        _procedure("a", value="Check, then refund."),
+    ]
+    for item in bad:
+        with pytest.raises(CorrectionRefused) as refused:
+            rules.check_items([item], 50)
+        assert refused.value.item == "a"
+    stored = rules.stored_item(_procedure("a"), _procedure("a")["target"], [])
+    assert rules.stale_reason(stored, {"graph_digest": DIGEST}, []) == ""
+    assert rules.stale_reason(stored, {"graph_digest": "f" * 16}, []) == "target_changed"
+    assert rules.stale_reason(stored, None, []) == "target_not_found"
+    assert rules.stale_reason({**stored, "value": None}, {"graph_digest": DIGEST}, []) == (
+        "target_changed"
+    )
+    # A repeated close is the stored plan only while it names the same digest.
+    asked = [_procedure("a")]
+    assert rules.same_plan([stored], asked, [[]])
+    assert not rules.same_plan([stored], [_procedure("a", graph_digest="f" * 16)], [[]])
+    # The outcome of an applied procedure item states the revision and whether it is
+    # under test; a definition's states its promotion.
+    revised = rules.outcome("a", rules.ITEM_APPLIED, version=9, revision=3, under_test=True)
+    assert (revised["revision"], revised["under_test"], revised["memory_id"]) == (3, True, "")
+    promoted = rules.outcome("d", rules.ITEM_APPLIED, promoted=True, promotion_event="e1")
+    assert (promoted["promoted"], promoted["promotion_event"]) == (True, "e1")
+
+
+def test_the_proposed_steps_are_the_steps_the_revision_serves() -> None:
+    """Fails when a step the proposed graph flags `dead_end` is left out of the item's
+    `proposed_steps` or of the dry run's `steps`: a revision clears the flag and serves
+    the step."""
+    graph = _graph("Check", "Skip the check", "Refund")
+    graph["nodes"][1]["dead_end"] = True
+    steps = ["Check", "Skip the check", "Refund"]
+    stored = rules.stored_item(_procedure("a", value=graph), _procedure("a")["target"], [])
+    assert plans._proposed_steps(stored) == steps
+    assert plans._proposed_steps({**stored, "value": None}) == []
+    held = {"name": "refund", "steps": ["Check", "Refund"], "graph": _graph("Check", "Refund")}
+    row = SimpleNamespace(value=held, agent="cli", user_id="-", session_id="-", content_sha256=SHA)
+    write = plans._revision_write({"org": "o", "namespace": "kb"}, stored, row)  # type: ignore[arg-type]
+    assert write.value["steps"] == steps  # type: ignore[index]
+    # The graph is judged as the author wrote it: the flag is cleared only by the write.
+    assert write.value["graph"]["nodes"][1]["dead_end"] is True  # type: ignore[index]
 
 
 def test_a_report_is_resolved_only_by_a_revise_of_its_row() -> None:

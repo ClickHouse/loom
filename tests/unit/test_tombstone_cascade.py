@@ -372,6 +372,26 @@ class _FakeCH:
 
 
 @pytest.mark.asyncio
+async def test_the_entity_vectors_of_long_keys_are_read_a_form_field_at_a_time() -> None:
+    """500 long keys of one namespace exceed one form field (ClickHouse refuses it:
+    "Field value too long"): the entity_vectors read sends them in statements whose key
+    list fits one field, and every key's row is re-emitted."""
+    from server.core.ch_params import FIELD_BYTES, format_bind_value
+
+    fake = _FakeCH([])
+    keys = [("o", "n", "a", "-", "-", "project/" + "x" * 400 + f"/{i}") for i in range(500)]
+    n = await memory_repo.tombstone_entity_vectors_for_keys(
+        keys,
+        ts=datetime(2026, 9, 1),
+        ch=fake,  # type: ignore[arg-type]
+    )
+    sent = [p["keys"] for p in fake.entity_reads]
+    assert len(sent) > 1 and [k for part in sent for k in part] == sorted(k[5] for k in keys)
+    assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in sent)
+    assert n == 500
+
+
+@pytest.mark.asyncio
 async def test_reconcile_pass_heals_every_identity_in_one_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

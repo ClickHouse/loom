@@ -42,7 +42,9 @@ def calls(monkeypatch) -> list[tuple[str, Any]]:
             raise ValueError("nobody@acme.io has no SSO account")
         return "the-code", ["u-lee-1"]
 
-    async def create_bot(bot: machines.Machine, *, by: str, replace: bool) -> None:
+    async def create_bot(
+        bot: machines.Machine, *, by: str, replace: bool, admitted: Any = None
+    ) -> None:
         seen.append(("create", bot["name"]))
 
     async def disable_bot(name: str, *, by: str, admit: Any = None) -> bool:
@@ -88,7 +90,12 @@ def calls(monkeypatch) -> list[tuple[str, Any]]:
         ("disable_bot", disable_bot),
     ]:
         monkeypatch.setattr(account_admin, name, fake)
+
+    async def no_bot(name: str, *, active_only: bool = True) -> None:
+        return None  # nothing saved under the name: `bots.create` moves no bot
+
     monkeypatch.setattr(machines, "listed", listed)
+    monkeypatch.setattr(machines, "get", no_bot)
     from server.insights.app import admin_routes
 
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: False)
@@ -164,7 +171,9 @@ def test_only_a_platform_admin_reaches_them(calls, monkeypatch) -> None:
 def test_a_bots_longest_token_reaches_it_and_its_listing(calls, monkeypatch) -> None:
     saved: list[machines.Machine] = []
 
-    async def create_bot(bot: machines.Machine, *, by: str, replace: bool) -> None:
+    async def create_bot(
+        bot: machines.Machine, *, by: str, replace: bool, admitted: Any = None
+    ) -> None:
         saved.append(bot)
 
     monkeypatch.setattr(account_admin, "create_bot", create_bot)
@@ -199,7 +208,7 @@ def test_generating_a_key_and_giving_one_is_refused(calls) -> None:
 
 
 def test_a_late_failure_still_hands_back_the_generated_key(calls, monkeypatch) -> None:
-    async def half_done(bot: Any, *, by: str, replace: bool) -> None:
+    async def half_done(bot: Any, *, by: str, replace: bool, admitted: Any = None) -> None:
         raise RuntimeError("Keeper away after the save")
 
     monkeypatch.setattr(account_admin, "create_bot", half_done)
@@ -212,7 +221,7 @@ def test_a_late_failure_still_hands_back_the_generated_key(calls, monkeypatch) -
 
 
 def test_a_failure_with_no_key_to_hand_back_is_an_error(calls, monkeypatch) -> None:
-    async def down(bot: Any, *, by: str, replace: bool) -> None:
+    async def down(bot: Any, *, by: str, replace: bool, admitted: Any = None) -> None:
         raise RuntimeError("ClickHouse away")
 
     monkeypatch.setattr(account_admin, "create_bot", down)
@@ -275,7 +284,7 @@ def test_a_bot_whose_claim_was_never_had_hands_out_no_key(calls, monkeypatch) ->
     for refusal in (GrantBusyError("another change to the bot t is running"), NotClaimed("x")):
 
         async def not_had(
-            bot: Any, *, by: str, replace: bool, refusal: Exception = refusal
+            bot: Any, *, by: str, replace: bool, admitted: Any = None, refusal: Exception = refusal
         ) -> None:
             raise refusal
 

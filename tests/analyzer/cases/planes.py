@@ -1032,6 +1032,17 @@ async def _reminder_statements(ch: RecordingCH, _v: dict[str, Any]) -> None:
     await posted.remove_posted(ORG, "reviews", _UUID, ch=ch)
 
 
+async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """run.revision_runs's two reads of one item's served receipts. Its handler stops at
+    an item with no pair, so the count of each revision is driven here."""
+    from server.memory.store import receipt_reads
+
+    item = (ORG, NS, "memory", "k1")
+    await receipt_reads.revision_pairs(ch, *item, since=_DT, until=_DT, limit=513)
+    groups = [[(1, "a" * 64), (2, "a" * 64)], [(3, "")], [(0, "")]]
+    await receipt_reads.revision_counts(ch, *item, since=_DT, until=_DT, groups=groups)
+
+
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The session-run ledger reads: the run under an id, the idle sweep's two legs, a
     run's spend over its window, the items its receipts name, and the time a re-sent
@@ -1048,9 +1059,15 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.last_request_at(ch, ORG, "r1", _DT)
     await runs.run_cost(ch, ORG, NS, "s1", _DT, _DT)
     # run.reliance's handler stops at a missing run row, so its read is driven here: by
-    # the run's own label, and with the label of the session the run was opened in.
-    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"])
-    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], session=("mcp-" + "0" * 40, _DT, _DT))
+    # the run's own label, with the label of the session the run was opened in, and
+    # over other namespaces the call names.
+    window, session = (_DT, _DT), "mcp-" + "0" * 40
+    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window)
+    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window, session=session)
+    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window, others=["team"])
+    await runs.receipted_items(
+        ch, ORG, NS, "r1", ["k1"], window=window, session=session, others=["team"]
+    )
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
     # The curator worker's read of pass rows: no op reaches it.
     await runs.pass_rows(ch, ORG, [NS], 1_700_000_000, 10)
@@ -1087,6 +1104,15 @@ async def _stewardship_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await stewardship.namespace_state(ORG, NS, 1001, ch=ch)
     await stewardship.target_events(ORG, NS, "memory", "k1", AGENT, 20, ch=ch)
+
+
+async def _schema_check_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads a schema-check write derives from: one target's newest `define` or
+    `remove` row, and the namespace's attached checks."""
+    from server.knowledge.store import schema_checks
+
+    await schema_checks.newest_definition_event(ORG, NS, "memory", "k1", AGENT, ch=ch)
+    await schema_checks.attached(ORG, NS, 501, ch=ch)
 
 
 async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1739,6 +1765,14 @@ def cases() -> list[Case]:
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
     out.append(
         Case(
+            "read_receipts.revision_reads",
+            "server.memory.store.receipt_reads",
+            _revision_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
             "runs.without_passes",
             "server.tasks.store.runs",
             _runs_without_passes,
@@ -1934,6 +1968,12 @@ def cases() -> list[Case]:
             {"bound": (False, True), "snapshot": (None, (1, "a" * 64))},
         ),
         Case("stewardship_reads", "server.memory.store.stewardship", _stewardship_reads, {}),
+        Case(
+            "schema_check_reads",
+            "server.knowledge.store.schema_checks",
+            _schema_check_reads,
+            {},
+        ),
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
         Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),

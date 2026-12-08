@@ -2356,8 +2356,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      claim it lists when there is none, and for every claim the assistant toolset reads
      from, without platform reach (`authz.CachedGate.admits_without_platform_reach`, the
      same token with `platform_admin` lowered to `writer`), where N-1 asks the whole
-     gate. Only a token that wields the platform admin role
-     (`AuthorizationClaims.wielded_roles`) gets another answer, so while both builds
+     gate. Among tokens with no creator, only one that wields the platform admin role
+     (`AuthorizationClaims.wielded_roles`) gets another namespace, so while both builds
      serve, the same call from such a token that names no namespace can land in different
      namespaces on N-1 and N, read from different claims on the assistant toolset, and
      with no default be told different names, for:
@@ -2379,23 +2379,98 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      N-1 also answers such a token's default with a 503 when the repository registry
      cannot be read for a candidate only platform reach admits; N does not read it for
      the default. N in turn asks a shared collection among the candidates through
-     `sharing.roles`, which reads the collection tree and the grant maps of the person,
-     their groups and everyone, none of which N-1 reads for a platform admin: when one
-     of them cannot be read, N answers 503 (an outage, a timeout or a shed query, the
-     retries the gate raises) or passes the collection over (any other failure) where
-     N-1 makes it the default. N runs the token's own subject and cell checks before
-     the lowered check, in the gate's order, so neither build places an org for a
-     platform admin, nor records one for a refused subject. Every other token lands
-     where it does on N-1. On the assistant toolset, a delegated token whose creator is
-     its own subject also reads a claim of the personal namespace being given to the
-     person, which N-1 passes over until the grant exists. Nothing is written
-     differently, so a rollback leaves nothing to repair, and on N-1 these defaults come
-     back.
-     `tests/unit/test_mcp_default_namespace.py` and
-     `tests/unit/test_default_namespace_gate_property.py` check N's side; the
-     mixed-version gate does not check this rule.
+     `sharing.roles`, which reads the collection tree, the person's groups and the grant
+     maps of those groups, of everyone and of the token's agent principal if any, none
+     of which N-1 reads for a platform admin (both builds read the person's own grant
+     map): when one of them cannot be read, N answers with the retry the gate raises, or
+     passes the collection over (any other failure), where N-1 makes it the default. A
+     grant map that cannot be read is a 503, as the grant cache answers every failed
+     read; the collection tree or the groups read is a 503 when shed or out and a 504
+     when it times out. N runs the token's own subject and cell checks before the
+     lowered check, in the gate's order, so neither build places an org for a platform
+     admin, nor records one for a refused subject. Every other token lands in the
+     namespace it does on N-1, but for one case: on the assistant toolset, a delegated
+     token whose creator is its own subject also reads a claim of the personal namespace
+     being given to the person, which N-1 passes over until the grant exists.
 
-134. **An allowed pair bound to its two texts** (`conflicts.resolve` with `allow` on a
+     For every token, a timeout or a shed query in a read the default makes as raised is
+     a retry on N, where N-1 logs it and answers no default. Such reads include the
+     saved pick in `loom.user_state`, the ranked grants, the collection tree, the groups
+     read, the subject check's SCIM read and the owner lookup for the personal namespace
+     being given to the person. The retry answers 504 or 503 to every call of an op,
+     whether or not it names a namespace and `code.*` included, as the transport reads
+     the defaults before it looks at the call's namespace
+     (`mcp_call._bind_caller_identity`), and to `loom_activate`, the `loom` prompt and
+     the `loom://primer` resource. `initialize` and `server/discover` catch it and
+     answer without their instructions. An assistant answer that names no namespace
+     answers 504 or 503 too. A grant map that cannot be read, and an outage, are a 503
+     on both builds. A service account or personal token minted while such a read fails
+     is handed over on both builds: with `saves_to: ""` on N-1, which the dashboard
+     shows as each call having to name a namespace, and `saves_to: null` on N, which it
+     shows as worked out on each call. An `all_mine` search whose home cannot be asked
+     stays on the default filled in.
+
+     Nothing is written differently, so a rollback leaves nothing to repair, and on N-1
+     these defaults come back. `tests/unit/test_mcp_default_namespace.py`,
+     `tests/unit/test_default_namespace_gate_property.py` and
+     `tests/unit/test_token_mint.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+134. **The other namespaces of `run.reliance` and `run.revision_runs`** (`namespaces` on
+     `run.reliance`, `namespace` on each of its items, the op `run.revision_runs`; no
+     migration): N-1 has no `namespaces` on `run.reliance`. It serves the call as if
+     the field were not sent: it names `namespaces` in `ignored_args`, checks no named
+     namespace, and answers the run's namespace alone with no `namespace` on an item.
+     The field has a default on the wire, so a generated SDK of N decodes such an item
+     with an empty `namespace`, which is the run's.
+     So a client that names other namespaces sees their items come and go until every
+     replica runs N, and reads `ignored_args` to tell which build answered; N's
+     dashboard then says under the list that other namespaces were not read, and treats
+     an item with no `namespace` as the run's own. A call that names no other namespace
+     reads the same rows on both builds. N-1 has no `run.revision_runs` and answers 404
+     for it; N's SDKs and command line surface that error, and no dashboard page calls
+     the op. Both ops only read `loom.read_receipts`, whose columns N-1 already writes,
+     so a rollback leaves nothing behind. No gate holds the rollout.
+     `tests/unit/test_run_reliance.py`, `tests/integration/test_run_reliance.py` and
+     `tests/integration/test_run_revision_runs.py` check N's side, the dashboard's
+     `RunReliance.test.tsx` checks the ignored field, and the mixed-version gate does
+     not check this rule.
+
+135. **Schema checks** (`loom.knowledge_schema_checks`, migration
+     `157_knowledge_schema_checks.sql`): N-1 answers `knowledge.schema_checks.set` as an
+     unknown operation, reads and writes nothing in the table, and its erasure saga has
+     no step for it. So while any live replica's schema version is below 157, or no
+     heartbeat has been read, N refuses `knowledge.schema_checks.set` with a 503 and a
+     30-second retry; it reads the fleet before it takes the namespace's lease and again
+     under it. No row exists before the fleet is on N, so a roll forward leaves nothing
+     for N-1's erasure to miss. After a rollback the rows stay stored and nothing reads
+     them; an erasure N-1 runs leaves the namespace's rows, or the user as actor on
+     them: request it again once N serves alone
+     ([schema checks](schema-checks.md#rolling-upgrades), the
+     [rollback note](../operations/upgrades.md#rollback)).
+     `tests/unit/test_schema_check_set.py` and the mixed-version gate check the refusal
+     while N-1 lacks the migration.
+
+136. **A source registered for schema checks only** (`query_log` on
+     `knowledge.query_history.add` and on `loom.query_history_sources`, migration
+     `158_query_history_sources_query_log.sql`): N-1 ignores `query_log` on an add and
+     names it in `ignored_args`. With `knowledge_query_history_enabled` off it refuses
+     the add, and with it on it registers a drafting source only if the credential reads
+     the query log. Its worker selects every live registration, so it would draft from
+     a source registered for checks only. So while any live replica's schema version is
+     below 158, or no heartbeat has been read, N refuses an add with `query_log` false
+     with a 503 and a 30-second retry; an add with `query_log` true is served as before.
+     N-1's `knowledge.query_history.remove` writes its tombstone without the column,
+     which reads 1 on a row no reader selects. A dashboard that sent `query_log` false
+     to a replica of N-1 reads `query_log` in `ignored_args`, tells the admin the source
+     was registered for drafting and offers to remove it. After a rollback N-1's worker
+     drafts from every stored registration: remove the sources registered for checks
+     only before an older worker starts
+     ([definition drafts](definition-drafts.md#erasure-audit-and-upgrades)).
+     `tests/unit/test_query_history_add_refusals.py` and the mixed-version gate check
+     the refusal while N-1 lacks the migration.
+
+137. **An allowed pair bound to its two texts** (`conflicts.resolve` with `allow` on a
      marked conflict, the write-time conflict check, `conflicts.allowlist_list`; no
      migration, no setting and no gate): N records the content hash of both values in
      `loom.conflict_allowlist.content_sha256_a` and `content_sha256_b` when it allows a
@@ -2436,6 +2511,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   block and no text, and a base build that has no such op answers 404;
   `memory.history` with `since` and `until` lists the period's revisions on this build,
   and a base build that does not read the two fields names them in `ignored_args`;
+- while a base build without the migration serves, this build refuses
+  `knowledge.schema_checks.set`, and `knowledge.query_history.add` with `query_log`
+  false, with a 503 and a 30-second retry, and the base build answers
+  `knowledge.schema_checks.set` as 404 (rules 135 and 136);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);
