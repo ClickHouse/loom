@@ -1483,8 +1483,7 @@ def _require_registrant_or_operator(src: KnowledgeSource) -> None:
         return
     refused = f"source {src.name!r} is managed where it was turned on; remove it there"
     raise AuthInsufficientError(
-        refused if auth is None else authz.with_unwielded_note(refused, auth),
-        code="SOURCE_MANAGED_BY_REGISTRANT",
+        authz.with_unwielded_note(refused, auth), code="SOURCE_MANAGED_BY_REGISTRANT"
     )
 
 

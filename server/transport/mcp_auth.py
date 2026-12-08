@@ -81,8 +81,7 @@ def _not_accessible_result(
     if ar.is_plane_tool(str(tool_name or "")):
         # One answer whether or not the check ran: a restricted code namespace is refused
         # before the grant read that fails.
-        subject, org = str(getattr(auth, "subject", "") or ""), str(getattr(auth, "org", ""))
-        return ar.mcp_result(ar.refusal(subject, org, ns))
+        return ar.mcp_result(ar.refusal(auth, str(getattr(auth, "org", "")), ns))
     from server.auth import sharing
 
     # Someone else's personal collection takes no grant: no advice could work. Any other

@@ -83,9 +83,7 @@ def _require_platform_admin() -> None:
             "only platform admins add repositories or branches on this deployment "
             "(LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY); ask the operator"
         )
-        raise AuthInsufficientError(
-            message if auth is None else authz.with_unwielded_note(message, auth)
-        )
+        raise AuthInsufficientError(authz.with_unwielded_note(message, auth))
 
 
 async def _require_sandbox() -> None:

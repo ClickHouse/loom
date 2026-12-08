@@ -25,7 +25,7 @@ from server.code.app import repo_admin
 from server.code.domain.index import repos
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.grant_cache import GrantMap
-from server.erasure.api.erasure import ErasureRequestInput
+from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers as erasure
 from server.identity.app import namespace_classification as classification
 from server.knowledge.app import sources
@@ -239,6 +239,8 @@ async def test_a_refusal_says_why_a_held_platform_admin_does_not_count() -> None
         assert authz.with_unwielded_note("refused.", auth) == f"refused. {authz.UNWIELDED_NOTE}"
     for auth in WIELDS.values():
         assert authz.with_unwielded_note("refused", auth) == "refused"
+    # With auth off there is no token, so no role to explain.
+    assert authz.with_unwielded_note("refused", None) == "refused"
     session = HOLDS_ONLY["third-party session"]
     gate = {  # the role refusal, the refusal of another org, a namespace it does not cover
         "role": (Role.PLATFORM_ADMIN, HOME, None),
@@ -258,11 +260,20 @@ def _erasure(scope_type: str, scope_value: str) -> Awaitable[Any]:
     return erasure.handle_erasure_request(asked)
 
 
+def _export(scope_type: str, scope_value: str) -> Awaitable[Any]:
+    asked = ErasureExportInput(
+        org=HOME, scope_type=scope_type, scope_value=scope_value, requester="ops@example.com"
+    )
+    return erasure.handle_erasure_export(asked)
+
+
 # Each refusal outside the gate that turns on the role, made as the current principal.
 NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "global blacklist pattern": lambda a: blacklist._require_scope_authority("global", "add"),
     "erasure of a mirror": lambda a: _erasure("namespace", "acl-" + "0" * 24),
     "erasure of a namespace list": lambda a: _erasure("namespace_list", '["team-a", "team-b"]'),
+    "export of a user": lambda a: _export("user_id", "u-1"),
+    "export of a namespace list": lambda a: _export("namespace_list", '["team-a", "team-b"]'),
     "collection gate": lambda a: sharing.check(a, Role.ADMIN, OTHER, "col-team"),
     "assigned source removal": lambda a: sources._require_registrant_or_operator(_ASSIGNED),
     "self-service repository rule": lambda a: repo_admin._require_platform_admin(),

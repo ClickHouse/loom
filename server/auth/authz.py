@@ -79,11 +79,11 @@ UNWIELDED_NOTE = (
 )
 
 
-def with_unwielded_note(message: str, auth: AuthorizationClaims) -> str:
+def with_unwielded_note(message: str, auth: AuthorizationClaims | None) -> str:
     """`message`, ending with `UNWIELDED_NOTE` when the token holds a `platform_admin` it
     does not wield (`AuthorizationClaims.wielded_roles`), which `/v1/whoami` lists as
-    minted."""
-    if auth.wielded_roles == auth.roles:
+    minted. With no token (auth off) there is no role to explain."""
+    if auth is None or auth.wielded_roles == auth.roles:
         return message
     return f"{message.rstrip('.')}. {UNWIELDED_NOTE}"
 
@@ -501,11 +501,12 @@ async def _check_creator(
 ) -> None:
     """A delegated token stops when its creator's account is disabled. An op
     with no namespace has no grant to recheck, so a write there needs the
-    creator to hold that role on some namespace of the org."""
+    creator to hold that role on some namespace of the org. The gate's
+    `check_acted_for` has checked the org and SCIM for the token, its creator and
+    its parents."""
     from server.auth.delegation import creator_account_active, creator_best_grant
 
     account_org = org or auth.org
-    await _check_provisioning(auth, account_org)
     if not await creator_account_active(account_org, auth.creator):
         raise PermissionError(f"the account that created this token is not active in {account_org}")
     if namespace is None and required_role.value >= Role.WRITER.value:
@@ -531,8 +532,8 @@ async def _check_delegated(
     The subject's own grants do not widen it. A restricted namespace also
     needs its two-factor check; an org-readable code namespace is read by
     anyone in the org; on any other code namespace the creator's grant alone
-    admits a read (the join is the read). `_check_creator` has checked the
-    org. `known_grant` is the creator's grant and `grants` the subject's map, when
+    admits a read (the join is the read). The gate's `check_acted_for` has checked
+    the org. `known_grant` is the creator's grant and `grants` the subject's map, when
     the caller already read them."""
     from server.auth.delegation import ceiling_role
 

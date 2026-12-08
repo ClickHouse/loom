@@ -3,18 +3,29 @@ in, and that retrying on another connection will not help."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+from dataclasses import replace
 
 import server.transport.mcp_auth as mcp_auth
 import server.transport.mcp_call as mcp_call
+from server.auth.authz import UNWIELDED_NOTE
 from server.auth.jwt import AuthInfo
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import access_refusal as ar
+from tests.unit.principals import principal
+
+
+def _person() -> AuthInfo:
+    return principal(
+        Role.WRITER, org="clickhouse", subject="avery@example.com", service_account=False
+    )
 
 
 def test_a_self_signup_token_is_told_to_claim_or_mint() -> None:
-    body = ar.refusal("sa:agent-ubuntu-box-claude-c-2cfdb3", "clickhouse", "code-loom")
+    machine = principal(
+        Role.WRITER, org="clickhouse", subject="sa:agent-ubuntu-box-claude-c-2cfdb3"
+    )
+    body = ar.refusal(machine, "clickhouse", "code-loom")
     assert body["code"] == "AUTH_INSUFFICIENT" and body["reason"] == "NO_REPO_ACCESS"
     assert body["retry"] is False and body["namespace"] == "code-loom"
     assert "clickhouse/code-loom" in body["error"] and "do not retry" in body["error"]
@@ -22,12 +33,12 @@ def test_a_self_signup_token_is_told_to_claim_or_mint() -> None:
 
 
 def test_a_person_is_told_to_request_the_grant() -> None:
-    body = ar.refusal("avery@example.com", "clickhouse", "code-loom")
+    body = ar.refusal(_person(), "clickhouse", "code-loom")
     assert "dashboard's Repositories page" in body["error"] and "claim" not in body["error"]
 
 
 def test_a_tracker_refusal_names_repositories_and_the_namespaces_page() -> None:
-    auth = SimpleNamespace(subject="avery@example.com", org="clickhouse")
+    auth = _person()
     by_op = mcp_call._forbidden_result(
         OPERATIONS_BY_NAME["tracker.item"],
         PermissionError("cannot access"),
@@ -47,7 +58,7 @@ def test_a_tracker_refusal_names_repositories_and_the_namespaces_page() -> None:
 
 
 def test_role_check_refusal_on_a_code_op_is_actionable() -> None:
-    auth = SimpleNamespace(subject="sa:agent-x", org="clickhouse")
+    auth = principal(Role.WRITER, org="clickhouse", subject="sa:agent-x")
     out = mcp_call._forbidden_result(
         OPERATIONS_BY_NAME["code.search"],
         PermissionError("cannot access"),
@@ -65,7 +76,7 @@ def test_role_check_refusal_on_a_code_op_is_actionable() -> None:
 
 
 def test_not_accessible_on_a_code_tool_is_actionable_memory_unchanged() -> None:
-    auth = SimpleNamespace(subject="avery@example.com", org="clickhouse")
+    auth = _person()
     code = mcp_auth._not_accessible_result("loom_code_grep", auth, "code-loom")
     assert code["structuredContent"]["reason"] == "NO_REPO_ACCESS"
     assert code["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
@@ -240,3 +251,29 @@ def test_a_collection_refusal_names_a_collection_never_a_namespace() -> None:
             assert "namespace 'col-" not in text
     plain = mcp_auth._not_accessible_result("loom_op", auth, "team-x")["structuredContent"]["error"]
     assert plain.startswith("namespace 'team-x' is not in your accessible list")
+
+
+def test_an_index_refusal_says_why_a_held_platform_admin_does_not_count() -> None:
+    """The index refusal replaces the gate's message, so it carries the note itself:
+    `/v1/whoami` lists the role as minted. The note reads the token alone, so the gate's
+    refusal and the namespace screen's, which also refuses a name that does not exist,
+    say the same."""
+    session = principal(
+        Role.PLATFORM_ADMIN,
+        org="clickhouse",
+        namespaces=("personal",),
+        service_account=False,
+        session_id="family-1",
+    )
+    writer = replace(session, roles=(Role.WRITER,))
+    for op, tool, ns in (
+        ("code.search", "loom_code_grep", "code-loom"),
+        ("tracker.item", "loom_tracker_search", "tracker-loom"),
+    ):
+        for auth, noted in ((session, True), (writer, False)):
+            by_op = mcp_call._forbidden_result(
+                OPERATIONS_BY_NAME[op], PermissionError("refused"), auth, "clickhouse", ns
+            )["structuredContent"]["error"]
+            by_tool = mcp_auth._not_accessible_result(tool, auth, ns)["structuredContent"]["error"]
+            assert by_op == by_tool
+            assert by_op.endswith(f". {UNWIELDED_NOTE}") is noted, by_op

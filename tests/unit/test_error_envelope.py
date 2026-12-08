@@ -377,23 +377,30 @@ def test_the_mcp_screen_refusal_carries_its_class_and_next_step(
 
 def test_a_code_index_refusal_over_mcp_is_the_same_whether_or_not_the_check_ran() -> None:
     """A restricted code namespace is refused before the grant read that fails, so a
-    different answer for an unverified refusal would tell it from a missing one."""
+    different answer for an unverified refusal would tell it from a missing one. A
+    third-party session's held platform_admin is explained alike on both."""
 
+    from server.operations.base import Role
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import mcp_auth, mcp_call
+    from tests.unit.principals import principal
 
-    auth = SimpleNamespace(subject="sa:agent-x", org="acme")
+    machine = principal(Role.WRITER, org="acme", subject="sa:agent-x")
+    session = principal(
+        Role.PLATFORM_ADMIN, org="acme", service_account=False, session_id="family-1"
+    )
     failed = PermissionError("grants could not be read")
     failed.unverified = True  # type: ignore[attr-defined]
     checked = PermissionError("no grant")
     op = OPERATIONS_BY_NAME["code.search"]
-    assert mcp_call._forbidden_result(op, failed, auth, "acme", "code-x") == (
-        mcp_call._forbidden_result(op, checked, auth, "acme", "code-x")
-    )
     tool = "loom_code_grep"
-    assert mcp_auth._not_accessible_result(tool, auth, "code-x", unverified=True) == (
-        mcp_auth._not_accessible_result(tool, auth, "code-x")
-    )
+    for auth in (machine, session):
+        assert mcp_call._forbidden_result(op, failed, auth, "acme", "code-x") == (
+            mcp_call._forbidden_result(op, checked, auth, "acme", "code-x")
+        )
+        assert mcp_auth._not_accessible_result(tool, auth, "code-x", unverified=True) == (
+            mcp_auth._not_accessible_result(tool, auth, "code-x")
+        )
 
 
 def test_an_unverified_refusal_on_a_code_index_is_retryable_over_http(
