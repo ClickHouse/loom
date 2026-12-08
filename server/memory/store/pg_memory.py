@@ -328,7 +328,7 @@ async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
             "cannot store"
         )
     scopes = [*policy_scopes(org), (org, namespace)]
-    # NOT settled lets the planner read memory_deliveries_owed (018).
+    # NOT settled lets the planner read memory_deliveries_owed.
     rows = await pg.fetch(
         "SELECT g.org, g.scope, g.generation, "
         "(SELECT min(d.seq) - 1 FROM loom.memory_deliveries d "
@@ -381,7 +381,7 @@ async def search_backlog(org: str, namespace: str, through: int, owed: int = SEA
     (its memory row or search document): what a check reading ClickHouse would miss."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return False  # Postgres holds no such scope, so nothing of it is owed
-    # NOT settled lets the planner read memory_deliveries_owed (018).
+    # NOT settled lets the planner read memory_deliveries_owed.
     return bool(
         await pg.fetchval(
             "SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries "
@@ -448,7 +448,7 @@ async def unsearchable_through(
     if namespaces is not None:
         args.append([n for n in namespaces if not pg.unstorable(n)])
         scoped = " AND d.namespace = ANY($3::text[])"
-    # NOT settled lets the planner read memory_deliveries_owed (018).
+    # NOT settled lets the planner read memory_deliveries_owed.
     rows = await pg.fetch(
         "SELECT g.scope, g.generation FROM loom.scope_generations g "
         "WHERE g.org = $1 AND g.scope IN ("
@@ -2280,13 +2280,14 @@ async def unpublished_keepers(
         if scope.scope == "own_session":
             args.append(scope.session_id)
             scoped += f" AND {_meta('session_id', 'r')} = ${len(args)}"
+    # NOT settled lets the planner read memory_deliveries_owed.
     rows = await pg.fetch(
         "SELECT DISTINCT r.content_sha256 AS head_sha, "
         f"{_meta('session_id', 'r')} AS session_id, {_meta('memory_key', 'r')} AS memory_key, "
         "r.memory_id::text AS memory_id "
         "FROM loom.memory_deliveries d JOIN loom.memory_revisions r USING (org, namespace, seq) "
-        "WHERE d.org = $1 AND d.namespace = $2 AND d.targets & $6 <> 0 "
-        "AND d.lease_until <> 'infinity' "
+        "WHERE d.org = $1 AND d.namespace = $2 "
+        "AND NOT d.settled AND d.lease_until <> 'infinity' AND d.targets & $6 <> 0 "
         f"AND r.user_id = $4 AND {_meta('agent', 'r')} = $3 AND r.content_sha256 = ANY($5::text[])"
         f"{scoped}",
         *args,

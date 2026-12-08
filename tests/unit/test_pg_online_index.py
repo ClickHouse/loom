@@ -22,7 +22,7 @@ def test_the_online_index_declaration_has_one_exact_target() -> None:
     assert pg_online_index.parse("CREATE TABLE loom.t (id int);") is None
 
 
-# A partial index on a text column and a bigint one, which names no collation.
+# A partial index on a text column and a bigint one, which takes no collation.
 PARTIAL = """-- loom:online-index loom.d_owed ON loom.d (org, seq) WHERE NOT settled AND n <> 'x'::text
 CREATE INDEX CONCURRENTLY d_owed ON loom.d
 USING btree (org COLLATE "C", seq)
@@ -33,14 +33,13 @@ WHERE NOT settled AND n <> 'x'::text;
 def test_a_partial_index_declares_its_predicate() -> None:
     parsed = pg_online_index.parse(PARTIAL)
     assert parsed is not None and parsed.columns == ("org", "seq")
-    assert parsed.collations == ("C", None)
     assert parsed.predicate == "NOT settled AND n <> 'x'::text"
     spaced = pg_online_index.parse(
         PARTIAL.replace("\nWHERE NOT", "\nWHERE  NOT").replace(";", " ;")
     )
     assert spaced is not None and spaced.predicate == parsed.predicate
     plain = pg_online_index.parse(SQL)
-    assert plain is not None and plain.predicate is None and plain.collations == ("C", "C")
+    assert plain is not None and plain.predicate is None
 
 
 @pytest.mark.parametrize(
@@ -52,7 +51,6 @@ def test_a_partial_index_declares_its_predicate() -> None:
         PARTIAL.replace("'x'::text;", "'x'::text; SELECT 1;"),
         PARTIAL.replace("'x'::text;", "'x'::text -- c\n;"),
         PARTIAL.replace("n <> 'x'::text;", 'n <> "x";'),
-        PARTIAL.replace("seq)\n", 'seq COLLATE "POSIX")\n'),
     ],
 )
 def test_a_predicate_other_than_its_declaration_is_refused(sql: str) -> None:
@@ -66,6 +64,7 @@ def test_a_predicate_other_than_its_declaration_is_refused(sql: str) -> None:
         SQL + "SELECT 1;",
         SQL.replace("CREATE INDEX", "CREATE UNIQUE INDEX"),
         SQL.replace('org COLLATE "C"', 'org COLLATE "POSIX"'),
+        PARTIAL.replace("seq)\n", 'seq COLLATE "POSIX")\n'),
         SQL.replace("(cell, org)", "(org, cell)"),
         SQL.replace("ON loom_router.placements\n", "ON loom_router.other\n"),
         SQL.replace("USING btree", "USING hash"),

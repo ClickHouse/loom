@@ -83,6 +83,16 @@ async def test_online_migration_installs_and_retries_from_both_schemas(database,
     assert await conn.fetchval("SELECT to_regclass('loom_router.placements_by_cell') IS NOT NULL")
 
 
+async def test_a_c_collated_column_needs_no_collate_clause(database, tmp_path) -> None:
+    conn, connect = database
+    await _migrate(connect, _prefix(tmp_path))
+    sql = (ROUTER_MIGRATIONS_DIR / "004_placements_by_cell_org.sql").read_text()
+    index = pg_online_index.parse(sql.replace(' COLLATE "C"', ""))
+    assert index is not None
+    await conn.execute(index.sql)
+    assert await pg_online_index.ready(conn, index) is True
+
+
 async def test_install_from_empty(database) -> None:
     _, connect = database
     assert await _migrate(connect) == _journal()

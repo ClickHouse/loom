@@ -178,14 +178,12 @@ USING btree (cell COLLATE "C", org COLLATE "C");
 ```
 
 The declaration and statement must name the same schema, table, index and
-ordered columns. Only ordinary identifiers and a non-unique btree are accepted;
-a text column names the C collation and a column of another type names none. A
-partial index ends the declaration and the statement with the same `WHERE`
-predicate on one line (`018_memory_deliveries_owed.sql`), made of letters,
-digits, `_`, `(`, `)`, `<`, `>`, `=`, `'` and `:` between single spaces:
-comparisons, `NOT`, `AND`, `OR`, `IS NULL` and quoted or cast literals, but no
-`IN (...)`, negative constant or qualified name. Expressions, included columns
-and additional statements are refused before the ledger changes. This is not a
+ordered columns. Only ordinary identifiers and a non-unique btree are accepted,
+and a column names no collation other than `COLLATE "C"`. A partial index ends
+the declaration and the statement with the same `WHERE` predicate on one line
+(`018_memory_deliveries_owed.sql`), made of letters, digits, `_`, `(`, `)`, `<`,
+`>`, `=`, `'` and `:` between single spaces. Expressions, included columns and
+additional statements are refused before the ledger changes. This is not a
 general escape from transactional migrations.
 
 The runner takes session advisory locks by retrying `pg_try_advisory_lock`, with
@@ -196,19 +194,21 @@ journal while the index waits for old snapshots. After the build finishes, the
 runner reacquires the ordinary key, records the file's checksum in the existing
 ledger and commits a WAL-message fence. Later files wait for this ledger entry.
 
-Catalog validation checks the table, ordered columns and collations, btree
-method, predicate, absence of constraints and expressions, and valid/ready
-state. The predicate is compared as the server prints it, the declared one from
-an index on an empty temporary copy of the table that is rolled back, so a
-Postgres major upgrade that prints it differently refuses nothing. A matching
-incomplete index is dropped concurrently and rebuilt; a different same-named
-object refuses without being dropped. A recorded but absent or invalid index
-refuses as corruption. Even when every file is recorded, a build carrying an
-online file validates its index and acknowledges a fresh WAL fence: a
-primary-visible ledger row after a cancelled synchronous COMMIT is insufficient.
-An interrupted build, drop or ledger write is retried from catalogs and the
-existing ledger, without a separate job table. Cancellation terminates the
-migration session before asyncpg can wait indefinitely on rollback.
+Catalog validation checks the table, ordered columns, btree method, predicate,
+absence of constraints and expressions, and valid/ready state, and that each
+text column is indexed with the C collation, from its own collation or the
+statement's clause. The predicate is compared as the server prints it, the
+declared one from an index on an empty temporary copy of the table that is
+rolled back, so a Postgres major upgrade that prints it differently refuses
+nothing. A matching incomplete index is dropped concurrently and rebuilt; a
+different same-named object refuses without being dropped. A recorded but absent
+or invalid index refuses as corruption. Even when every file is recorded, a
+build carrying an online file validates its index and acknowledges a fresh WAL
+fence: a primary-visible ledger row after a cancelled synchronous COMMIT is
+insufficient. An interrupted build, drop or ledger write is retried from
+catalogs and the existing ledger, without a separate job table. Cancellation
+terminates the migration session before asyncpg can wait indefinitely on
+rollback.
 
 The router's dedicated migration connection has no statement timeout; its
 serving pool retains its statement limit. The runner preserves a borrowed

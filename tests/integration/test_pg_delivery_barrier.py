@@ -1,12 +1,13 @@
-"""A search's barrier and an admission's watermark and backlog reads of the memory
-deliveries, on a Postgres database of the test's own: they answer from the deliveries still
-owed and not parked, through their index, and a boot refuses an index of that name with
-another predicate."""
+"""A search's barrier, an admission's watermark and backlog reads and a bulk write's
+dedup read of the memory deliveries, on a Postgres database of the test's own: they
+answer from the deliveries still owed and not parked, through their index, and a boot
+refuses an index of that name with another predicate."""
 
 from __future__ import annotations
 
 import contextlib
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -98,7 +99,8 @@ async def test_the_barrier_and_admission_read_the_owed_deliveries_through_their_
                 sent.append(sql)
                 rows = await conn.fetch(sql, *args)
                 # One row per scope: another org's generation would add a second.
-                assert len({r["scope"] for r in rows}) == len(rows), rows
+                scopes = [r["scope"] for r in rows if "scope" in r.keys()]
+                assert len(set(scopes)) == len(scopes), rows
                 return rows
 
             async def fetchval(sql: str, *args: Any) -> Any:
@@ -127,8 +129,16 @@ async def test_the_barrier_and_admission_read_the_owed_deliveries_through_their_
             assert await pg_memory.search_backlog(ORG, "a", generations[ORG, "a"])
             assert not await pg_memory.search_backlog(ORG, "a", settled + parked)
             assert not await pg_memory.search_backlog(ORG, "b", generations[ORG, "b"])
-            # A prepared statement switches to the generic plan after five runs, whatever its
-            # values; EXPLAIN takes no parameters, so a function runs it on the statement's text.
+            # A bulk write's identity dedup: "a" owes one memory row, "b" none.
+            everyone = SimpleNamespace(narrowed=False)
+            keepers = await pg_memory.unpublished_keepers(ORG, "a", "", "-", ["x"], scope=everyone)
+            assert len(keepers) == 1, keepers
+            assert (
+                await pg_memory.unpublished_keepers(ORG, "b", "", "-", ["x"], scope=everyone) == []
+            )
+            # asyncpg prepares each statement, and Postgres may serve it with the generic
+            # plan; EXPLAIN (GENERIC_PLAN) shows that plan, run on the statement's text
+            # through a function because the statement carries $n placeholders.
             await conn.execute(
                 "CREATE FUNCTION pg_temp.generic_plan(q text) RETURNS SETOF text "
                 "LANGUAGE plpgsql AS $f$ BEGIN "

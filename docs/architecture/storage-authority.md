@@ -624,15 +624,15 @@ ClickHouse retrieves and ranks; Postgres says what is current
 - **Barrier.** A search captures, for each namespace it reads, the namespace's current
   generation, and retrieves once every revision through it is published. Usually none is
   pending, since a flush follows each write at once, or at the publication's pace on a busy
-  process ([publication](#publication)), and the barrier is one query on
-  `memory_deliveries_owed`, the index of the deliveries still owed and not parked in seq
-  order, which a settled or parked delivery does not slow (the admission's watermark and
-  backlog reads use it too). The index's predicate leaves out `targets`, so clearing a
-  target that leaves others owed stays a heap-only update. Otherwise the search publishes
-  what a stopped writer left, within `LOOM_PG_PROJECTION_WAIT_MS` for all its namespaces
-  together, then answers 503 `PROJECTION_BEHIND`; a search that waited reads ClickHouse with
-  sequential consistency. Writes committed after the capture do not move the barrier: it
-  promises coverage through it, not a snapshot across the two stores.
+  process ([publication](#publication)), and the barrier is one query. It reads
+  `loom.memory_deliveries` through `memory_deliveries_owed`, which holds only the deliveries
+  still owed and not parked, in seq order, so settled and parked rows do not slow it; the
+  admission's watermark and backlog reads and `memory.bulk_set`'s identity dedup use the
+  same index. Otherwise the search publishes what a stopped writer left, within
+  `LOOM_PG_PROJECTION_WAIT_MS` for all its namespaces together, then answers 503
+  `PROJECTION_BEHIND`; a search that waited reads ClickHouse with sequential consistency.
+  Writes committed after the capture do not move the barrier: it promises coverage through
+  it, not a snapshot across the two stores.
 - **Validation.** A memory hit is served only when the head of its own key (org,
   namespace, agent, user_id, session_id, memory_key) is live, of the hit's type, neither
   rejected, `high` nor redacted, and the revision its document was built from, the
