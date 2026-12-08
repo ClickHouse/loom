@@ -299,8 +299,8 @@ class AuthSettings(BaseModel):
     # Client secret sent to the IdP token endpoint when exchanging the sign-in code.
     oidc_client_secret: str = ""
     # Origin used for server-side sign-in calls to the issuer, sending the issuer's Host and its
-    # scheme and host as X-Forwarded-Proto and X-Forwarded-Host (and its port as X-Forwarded-Port
-    # when the issuer URL has one).
+    # scheme and host (with its port, when the issuer URL has one) as X-Forwarded-Proto and
+    # X-Forwarded-Host.
     # Empty uses the issuer directly; browser redirects and bot-trust key fetches are unchanged.
     oidc_backchannel_base_url: str = ""
     # JIT provisioning: a first OIDC sign-in with no account creates a personal

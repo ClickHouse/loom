@@ -59,8 +59,11 @@ def _route(url: str) -> tuple[str, dict[str, str]]:
     """Route sign-in calls on the issuer's origin through the configured back channel.
 
     The headers name the issuer as the browser reaches it: `Host`, and the
-    forwarded scheme, host and (when the issuer URL has one) port that an IdP
-    behind a TLS-terminating proxy builds its issuer and endpoint URLs from.
+    forwarded scheme and host that an IdP behind a TLS-terminating proxy builds
+    its issuer and endpoint URLs from. The host carries the issuer's port when
+    the URL has one, as Loom's own router sends it, and there is no
+    `X-Forwarded-Port`: a provider that appends that header's port to the host
+    would otherwise name the port twice.
     """
     base = settings.oidc_backchannel_base_url
     if not base or _origin(url) != _origin(settings.oidc_issuer):
@@ -73,8 +76,6 @@ def _route(url: str) -> tuple[str, dict[str, str]]:
         "X-Forwarded-Proto": issuer.scheme.lower(),
         "X-Forwarded-Host": host,
     }
-    if issuer.port is not None:
-        headers["X-Forwarded-Port"] = str(issuer.port)
     return urlunsplit((to.scheme, to.netloc, target.path, target.query, "")), headers
 
 

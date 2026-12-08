@@ -157,7 +157,9 @@ async def test_a_provider_that_builds_its_issuer_from_forwarded_headers(monkeypa
     assert doc["issuer"] == _ISS
 
 
-async def test_an_issuer_port_is_forwarded(monkeypatch) -> None:
+async def test_an_issuer_port_is_forwarded_once_inside_the_host(monkeypatch) -> None:
+    """The port rides in `X-Forwarded-Host`, the form Loom's own router sends, and
+    never also in `X-Forwarded-Port`, which a provider could append a second time."""
     issuer = "https://idp.example:8443/oauth"
     monkeypatch.setattr(settings, "oidc_issuer", issuer)
     seen = _serve(monkeypatch, lambda request: httpx.Response(200, json=_doc(issuer=issuer)))
@@ -165,8 +167,42 @@ async def test_an_issuer_port_is_forwarded(monkeypatch) -> None:
     [request] = seen
     assert request.headers["host"] == "idp.example:8443"
     assert request.headers["x-forwarded-host"] == "idp.example:8443"
-    assert request.headers["x-forwarded-port"] == "8443"
     assert request.headers["x-forwarded-proto"] == "https"
+    assert "x-forwarded-port" not in request.headers
+
+
+def _rebuilt_issuer(request: httpx.Request, *, appends_port: bool) -> str:
+    """The issuer a provider names from the forwarded headers it is sent.
+
+    `appends_port` is the naive reading, `<host>:<port>` whenever a port header is
+    present; the other reading takes the port from the host, and from
+    `X-Forwarded-Port` only when that header is sent.
+    """
+    host = request.headers["x-forwarded-host"]
+    port = request.headers.get("x-forwarded-port")
+    if port and appends_port:
+        host = f"{host}:{port}"
+    elif port:
+        host = f"{host.partition(':')[0]}:{port}"
+    return f"{request.headers['x-forwarded-proto']}://{host}/oauth"
+
+
+@pytest.mark.parametrize("appends_port", [False, True])
+@pytest.mark.parametrize("issuer_port", ["8443", "443"])
+async def test_a_provider_rebuilds_the_issuers_port_exactly_once(
+    monkeypatch, appends_port: bool, issuer_port: str
+) -> None:
+    issuer = f"https://idp.example:{issuer_port}/oauth"
+    monkeypatch.setattr(settings, "oidc_issuer", issuer)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json=_doc(issuer=_rebuilt_issuer(request, appends_port=appends_port))
+        )
+
+    _serve(monkeypatch, respond)
+    doc = await oidc._discover()
+    assert doc["issuer"] == issuer
 
 
 async def test_the_issuer_is_still_the_configured_one(monkeypatch) -> None:
