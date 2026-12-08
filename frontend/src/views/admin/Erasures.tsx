@@ -291,7 +291,8 @@ function ScopeDialog({
   };
   const kind = scope.scope_type;
   const userError = kind === "user_id" && userId !== "" && ["-", "*"].includes(user) ? "Name one user" : null;
-  const ready = scope.scope_value !== "" && !userError && !busy;
+  // A refusal that lands once the gate has a reason leaves the dialog open with no scope offered.
+  const ready = !busy && scopes.includes(kind) && scope.scope_value !== "" && !userError;
   const target = kind === "namespace" ? `namespace ${scope.scope_value}` : `user ${scope.scope_value} across the org`;
   const erase = mode === "request";
   // Only a user's erasure purges; a namespace's tombstones whatever is asked.

@@ -41,6 +41,14 @@ export interface ConfirmOptions {
 
 interface _PendingConfirm extends ConfirmOptions {
   resolve: (ok: boolean) => void;
+  /** Its signal's abort listener, removed when it settles. */
+  dismiss?: () => void;
+}
+
+/** Answers an entry and drops its abort listener, so a settled confirm keeps nothing. */
+function settle(p: _PendingConfirm, ok: boolean) {
+  if (p.dismiss) p.signal?.removeEventListener("abort", p.dismiss);
+  p.resolve(ok);
 }
 
 let _listener: ((p: _PendingConfirm) => void) | null = null;
@@ -72,7 +80,7 @@ export function ConfirmViewport() {
     if (current) {
       pendingRef.current = null;
       setPending(null);
-      current.resolve(ok);
+      settle(current, ok);
     }
   };
 
@@ -82,13 +90,13 @@ export function ConfirmViewport() {
       // A newer request replaces an open confirm: the older one answers "cancelled", so
       // its destructive action never runs and its caller's busy state clears. The dialog
       // stays open, so Modal still returns focus to what opened the first one.
-      superseded?.resolve(false);
+      if (superseded) settle(superseded, false);
       pendingRef.current = p;
       setPending(p);
-      const dismiss = () => {
-        if (pendingRef.current === p) close(false);
-      };
-      p.signal?.addEventListener("abort", dismiss, { once: true });
+      if (p.signal) {
+        p.dismiss = () => close(false);
+        p.signal.addEventListener("abort", p.dismiss, { once: true });
+      }
     };
     return () => {
       _listener = null;

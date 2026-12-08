@@ -91,6 +91,25 @@ describe("confirmAction", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("drops a settled confirm's abort listener, so its signal never closes a later confirm", async () => {
+    renderViewport();
+    const cancelled = new AbortController();
+    const superseded = new AbortController();
+    const { result: a } = await open(() => confirmAction({ title: "Erase ns1?", signal: cancelled.signal }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    });
+    await expect(a).resolves.toBe(false);
+    const { result: b } = await open(() => confirmAction({ title: "Erase ns2?", signal: superseded.signal }));
+    await open(() => confirmAction({ title: "Erase ns3?" }));
+    await expect(b).resolves.toBe(false);
+    await act(async () => {
+      cancelled.abort();
+      superseded.abort();
+    });
+    expect(screen.getByText("Erase ns3?")).toBeTruthy();
+  });
+
   it("resolves true exactly once when confirmed", async () => {
     renderViewport();
     const action = vi.fn();

@@ -301,6 +301,27 @@ describe("ErasuresPanel", () => {
     expect(api.requestErasure).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a refusal that lands below the gate in its dialog, with Erase disabled", async () => {
+    signIn(["org_admin"]);
+    let refuse: (e: unknown) => void = () => undefined;
+    vi.mocked(api.requestErasure).mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)));
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    await userEvent.click(within(dialog).getByRole("radio", { name: "One user, across the org" }));
+    await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled());
+    // whoami drops org_admin while the request runs: no scope is left to erase.
+    act(() => signIn(["writer"]));
+    act(() => refuse(new ApiError({ status: 403, message: "not org admin", requestId: "r-4" })));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/^Couldn't erase user bob across the org: /);
+    const erase = within(dialog).getByRole("button", { name: "Erase" });
+    expect(erase).toBeDisabled();
+    await userEvent.click(erase);
+    expect(api.requestErasure).toHaveBeenCalledTimes(1);
+  });
+
   it("dismisses an open confirm when the gate closes its dialog, and erases nothing", async () => {
     signIn(["writer"], "admin");
     let asked: AbortSignal | undefined;
