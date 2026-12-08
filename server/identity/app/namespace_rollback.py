@@ -52,8 +52,9 @@ async def handle_namespace_rollback(
     # Inclusive to the microsecond: a version recorded inside `as_of`'s microsecond is kept.
     version_at = record_bound_ns(as_of)
 
-    # A key written just before is planned too.
-    await memory_rollback.wait_published(input.org, input.namespace)
+    # A key written just before is planned too. A rollback that applies also waits for the
+    # search documents: each stub keeps the resolver mark of the vector row it replaces.
+    await memory_rollback.wait_published(input.org, input.namespace, documents=not input.dry_run)
     ch = get_client()
     earliest = await memory_rollback.earliest_version(input.org, input.namespace, ch=ch)
     if earliest == 0:

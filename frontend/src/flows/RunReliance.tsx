@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
-import { getRunReliance, type Identity, type RunRelianceItem, type RunRelianceResponse } from "../api";
+import { ApiError, getRunReliance, type Identity, type RunRelianceItem, type RunRelianceResponse } from "../api";
 import { Chip, ListTime, Loading, Panel, SectionHeading } from "../components/ui";
 import { errorLine } from "../lib/errorWords";
 import { fmtInt, listTimeTitle } from "../lib/format";
 import { useStore } from "../lib/state";
 import { isOpAbsent } from "../lib/opAbsent";
+import { MAX_RUN_NAMESPACES, runNamespaces } from "../lib/runNamespaces";
 import { type ShowMoreRows, useShowMore } from "../lib/useShowMore";
 import { versionTime } from "../lib/versionTime";
 
@@ -27,8 +28,31 @@ const LABELS = new Map([
 ]);
 
 const HEADERS = [{ label: "Item" }, { label: "Revision" }, { label: "Recall and report" }, { label: "Last read" }];
+/** The other namespaces named in the line under the list; the rest are counted. */
+const NAMES_SHOWN = 5;
+const NONE: readonly string[] = [];
 
-const itemId = (item: RunRelianceItem) => `${item.kind}:${item.key}`;
+/** An item with the namespace that holds it: the run's when the answer names none. */
+type Placed = RunRelianceItem & { namespace: string };
+
+const itemId = (item: Placed) => `${item.namespace}:${item.kind}:${item.key}`;
+
+const others = (n: number) =>
+  `${fmtInt(n)} other namespace${n === 1 ? "" : "s"} you can read ${n === 1 ? "was" : "were"}`;
+
+/** What one read covered beyond the run's namespace, for the line under the list. */
+interface Reach {
+  /** The run's namespace: an item of any other opens nothing. */
+  home: string;
+  /** The other namespaces the answer covers. */
+  read: readonly string[];
+  /** The server read the run's namespace alone and said so. */
+  ignored: boolean;
+  /** Readable namespaces the read did not name: past the bound, or after a refusal. */
+  notRead: number;
+  /** Whether those were left out because one read names at most a hundred. */
+  capped: boolean;
+}
 
 // The form of an MCP session's run id. The server reads a run's `metadata.session_run` by
 // it, and lists that session's reads only for a run whose row holds such a value.
@@ -37,14 +61,17 @@ const SESSION_RUN = /^mcp-[0-9a-f]{40}$/;
 type Load =
   | { at: "loading" }
   | { at: "absent" }
-  | { at: "failed"; line: string }
-  | { at: "ready"; answer: RunRelianceResponse };
+  // `refused`: the server refused a read that named other namespaces.
+  | { at: "failed"; line: string; refused: boolean }
+  | { at: "ready"; answer: RunRelianceResponse; named: readonly string[] };
 
 /** What a run read: each item with the revisions the run was served and what the agent
  *  reported relying on. It owns its panel, since a server that does not serve the read
  *  gets no section at all. Mount it with the run id as `key`: a late answer for another
  *  run then lands on an unmounted section. `metadata` is the run's: a run that names its
- *  MCP session's run there is said to list that session's reads too. */
+ *  MCP session's run there is said to list that session's reads too. The read names the
+ *  other namespaces the signed-in person can read, so the list holds what the run was
+ *  served from them; the server refuses the whole read when it may not read one. */
 export function RunReliance({
   identity,
   runId,
@@ -55,24 +82,35 @@ export function RunReliance({
   metadata?: Record<string, unknown>;
 }) {
   const [load, setLoad] = useState<Load>({ at: "loading" });
+  // Set by "Read this namespace alone" after a refusal: the read then names nothing.
+  const [alone, setAlone] = useState(false);
   const { org, namespace } = identity;
+  const mine = useStore((s) => s.myNamespaces);
+  const { names, leftOut } = useMemo(() => runNamespaces(mine, namespace), [mine, namespace]);
+  // One read for each set of names: the rows reload with the same names more often than not.
+  const sent = alone ? "" : names.join("\n");
   const sessionRun = metadata?.session_run;
   const sessionReads = typeof sessionRun === "string" && SESSION_RUN.test(sessionRun);
   useEffect(() => {
     let live = true;
     setLoad({ at: "loading" });
-    getRunReliance({ org, namespace }, runId)
+    const named = sent ? sent.split("\n") : NONE;
+    getRunReliance({ org, namespace }, runId, named)
       .then((answer) => {
-        if (live) setLoad({ at: "ready", answer });
+        if (live) setLoad({ at: "ready", answer, named });
       })
       .catch((e: unknown) => {
         if (!live) return;
-        setLoad(isOpAbsent(e) ? { at: "absent" } : { at: "failed", line: errorLine(e, { read: true }) });
+        if (isOpAbsent(e)) return setLoad({ at: "absent" });
+        const refused = named.length > 0 && e instanceof ApiError && e.status === 403;
+        // The server's own words for a refusal: they name the namespace it may not read.
+        const line = (refused && e.serverMessage) || errorLine(e, { read: true });
+        setLoad({ at: "failed", line, refused });
       });
     return () => {
       live = false;
     };
-  }, [org, namespace, runId]);
+  }, [org, namespace, runId, sent]);
 
   // A server a release behind: the rest of the run's detail stays as it is.
   if (load.at === "absent") return null;
@@ -80,16 +118,40 @@ export function RunReliance({
     <Panel tone="surface-2" header={<SectionHeading label={TITLE} />}>
       {load.at === "loading" && <Loading layout="inline" label="Loading what this run read" />}
       {load.at === "failed" && (
-        <div role="alert" className="text-xs text-text-muted">
-          Couldn't load what this run read: {load.line}
+        <div className="space-y-2">
+          <div role="alert" className="text-xs text-text-muted">
+            Couldn't load what this run read: {load.line}
+          </div>
+          {load.refused && (
+            <Button type="secondary" htmlType="button" onClick={() => setAlone(true)}>
+              Read this namespace alone
+            </Button>
+          )}
         </div>
       )}
-      {load.at === "ready" && <Answer answer={load.answer} sessionReads={sessionReads} />}
+      {load.at === "ready" && (
+        <Answer
+          answer={load.answer}
+          sessionReads={sessionReads}
+          reach={reachOf(load.answer, load.named, namespace, alone ? names.length + leftOut : leftOut, !alone)}
+        />
+      )}
     </Panel>
   );
 }
 
-function Answer({ answer, sessionReads }: { answer: RunRelianceResponse; sessionReads: boolean }) {
+function reachOf(
+  answer: RunRelianceResponse,
+  named: readonly string[],
+  home: string,
+  notRead: number,
+  capped: boolean,
+): Reach {
+  const ignored = named.length > 0 && (answer.ignored_args ?? []).includes("namespaces");
+  return { home, read: ignored ? NONE : named, ignored, notRead: ignored ? 0 : notRead, capped };
+}
+
+function Answer({ answer, sessionReads, reach }: { answer: RunRelianceResponse; sessionReads: boolean; reach: Reach }) {
   if (!answer.found) return <p className="text-sm">This run was not found in this namespace.</p>;
   if (answer.items.length === 0) {
     return (
@@ -98,23 +160,35 @@ function Answer({ answer, sessionReads }: { answer: RunRelianceResponse; session
           No read is on record for this run, and the agent reported no memory it relied on. A read is listed when its
           request names this run, as the coding-agent plugins and the SDK's run scope do.
         </p>
-        <Covers sessionReads={sessionReads} />
+        <Covers sessionReads={sessionReads} reach={reach} />
       </div>
     );
   }
-  return <Items items={answer.items} cut={answer.truncated} sessionReads={sessionReads} />;
+  return <Items items={answer.items} cut={answer.truncated} sessionReads={sessionReads} reach={reach} />;
 }
 
 /** What the list covers, in view under it: a read that is not listed is not a read that did
  *  not happen. For a run opened in an MCP session, that the list also holds that session's reads. */
-function Covers({ sessionReads }: { sessionReads: boolean }) {
+function Covers({ sessionReads, reach }: { sessionReads: boolean; reach: Reach }) {
+  const rest = reach.read.length - NAMES_SHOWN;
+  const named = reach.read.slice(0, NAMES_SHOWN).join(", ") + (rest > 0 ? ` and ${fmtInt(rest)} more` : "");
   return (
     <>
       <p className="text-xs text-text-muted">
-        Lists the reads Loom recorded under this run for items of this namespace. A read that is not listed may still
-        have happened: its record can expire, fail to be written, be filed under another run, or name an item of another
-        namespace.
+        Lists the reads Loom recorded under this run for items of this namespace{named ? ` and of ${named}` : ""}. A
+        read that is not listed may still have happened: its record can expire, fail to be written, be filed under
+        another run, or name an item of a namespace that was not read.
       </p>
+      {reach.ignored && (
+        <p className="text-xs text-text-muted">
+          Other namespaces were not read: this server reads the run's namespace alone.
+        </p>
+      )}
+      {reach.notRead > 0 && (
+        <p className="text-xs text-text-muted">
+          {others(reach.notRead)} not read{reach.capped ? `: one read names at most ${MAX_RUN_NAMESPACES}` : ""}.
+        </p>
+      )}
       {sessionReads && (
         <p className="text-xs text-text-muted">
           This run was opened in an MCP session. The list also holds the reads that session made while the run was open,
@@ -125,8 +199,29 @@ function Covers({ sessionReads }: { sessionReads: boolean }) {
   );
 }
 
-function Items({ items, cut, sessionReads }: { items: RunRelianceItem[]; cut: boolean; sessionReads: boolean }) {
-  const how: ShowMoreRows<RunRelianceItem, HTMLTableElement> = {
+function Items({
+  items: listed,
+  cut,
+  sessionReads,
+  reach,
+}: {
+  items: RunRelianceItem[];
+  cut: boolean;
+  sessionReads: boolean;
+  reach: Reach;
+}) {
+  const { home } = reach;
+  const items = useMemo(
+    (): Placed[] => listed.map((item) => ({ ...item, namespace: item.namespace || home })),
+    [listed, home],
+  );
+  // Drawn only when an item was read elsewhere: a run that read its own namespace keeps its columns.
+  const elsewhere = items.some((item) => item.namespace !== home);
+  const headers = useMemo(
+    () => (elsewhere ? [HEADERS[0], { label: "Namespace" }, ...HEADERS.slice(1)] : HEADERS),
+    [elsewhere],
+  );
+  const how: ShowMoreRows<Placed, HTMLTableElement> = {
     key: itemId,
     // The rows are the table's, not a list's: each drawn item with the chip that opens it.
     rows: (table) =>
@@ -140,10 +235,13 @@ function Items({ items, cut, sessionReads }: { items: RunRelianceItem[]; cut: bo
   const more = useShowMore(items, FIRST_SHOWN, how);
   const drawn = more.shown.length;
   // Click UI's Badge measures its text on every render: the rows change only with the items drawn.
-  const rows = useMemo(() => items.slice(0, drawn).map(itemRow), [items, drawn]);
+  const rows = useMemo(
+    () => items.slice(0, drawn).map((item) => itemRow(item, home, elsewhere)),
+    [items, drawn, home, elsewhere],
+  );
   return (
     <div className="space-y-2">
-      <Table ref={more.list} aria-label={TITLE} size="sm" headers={HEADERS} rows={rows} />
+      <Table ref={more.list} aria-label={TITLE} size="sm" headers={headers} rows={rows} />
       {more.moreLabel && (
         <div className="flex flex-wrap items-center gap-2">
           <Button type="empty" htmlType="button" onClick={more.showMore}>
@@ -152,7 +250,7 @@ function Items({ items, cut, sessionReads }: { items: RunRelianceItem[]; cut: bo
           <span className="text-xs text-text-muted">{`Showing ${fmtInt(drawn)} of ${fmtInt(items.length)}`}</span>
         </div>
       )}
-      <Covers sessionReads={sessionReads} />
+      <Covers sessionReads={sessionReads} reach={reach} />
       {items.some((item) => item.state === "reported") && (
         <p className="text-xs text-text-muted">
           A report names no revision, so for a reported memory the revisions shown are what this run was served, not
@@ -169,12 +267,13 @@ function Items({ items, cut, sessionReads }: { items: RunRelianceItem[]; cut: bo
   );
 }
 
-function itemRow(item: RunRelianceItem): TableRowType {
+function itemRow(item: Placed, home: string, elsewhere: boolean): TableRowType {
   const label = LABELS.get(item.state);
   return {
     id: itemId(item),
     items: [
-      { label: <ItemChip item={item} /> },
+      { label: <ItemChip item={item} opens={item.namespace === home} /> },
+      ...(elsewhere ? [{ label: <span className="font-mono">{item.namespace}</span> }] : []),
       { label: <Revisions item={item} /> },
       { label: label ? <Badge text={label} state="neutral" size="sm" ellipsisContent={false} /> : null },
       { label: <ListTime time={item.last_served_at} quiet className="text-text-muted" /> },
@@ -183,13 +282,17 @@ function itemRow(item: RunRelianceItem): TableRowType {
 }
 
 /** The item as the chip that opens it: a memory in the inspector, a document in the Library.
- *  A kind this build does not know opens nothing and is named beside its key. */
-function ItemChip({ item }: { item: RunRelianceItem }) {
+ *  A kind this build does not know opens nothing and is named beside its key. An item of
+ *  another namespace opens nothing either: the inspector and the Library open the namespace
+ *  the page reads. */
+function ItemChip({ item, opens }: { item: Placed; opens: boolean }) {
   const inspect = useStore((s) => s.inspect);
   const openDocument = useStore((s) => s.openDocument);
   return (
     <div className="flex min-w-0 items-center gap-2" data-reliance-item={itemId(item)}>
-      {item.kind === "memory" ? (
+      {!opens && (item.kind === "memory" || item.kind === "document") ? (
+        <Chip label={item.key} mono />
+      ) : item.kind === "memory" ? (
         <Chip label={item.key} mono tip="Open this memory" onClick={() => inspect(item.key, { agent: "*" })} />
       ) : item.kind === "document" ? (
         <Chip label={item.key} mono tip="Open this document in the Library" onClick={() => openDocument(item.key)} />
