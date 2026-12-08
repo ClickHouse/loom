@@ -442,9 +442,10 @@ def _claims_refusal(
     covered: bool,
     member_write: bool,
 ) -> PermissionError:
-    """The refusal of a flat claim on (org, namespace) that no grant admits: `grant_role` is
-    the live grant held there, `capped` whether a grant row caps the claim and `covered`
-    whether the claim or platform authority covers the namespace."""
+    """The refusal of a claim on (org, namespace) that no grant admits (a scoped token's only
+    on a repository read): `grant_role` is the live grant held there, `capped` whether a
+    grant row caps the claim and `covered` whether the claim or platform authority covers
+    the namespace."""
     # Be specific so the failing gate is visible to debug clients. A caller holding a grant
     # there is a member already, so these refusals do not tell them to join: their remedy is
     # a raised grant, which an admin gives directly or by approving their request for it.
@@ -667,9 +668,10 @@ async def _creator_join_admits_member(auth: AuthorizationClaims, org: str, names
     """Whether the member rule's grant read for this delegated token's subject
     (`_lookup_grant`) passes once its creator joins `namespace`: the subject is the
     creator, inherits the creator's grants, or holds a grant there (its own or one it
-    inherits). A service account made with another service account's token inherits that
-    account's grants, not the token's creator's. Only a refusal's wording reads it, so
-    `member_writes` reading the subject's grant again on that path costs one more read."""
+    inherits). A service account made with another service account's token reads through
+    that account's grants where it inherits, not the token's creator's. Only a refusal's
+    wording reads it, so `member_writes` reading the subject's grant again on that path
+    costs one more read."""
     from server.auth.service_accounts import inheriting_creator
 
     if auth.subject == auth.creator:
