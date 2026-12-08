@@ -2253,6 +2253,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_task_reminder_kind.py` check N's side, and the mixed-version gate
      does not check this rule.
 
+128. **A proposal's citations** (`citations` on `memory.set`, the grade `cited` in
+     `loom.memory.grounding`, `citation_check` on `memory.proposals` and
+     `memory.proposal_decide`; no migration): N-1 does not know `citations`. Its
+     `memory.set` stores the proposal with no grade and no reference and names the field
+     in `ignored_args` (rule 12), so a proposal written through an N-1 replica is listed
+     with no `citation_check`: write it again through N to keep its citations. N-1
+     serves a `cited` row as any other row. No read of N-1 looks at the grade, its
+     `memory.proposals` and `memory.proposal_decide` answer without `citation_check`,
+     and its acceptance copies both columns to the accepted version, as N's does. N-1's
+     `memory.bulk_set` stores an entry that declares the grade, which N refuses, and its
+     copy of a `cited` row carries the references where N leaves them out.
+     N therefore trusts no stored text: it reads `evidence` as references only when the
+     row is graded `cited` and the value has exactly the reference shape, it stores no
+     count, and it answers every count from a check under the caller's token, where a
+     document the caller cannot read answers `unreadable` and is not named. No gate
+     holds the rollout. After a rollback the rows keep the grade and the references,
+     which N-1 ignores. `tests/unit/test_citation_pointer.py` checks what N reads as a
+     reference and `tests/integration/test_proposal_citations.py` checks the counts;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

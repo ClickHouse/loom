@@ -7,13 +7,18 @@ a reason: no path answers `found` without comparing text, and none answers
 `not_in_cited_revision` without holding the cited text. A store error fails the request.
 
 `check_citations` is what a caller inside the server uses; the op's handler wraps it.
+A row that keeps its citations calls `cite` when it is written and `recheck_pointers`
+when it is read: the first answers the references to store
+(`server.knowledge.domain.citation_pointer`), the second checks their tokens again for
+the reader. Both run under the current principal, never the one that wrote the row.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from server.auth import authz
 from server.auth.context import current_auth
@@ -33,6 +38,7 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckOutput,
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
+from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.citations import (
     compared_text,
     holds,
@@ -129,6 +135,50 @@ async def check_citations(
     return KnowledgeCitationsCheckOutput(
         citations=in_order, verdict_counts=verdict_counts, reason_counts=reason_counts, note=NOTE
     )
+
+
+def cited_namespaces(org: str, namespace: str, citations: Sequence[Citation]) -> list[str]:
+    """The namespace each citation names, resolved as the check resolves it: `namespace`
+    for a reference that names none, the caller's personal namespace for `@me`. A
+    reserved name, and `@me` from a caller with no personal namespace, is refused: a
+    stored reference names a namespace a reader can be checked against."""
+    auth = current_auth()
+    resolved = []
+    for n, citation in enumerate(citations):
+        name = citation.ref.namespace or namespace
+        try:
+            if is_reserved_name(name):
+                raise ValueError(name)
+            resolved.append(personal_namespace(auth, org, name))
+        except ValueError:
+            raise ValidationError(
+                f"citations[{n}]: `ref.namespace` names no namespace a citation is kept for",
+                reason="citation_namespace",
+                index=n,
+            ) from None
+    return resolved
+
+
+async def cite(org: str, namespace: str, citations: Sequence[Citation]) -> list[dict[str, Any]]:
+    """The references a row keeps for `citations`: one check, under the current
+    principal, then one reference per cited document revision. A citation the caller
+    cannot read, one that is absent and one whose words are not in the cited revision
+    are all counted as missed, and none of them stores a token."""
+    namespaces = cited_namespaces(org, namespace, citations)
+    answer = await check_citations(org, namespace, citations)
+    return citation_pointer.build(citations, answer.citations, namespaces)
+
+
+async def recheck_pointers(
+    org: str, namespace: str, references: Sequence[Mapping[str, Any]]
+) -> list[CitationAnswer]:
+    """One answer per stored token of `references`, in the order of
+    `citation_pointer.rechecks`: one check, under the current principal. No token, no
+    check. The caller holds the tokens to what one check takes."""
+    again = [Citation.model_validate(c) for c in citation_pointer.rechecks(references)]
+    if not again:
+        return []
+    return (await check_citations(org, namespace, again)).citations
 
 
 def _unchecked(answers: dict[int, CitationAnswer], reason: str, indexes: Iterable[int]) -> None:
@@ -247,9 +297,13 @@ async def _compared(
                 left -= size
                 # One document at a time, off the loop: the compared form and a search
                 # of a marked text hold the interpreter.
-                answers.update(
-                    await asyncio.to_thread(_verdicts, document.citing, row.content, row.revision)
+                compared = await asyncio.to_thread(
+                    _verdicts, document.citing, row.content, row.revision
                 )
+                for answer in compared.values():
+                    if answer.verdict == "found":
+                        answer._doc_sha256 = row.content_sha256
+                answers.update(compared)
 
 
 async def _readable(org: str, namespace: str) -> bool:

@@ -225,8 +225,8 @@ _HIDDEN_OP_PROPS: dict[str, frozenset[str]] = {
     "memory.search": frozenset({"legs"}),
     # The sidebar badge's number
     "agents.connected": frozenset({"count_only"}),
-    # memory.pin forces pinned on; memory.set shares the model
-    "memory.pin": frozenset({"pinned"}),
+    # memory.pin forces pinned on and takes no proposal; memory.set shares the model
+    "memory.pin": frozenset({"pinned", "citations"}),
 }
 
 
@@ -262,6 +262,36 @@ def _strip_blob_fields_from_knowledge(op_name: str, schema: Any) -> Any:
     req = out.get("required")
     if isinstance(req, list):
         out["required"] = [r for r in req if r not in hidden]
+    return _without_unused_defs(out)
+
+
+def _refs(node: Any) -> set[str]:
+    """The `$defs` names a schema node points at."""
+    if isinstance(node, dict):
+        own = {node["$ref"].rsplit("/", 1)[-1]} if isinstance(node.get("$ref"), str) else set()
+        return own.union(*(_refs(v) for v in node.values()))
+    if isinstance(node, list):
+        return set().union(*(_refs(v) for v in node))
+    return set()
+
+
+def _without_unused_defs(schema: dict[str, Any]) -> dict[str, Any]:
+    """Drop the `$defs` entries no kept property reaches: a hidden property's
+    models would otherwise still be listed."""
+    defs = schema.get("$defs")
+    if not isinstance(defs, dict):
+        return schema
+    used = _refs({k: v for k, v in schema.items() if k != "$defs"})
+    pending = list(used)
+    while pending:
+        name = pending.pop()
+        for inner in _refs(defs.get(name)) - used:
+            used.add(inner)
+            pending.append(inner)
+    kept = {name: body for name, body in defs.items() if name in used}
+    out = {k: v for k, v in schema.items() if k != "$defs"}
+    if kept:
+        out["$defs"] = kept
     return out
 
 
