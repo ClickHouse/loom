@@ -5652,10 +5652,12 @@ async def test_an_org_blacklist_sweep_tombstones_a_source_and_its_restored_copy(
 
 
 async def test_a_rollback_is_the_authoritys_head_above_the_one_it_replaces(
-    call: Any, pg_conn: Any, org: str
+    call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
     """namespace.rollback under Postgres: a key changed since `as_of` is reinstated above
-    its head, and a key born since is deleted, both in the authority."""
+    its head, and a key born since is deleted, both in the authority. The reinstated
+    head's search document lands with the publish: nothing is owed once it answers, so no
+    search waits on it."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     assert (await call("memory.set", _set(ns, "k", "as it was"))).status_code == 200
     await asyncio.sleep(1.5)
@@ -5672,6 +5674,20 @@ async def test_a_rollback_is_the_authoritys_head_above_the_one_it_replaces(
     assert head["value"] == '"as it was"' and int(head["version"]) > changed
     born = await _head_row(pg_conn, org, ns, "born")
     assert born.get("tombstoned_at") is not None
+    documents = ch_client.query(
+        "SELECT version FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
+        "AND namespace = {n:String} AND memory_key = 'k' AND tombstoned_at IS NULL",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "n": ns},
+    ).result_rows
+    assert documents == [(int(head["version"]),)]
+    owed = await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 "
+        "AND targets <> 0",
+        org,
+        ns,
+    )
+    assert owed == 0
 
 
 async def test_a_rollback_to_a_high_version_retires_the_embedded_heads_vectors(

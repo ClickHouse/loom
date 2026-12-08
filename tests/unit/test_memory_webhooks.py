@@ -700,6 +700,11 @@ async def test_a_delete_version_whose_key_moved_on_is_not_announced(
     assert announced == [] and current_budget_shape() == ""
 
 
+async def _no_marks(*_a: Any, **_k: Any) -> dict[Any, Any]:
+    """No key has a live vector row whose resolver mark a rollback's stub keeps."""
+    return {}
+
+
 @pytest.mark.asyncio
 async def test_a_rollback_announces_revisions_revivals_and_tombstones(
     monkeypatch: pytest.MonkeyPatch, announced: list[Any]
@@ -731,6 +736,7 @@ async def test_a_rollback_announces_revisions_revivals_and_tombstones(
     monkeypatch.setattr(memory_repo, "insert_embedding_rows", noop)
     monkeypatch.setattr(memory_repo, "retire_vectors_for_keys", noop)
     monkeypatch.setattr(memory_repo, "fence_vectors", noop)
+    monkeypatch.setattr(memory_repo, "conflict_marks", _no_marks)
     monkeypatch.setattr("server.memory.store.lifecycle.insert_memory_versions", noop)
 
     def act(key: str, action: str, to: int) -> RollbackAction:
@@ -780,6 +786,7 @@ async def test_a_rollback_names_its_caller_not_the_historical_writer(
     monkeypatch.setattr(memory_repo, "insert_embedding_rows", noop)
     monkeypatch.setattr(memory_repo, "retire_vectors_for_keys", noop)
     monkeypatch.setattr(memory_repo, "fence_vectors", noop)
+    monkeypatch.setattr(memory_repo, "conflict_marks", _no_marks)
     monkeypatch.setattr("server.memory.store.lifecycle.insert_memory_versions", noop)
     monkeypatch.setattr(app.provenance, "writer_actor", lambda *_: "user:bob")
     ch = RecordingCH().install(monkeypatch)

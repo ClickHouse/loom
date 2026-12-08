@@ -303,11 +303,13 @@ async def test_a_rollback_a_503_cuts_off_is_audited_with_what_landed(
     assert audited == []  # nothing landed, nothing to audit
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
 async def test_the_plan_is_read_after_the_namespace_is_published(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
 ) -> None:
     """Under Postgres a write answers at its commit: the plan's first read of ClickHouse's
-    history waits until it holds the memory rows the namespace committed."""
+    history waits until it holds the memory rows the namespace committed, and for a
+    rollback that applies its search documents too, whose marks the stubs keep."""
     from server.identity.api.models import NamespaceRollbackInput
     from server.identity.app import namespace_rollback as handler
     from server.memory.app import namespace_rollback as memory_rollback
@@ -329,6 +331,7 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
     monkeypatch.setattr(memory_rollback, "earliest_version", _earliest)
     with pytest.raises(ValidationError):
         await handler.handle_namespace_rollback(
-            NamespaceRollbackInput(org="o", namespace="n", as_of=datetime.now(UTC))
+            NamespaceRollbackInput(org="o", namespace="n", as_of=datetime.now(UTC), dry_run=dry_run)
         )
-    assert order == [f"admit ['n'] owed={pg_memory.MEMORY_ROW}", "earliest"]
+    owed = pg_memory.MEMORY_ROW if dry_run else pg_memory.SEARCHED
+    assert order == [f"admit ['n'] owed={owed}", "earliest"]
