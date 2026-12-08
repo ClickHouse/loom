@@ -1165,7 +1165,7 @@ async def _batched_edit_context(
         tokens,
         started,
         op_name="code.edit_context",
-        query="\n".join(input.clues if located else names),
+        query="\n".join(input.clues if located else read),
         args={
             "names_n": len(names),
             "read_n": len(read),
@@ -1226,27 +1226,27 @@ def _cut_to_reads(
     with one `_shared_read_key` share a read; up to `limit` runs in no definition are
     answered beside them."""
     admitted: set[str] = set()
-    nowhere = 0
+    outside_read = 0  # runs in no definition answered so far
     read: list[str] = []
-    listed: list[str] = []
-    listed_keys: set[str] = set()
+    unread: list[str] = []
+    unread_keys: set[str] = set()
     for name in names:
         target = lookups[name]
         if not target.rows:
-            if nowhere < limit:
-                nowhere += 1
+            if outside_read < limit:
+                outside_read += 1
                 read.append(name)
             else:
-                listed.append(name)
+                unread.append(name)
             continue
         key = _shared_read_key(target)
         if key in admitted or len(admitted) < limit:
             admitted.add(key)
             read.append(name)
-        elif key not in listed_keys:
-            listed_keys.add(key)
-            listed.append(name)
-    return read, listed
+        elif key not in unread_keys:
+            unread_keys.add(key)
+            unread.append(name)
+    return read, unread
 
 
 async def _answer_edit_targets(

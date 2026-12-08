@@ -7428,8 +7428,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # `code_edit_context_diff_reads` (64) definitions, read eight at a time. Under
     # `at_commit` with lessons, diffs of 64 definitions in 64 files measured 8.1-12.3 s with
     # one run each and 6.3-13.8 s with five (320 runs, 64 in no definition), over 19 of 20
-    # calls; the other took 30.6 s on a loaded host. A merged pull request's diff of 163
-    # runs in 56 definitions measured 8.1-10.6 s.
+    # calls, and the 20th took 30.6 s, every call on one host at load average 67-107. The
+    # budget is about 1.4 x the 13.8 s maximum of the 19. A merged pull request's diff of
+    # 163 runs in 56 definitions measured 8.1-10.6 s.
     "code.edit_context": {"diff_batch": 19200, "named_batch": 1600},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in

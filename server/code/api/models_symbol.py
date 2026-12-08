@@ -405,9 +405,10 @@ class CodeSymbolOutput(BaseModel):
     # than git's rename limit pairs, a file renamed and edited reads so too. Off the wire
     # otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
-    # code.edit_context with a `diff`: at most 256 names of runs it did not answer, a
-    # definition's runs under its first one, in the diff's order, to send as `names` eight
-    # per call with the same `at_commit` (docs/features/code-index/operations.md). Off the
+    # code.edit_context with a `diff`: at most 256 names it did not answer, in the diff's
+    # order: one per unread definition (its first changed line), each run in no definition
+    # past the bound, and each run past the ones it placed; send them as `names`, eight per
+    # call, with the same `at_commit` (docs/features/code-index/operations.md). Off the
     # wire otherwise.
     names_not_read: list[str] = Field(default_factory=list)
     # code.edit_context with a `diff`: how many names past `names_not_read` the answer
