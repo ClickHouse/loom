@@ -981,6 +981,67 @@ async def test_a_hubs_history_is_read_after_the_others_and_its_row_ranks_last(
     assert f"{rb.NOT_READ}:1" in payload["sections"]["history"]["causes"]
 
 
+class _UncalledFirstRepo(_Repo):
+    """Stats rows only for the parser row of loadDataParts: the compiler row read first
+    has no callers, so the table holds no row for it."""
+
+    async def symbol_stats(self, org: str, ns: str, ids: list[str]) -> dict[str, dict[str, Any]]:
+        assert "s-load" in ids
+        return {
+            "s-load": {
+                "symbol_id": "s-load",
+                "fan_in_calls": 9,
+                "fan_in_nontest": 9,
+                "fan_in_name": 9000,
+            }
+        }
+
+
+@pytest.mark.asyncio
+async def test_a_name_count_reaches_the_row_through_another_id_of_its_key() -> None:
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_Calls(),
+        repo=_UncalledFirstRepo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    rows = {r["qualified_name"]: r for r in payload["sections"]["symbols"]["rows"]}
+    load = rows["DB::MergeTreeData::loadDataParts"]
+    assert load["fan_in_nontest"] == 0 and load["fan_in_name"] == 9000
+    assert "fan_in_name" not in rows["DB::Settings::dump"]
+
+
+class _BlamedHistoryCalls(_Calls):
+    """`_Calls` whose loadDataParts record names the PR the blame section blames too."""
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        out = await super().__call__(op, body)
+        if op == "code.symbol_history" and out["regression_prs"]:
+            out["regression_prs"] = [
+                *out["regression_prs"],
+                {"pr_number": 118000, "kinds": ["fix"]},
+            ]
+        return out
+
+
+@pytest.mark.asyncio
+async def test_a_history_pr_the_blame_section_blames_carries_its_lines_and_leads() -> None:
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_BlamedHistoryCalls(),
+        repo=_Repo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    row = payload["sections"]["history"]["rows"][0]
+    assert row["qualified_name"] == "DB::MergeTreeData::loadDataParts"
+    assert row["regression_prs"] == [
+        {"pr_number": 118000, "kinds": ["fix"], "lines_blamed": 2},
+        {"pr_number": 117000, "kinds": ["fix"]},
+    ]
+
+
 class _CoChangedCalls(_Calls):
     """Every coverage claim is `covered_by` on a test file that changed with the source."""
 

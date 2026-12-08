@@ -242,10 +242,11 @@ is file-level: a blamed line in another function of the file counts too. A funct
 name is called from at least `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites outside tests,
 counting the busiest definition of the name, in this file or another (a symbols row
 carries that count as `fan_in_name` when it exceeds the row's `fan_in_nontest`), is
-marked `hub`. Its record holds fixes made for its callers, so its history is read after
-the other functions': a hub past the section's cap of touched functions is not read, its
-issues included, and is counted in `not_read`. A hub row that traces no issue and shares
-no changed line comes last. The other rows keep their order by the counts that make
+marked `hub`; the count is the weekly fan-in statistics', so with those off no row is a
+hub. Its record holds fixes made for its callers, so its history is read after the other
+functions': a hub past the section's cap of touched functions is not read, its issues
+included, and is counted in `not_read`. A hub row that traces no issue and shares no
+changed line comes last. The other rows keep their order by the counts that make
 `regressions`.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief

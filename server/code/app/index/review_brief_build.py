@@ -750,17 +750,21 @@ async def _decorate_callers(
     touched paths (the compiler tier's first; its row carries the parser's id too when the
     two differ, and parser-tier edges point at that one), then one grouped edge read for
     the touched rows' hop-1 call sites in both tiers and the weekly fan-in stats when they
-    are on. Returns that id map, for every definition read: a touched row's counts were
+    are on, for every id of the key so a name's count reaches the row through any of its
+    overloads. Returns that id map, for every definition read: a touched row's counts were
     read for its key's ids."""
     from server.code.app import fan_in as code_fan_in
 
     ids: dict[tuple[str, str], list[str]] = {}
+    # every definition's ids under the key: an overload set in one file shares it
+    every: dict[tuple[str, str], list[str]] = {}
     for f in sorted(fn_rows, key=lambda f: 0 if str(f.get("tier")) == "scip" else 1):
         tids = [str(t) for t in f.get("tier_ids") or [f["symbol_id"]]]
         ids.setdefault((str(f["path"]), str(f["qualified_name"])), tids)
+        every.setdefault((str(f["path"]), str(f["qualified_name"])), []).extend(tids)
     keys = [(r["path"], r["qualified_name"]) for r in rows]
     of = {tid: ids[k][0] for k in keys if k in ids for tid in ids[k]}
-    wanted = list(dict.fromkeys(of.values()))
+    wanted = list(dict.fromkeys([*of.values(), *(t for k in keys for t in every.get(k, []))]))
     counts = await repo.caller_counts(inp.org, inp.ns, of) if of else {}
     stats: dict[str, dict[str, Any]] = {}
     if wanted:
@@ -782,9 +786,15 @@ async def _decorate_callers(
         st = stats.get(sid) or {}
         r["fan_in"] = int(st.get("fan_in_calls") or 0)
         r["fan_in_nontest"] = int(st.get("fan_in_nontest") or 0)
-        # The name's busiest definition, only when larger than the row's own count.
-        if int(st.get("fan_in_name") or 0) > r["fan_in_nontest"]:
-            r["fan_in_name"] = int(st["fan_in_name"])
+        # The name's busiest definition, read off any id of the key (an uncalled overload
+        # has no stats row), only when larger than the row's own count.
+        key = (r["path"], r["qualified_name"])
+        name = max(
+            (int((stats.get(t) or {}).get("fan_in_name") or 0) for t in every.get(key, [])),
+            default=0,
+        )
+        if name > r["fan_in_nontest"]:
+            r["fan_in_name"] = name
     return ids
 
 

@@ -756,7 +756,7 @@ async def test_a_merged_brief_with_regressions_and_no_history_mark_is_rebuilt_on
     row = await _stale_row(demo)
     payload = json.loads(row["payload"])
     payload["v"] = rb.PAYLOAD_VERSION  # placed, as every build of this version is
-    assert payload[rb.DRIFT_PLACED] is True
+    assert payload[rb.DRIFT_PLACED] is True and payload[rb.HISTORY_NAMED] is True
     payload.pop(rb.HISTORY_RANKED)  # as a build before the mark stored it
     history = payload["sections"]["history"]
     for marked, verdict, overlay in (
@@ -781,9 +781,9 @@ async def test_a_merged_brief_with_regressions_and_no_history_mark_is_rebuilt_on
     out, notes = await _read()
     assert out.source == "built_from_mirror" and out.stored is True and notes == []
     [(_table, [built])] = repo.inserted
-    # history_named too, without which build N-1 rebuilds the brief
-    payload = json.loads(built["payload"])
-    assert payload[rb.HISTORY_RANKED] is True and payload[rb.HISTORY_NAMED] is True
+    # history_named too, without which a build before the ranking rebuilds the brief
+    rebuilt = json.loads(built["payload"])
+    assert rebuilt[rb.HISTORY_RANKED] is True and rebuilt[rb.HISTORY_NAMED] is True
     repo.stored = built  # the next read serves the rebuilt brief
     again, notes = await _read()
     assert again.source == "precomputed" and notes == [] and len(repo.inserted) == 1
