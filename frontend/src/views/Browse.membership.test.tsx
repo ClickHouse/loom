@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowseEntry, MyNamespaceEntry } from "../api";
@@ -72,6 +72,48 @@ describe("Namespaces in your org: a membership change reads list_mine again", ()
     await user.click(await screen.findByRole("button", { name: "Withdraw request" }));
     await waitFor(() => expect(within(row()).getByRole("button", { name: "Join" })).toBeInTheDocument());
     expect(listMine).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the standing it read when the read after a join fails", async () => {
+    browse.push({ ...browse[0], namespace: "beta" });
+    try {
+      listMine.mockResolvedValueOnce([entry("active")]).mockRejectedValue(new Error("unavailable"));
+      const user = userEvent.setup();
+      render(<Browse />);
+      await user.click(await screen.findByRole("button", { name: "Join" }));
+      await user.click(await screen.findByRole("radio", { name: "Viewer" }));
+      await user.click(screen.getByRole("button", { name: "Join as viewer" }));
+      await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2));
+      // The read has landed once the list is no longer busy.
+      await waitFor(() => expect(screen.getByTestId("browse-list")).not.toHaveAttribute("aria-busy"));
+      expect(within(row()).getByRole("button", { name: "Actions for alpha" })).toBeInTheDocument();
+      expect(within(row()).queryByRole("button", { name: "Join" })).toBeNull();
+    } finally {
+      browse.pop();
+    }
+  });
+
+  it("drops a join's read that answers after the org changed", async () => {
+    let answer: (rows: MyNamespaceEntry[]) => void = () => {};
+    listMine
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+      .mockResolvedValue([]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Join" }));
+    await user.click(await screen.findByRole("radio", { name: "Viewer" }));
+    await user.click(screen.getByRole("button", { name: "Join as viewer" }));
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2));
+    act(() => useStore.setState({ identity: { org: "beta", namespace: "team", agent: "loom-ui" } }));
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.getByTestId("browse-list")).not.toHaveAttribute("aria-busy"));
+    // The first org's membership answers last, and is not this org's.
+    await act(async () => {
+      answer([entry("active")]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(within(row()).getByRole("button", { name: "Join" })).toBeInTheDocument();
   });
 
   it("a left namespace offers Join again", async () => {

@@ -145,7 +145,11 @@ export function Browse() {
   const navigate = useStore((s) => s.navigate);
   const whoami = useStore((s) => s.whoami);
 
+  // The latest read wins: a join's, a withdraw's or a leave's read still in flight when the
+  // org changes, or when a newer read starts, answers nothing.
+  const loads = useRef(0);
   const load = (signal?: AbortSignal, live: () => boolean = () => true) => {
+    const n = ++loads.current;
     setRefreshing(true);
     let failed: unknown = null;
     Promise.all([
@@ -158,7 +162,7 @@ export function Browse() {
       sharedMine(identity.org).catch(() => null),
     ]).then(([browseRows, mineResult]) => {
       const mineRead = mineResult ?? [];
-      if (!live()) return;
+      if (!live() || n !== loads.current) return;
       setRefreshing(false);
       setError(failed);
       // Repositories are surfaced in the Repositories section, not as joinable memory. The server
@@ -172,12 +176,15 @@ export function Browse() {
         ...new Set([...browseRows, ...mineRead].filter((r) => isCodeKind(r.kind)).map((r) => r.namespace)),
       ]);
       setMineRows(mineResult);
-      setMine(new Set(mineRead.map((r) => r.namespace)));
-      // Roles held only: a request's own row holds none until it is approved.
-      setMyRole(new Map(mineRead.filter((r) => r.status !== "pending").map((r) => [r.namespace, r.role] as const)));
-      setPending(new Set(mineRead.filter((r) => r.pending_role || r.status === "pending").map((r) => r.namespace)));
-      // Excludes pending-admin requests — until approved I can't act.
-      setAdminNs(mineRead.filter((r) => r.role === "admin" && r.status === "active"));
+      // A failed membership read keeps the standing the page last read (none in a new org).
+      if (mineResult) {
+        setMine(new Set(mineResult.map((r) => r.namespace)));
+        // Roles held only: a request's own row holds none until it is approved.
+        setMyRole(new Map(mineResult.filter((r) => r.status !== "pending").map((r) => [r.namespace, r.role] as const)));
+        setPending(new Set(mineResult.filter((r) => r.pending_role || r.status === "pending").map((r) => r.namespace)));
+        // Excludes pending-admin requests — until approved I can't act.
+        setAdminNs(mineResult.filter((r) => r.role === "admin" && r.status === "active"));
+      }
       const map: Record<string, boolean> = {};
       for (const b of browseRows) map[b.namespace] = !!b.requires_approval;
       setRequireMap((prev) => ({ ...prev, ...map }));
@@ -190,9 +197,13 @@ export function Browse() {
       setRows(null);
       setError(null);
       setShowAll(false);
-      // Nothing of the last org's page or search stays: its answer is not this org's.
+      // Nothing of the last org's page, search or standing stays: its answer is not this org's.
       setFull(false);
       setSearched(null);
+      setMine(new Set());
+      setMyRole(new Map());
+      setPending(new Set());
+      setAdminNs([]);
       load(signal, live);
     },
     [identity.org, reads],
