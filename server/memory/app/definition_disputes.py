@@ -98,9 +98,14 @@ async def _locate(org: str, namespace: str, now: Any) -> _Located:
         org, namespace, scope=request_scope(), limit=ceiling + 1, names_max=ON_LOOP_CHARS
     )
     found = _Located({}, {}, 0, len(rows) > ceiling, DEFINITION_WORK_CHARS)
+    # A turn of the loop once the rows walked since the last one are charged more than
+    # `ON_LOOP_CHARS`: a turn before every row waits behind every other ready task.
+    since_turn = 0
     for row in rows[:ceiling]:
-        await asyncio.sleep(0)
         cost = _ROW_CHARS + len(row["term"]) + len(row["aliases_raw"])
+        if (since_turn := since_turn + cost) > ON_LOOP_CHARS:
+            await asyncio.sleep(0)
+            since_turn = cost
         if cost > found.left:
             found.capped = True
             break
