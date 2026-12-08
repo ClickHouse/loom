@@ -55,6 +55,12 @@ export function TuneBody({ tune, fresh, readAt }: { tune: NamespaceTune; fresh: 
     try {
       const r = await registerCategory(scope, name, description, guard);
       if (r.written === false) toast(`Already registered: ${name}`, "info");
+      else if (guard && r.ignored_args?.includes("if_match_sha256"))
+        // The confirmation said an existing category is kept; this server did not check.
+        toast(
+          `Registered ${name}. The server that answered is older and did not check for an existing category.`,
+          "info",
+        );
       else
         toast(
           r.embedded ? `Registered ${name}` : `Registered ${name}; category search finds it once it is embedded`,

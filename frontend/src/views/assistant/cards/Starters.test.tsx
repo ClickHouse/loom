@@ -167,7 +167,7 @@ vi.mock("../../../api", async (importOriginal) => {
   };
 });
 const registerCategory = vi.fn(
-  async (): Promise<{ category_id: string; embedded: boolean; written?: boolean }> => ({
+  async (): Promise<{ category_id: string; embedded: boolean; written?: boolean; ignored_args?: string[] }> => ({
     category_id: "c",
     embedded: true,
   }),
@@ -893,6 +893,18 @@ describe("the tune card's actions", () => {
     registerCategory.mockResolvedValueOnce({ category_id: "c", embedded: true, written: false });
     await register(await openTune());
     expect(await screen.findByText("Already registered: billing")).toBeInTheDocument();
+  });
+
+  it("says an older server did not check the draft's guard", async () => {
+    // The confirmation said an existing category is kept; a server that predates the guard
+    // names it in ignored_args and replaces the category.
+    registerCategory.mockResolvedValueOnce({ category_id: "c", embedded: true, ignored_args: ["if_match_sha256"] });
+    await register(await openTune());
+    expect(
+      await screen.findByText(
+        "Registered billing. The server that answered is older and did not check for an existing category.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("puts each draft's heading one level under the card's", async () => {

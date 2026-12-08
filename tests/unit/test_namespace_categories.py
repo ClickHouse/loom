@@ -228,6 +228,29 @@ def test_a_guarded_register_equal_to_the_live_category_writes_nothing_and_embeds
     assert ch.inserted == [] and embedder.texts == [] and leased == []
 
 
+def test_a_no_write_answer_states_the_category_live_at_a_moment_inside_the_call(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer comes from one read made during the call, where a row another replica
+    wrote a moment ago is visible: it never reports a category that was replaced before
+    the call began. A replacement that lands after the read is not undone by this call,
+    which writes nothing; a claim on the name, released before the answer is sent, would
+    order the two the same way."""
+    ch.stored.append(_stored("invoices", "how we bill"))
+    read = ch.query_one
+
+    async def _replaced_after_the_read(sql: str, params: Any = None) -> Any:
+        row = await read(sql, params)
+        ch.stored.append(_stored("theirs", version=_CLOCK))
+        return row
+
+    monkeypatch.setattr(ch, "query_one", _replaced_after_the_read)
+    out = _register(description="invoices", summary="how we bill", if_match_sha256="absent")
+    assert (out.written, out.category_id) == (False, "live-id")
+    assert ch.sequential == [True] and len(ch.live_reads) == 1
+    assert ch.inserted == [], "the replacement stays the live category"
+
+
 def test_absent_with_equal_content_answers_written_false(ch: _CH) -> None:
     ch.stored.append(_stored("invoices", "how we bill"))
     out = _register(description="invoices", summary="how we bill", if_match_sha256="absent")
