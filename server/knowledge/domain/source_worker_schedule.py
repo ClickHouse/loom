@@ -41,6 +41,8 @@ _ERRORS: dict[str, tuple[str, bool]] = {
 ERROR_CODES = tuple(sorted(_ERRORS))
 MAX_BACKOFF_SECONDS = 6 * 3600  # not a setting: the longest a failing source waits
 MAX_CHECKPOINT_BYTES = 4096  # not a setting: the commit op's wire contract
+SILENT_SECONDS = 86_400  # not a setting: a day, past which a healthy source counts as silent
+EXPIRED_WEEK_SECONDS = 7 * 86_400  # not a setting: the week the source list counts expiries in
 
 
 def _text(value: Any) -> str:
@@ -178,6 +180,26 @@ def unverified_seconds(state: TurnState, *, created_at: datetime, now: datetime)
     return (now - (_time(state.verified_at) or created_at)).total_seconds()
 
 
+def silent(
+    state: TurnState, *, created_at: datetime, paused: bool, now: datetime, max_age: int
+) -> bool:
+    """Whether the source is silent: it is not paused, its last turn ended ok or
+    importing, and nobody has verified it for more than SILENT_SECONDS and at most
+    `max_age`, the copy age bound, so its copies are still served."""
+    if paused or state.status not in (OK, IMPORTING):
+        return False
+    return SILENT_SECONDS < unverified_seconds(state, created_at=created_at, now=now) <= max_age
+
+
+def expired_within(
+    copies_expired_at: str, *, now: datetime, seconds: int = EXPIRED_WEEK_SECONDS
+) -> bool:
+    """Whether a source's copies were retired for their age (`copies_expired_at`, as the
+    state holds it) within the last `seconds`; False for an empty or unreadable time."""
+    at = _time(copies_expired_at)
+    return at is not None and (now - at).total_seconds() <= seconds
+
+
 def outcome(error: str, listing: str) -> tuple[str, str]:
     """(status, reason) a turn that ended with `error` leaves; KeyError for an error code
     the table does not hold."""
@@ -300,6 +322,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
 __all__ = [
     "BLOCKED",
     "ERROR_CODES",
+    "EXPIRED_WEEK_SECONDS",
     "FAILED",
     "IMPORTING",
     "MAX_BACKOFF_SECONDS",
@@ -308,18 +331,21 @@ __all__ = [
     "NEEDS_RECONNECT",
     "OK",
     "REVOKED",
+    "SILENT_SECONDS",
     "TurnState",
     "backoff_seconds",
     "claimed_full",
     "due",
     "due_at",
     "ended",
+    "expired_within",
     "full",
     "interval_seconds",
     "needs_person",
     "outcome",
     "own_request",
     "shown",
+    "silent",
     "turn_state",
     "unverified_seconds",
 ]
