@@ -18,7 +18,7 @@ from pydantic import BaseModel, ValidationError
 
 from server.code.api.models_search import CodeSearchInput
 from server.code.api.models_symbol import CodeSymbolInput
-from server.code.app.common import plane_org_for, schedule_code_trace_validation_failure
+from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
 from server.core import llm_free
@@ -281,19 +281,14 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
 def _in_home_org(
     op: Operation, arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any
 ) -> bool:
-    """Whether the call acts in the caller's own org: the org it names, else, where no
-    default fills it (`fills_caller_org`), the op gate's (a plane's own org), is none or
-    the defaults'. The default namespace is one of that org's, so a call acting in
-    another org gets none.
-    With no token (a single-user server) a call is home on every op but a code or tracker
-    one, whose namespace names an index; HTTP's `gates.with_single_user_identity` skips
-    those too."""
-    if auth is None:
-        return not ar.is_plane_op(op.name)
+    """Whether the call acts in the caller's own org, whose namespace the default one is:
+    the org it names is none or the defaults' (any, with no token on a single-user server).
+    A code or tracker call never is: its namespace names an index, which no default fills,
+    as over HTTP."""
+    if ar.is_plane_op(op.name):
+        return False
     org = present(arguments.get("org"))
-    if org is None and not fills_caller_org(op, auth):
-        org = gates.resolve_org(op, None, auth)
-    return org in (None, (defaults or {}).get("org"))
+    return auth is None or org in (None, (defaults or {}).get("org"))
 
 
 def _address_first_claim(arguments: dict[str, Any], readable: list[str]) -> bool:
@@ -858,14 +853,12 @@ def _fill_identity_defaults(
     auth: Any,
 ) -> None:
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
-    place): the org where `fills_caller_org`, the org the cell pre-check checks
-    (`acting_org`); on every op but code.* the namespace, only where the call takes the
-    default one, and the rest (no tracker op takes an agent, user or session). A tracker
-    op's org filled with no token is the tracker plane's where one is set
-    (`plane_org_for`): its sources live there, and its other ops act there."""
+    place): the org `acting_org` names, where `fills_caller_org`; on every op but code.*
+    the default namespace where the call takes it, and the agent, user and session."""
     # A blank or "-" org names none, as the gates read it.
-    if defaults["org"] and fills_caller_org(op, auth) and not present(arguments.get("org")):
-        arguments["org"] = (auth is None and plane_org_for(op.name)) or defaults["org"]
+    if not present(arguments.get("org")) and fills_caller_org(op, auth):
+        if org := acting_org(op, arguments, auth):
+            arguments["org"] = org
     if op.name.startswith("code."):
         return
     field_names = set(op.input_model.model_fields.keys())
