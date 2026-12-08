@@ -102,11 +102,13 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # which the write-shaped knowledge.add bucket (burst 10) would refuse, and a read burst
 # would then refuse the namespace's next write. knowledge.inspect stays in knowledge.add:
 # it reports on the whole namespace, so the tight bucket bounds it. Every op named here is
-# `read_only` except knowledge.suites.get, knowledge.suites.list and
-# knowledge.suites.results: they change nothing, and `read_only` is false for them only
-# because they read at the admin floor.
+# `read_only` except five that change nothing and read above the viewer floor: the three
+# knowledge.suites reads (admin) and knowledge.corrections.get and
+# knowledge.corrections.list (writer).
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
+        "knowledge.corrections.get",
+        "knowledge.corrections.list",
         "knowledge.dataset_get",
         "knowledge.formats",
         "knowledge.get",

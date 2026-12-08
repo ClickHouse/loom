@@ -583,7 +583,9 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
     # The walk drives every read op of the eighteen groups as three principals
     # against namespace A within seconds — 44 of the 114 probed ops share the
     # `default` bucket (burst 50, 10/s per namespace; the eight tenant-text planes are
-    # mostly `default`-class) and 42 the `memory` bucket — so the seed raises
+    # mostly `default`-class) and 42 the `memory` bucket, and the corrections case
+    # sends each of four principals' reads and cancels to one namespace's two
+    # knowledge buckets — so the seed raises
     # the caps on its own throwaway namespaces through the operator's override
     # (`admin/ratelimit.set`, as test_ratelimit_overrides does). A 429 is the
     # probe's own pace, not a verdict on the read path; the deployment's
@@ -591,7 +593,7 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
     # The override is deployment-wide, so it takes a platform admin.
     tok_platform = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
     for ns in (s.ns_a, s.ns_b, s.ns_c):
-        for op_class in ("default", "memory"):
+        for op_class in ("default", "memory", "knowledge.read", "knowledge.add"):
             r = httpx.post(
                 f"{control_plane_url}/v1/admin/ratelimit.set",
                 json={"namespace": ns, "op_class": op_class, "capacity": 2000, "rate": 200},

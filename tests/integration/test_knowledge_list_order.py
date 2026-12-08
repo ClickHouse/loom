@@ -19,7 +19,14 @@ OTHER = "docs-b"
 
 
 async def _post(c: httpx.AsyncClient, op: str, org: str, **body: Any) -> httpx.Response:
-    return await c.post(f"/v1/{op}", json={"org": org, "namespace": NS, **body})
+    """The answer to `op`; a call the namespace's rate limit refuses waits and is sent
+    again: these tests are about the order of a listing, not the pace of the calls."""
+    for _ in range(20):
+        r = await c.post(f"/v1/{op}", json={"org": org, "namespace": NS, **body})
+        if r.status_code != 429:
+            break
+        await asyncio.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+    return r
 
 
 async def _op(c: httpx.AsyncClient, op: str, org: str, **body: Any) -> dict[str, Any]:
