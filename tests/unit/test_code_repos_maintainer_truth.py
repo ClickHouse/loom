@@ -207,11 +207,12 @@ async def test_directory_state_reads_no_deleted_namespace(monkeypatch) -> None:
     if CLICKHOUSE is None:
         pytest.skip("clickhouse binary not installed")
     monkeypatch.setattr(repos, "configured_repos", lambda: [_cfg(MASTER), _cfg(BRANCH)])
-    # MASTER's row is restricted; BRANCH was restricted until a newer version deleted it.
+    # MASTER's row is restricted; BRANCH's is too, under a newer version that deleted it,
+    # which carries every column forward as namespace.delete writes it.
     shapes = (
         (MASTER, 1, "now()", "restricted"),
         (BRANCH, 1, "now() - 60", "restricted"),
-        (BRANCH, 0, "now()", "standard"),
+        (BRANCH, 0, "now()", "restricted"),
     )
     rows = ", ".join(
         f"('{ORG}', '{ns}', 'code', 'private', 'approval', 0, '{cls}', {live}, now(), {at})"
