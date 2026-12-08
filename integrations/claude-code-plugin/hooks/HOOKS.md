@@ -1739,10 +1739,11 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     namespace, tagged `repo:<id>`, `source:<client>` and `pytest-cost`, with
     `files: []`, so that no file's memory serves it,
     `source_class: "external"`, and the test file as its one entity, so that
-    no model is asked to name the row's entities. The tag is not `test-cost`: the mentor counts
-    a write whose tag holds the word `test` as one about tests, and from one
-    such write advises an agent that made no tracker call to ask the tracker
-    (`tracker_unused`). The value is one sentence, which names the
+    no model is asked to name the row's entities. The tag is not
+    `test-cost`: the mentor counts a write whose tag holds the word `test`
+    as one about tests, and from one such write advises an agent that made
+    no tracker call to ask the tracker (`tracker_unused`). The value is one
+    sentence, which names the
     repository by its tag because recall can serve the row in another
     repository of the namespace:
     `In the repository tagged repo:<id>, a whole run of <path> collects
