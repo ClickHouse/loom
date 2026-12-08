@@ -723,9 +723,9 @@ recounts a namespace's live rows), in [configuration: auth](../reference/configu
   that grows or shrinks shifts the ratio by the rows written in that window. Under `enforce`, a gated write is denied
   when its replica has no count that recent and the count fails; the next gated call counts again.
 - The count is per replica: each replica runs one count at a time per namespace that evaluates a `fraction`, and counts
-  it once per TTL while counts succeed, so the reads grow with the number of replicas times the counted namespaces'
-  rows. A count that keeps failing, such as one that hits its deadline on a large namespace, is retried by the next
-  gated call, so the replica counts back to back until one succeeds.
+  it at most once per TTL, when a gated call finds its count stale, so the reads grow with the number of replicas times
+  the counted namespaces' rows. A count that keeps failing, such as one that hits its deadline on a large namespace, is
+  retried by the next gated call, so the replica counts back to back until one succeeds.
 
 ## Related
 

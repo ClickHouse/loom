@@ -301,7 +301,7 @@ def test_the_count_runs_outside_the_callers_context(clock):
         )
 
     asyncio.run(call())
-    assert seen == {"quota": "", "tag": "policy.namespace_rows"}
+    assert seen == {"quota": "acme:", "tag": "policy.namespace_rows"}
 
 
 def test_a_cancelled_caller_leaves_the_shared_count_to_the_others(clock):

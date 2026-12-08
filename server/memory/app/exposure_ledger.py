@@ -194,17 +194,6 @@ ORDER BY distinct_keys DESC
 LIMIT {{lim:UInt32}}
 """
 
-NAMESPACE_ROWS_SQL = """
-SELECT count() AS n FROM loom.memory FINAL
-WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
-"""
-
-
-async def namespace_rows(org: str, namespace: str, ch: Any) -> int:
-    """Live memories in the namespace, from ClickHouse's loom.memory under either authority."""
-    total = await ch.query_one(NAMESPACE_ROWS_SQL, params={"org": org, "ns": namespace})
-    return int((total or {}).get("n") or 0)
-
 
 async def summarize(
     org: str, namespace: str, *, since_hours: int = 24, limit: int = 50
@@ -212,6 +201,7 @@ async def summarize(
     """Per-(actor, agent) distinct keys and calls over the window, plus the
     namespace's live row count so the caller can report the fraction —
     distinct keys extracted over memory size."""
+    import server.memory.store as memory_repo
     from server.core.ch import get_client
 
     ch = get_client()
@@ -219,4 +209,4 @@ async def summarize(
         SUMMARY_SQL,
         params={"org": org, "ns": namespace, "hours": int(since_hours), "lim": int(limit)},
     )
-    return rows, await namespace_rows(org, namespace, ch)
+    return rows, await memory_repo.live_rows(org, namespace, ch=ch)

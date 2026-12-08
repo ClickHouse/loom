@@ -2,11 +2,8 @@
 query against the caller's slice of the trace, and the verdicts combine into
 the call's decision. A `breadth_within` `fraction` leaf also divides by the
 namespace's live-row count. The rule grammar and compiler are
-`server/identity/domain/policy_rules.py`.
-
-Two caches live here per process, each per (org, namespace): the rules, with
-explicit invalidation, and the live-row count, which is served while a recount
-runs as long as it is under two TTLs old.
+`server/identity/domain/policy_rules.py`; the rules and the live-row count are
+cached here per process, per (org, namespace).
 """
 
 from __future__ import annotations
@@ -221,11 +218,10 @@ async def evaluate(
 
 
 # --------------------------------------------------------------------------
-# Live-row count cache — per (org, namespace), recounted after a TTL
+# Live-row count cache
 # --------------------------------------------------------------------------
 
-# Per (org, namespace), a breadth fraction's denominator: the last count as
-# (counted_at, rows), and the count running now, if any.
+# The last count of each namespace as (counted_at, rows), and the count running now.
 _row_counts: dict[tuple[str, str], tuple[float, int]] = {}
 _count_tasks: dict[tuple[str, str], asyncio.Task[int]] = {}
 
@@ -244,7 +240,7 @@ async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
     task = _count_tasks.get(key)
     if task is None:
         # The count serves every caller in the namespace, so it runs in a context of its
-        # own: no caller's quota key, request id or deadline.
+        # own, with no caller's request id or deadline, and under the org's quota key.
         task = detached_task(_count_rows(org, namespace, ch), name="policy-namespace-rows")
         _count_tasks[key] = task
         task.add_done_callback(functools.partial(_count_done, key, now))
@@ -254,11 +250,14 @@ async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
 
 
 async def _count_rows(org: str, namespace: str, ch: Any) -> int:
-    from server.core.ch import set_query_tag
-    from server.memory.app.exposure_ledger import namespace_rows
+    from server.core.ch import set_query_tag, set_quota_key
+    from server.memory.app.query import live_rows
 
     set_query_tag("policy.namespace_rows")
-    return await namespace_rows(org, namespace, ch)
+    # A key no subject has (`<org>:<subject>` is the callers' form): the read is charged
+    # to the org, and no one caller's exhausted quota refuses it for the others.
+    set_quota_key(f"{org}:")
+    return await live_rows(org, namespace, ch)
 
 
 def _count_done(key: tuple[str, str], started: float, task: asyncio.Task[int]) -> None:
