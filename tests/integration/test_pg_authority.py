@@ -16,7 +16,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import httpx
 import pytest
@@ -1200,8 +1200,10 @@ async def _commit(row: dict[str, Any], admission: Admission | None = None) -> Co
     return await pg_memory.commit_versions([row], audits, admission=admission)
 
 
-# A watcher connection, an open transaction on `pg_conn` and the tasks queued behind it.
-Holding = tuple[Any, Any, list[asyncio.Task[Any]]]
+class Holding(NamedTuple):
+    watcher: Any
+    tx: Any
+    tasks: list[asyncio.Task[Any]]
 
 
 @pytest.fixture
@@ -1223,13 +1225,13 @@ async def holding(
     await tx.start()
     tasks: list[asyncio.Task[Any]] = []
     try:
-        yield watcher, tx, tasks
+        yield Holding(watcher, tx, tasks)
     finally:
-        if pg_conn.is_in_transaction():
-            await tx.rollback()
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if pg_conn.is_in_transaction():
+            await tx.rollback()
         await watcher.close()
         await pg.close_pool()
 
@@ -1249,18 +1251,17 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
     head = await _head_row(pg_conn, org, ns)
     # A new key of the same value, so the commit does not move the head the delete read.
     copy = {**head, "memory_key": "copy", "memory_id": str(uuid.uuid4())}
-    watcher, tx, tasks = holding
     await pg_conn.execute(
         "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR UPDATE",
         org,
         ns,
     )
-    tasks.append(asyncio.create_task(_commit({**copy, "version": rows.next_version()})))
+    holding.tasks.append(asyncio.create_task(_commit({**copy, "version": rows.next_version()})))
     writer = await eventually(
-        lambda: _blocked_by(watcher, pg_conn.get_server_pid()),
+        lambda: _blocked_by(holding.watcher, pg_conn.get_server_pid()),
         description="the commit waits for the namespace's generation row",
     )
-    read = await watcher.fetchval(
+    read = await holding.watcher.fetchval(
         "SELECT count(DISTINCT relation) FROM pg_locks WHERE pid = $1 AND granted "
         "AND relation IN ('loom.memory_refusals'::regclass, 'loom.erased_memories'::regclass)",
         writer,
@@ -1268,12 +1269,12 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
     assert read == 2, "refusals and erasure evidence are read before the generation lock"
     delete = {"namespace": ns, "agent": "a", "memory_key": "k"}
     deleted = asyncio.create_task(call("memory.delete", delete))
-    tasks.append(deleted)
+    holding.tasks.append(deleted)
     await eventually(
-        lambda: _blocked_by(watcher, writer), description="the delete waits for the commit"
+        lambda: _blocked_by(holding.watcher, writer), description="the delete waits for the commit"
     )
-    await tx.rollback()
-    await asyncio.wait_for(asyncio.gather(*tasks), timeout=30)
+    await holding.tx.rollback()
+    await asyncio.wait_for(asyncio.gather(*holding.tasks), timeout=30)
     assert deleted.result().status_code == 200, deleted.result().text
     with pytest.raises(ValidationError) as refused:
         await _commit({**copy, "version": rows.next_version()})
@@ -1298,7 +1299,6 @@ async def test_a_commit_waits_for_an_erasure_or_a_forget_holding_its_refusal_loc
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     assert (await call("memory.set", _set(ns, "k", "the safe opens at 7"))).status_code == 200
     head = await _head_row(pg_conn, org, ns)
-    watcher, tx, tasks = holding
     if holder == "erasure":
         await refusals.lock_postgres(pg_conn, [], erasure=("namespace", org, ns))
         await pg_conn.execute(
@@ -1311,12 +1311,12 @@ async def test_a_commit_waits_for_an_erasure_or_a_forget_holding_its_refusal_loc
         await refusals.lock_postgres(pg_conn, [head], forgetting=True)
         await refusals.record_postgres(pg_conn, [head])
     commit = asyncio.create_task(_commit({**head, "version": rows.next_version()}))
-    tasks.append(commit)
+    holding.tasks.append(commit)
     await eventually(
-        lambda: _blocked_by(watcher, pg_conn.get_server_pid()),
+        lambda: _blocked_by(holding.watcher, pg_conn.get_server_pid()),
         description=f"the commit waits for the {holder}",
     )
-    await tx.commit()
+    await holding.tx.commit()
     if holder == "erasure":
         with pytest.raises(pg_memory.MemoryErased):
             await asyncio.wait_for(commit, timeout=30)
@@ -1347,31 +1347,30 @@ async def test_an_erasure_waits_on_a_refusal_lock_for_a_commit_then_removes_its_
     written = await call("memory.set", _set(ns, "k", "the door code is 1357", user_id=user))
     assert written.status_code == 200, written.text
     head = await _head_row(pg_conn, org, ns)
-    watcher, tx, tasks = holding
     await pg_conn.execute(
         "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR UPDATE",
         org,
         ns,
     )
-    tasks.append(asyncio.create_task(_commit({**head, "version": rows.next_version()})))
+    holding.tasks.append(asyncio.create_task(_commit({**head, "version": rows.next_version()})))
     writer = await eventually(
-        lambda: _blocked_by(watcher, pg_conn.get_server_pid()),
+        lambda: _blocked_by(holding.watcher, pg_conn.get_server_pid()),
         description="the commit waits for the namespace's generation row",
     )
     if scope == "namespace":
-        tasks.append(asyncio.create_task(steps_pg._erase_once(org, [ns], None)))
+        holding.tasks.append(asyncio.create_task(steps_pg._erase_once(org, [ns], None)))
     else:
-        tasks.append(asyncio.create_task(steps_pg._erase_once(org, None, user)))
+        holding.tasks.append(asyncio.create_task(steps_pg._erase_once(org, None, user)))
     eraser = await eventually(
-        lambda: _blocked_by(watcher, writer), description="the erasure waits for the commit"
+        lambda: _blocked_by(holding.watcher, writer), description="the erasure waits for the commit"
     )
-    on_a_refusal_lock = await watcher.fetchval(
+    on_a_refusal_lock = await holding.watcher.fetchval(
         "SELECT count(*) FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND NOT granted",
         eraser,
     )
     assert on_a_refusal_lock == 1
-    await tx.rollback()
-    await asyncio.wait_for(asyncio.gather(*tasks), timeout=30)
+    await holding.tx.rollback()
+    await asyncio.wait_for(asyncio.gather(*holding.tasks), timeout=30)
     assert not await pg_conn.fetchval(
         "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2",
         org,
@@ -1508,20 +1507,11 @@ async def test_a_settled_head_read_waits_for_the_commit_holding_the_head(
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     assert (await call("memory.set", _set(ns, "k", "the head"))).status_code == 200
     key = (org, ns, "a", "-", "-", "k")
-    # Another connection: inside the open transaction pg_stat_activity is one snapshot.
     watcher = await asyncpg.connect(pg_authority)
     holder = pg_conn.get_server_pid()
     tx = pg_conn.transaction()
     open_tx = False
     read: asyncio.Task[dict[Any, int]] | None = None
-
-    async def waiting_on_the_row() -> bool:
-        return bool(
-            await watcher.fetchval(
-                "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
-                holder,
-            )
-        )
 
     try:
         await tx.start()
@@ -1533,7 +1523,9 @@ async def test_a_settled_head_read_waits_for_the_commit_holding_the_head(
             ns,
         )
         read = asyncio.create_task(pg_memory.settled_head_versions([key]))
-        await eventually(waiting_on_the_row, description="the read waits on the head's lock")
+        await eventually(
+            lambda: _blocked_by(watcher, holder), description="the read waits on the head's lock"
+        )
         if ends == "never":
             with pytest.raises(pg.PostgresUnavailableError):
                 await asyncio.wait_for(read, timeout=10)
@@ -5122,7 +5114,6 @@ async def test_a_redaction_waits_for_a_commit_holding_its_namespace(
     first = (await call("memory.set", _set(ns, "k", "the token is hunter2"))).json()
     assert (await call("memory.set", _set(ns, "k", "the token was rotated"))).status_code == 200
     live = await _live_head(pg_conn, org, ns)
-    watcher, tx, tasks = holding
     # A commit in the namespace, holding its generation.
     await pg_conn.execute(
         "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR UPDATE",
@@ -5139,12 +5130,12 @@ async def test_a_redaction_waits_for_a_commit_holding_its_namespace(
             head=live,
         )
     )
-    tasks.append(redacting)
+    holding.tasks.append(redacting)
     await eventually(
-        lambda: _blocked_by(watcher, pg_conn.get_server_pid()),
+        lambda: _blocked_by(holding.watcher, pg_conn.get_server_pid()),
         description="the redaction waits for the namespace's generation row",
     )
-    await tx.commit()
+    await holding.tx.commit()
     await asyncio.wait_for(redacting, timeout=10)
     scrubbed = await pg_conn.fetchval(
         "SELECT row->>'value' FROM loom.memory_revisions WHERE org = $1 AND namespace = $2 "

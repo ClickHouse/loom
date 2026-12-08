@@ -21,7 +21,9 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import ValidationError
 from server.memory.api.models_admin import MemoryConsolidateInput
+from server.memory.app import consolidate
 from server.memory.app.consolidate import (
     _consolidation_canonical_row,
     _summary_sensitivity,
@@ -31,6 +33,7 @@ from server.memory.store import (
     EMBEDDING_PERSISTED_COLS,
     MEMORY_PERSISTED_COLS,
     MemoryRow,
+    pg_memory,
 )
 from tests.unit.memory_store import heads_from
 
@@ -967,64 +970,78 @@ async def test_a_key_another_cluster_of_the_pass_claimed_is_not_read_again(
     assert (key, head, read) == (consolidate._cluster_key("pets", cluster), None, [key])
 
 
-@pytest.mark.parametrize(
-    "case", ["both keys taken", "contended", "erased", "forgotten", "another 422"]
-)
 @pytest.mark.asyncio
-async def test_a_canonical_the_merge_cannot_stand_behind_leaves_the_cluster(
-    monkeypatch: pytest.MonkeyPatch, case: str
+async def test_a_summary_with_both_its_keys_taken_leaves_the_cluster(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Both keys a summary may take holding rows the merge never read, or a commit that
-    finds a merged row moved or erased, or refuses a forgotten value, refuses the cluster;
-    any other 422 from the commit fails the call."""
-    from server.core.errors import ValidationError
-    from server.memory.app import consolidate
-    from server.memory.store import pg_memory
-
+    """Both keys a summary may take hold rows the merge never read: nothing is written."""
     cluster = _two_row_cluster()
-    if case == "both keys taken":
-        own = consolidate._cluster_key("taken", cluster)
-        commits = _canonical_writes(
-            monkeypatch,
-            _existing("33333333-3333-3333-3333-333333333333", "taken"),
-            _existing("44444444-4444-4444-4444-444444444444", own),
-        )
-    else:
-        over = next(r for r in cluster if r["memory_key"] == "dog_food")
-        commits = _canonical_writes(monkeypatch, _existing(over["memory_id"], "dog_food"))
-        refused = {
-            "contended": pg_memory.AdmissionContendedError("moved"),
-            "erased": pg_memory.MemoryErased(),
-            "forgotten": ValidationError("refused", reason="forgotten"),
-            "another 422": ValidationError("too long", reason="value_too_long"),
-        }[case]
-
-        async def _refused(*a, **k):
-            commits.append(k)
-            raise refused
-
-        monkeypatch.setattr("server.memory.store.insert_versions_over_heads", _refused)
+    own = consolidate._cluster_key("taken", cluster)
+    commits = _canonical_writes(
+        monkeypatch,
+        _existing("33333333-3333-3333-3333-333333333333", "taken"),
+        _existing("44444444-4444-4444-4444-444444444444", own),
+    )
     ch = _CH([])
-    refusal = {
-        "both keys taken": consolidate._KeyTaken,
-        "forgotten": consolidate._Forgotten,
-        "another 422": ValidationError,
-    }.get(case, consolidate._HeldSince)
-    with pytest.raises(refusal) as raised:
+    with pytest.raises(consolidate._KeyTaken):
         await consolidate._write_canonical(
             ch,
             _input(),
             _Emb(),
             cluster,
-            canonical_key="taken" if case == "both keys taken" else "dog_food",
+            canonical_key="taken",
             canonical_value="v",
             now_naive=_T0,
             claimed=set(),
         )
-    assert len(commits) == (0 if case == "both keys taken" else 1)
+    assert commits == []
     assert ch.inserts == []
-    if case == "another 422":
-        assert raised.value.extra == {"reason": "value_too_long"}
+
+
+_TOO_LONG = ValidationError("too long", reason="value_too_long")
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (pg_memory.AdmissionContendedError("moved"), consolidate._HeldSince),
+        (pg_memory.MemoryErased(), consolidate._HeldSince),
+        (ValidationError("refused", reason="forgotten"), consolidate._Forgotten),
+        (_TOO_LONG, ValidationError),
+    ],
+    ids=["contended", "erased", "forgotten", "another 422"],
+)
+@pytest.mark.asyncio
+async def test_a_commit_the_merge_cannot_stand_behind_leaves_the_cluster(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, expected: type[Exception]
+) -> None:
+    """A commit that finds a merged row moved or erased, or refuses a forgotten value,
+    refuses the cluster; any other 422 from the commit fails the call."""
+    cluster = _two_row_cluster()
+    over = next(r for r in cluster if r["memory_key"] == "dog_food")
+    commits = _canonical_writes(monkeypatch, _existing(over["memory_id"], "dog_food"))
+
+    async def _refused(*a, **k):
+        commits.append(k)
+        raise error
+
+    monkeypatch.setattr("server.memory.store.insert_versions_over_heads", _refused)
+    ch = _CH([])
+    with pytest.raises(expected) as raised:
+        await consolidate._write_canonical(
+            ch,
+            _input(),
+            _Emb(),
+            cluster,
+            canonical_key="dog_food",
+            canonical_value="v",
+            now_naive=_T0,
+            claimed=set(),
+        )
+    assert len(commits) == 1
+    assert ch.inserts == []
+    if error is _TOO_LONG:
+        assert raised.value is error
 
 
 @pytest.mark.asyncio

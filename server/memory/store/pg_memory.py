@@ -761,8 +761,7 @@ async def commit_versions(
                 conn, {s: g for s, g in admission.generations.items() if s not in per_scope}
             )
         # Before _BUMP, so the namespace's commits do not queue behind these reads; the
-        # refusal locks order them against erasures and forgets (storage-authority.md,
-        # "The write path", for the writers that take none).
+        # refusal locks taken above order them (storage-authority.md, "The write path").
         await _refuse_stale_rows(conn, stored, admission)
         await refusals.check_postgres(conn, stored)
         bumped = await conn.fetch(

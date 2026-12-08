@@ -643,9 +643,7 @@ async def _write_canonical(
     embedded raises `_EmbedFailed`, before anything is written. A merged row at the key
     changed since the read raises `_HeldSince`; under Postgres, a merged row deleted,
     rewritten, redacted or erased before the commit raises it too. A summary that repeats
-    a value a forget or an erasure refused raises `_Forgotten`, also when the forget is
-    the delete of a merged row since the read: the commit checks refusals before it
-    checks the sources."""
+    a value a forget or an erasure refused raises `_Forgotten`."""
     try:
         policy = await blacklist_guard.enforce_rows(
             [{"org": input.org, "namespace": input.namespace, "value": canonical_value}]
