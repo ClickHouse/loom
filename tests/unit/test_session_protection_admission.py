@@ -259,9 +259,9 @@ async def test_an_ordinary_op_never_reads_or_repairs_privacy_state(monkeypatch):
 
 
 async def test_admission_reads_the_latch_once_a_window(monkeypatch, mirror_latch_world):
-    """Fails when each session-content request runs a proof of its own, or when a state
-    read `STATE_SECONDS` before a request arrived still answers it. The window counts from
-    the arrival of the request whose proof read the state, not from the proof's end."""
+    """Fails when each session-content request runs a proof of its own, or when a proof
+    answers a request that arrived `STATE_SECONDS` after the latest request it answered.
+    The window counts from that request's arrival, not from the proof's end."""
     clock = ManualClock(t=1000)
     monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
     world = mirror_latch_world
@@ -277,16 +277,17 @@ async def test_admission_reads_the_latch_once_a_window(monkeypatch, mirror_latch
         for _ in range(3):
             await gates.session_content(op, None)
         assert world.calls == ["head", "barrier", "ordered", "release", "tail"]
-        # Another process sets the latch: this one admits until the state it read is
-        # `STATE_SECONDS` old, and then reads it set.
+        # The proof's request arrived at 1000, before the one second the proof took.
+        assert world.latch_proof.latest == 1000 and clock.monotonic() == 1001
+        # Another process sets the latch: this one admits until 1005, and then reads it.
         world.enabled = True
-        clock.advance(mirror_latch.STATE_SECONDS - 1.001)
+        clock.advance(3.5)
         await gates.session_content(op, None)
-        clock.advance(0.001)
+        clock.advance(0.5)
         with pytest.raises(SessionProtectionRequiredError):
             await gates.session_content(op, None)
         assert world.counts["head"] == 2
-        # The set latch answers from the state that proof read.
+        # The set latch answers from that proof.
         with pytest.raises(SessionProtectionRequiredError):
             await gates.session_content(op, None)
     assert world.counts["head"] == 2 and not world.leases
@@ -319,7 +320,8 @@ async def test_an_earlier_proof_never_replaces_the_state_a_later_one_read(
     monkeypatch, mirror_latch_world
 ):
     """Fails when a slow proof that read the latch absent, finishing after a later proof
-    read it set, leaves this process admitting on the older absence."""
+    read it set, leaves this process admitting on the older absence: the proof kept is
+    the one that began last."""
     clock = ManualClock(t=1000)
     monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
     world = mirror_latch_world
@@ -337,11 +339,12 @@ async def test_an_earlier_proof_never_replaces_the_state_a_later_one_read(
     first = asyncio.create_task(mirror_latch.enabled(recent=True))
     await holding.wait()
     world.enabled = True
-    clock.advance(1)
+    # Too late to take the first proof's answer: this request starts a proof of its own.
+    clock.advance(mirror_latch.STATE_SECONDS)
     assert await mirror_latch.enabled(recent=True)
     released.set()
     assert not await first
-    assert world.latch_seen == ("set", 1001)
+    assert world.latch_proof.latest == 1005
     assert await mirror_latch.enabled(recent=True)
     assert world.counts["head"] == 2 and not world.leases
 
@@ -378,6 +381,41 @@ async def test_a_switch_on_process_writes_the_latch_once_a_window_and_on_every_b
         clock.advance(2)
         await gates.session_content(op, None)
     assert world.counts["set"] == 3 and not world.leases
+
+
+@pytest.mark.parametrize("switch", [False, True])
+async def test_requests_across_an_expiry_share_one_refresh(monkeypatch, mirror_latch_world, switch):
+    """Fails when a request that arrives while the refreshing proof runs starts a proof
+    of its own: each expiry would then cost up to `PROOF_SLOTS + 1` proofs."""
+    from server.settings import settings
+
+    clock = ManualClock(t=1000)
+    monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", switch)
+    world = mirror_latch_world
+    query_one, reading, release = world.query_one, asyncio.Event(), asyncio.Event()
+
+    async def held_head(sql, params=None):
+        # The refreshing proof's first statement waits until the later requests arrived.
+        if clock.monotonic() >= 1000 + mirror_latch.STATE_SECONDS:
+            reading.set()
+            await release.wait()
+        return await query_one(sql, params)
+
+    monkeypatch.setattr(world, "query_one", held_head)
+    op = OPERATIONS_BY_NAME["conversation.create"]
+    headers = [(b"x-loom-session-protection", b"v1")] if switch else []
+    with request_declaration({"headers": headers}):
+        await gates.session_content(op, None)
+        clock.advance(mirror_latch.STATE_SECONDS)
+        refresh = asyncio.create_task(gates.session_content(op, None))
+        await reading.wait()
+        clock.advance(4.5)
+        later = [asyncio.create_task(gates.session_content(op, None)) for _ in range(6)]
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(refresh, *later)
+    assert world.counts["set" if switch else "head"] == 2 and not world.leases
 
 
 async def test_cancellation_during_durable_repair_is_not_an_admission(monkeypatch):

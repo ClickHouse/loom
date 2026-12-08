@@ -1056,9 +1056,9 @@ class CHClient:
     # proof the group whose proof has not taken a slot yet, and every proof task alive.
     proof_waiting: dict[str, Any]
     proof_tasks: set[asyncio.Task[None]]
-    # The latch state the last proof read, `absent` or `set`, and the monotonic time
-    # the request it answered arrived.
-    latch_seen: tuple[str, float] | None
+    # The latch proof that began last, running or done: its answer, `absent` or `set`
+    # once read, serves requests that arrive less than 5 seconds after its latest one.
+    latch_proof: Any
     _reconnect_lock: asyncio.Lock
     _coordination_idle: list[_CoordinationTransport]
     _disconnecting: bool
@@ -1087,7 +1087,7 @@ class CHClient:
         d.setdefault("_proof_slots", asyncio.Semaphore(PROOF_SLOTS))
         d.setdefault("proof_waiting", {})
         d.setdefault("proof_tasks", set())
-        d.setdefault("latch_seen", None)
+        d.setdefault("latch_proof", None)
         # Transports the last proofs returned, at most `PROOF_SLOTS`: a full gate of
         # proofs builds no driver.
         d.setdefault("_coordination_idle", [])

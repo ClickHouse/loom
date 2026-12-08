@@ -449,15 +449,14 @@ first exchange, up to `--max-agents` ([bots and CI](../../operations/sso.md#bots
 ### Session protection
 
 A request to an op that reads session content, sent without the session-protection
-declaration, takes the latch state a proof of its process read in the last 5 seconds, or
-waits for one proof against ClickHouse, and requests that wait at the same time share
-that proof
-([the session rule](../../architecture/document-sources.md#the-session-rule)). With
+declaration, takes the answer of the proof its process began last when that proof
+answers a request that arrived less than 5 seconds before it, or waits for a proof of
+its own, and requests that wait at the same time share that proof ([the session
+rule](../../architecture/document-sources.md#the-session-rule)). With
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request waits for no proof and
 records nothing. A process with it on runs `ensure` at startup and on its heartbeat. For
-the requests to such an op, declared or not, it runs `ensure` only when the latch state
-its last proof read is 5 seconds old, and requests that wait at the same time share it;
-the requests in between take that state.
+the requests to such an op, declared or not, it runs `ensure` the same way, except that
+only a kept `set` answers a request: a kept `absent` still runs `ensure`.
 
 | Metric                                  | Type      | Meaning                                                                                                   |
 | --------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------- |
@@ -482,8 +481,8 @@ the requests in between take that state.
 stopped waiting first, at its own 5-second deadline or because its client disconnected,
 is not counted, so a proof that outlived every request records 0. The proofs a process
 runs are the count of this histogram; its sum over that count is the requests a proof
-serves. A request that takes the state a proof read in the last 5 seconds waits for no
-proof and is in no sample, so a drop in `members` is not a drop in traffic.
+serves. A request that takes the answer of a proof that began before it arrived is in
+no sample, so a drop in `members` is not a drop in traffic.
 
 The 5-second deadline bounds a proof's `channel_open` and `statements`, the cleanup
 aside. The wait for a proof's first slot is outside it: a group of requests waits for a
