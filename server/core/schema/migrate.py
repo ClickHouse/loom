@@ -511,8 +511,10 @@ def _install_vector_width(ch: Client) -> int | None:
 
 
 def _configured_vector_width() -> int:
-    """The width a deployment with plain vector tables stores: LOOM_EMBEDDING_DIM. A
-    coded one stores the width of its codec, which `_new_table_layout` reads."""
+    """LOOM_EMBEDDING_DIM: the width a plain install's vectors have unless a model
+    chosen in the dashboard left the setting behind. The index then keeps this width
+    until an embedding rebuild's publication declares it again. A coded install stores
+    the width of its codec, which `_new_table_layout` reads."""
     from server.settings import settings
 
     return int(settings.embedding_dim)

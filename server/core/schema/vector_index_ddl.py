@@ -90,7 +90,7 @@ def redeclare_statements(dim: int) -> tuple[str, str]:
     """Drop the index and add it for `dim`-wide vectors. Each statement is
     idempotent, so a caller that lost a response sends both again."""
     return (
-        f"ALTER TABLE loom.{INDEX_TABLE} DROP INDEX IF EXISTS {INDEX_NAME}",
-        f"ALTER TABLE loom.{INDEX_TABLE} ADD INDEX IF NOT EXISTS {INDEX_NAME} {INDEX_COLUMN} "
+        f"ALTER TABLE loom.chunk_vectors DROP INDEX IF EXISTS {INDEX_NAME}",
+        f"ALTER TABLE loom.chunk_vectors ADD INDEX IF NOT EXISTS {INDEX_NAME} {INDEX_COLUMN} "
         f"TYPE {index_type(dim)} GRANULARITY {GRANULARITY}",
     )

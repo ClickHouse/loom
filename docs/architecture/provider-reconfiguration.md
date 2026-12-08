@@ -266,7 +266,8 @@ dimension or quantization differs from the active model's width
 ([the index table](clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)),
 and ClickHouse then refuses every insert of another width. Each statement is decided by
 what the table holds and declares, so a publication repeated after a lost response
-repeats none of them. No worker writes the table, so it stays empty afterwards.
+truncates nothing twice and leaves a declared index alone; at most it sends a
+`DROP INDEX IF EXISTS` that finds no index. No worker writes the table, so it stays empty afterwards.
 
 These one-way renames leave a temporary gap at the live name. All readers and
 writers must remain drained until every table is published and verified. The

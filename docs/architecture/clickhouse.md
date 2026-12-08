@@ -578,8 +578,8 @@ flush never fails a request; a crash loses the queue.
 - **No search reads a vector-similarity (HNSW) index.** Search is a `cosineDistance` scan
   over the rows the identity predicates leave: exact, or codes first and rescored where
   codes-first reads (below) apply. The bytes a read scans therefore grow with namespace
-  size, not corpus size. One table, `chunk_vectors`, declares such an index, and no
-  statement writes or reads it.
+  size, not corpus size. One table, `chunk_vectors`, declares such an index; no statement
+  inserts into it and no search reads it.
   [Where there is a vector index, and why not elsewhere](#where-there-is-a-vector-index-and-why-not-elsewhere)
   has its layout and the measurements.
 - **Quantized codes.** On ClickHouse 26.8+, a fresh install creates the vector columns of
@@ -628,8 +628,8 @@ version, over the two lower-case text columns, the chunk keys and `dated_at`.
 
 One table declares a `vector_similarity` index: `chunk_vectors`, the index table for
 document vectors. A row is a chunk's key, its identity columns and a copy of its vector
-from `chunks`. No statement writes or reads the table, so it is empty and every document
-search reads `chunks`. The memory, code and conversation tables have no vector index, for
+from `chunks`. No statement inserts into the table and no search reads it, so it is
+empty and every document search reads `chunks`. The memory, code and conversation tables have no vector index, for
 the four measured reasons that follow the layout.
 
 **A table of its own.** A part of `chunks` holds many namespaces, so a namespace read
@@ -648,6 +648,17 @@ namespace's vectors of one model. A partition per namespace is a layout only a t
 with few namespaces can hold (the second reason below), which is the other reason the
 index is not on `chunks`.
 
+The table holds only the namespaces that opted in, and ClickHouse's part limits bound
+their number. Each `(org, namespace, embedding_model)` that holds a row is a partition
+with at least one active part and one graph, merges never join parts of two partitions,
+and ClickHouse refuses inserts into a table with more than `max_parts_in_total` active
+parts (100,000 by default). Ten thousand opted-in namespaces are at least ten thousand
+parts and leave each partition about ten parts between merges. An insert block that
+spans more than `max_partitions_per_insert_block` partitions (100 by default) is
+refused. A namespace erasure's read of `_partition_id` is pruned to the namespace's
+partitions; a user erasure's read and its census count read `user_id` in every part the
+org holds in the table.
+
 **Plain `MergeTree`.** ClickHouse accepts a vector index on a `MergeTree` or
 `ReplicatedMergeTree` table and refuses it on the other engines of the family unless a
 table setting allows it. The sort key ends in `doc_version`, so each version of a chunk
@@ -660,7 +671,9 @@ versions (the third reason below).
 runner applies the statement it replaces the dimension and the quantization
 (`server/core/schema/vector_index_ddl.py`); the file stays byte-identical. The dimension
 is the width the coded tables are created with, or `LOOM_EMBEDDING_DIM` on a plain
-layout. The quantization is `b1`, one bit per dimension, from 3,072 dimensions where the
+layout. A plain deployment whose model was chosen in the dashboard at another width gets
+an index of the configured width; the publication of its next embedding rebuild declares
+it for the active width. The quantization is `b1`, one bit per dimension, from 3,072 dimensions where the
 width is a multiple of 8, which ClickHouse requires of `b1`, and `i8` for every other
 width. ClickHouse refuses an insert that carries a vector of another width, or an empty
 one, with code 117 and stores no row of it. `scripts/ops/dump_schema.py` keeps this one
@@ -696,8 +709,8 @@ filter; the command is in `bench/vector_index_vs_exact.py`.
 **A tenant read never uses it.** ClickHouse searches the graph only when the primary-key
 condition keeps every granule of the part. Every Loom vector read filters on
 `(org, namespace)`, the prefix of every vector table's sort key. In every vector table
-but `code_chunks` a part holds many tenants (`memory_embeddings` is partitioned by
-month), so the read takes the tenant's granules and sorts them exactly: no index search
+but `code_chunks` and `chunk_vectors` a part holds many tenants (`memory_embeddings` is
+partitioned by month), so the read takes the tenant's granules and sorts them exactly: no index search
 runs (`ProfileEvents['USearchSearchCount'] = 0`) and the read costs what the plain table
 costs.
 MiB read and p50 per query, every read under `FINAL`:
