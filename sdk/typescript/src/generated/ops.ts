@@ -10363,6 +10363,21 @@ export interface NamespaceGuideSetOutput {
   current?: NamespaceGuideGetOutput | null;
 }
 
+export interface NamespaceHistoryCoverageInput {
+  org: string;
+  namespace: string;
+  known_as_of?: string | null;
+  as_of?: string | null;
+  since?: string | null;
+  until?: string | null;
+}
+
+export interface NamespaceHistoryCoverageOutput {
+  coverage: Coverage;
+  coverage_start?: Coverage | null;
+  changes?: Record<string, number> | null;
+}
+
 export interface NamespaceInventoryInput {
   org: string;
   namespace: string;
@@ -13841,6 +13856,7 @@ export type OpName =
   | "namespace.guide_get"
   | "namespace.guide_history"
   | "namespace.guide_set"
+  | "namespace.history_coverage"
   | "namespace.inventory"
   | "namespace.join"
   | "namespace.leave"
@@ -14291,6 +14307,7 @@ export interface OpMap {
   "namespace.guide_get": { input: NamespaceGuideGetInput; output: NamespaceGuideGetOutput };
   "namespace.guide_history": { input: NamespaceGuideHistoryInput; output: NamespaceGuideHistoryOutput };
   "namespace.guide_set": { input: NamespaceGuideSetInput; output: NamespaceGuideSetOutput };
+  "namespace.history_coverage": { input: NamespaceHistoryCoverageInput; output: NamespaceHistoryCoverageOutput };
   "namespace.inventory": { input: NamespaceInventoryInput; output: NamespaceInventoryOutput };
   "namespace.join": { input: NamespaceJoinInput; output: NamespaceJoinOutput };
   "namespace.leave": { input: NamespaceLeaveInput; output: NamespaceLeaveOutput };
@@ -14741,6 +14758,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.guide_get", group: "namespace", method: "guideGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "namespace.guide_history", group: "namespace", method: "guideHistory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
   { name: "namespace.guide_set", group: "namespace", method: "guideSet", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
+  { name: "namespace.history_coverage", group: "namespace", method: "historyCoverage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "namespace.inventory", group: "namespace", method: "inventory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "namespace.join", group: "namespace", method: "join", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "namespace.leave", group: "namespace", method: "leave", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -14874,4 +14892,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 447;
+export const GENERATED_OP_COUNT = 448;

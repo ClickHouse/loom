@@ -11394,6 +11394,27 @@ type NamespaceGuideSetOutput struct {
 	Current     Optional[ModelNamespaceGuideGetOutput] `json:"current,omitempty"`
 }
 
+// NamespaceHistoryCoverageInput is the request to namespace.history_coverage.
+type NamespaceHistoryCoverageInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	KnownAsOf Optional[string] `json:"known_as_of,omitempty"`
+	AsOf      Optional[string] `json:"as_of,omitempty"`
+	Since     Optional[string] `json:"since,omitempty"`
+	Until     Optional[string] `json:"until,omitempty"`
+}
+
+// NamespaceHistoryCoverageOutput is the response from namespace.history_coverage.
+type NamespaceHistoryCoverageOutput struct {
+	IgnoredArgs   *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored      *bool                      `json:"mirrored,omitempty"`
+	Degraded      *[]string                  `json:"degraded,omitempty"`
+	Coverage      Coverage                   `json:"coverage"`
+	CoverageStart Optional[Coverage]         `json:"coverage_start,omitempty"`
+	Changes       Optional[map[string]int64] `json:"changes,omitempty"`
+}
+
 // NamespaceInventoryInput is the request to namespace.inventory.
 type NamespaceInventoryInput struct {
 	Org             string           `json:"org"`

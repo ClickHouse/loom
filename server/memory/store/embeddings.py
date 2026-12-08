@@ -692,7 +692,7 @@ async def reemit_rows(
     return len(out)
 
 
-# Identity keys per head read: past ~2,000 ClickHouse refuses the request's form field.
+# Identity keys per keyed read, at most: a read also splits them to fit one form field.
 _HEAD_READ_BATCH = 500
 
 
@@ -1128,12 +1128,12 @@ async def embedding_mirror_for_keys(
     """Every live `memory_embeddings` row under the keys, with the identity
     tuple and the status the MIRROR carries — what the search leg's own
     predicate sees. `SELECT *` so a row can be re-emitted
-    with only its status changed (the `supersede_duplicates` pattern)."""
+    with only its status changed (the `supersede_duplicates` pattern). A form field of
+    keys a statement."""
     keys = sorted({str(k) for k in memory_keys if k})
-    if not keys:
-        return []
     ch = ch or _default_client()
-    return await ch.query_all(
+    return await query_all_sliced(
+        ch,
         """
         SELECT * FROM loom.memory_embeddings FINAL
         WHERE org = {org:String}
@@ -1141,7 +1141,8 @@ async def embedding_mirror_for_keys(
           AND memory_key IN {keys:Array(String)}
           AND tombstoned_at IS NULL
         """,
-        params={"org": org, "ns": namespace, "keys": keys},
+        {"org": org, "ns": namespace, "keys": keys},
+        "keys",
     )
 
 

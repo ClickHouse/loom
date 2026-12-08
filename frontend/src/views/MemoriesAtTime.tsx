@@ -82,7 +82,12 @@ export function MemoriesAtTime({ time, onTime }: { time: PastTime; onTime: (next
       </PageHeader>
       <MemoryTabs active="memories" />
       <div className="mb-3" ref={timeBox}>
-        <PastTimeControl time={time} onChange={onTime} coverage={answered?.coverage ?? null} />
+        <PastTimeControl
+          time={time}
+          onChange={onTime}
+          coverage={answered?.coverage ?? null}
+          scope={{ org: identity.org, namespace: identity.namespace }}
+        />
         {time.knownAsOf && (
           <Button type="empty" htmlType="button" className="mt-2" onClick={() => showChangedSince(time.knownAsOf)}>
             Changed since
