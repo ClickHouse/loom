@@ -1039,7 +1039,7 @@ _JOIN_HINT = (
 )
 _CREATOR_JOIN_HINT = (
     " This is a repository namespace: the account that created this token can join it from "
-    "the dashboard's Repositories page."
+    "the dashboard's Repositories page or with namespace.join."
 )
 
 

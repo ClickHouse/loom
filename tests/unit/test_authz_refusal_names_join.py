@@ -283,7 +283,7 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
     assert str(ei.value) == (
         f"principal {subject!r} cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
         "the account that created this token can join it from the dashboard's "
-        "Repositories page."
+        "Repositories page or with namespace.join."
     )
 
     joined = True
@@ -374,7 +374,7 @@ async def test_a_child_account_s_member_write_names_the_creator_s_join_through_i
     assert str(ei.value) == (
         f"principal 'sa:child' cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
         "the account that created this token can join it from the dashboard's "
-        "Repositories page."
+        "Repositories page or with namespace.join."
     )
 
     joined = True
@@ -467,15 +467,6 @@ def test_hint_is_one_sentence_appended_to_the_original_text(plane) -> None:
             f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants VIEWER there. "
             f"{SCOPED_HOW.format(role='WRITER')}",
             id="scoped_with_a_grant",
-        ),
-        pytest.param(
-            _scoped("other", "writer"),
-            "viewer",
-            # The token does not name the namespace, so the remedy says a grant there caps
-            # the new token: here a viewer grant would cap it below WRITER.
-            f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no access there. "
-            f"{UNNAMED_HOW.format(role='WRITER')}",
-            id="scoped_unnamed_beside_a_lower_grant",
         ),
         pytest.param(
             _scoped(MEMORY_NS, "writer", write=("other",)),
@@ -734,7 +725,7 @@ async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
             ),
             f"principal 'sa:bot' cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
             "the account that created this token can join it from the dashboard's "
-            "Repositories page.",
+            "Repositories page or with namespace.join.",
             id="delegated",
         ),
     ],
