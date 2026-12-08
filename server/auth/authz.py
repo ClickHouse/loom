@@ -176,10 +176,10 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
 _ENDED: dict[tuple[Hashable, ...], tuple[float, bool]] = {}
 _forgets = 0  # forgets so far: a read that one overtook is not kept
 _ENDED_MAX = 10_000  # not a setting: a memory bound on a memo the TTL already ages
-# (key, forgets when it began) -> the read in flight, which a check of the key joins
+# key -> (the read in flight, the forgets when it began), which a check of the key joins
 # until a forget: checks side by side send one read. A key has one read function, so a
 # check that joins gets the answer or the error its own read would.
-_READING: dict[tuple[tuple[Hashable, ...], int], asyncio.Task[bool]] = {}
+_READING: dict[tuple[Hashable, ...], tuple[asyncio.Task[bool], int | None]] = {}
 
 
 def forget_ended(kind: str, key: str) -> None:
@@ -204,23 +204,17 @@ def identity_write() -> Iterator[None]:
 
 
 async def _remembered(key: tuple[Hashable, ...], read: Callable[[str], Awaitable[bool]]) -> bool:
-    from server.core.ch import shared_context
+    from server.core.grant_cache import shared_load
     from server.settings import settings
 
     hit = _ENDED.get(key)
     if hit is not None and time.monotonic() - hit[0] < settings.grant_cache_ttl_seconds:
         return hit[1]
-    reading = (key, _forgets)
-    task = _READING.get(reading)
-    if task is None:
-        # A task of its own, outside the starter's best-effort block, so a cancelled
-        # check does not end the read the others joined.
-        task = asyncio.get_running_loop().create_task(
-            _read_and_keep(key, read, _forgets), context=shared_context()
-        )
-        _READING[reading] = task
-        task.add_done_callback(lambda done: _read_done(reading, done))
-    return await asyncio.shield(task)
+    forgets = _forgets
+    ended: bool = await shared_load(
+        _READING, key, forgets, lambda: _read_and_keep(key, read, forgets)
+    )
+    return ended
 
 
 async def _read_and_keep(
@@ -234,12 +228,6 @@ async def _read_and_keep(
         _ENDED.clear()
     _ENDED[key] = (now, ended)
     return ended
-
-
-def _read_done(reading: tuple[tuple[Hashable, ...], int], task: asyncio.Task[bool]) -> None:
-    _READING.pop(reading, None)
-    if not task.cancelled():
-        task.exception()  # read here, so a failure nobody awaited is not logged as lost
 
 
 async def _scim_deactivated(email: str) -> bool:

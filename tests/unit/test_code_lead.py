@@ -774,7 +774,7 @@ def test_a_load_a_leg_starts_for_others_runs_outside_the_lane(monkeypatch):
 
     async def callers(query: Any) -> Any:
         seen["leg"] = (ch._best_effort_var.get() is not None, ch.class_timeout_s("read"))
-        await grant_cache._shared_load({}, ("o", "k"), 0, load)
+        await grant_cache.shared_load({}, ("o", "k"), 0, load)
         return CodeCallersOutput(edges=[], seed_symbols=[])
 
     monkeypatch.setattr(ch.time, "monotonic", ManualClock().monotonic)

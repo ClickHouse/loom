@@ -1167,7 +1167,8 @@ async def test_the_middleware_checks_a_raw_routes_token_org(
 #            none, or a fail-closed is_held);
 #   "every org": it names no org and reads the rows of every org, keeping to the orgs
 #            in which `admitted_orgs` passes the subject the token acts for, as a
-#            "named" route does when its body leaves the org out (`_ORG_OPTIONAL`);
+#            "named" route `_ORG_OPTIONAL` lists as "every org" does when its body
+#            leaves the org out;
 #   anything else: why it acts in no org.
 _ORG_FREE_MODULES = {
     "server.identity.app.dashboard_routes": "the dashboard's pages and assets: no data",
@@ -1281,13 +1282,24 @@ _NO_PRINCIPAL = {
     "/v1/auth/self-signup POST": "a sign-up: the account does not exist yet",
     "/v1/connect/{kind}/callback GET": "the provider's redirect, bound by its state and cookie",
 }
-# The "named" routes whose body may leave the org out, and then read every org as an
-# "every org" route does.
+# Each "named" route whose body may leave the org out, and what it does then: "every org"
+# (it reads every org, as an "every org" route does), or why it reads no org's rows.
+_ACTION_ON_EACH_ORG = (
+    "an action, not a read: each org it finds rows in passes admit_org before anything is "
+    "written, or the whole action is refused"
+)
+_SIGN_UP = "a sign-up, which lands in `self_signup_org`"
 _ORG_OPTIONAL = {
-    "/v1/admin/audit.summary POST",
-    "/v1/admin/budget.violations POST",
-    "/v1/admin/consumers POST",
-    "/v1/admin/events.tail POST",
+    "/v1/admin/audit.summary POST": "every org",
+    "/v1/admin/budget.violations POST": "every org",
+    "/v1/admin/consumers POST": "every org",
+    "/v1/admin/events.tail POST": "every org",
+    "/v1/admin/ratelimit.set POST": "it then sets a namespace's limit, reading no rows",
+    "/v1/admin/sso.adopt POST": _ACTION_ON_EACH_ORG,
+    "/v1/admin/sso.password_link POST": _ACTION_ON_EACH_ORG,
+    "/v1/admin/sso.unlink POST": _ACTION_ON_EACH_ORG,
+    "/v1/auth/agent-signup POST": _SIGN_UP,
+    "/v1/auth/self-signup POST": _SIGN_UP,
 }
 
 
@@ -1355,6 +1367,23 @@ def _checks(endpoint: Any, checks: set[str]) -> bool:
     return False
 
 
+def _org_optional(endpoint: Any) -> bool:
+    """Whether a route's body model has an `org` field the body may leave out."""
+    import typing
+
+    from pydantic import BaseModel
+
+    hints = typing.get_type_hints(endpoint)
+    hints.pop("return", None)
+    return any(
+        isinstance(model, type)
+        and issubclass(model, BaseModel)
+        and "org" in model.model_fields
+        and not model.model_fields["org"].is_required()
+        for model in hints.values()
+    )
+
+
 def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     from server.main import app
     from server.operations.registry import ALL_OPERATIONS
@@ -1386,8 +1415,15 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
         f"these routes name an org but call none of {sorted(_GATE_CHECKS)} (with no "
         f"principal, {sorted(_CELL_CHECKS)}): {missing}"
     )
-    assert not _ORG_OPTIONAL - named, f"not named routes: {_ORG_OPTIONAL - named}"
-    every = sorted({key for key, how in ROUTES.items() if how == "every org"} | _ORG_OPTIONAL)
+    optional = {key for key in named if _org_optional(endpoints[key])}
+    assert optional == set(_ORG_OPTIONAL), (
+        f"list in _ORG_OPTIONAL exactly the named routes whose body may leave the org out: "
+        f"{sorted(optional ^ set(_ORG_OPTIONAL))}"
+    )
+    every = sorted(
+        [key for key, how in ROUTES.items() if how == "every org"]
+        + [key for key, how in _ORG_OPTIONAL.items() if how == "every org"]
+    )
     unchecked = [key for key in every if not _checks(endpoints[key], {"admitted_orgs"})]
     assert not unchecked, f"these routes read every org but keep to none: {unchecked}"
     # The tests that read every org with an org refusing the admin drive each such route.
