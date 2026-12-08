@@ -809,10 +809,12 @@ details, caller identity, dev service-account routes, the SCIM Groups JWT fallba
 POST/session DELETE and tenancy middleware use that boundary, directly or through the
 common bearer helper. Health remains public but omits denied or unavailable admin details.
 That boundary decides in the token's own org. A platform-admin read that names no org
-(`/v1/admin/audit.summary`, `budget.violations`, `consumers`, `events.tail`) reads the
-rows of every org, so it decides again in each org it would read, through
-`authz.check_acted_for`, and leaves out the rows of every org that refuses the person, as
-if that org held none. A decision it cannot read in one org answers 503 for the whole read.
+(`/v1/admin/audit.summary`, `budget.violations`, `consumers`, `events.tail`, and
+`fleet.cost`, which takes none) reads the rows of every org, so it decides again in each
+org it would read, through `authz.check_acted_for`, and leaves out the rows of every org
+that refuses the person, as if that org held none. `fleet.cost` drops those rows before
+it groups by org, agent or namespace, since an agent's or a namespace's name and cost are
+that org's data too. A decision it cannot read in one org answers 503 for the whole read.
 `verify_token` remains synchronous; OAuth revoke uses it only to end an existing credential,
 so provisioning refusal or outage cannot prevent logout or grant read/write authority.
 

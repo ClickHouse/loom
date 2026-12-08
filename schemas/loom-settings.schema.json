@@ -1079,6 +1079,13 @@
           "type": "integer",
           "description": "A file's chunk descriptions in flight at once; 1 = serial."
         },
+        "code_disk_check_interval_s": {
+          "default": 0.5,
+          "maximum": 60,
+          "minimum": 0.05,
+          "type": "number",
+          "description": "Seconds between free-space samples of the code_min_free_disk_gb reserve while a job runs, 0.05 to 60; a longer period lets a fast writer pass the reserve between two samples."
+        },
         "code_edit_context_diff_names": {
           "default": 64,
           "maximum": 64,
@@ -1541,6 +1548,12 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds a repository's error-code table is cached for message search."
+        },
+        "code_min_free_disk_gb": {
+          "default": 5.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "GiB a code-index job leaves free on the filesystems it writes: the C/C++ full index stops at or below it. Positive; sampled, not reserved."
         },
         "code_mirror_clone_wait_s": {
           "default": 10.0,

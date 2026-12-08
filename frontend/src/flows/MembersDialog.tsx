@@ -4,15 +4,8 @@ import { Icon } from "@clickhouse/click-ui/Icon";
 import { IconButton as ClickIconButton } from "@clickhouse/click-ui/IconButton";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import {
-  createGrant,
-  revokeGrant,
-  approveGrant,
-  cancelNamespaceRequest,
-  type GrantEntry,
-  type GrantRole,
-  isAuthDisabled,
-} from "../api";
+import { createGrant, revokeGrant, approveGrant, type GrantEntry, type GrantRole, isAuthDisabled } from "../api";
+import { withdrawRequest } from "../lib/waitingRequests";
 import { useStore } from "../lib/state";
 import { holdsAdminGrant } from "../lib/role";
 import { needsRole } from "../lib/namespaceRole";
@@ -27,7 +20,7 @@ import { fieldError, ListTime, Loading, Unavailable } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { humanizeError } from "../lib/errorWords";
 import { oneOf } from "../lib/oneOf";
-import { isCollectionName, repoRoleWord } from "../lib/namespace";
+import { isCollectionName, roleWord as kindRoleWord, withdrawWords } from "../lib/namespace";
 import { allGrants, GRANTS_READ } from "../lib/grantPages";
 import { andList, fmtInt } from "../lib/format";
 import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../lib/useShowMore";
@@ -253,7 +246,7 @@ export function MembersDialog({
   // A code index has no writer role, so its default must be one the select offers.
   const defaultRole: GrantRole = isCode ? "viewer" : "writer";
   // A role as this namespace names it: a repository's are reader and maintainer.
-  const roleWord = (role: string) => (isCode ? repoRoleWord(role) : role);
+  const roleWord = (role: string) => kindRoleWord(kind, role);
   const [newRole, setNewRole] = useState<GrantRole>(defaultRole);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -471,7 +464,8 @@ export function MembersDialog({
 
   type PendingEntry = GrantEntry & { requested_role: GrantRole };
   const isPending = (r: GrantEntry) => r.status === "pending" || !!r.pending_role;
-  const activeRows = (rows || []).filter((r) => !isPending(r));
+  // A member whose request for more waits holds their role meanwhile: listed as a member too.
+  const activeRows = (rows || []).filter((r) => r.status !== "pending");
   const pendingRows: PendingEntry[] = (rows || []).filter(isPending).map((r) => ({
     ...r,
     requested_role: r.pending_role || r.role,
@@ -613,14 +607,18 @@ export function MembersDialog({
                           if (
                             !(await confirmAction({
                               title: `Withdraw your ${roleWord(r.requested_role)} request on ${name}?`,
-                              message: "Keeps any current access; the request just leaves the admin queue.",
+                              // Reading the members takes a role held here, a claim no grant caps
+                              // (a `*` claim, platform authority), the creator's grant of a
+                              // delegated token or of a service account that inherits it, or an
+                              // org-readable repository: withdrawing keeps each.
+                              message: withdrawWords({ held: true, kind }),
                               confirmLabel: "Withdraw",
                             }))
                           )
                             return;
                           setBusy(r.subject);
                           try {
-                            await cancelNamespaceRequest(org, namespace);
+                            await withdrawRequest(org, namespace);
                             toast(`Withdrew ${roleWord(r.requested_role)} request`, "ok");
                             // The shared list_mine read still holds the request, which the
                             // pending-request notice and the picker show.
@@ -663,7 +661,24 @@ export function MembersDialog({
                   <div className="min-w-0 flex-1">
                     <SubjectName r={r} me={me} org={org} />
                     <div className="text-xs text-text-muted">
-                      Granted <ListTime time={r.granted_at} quiet /> by {r.granted_by}
+                      {/* A request for more rewrites the row as the requester's, from the time they asked;
+                          an admin who changes the role while it waits writes the row as theirs. */}
+                      {r.pending_role && r.granted_by === r.subject ? (
+                        <>
+                          Asked for {roleWord(r.pending_role)} <ListTime time={r.pending_since || r.granted_at} quiet />
+                        </>
+                      ) : (
+                        <>
+                          Granted <ListTime time={r.granted_at} quiet /> by {r.granted_by}
+                          {r.pending_role && (
+                            <>
+                              {" "}
+                              · asked for {roleWord(r.pending_role)}{" "}
+                              {r.pending_since && <ListTime time={r.pending_since} quiet />}
+                            </>
+                          )}
+                        </>
+                      )}
                     </div>
                   </div>
                   {canManage && !namesMe(r, me) ? (
