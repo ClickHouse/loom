@@ -330,3 +330,65 @@ def test_n_ranks_a_lexical_search_over_a_document_the_older_build_added(
     assert "order" not in search  # ranked by BM25, which reads the corpus statistics
     assert {body["namespace"] for _, _, body, _ in calls} == {"mixed-stats"}
     assert {token for _, _, _, token in calls} == {"token:org:mixed-stats"}
+
+
+_LOG = """\
+[req=aaa] 2026-01-01 00:00:00,000 INFO    server.transport.http — op.ok memory.get ns=mixed
+[req=bbb] 2026-01-01 00:00:01,000 ERROR   server.transport.http — op.internal_error memory.set
+Traceback (most recent call last):
+  File "server/memory/app/write.py", line 1, in handle
+ValueError: the cause
+[req=ccc] 2026-01-01 00:00:02,000 INFO    server.transport.http — op.ok memory.get ns=mixed
+2026-01-01 00:00:03,000 WARNING server.core.ch — ch query_all: reconnecting
+"""
+
+
+def _build(tmp_path, log: str = _LOG) -> mixed_version.Server:
+    (tmp_path / "base.log").write_text(log)
+    return mixed_version.Server("base", tmp_path, 0, tmp_path)
+
+
+def test_a_request_s_log_runs_through_its_traceback_and_no_further(tmp_path) -> None:
+    """Fails when the lines of the request before or after are printed with it, or when
+    the traceback under its last line, which carries no request id, is cut off."""
+    said = _build(tmp_path).logged("bbb")
+    assert said.startswith("[req=bbb]") and said.endswith("ValueError: the cause\n")
+    assert "aaa" not in said and "ccc" not in said and "reconnecting" not in said
+
+
+def test_a_request_the_build_logged_nothing_for_gets_the_end_of_the_log(tmp_path) -> None:
+    assert _build(tmp_path).logged("zzz").endswith("ch query_all: reconnecting\n")
+
+
+@pytest.mark.parametrize(
+    ("status", "logs"),
+    [
+        pytest.param(500, True, id="internal-error"),
+        pytest.param(503, True, id="unavailable"),
+        pytest.param(409, False, id="refusal"),
+        pytest.param(None, True, id="no-answer"),
+    ],
+)
+def test_a_call_that_fails_in_the_build_carries_what_the_build_logged(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, status: int | None, logs: bool
+) -> None:
+    """Fails when a 5xx answer or a timeout fails the call without the build's log for
+    the request, when the request goes out without the id that finds it, or when an
+    ordinary refusal prints the log."""
+    from types import SimpleNamespace
+
+    build = _build(tmp_path)
+    sent: dict[str, str] = {}
+
+    def post(_url: str, **kwargs: object) -> SimpleNamespace:
+        sent.update(kwargs["headers"])  # type: ignore[call-overload]
+        monkeypatch.setattr(build, "logged", lambda request_id: f"logged for {request_id}")
+        if status is None:
+            raise mixed_version.httpx.ReadTimeout("timed out")
+        return SimpleNamespace(status_code=status, text="refused")
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    with pytest.raises(AssertionError) as failure:
+        build.call("token", "memory.set", {})
+    assert (f"logged for {sent['X-Request-Id']}" in str(failure.value)) is logs
+    assert str(failure.value).startswith("base memory.set: ")
