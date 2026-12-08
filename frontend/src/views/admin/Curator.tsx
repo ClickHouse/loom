@@ -13,7 +13,9 @@ import {
   type CuratorPrimer,
   type CuratorProposals,
   type CuratorStatus,
+  type CuratorStewardship,
 } from "../../api/curator";
+import type { TaskStatus } from "../../api/tasks";
 import { UnmetSetup, unmetSetup } from "../../components/CuratorSetup";
 import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
@@ -22,6 +24,8 @@ import { fmtInt, listTimeTitle, parseChTime, relativeTime } from "../../lib/form
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { useIdentity, useStore } from "../../lib/state";
+import { stateLabel } from "../../lib/stewardship";
+import { STATUS_META } from "../../lib/tasks";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
 
@@ -38,6 +42,10 @@ const primerReasonOf = (code: string) => (code === "too_large" ? "Too many pinne
 /** The findings the tab asks each section for. The answer carries no total, so a list
  *  this long says it holds the first of them. */
 const LISTED = 20;
+
+/** The sections the tab draws: a card each, and `budget` for the line under the last pass.
+ *  It asks for no section it does not draw. */
+const SECTIONS = ["proposals", "flagged", "stale", "primer", "pin", "unpin", "budget", "stewardship"];
 
 /** The finding whose key did not open its fact, and why. */
 interface Unopened {
@@ -246,6 +254,80 @@ function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
   );
 }
 
+/** Why the stewardship counts are missing, by the server's code. */
+const COUNTS_UNAVAILABLE: Record<string, string> = {
+  too_large: "Counts are not available: the namespace holds more items under stewardship than one read counts.",
+};
+/** The section's code for a failed read, which fills no field: neither a count nor the inbox. */
+const UNREADABLE = "unreadable";
+
+/** The items under stewardship by state, as the server counted them, where the weekly
+ *  reminder goes and the newest one posted, with the way to the tab that lists the items.
+ *  A state with no item draws no figure. */
+function StewardshipCard({ section }: { section: CuratorStewardship }) {
+  const navigate = useStore((s) => s.navigate);
+  const counts = Object.entries(section.by_state ?? {}).filter(([, n]) => n > 0);
+  const nobody = section.nobody_to_act ?? 0;
+  const inbox = section.reminder_inbox ?? "";
+  const last = section.last_reminder;
+  return (
+    <Card
+      title="Stewardship"
+      actions={
+        <Link
+          component="button"
+          type="button"
+          size="sm"
+          onClick={() => navigate("admin:review_queue", { query: { tab: "stewardship" } })}
+        >
+          Open Stewardship
+        </Link>
+      }
+    >
+      {section.unavailable === UNREADABLE ? (
+        <Line>The stewardship counts and the reminder could not be read just now.</Line>
+      ) : (
+        <div className="space-y-2">
+          {section.unavailable ? (
+            <Line>{COUNTS_UNAVAILABLE[section.unavailable] ?? "Counts are not available."}</Line>
+          ) : counts.length === 0 && nobody === 0 ? (
+            <Line>Nothing under stewardship needs attention.</Line>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              {counts.map(([state, n]) => (
+                <Stat key={state} label={stateLabel(state)} value={fmtInt(n)} />
+              ))}
+              {nobody > 0 && <Stat label="Nobody to act" value={fmtInt(nobody)} />}
+            </div>
+          )}
+          <Line>
+            {inbox === ""
+              ? "Reminders: off"
+              : section.inbox_ok === false
+                ? `Reminders are not posted: the inbox ${inbox} does not belong to the namespace.`
+                : `Reminders: inbox ${inbox}`}
+          </Line>
+          {last && (
+            <Line>
+              Last reminder: week {last.week},{" "}
+              {Object.hasOwn(STATUS_META, last.status) ? STATUS_META[last.status as TaskStatus].label : last.status},{" "}
+              <ListTime time={last.created_at} />.{" "}
+              <Link
+                component="button"
+                type="button"
+                size="sm"
+                onClick={() => navigate("tasks", { query: { inbox, task: last.task_id } })}
+              >
+                Open the task
+              </Link>
+            </Line>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 /** What is spent of one startup budget. */
 function Meter({ label, text, used, budget }: { label: string; text: string; used: number; budget: number }) {
   const pct = budget > 0 ? Math.min(100, Math.round((used / budget) * 100)) : 0;
@@ -386,8 +468,9 @@ function FindingsCard({
 
 /**
  * Curator: what in the namespace needs a person, one card per section of the report: the
- * proposal queue in counts, the facts that need a second look, the facts out of date, the
- * startup budget, and the facts to pin or unpin. A finding's key opens the fact in the
+ * proposal queue in counts, the items under stewardship in counts with the weekly reminder,
+ * the facts that need a second look, the facts out of date, the startup budget, and the
+ * facts to pin or unpin. A finding's key opens the fact in the
  * memory drawer, where it is edited, pinned or unpinned; the panel writes nothing.
  *
  * A key can be held by more than one agent, user or session, and the drawer reads and
@@ -427,7 +510,7 @@ export function CuratorPanel() {
       setAsked(null);
       setUnopened(null);
       if (reason) return;
-      curatorStatus({ org: identity.org, namespace: identity.namespace }, { limit: LISTED, signal })
+      curatorStatus({ org: identity.org, namespace: identity.namespace }, { limit: LISTED, sections: SECTIONS, signal })
         .then((r) => live() && setStatus(r))
         .catch((e: unknown) => live() && setError(e));
     },
@@ -502,6 +585,7 @@ export function CuratorPanel() {
     <div ref={nav} className="space-y-4">
       <ScheduledPass status={status} />
       {status.proposals && <ProposalsCard proposals={status.proposals} />}
+      {status.stewardship && <StewardshipCard section={status.stewardship} />}
       <FindingsCard title="Needs a second look" section={status.flagged} {...list} />
       <FindingsCard title="Out of date" section={status.stale} {...list} />
       {status.primer && <PrimerCard primer={status.primer} />}

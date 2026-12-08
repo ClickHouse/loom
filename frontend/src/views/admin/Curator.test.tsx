@@ -15,12 +15,15 @@ import {
   type CuratorLastPass,
   type CuratorSetup,
   type CuratorStatus,
+  type CuratorStewardship,
 } from "../../api/curator";
 import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
+import { STATE_LABEL } from "../../lib/stewardship";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
+import { generatedOpsText } from "../../test/opNames";
 import { CuratorPanel } from "./Curator";
 
 vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn() }));
@@ -684,5 +687,149 @@ describe("CuratorPanel's scheduled pass", () => {
     await waitFor(() => expect(listRunsPage).toHaveBeenCalledTimes(3));
     expect(failed.container).toHaveTextContent(/^Needs admin on team\. An admin of it can grant that\.$/);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("CuratorPanel's Stewardship card", () => {
+  const stewardship = (over: Partial<CuratorStewardship> = {}): CuratorStewardship => ({
+    by_state: { overdue: 3, due: 1 },
+    nobody_to_act: 2,
+    reminder_inbox: "ops",
+    inbox_ok: true,
+    last_reminder: null,
+    unavailable: "",
+    ...over,
+  });
+  const stewardCard = () => within(card("Stewardship"));
+  const NOT_POSTED = "Reminders are not posted: the inbox ops does not belong to the namespace.";
+
+  // Fails when a state is drawn as its raw word or left out, or a number is not the server's.
+  it("the Stewardship card labels every state the server can send", async () => {
+    const text = await generatedOpsText();
+    if (text === null) return; // a frontend-only checkout has no SDK tree
+    const line = /export interface StewardshipItem \{[^}]*?\n {2}state\?: ([^;]+);/.exec(text);
+    const states = [...(line?.[1] ?? "").matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
+    expect(states.length).toBeGreaterThan(0);
+    const { container } = await show({
+      ...FULL,
+      stewardship: stewardship({ by_state: Object.fromEntries(states.map((s, i) => [s, i + 1])), nobody_to_act: 40 }),
+    });
+    // After the Proposals card, in the order the server sent the states.
+    expect(cards()).toEqual(["Proposals", "Stewardship", ...CARDS.slice(1)]);
+    const shown = stewardCard();
+    states.forEach((state, i) => {
+      expect(shown.queryByText(state)).toBeNull();
+      const figure = must(shown.getByText(STATE_LABEL[state]).closest("[class]")?.parentElement, state);
+      expect(figure).toHaveTextContent(new RegExp(`${STATE_LABEL[state]}\\s*${i + 1}$`));
+    });
+    expect(shown.getByText("Nobody to act")).toBeInTheDocument();
+    expect(shown.getByText("40")).toBeInTheDocument();
+    expect(shown.getByText("Reminders: inbox ops")).toBeInTheDocument();
+    expect(shown.queryByText(/Last reminder/)).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+
+    // The card's link opens the tab that lists the items.
+    await userEvent.click(shown.getByRole("button", { name: "Open Stewardship" }));
+    expect(useStore.getState().view).toBe("admin:review_queue");
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
+  });
+
+  // Fails when a state with no item, or a namespace with nothing waiting, draws a figure.
+  it("a state with no item draws no figure, and no count says nothing needs attention", async () => {
+    await show({ stewardship: stewardship({ by_state: { overdue: 0, current: 4 }, nobody_to_act: 0 }) });
+    expect(stewardCard().getByText("Up to date")).toBeInTheDocument();
+    expect(stewardCard().queryByText("Overdue")).toBeNull();
+    expect(stewardCard().queryByText("Nobody to act")).toBeNull();
+    cleanup();
+    await show({ stewardship: stewardship({ by_state: {}, nobody_to_act: 0, reminder_inbox: "", inbox_ok: false }) });
+    expect(stewardCard().getByText("Nothing under stewardship needs attention.")).toBeInTheDocument();
+    // No inbox is named: the reminder is off, which is not an inbox that fails.
+    expect(stewardCard().getByText("Reminders: off")).toBeInTheDocument();
+    expect(stewardCard().queryByText(/not posted/)).toBeNull();
+  });
+
+  // Fails when counts that were not computed read as zero, or the inbox is dropped with them.
+  it("an unavailable section says so and still names the inbox", async () => {
+    await show({ stewardship: stewardship({ by_state: {}, nobody_to_act: 0, unavailable: "too_large" }) });
+    const shown = stewardCard();
+    expect(
+      shown.getByText(
+        "Counts are not available: the namespace holds more items under stewardship than one read counts.",
+      ),
+    ).toBeInTheDocument();
+    expect(shown.queryByText("Nothing under stewardship needs attention.")).toBeNull();
+    expect(shown.getByText("Reminders: inbox ops")).toBeInTheDocument();
+    cleanup();
+    // A reason this build has no words for still says the counts are missing.
+    await show({ stewardship: stewardship({ by_state: {}, unavailable: "another_reason" }) });
+    expect(stewardCard().getByText("Counts are not available.")).toBeInTheDocument();
+    expect(stewardCard().getByText("Reminders: inbox ops")).toBeInTheDocument();
+  });
+
+  // Fails when a section whose read failed, which fills no field, reads as reminders off.
+  it("an unreadable section says nothing of the inbox", async () => {
+    await show({ stewardship: { unavailable: "unreadable" } });
+    const shown = stewardCard();
+    expect(shown.getByText("The stewardship counts and the reminder could not be read just now.")).toBeInTheDocument();
+    expect(shown.queryByText(/Reminders/)).toBeNull();
+    expect(shown.queryByText("Nothing under stewardship needs attention.")).toBeNull();
+  });
+
+  // Fails when an inbox the namespace no longer owns reads as one that gets reminders.
+  it("inbox_ok false says reminders are not posted", async () => {
+    await show({ stewardship: stewardship({ inbox_ok: false }) });
+    expect(stewardCard().getByText(NOT_POSTED)).toBeInTheDocument();
+    expect(stewardCard().queryByText("Reminders: inbox ops")).toBeNull();
+  });
+
+  // Fails when the newest reminder is not named, its status is a raw code, or its link
+  // opens another inbox or task.
+  it("the last reminder links to its task", async () => {
+    const created_at = new Date(Date.now() - 2 * 3_600_000).toISOString().replace(/\.\d+Z$/, "");
+    await show({
+      stewardship: stewardship({
+        last_reminder: { task_id: "task-7", week: "2027-W03", status: "wont_do", created_at },
+      }),
+    });
+    const last = must(
+      stewardCard()
+        .getByText(/Last reminder/)
+        .closest("p"),
+      "the last reminder's line",
+    );
+    expect(last).toHaveTextContent(/^Last reminder: week 2027-W03, won't do, 2h ago\.\s*Open the task$/);
+    await userEvent.click(within(last).getByRole("button", { name: "Open the task" }));
+    expect(useStore.getState().view).toBe("tasks");
+    const query = new URLSearchParams(window.location.search);
+    expect(query.get("inbox")).toBe("ops");
+    expect(query.get("task")).toBe("task-7");
+    cleanup();
+    // A status this build has no words for is shown as the server sent it.
+    await show({
+      stewardship: stewardship({
+        last_reminder: { task_id: "task-8", week: "2027-W04", status: "archived", created_at },
+      }),
+    });
+    expect(stewardCard().getByText(/week 2027-W04, archived,/)).toBeInTheDocument();
+  });
+
+  // Fails when the tab draws a card from nothing, or asks for a section it has no card for.
+  it("a server without the section shows no card", async () => {
+    await show(FULL);
+    expect(cards()).toEqual(CARDS);
+    expect(screen.queryByRole("region", { name: "Stewardship" })).toBeNull();
+    expect(vi.mocked(curatorStatus).mock.calls[0][1].sections).toEqual([
+      "proposals",
+      "flagged",
+      "stale",
+      "primer",
+      "pin",
+      "unpin",
+      "budget",
+      "stewardship",
+    ]);
+    cleanup();
+    await show({ ...FULL, stewardship: null });
+    expect(screen.queryByRole("region", { name: "Stewardship" })).toBeNull();
   });
 });

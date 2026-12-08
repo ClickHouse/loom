@@ -197,16 +197,17 @@ A fact that is no longer live when its revision is read is left out, so a list c
 
 ## The dashboard tab
 
-The **Review queue**'s **Curator** tab calls the operation once each time it opens, with no `sections` and a `limit` of 20. It draws the **Scheduled pass** card when the answer holds a `state`, then one card per section the answer holds, in this order:
+The **Review queue**'s **Curator** tab calls the operation once each time it opens, with a `limit` of 20 and the `sections` it draws: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`, `budget` and `stewardship`. It asks for no section it has no card or line for. It draws the **Scheduled pass** card when the answer holds a `state`, then one card per section the answer holds, in this order:
 
-| Section     | Card                    | What the card shows                                                                                             |
-| ----------- | ----------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `proposals` | **Proposals**           | `pending`, `oldest_days`, `filed_7d` and `decided_7d`, and a link to the queue's **Proposals** tab.             |
-| `flagged`   | **Needs a second look** | Its findings.                                                                                                   |
-| `stale`     | **Out of date**         | Its findings.                                                                                                   |
-| `primer`    | **Startup budget**      | The guide's tokens and the pinned facts' tokens, each as a meter against its budget, and whether `over` is set. |
-| `pin`       | **Worth pinning**       | Its findings.                                                                                                   |
-| `unpin`     | **Pins to remove**      | Its findings.                                                                                                   |
+| Section       | Card                    | What the card shows                                                                                                                                                                                 |
+| ------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `proposals`   | **Proposals**           | `pending`, `oldest_days`, `filed_7d` and `decided_7d`, and a link to the queue's **Proposals** tab.                                                                                                 |
+| `stewardship` | **Stewardship**         | A figure for each state of `by_state` that holds an item and for `nobody_to_act`, the reminder's inbox, the newest reminder with a link to its task, and a link to the queue's **Stewardship** tab. |
+| `flagged`     | **Needs a second look** | Its findings.                                                                                                                                                                                       |
+| `stale`       | **Out of date**         | Its findings.                                                                                                                                                                                       |
+| `primer`      | **Startup budget**      | The guide's tokens and the pinned facts' tokens, each as a meter against its budget, and whether `over` is set.                                                                                     |
+| `pin`         | **Worth pinning**       | Its findings.                                                                                                                                                                                       |
+| `unpin`       | **Pins to remove**      | Its findings.                                                                                                                                                                                       |
 
 A finding is one row: the fact's `memory_key`, the `title` the server sent with its `ref`, and its `count`. The key opens the fact in the memory drawer, where a person edits, pins or unpins it. The tab performs no write and shows no `apply`: the write a finding names stays on the API and the command line.
 
@@ -219,7 +220,8 @@ Under the state the card lists each entry of [`setup`](#what-the-curator-needs) 
 - A list that holds 20 findings says "The first 20 are listed." under it. The answer carries no total, so the tab cannot say how many more the section has.
 - A section with `unavailable` shows the reason in words: `too_large` reads "Too many rows to list here" and `no_usage_labels` reads "No usage labels in this namespace yet". For `primer` the guide's meter stays and "Too many pinned facts to measure" takes the place of the pinned facts' meter, which lists no row.
 - A section with no finding says "Nothing to do".
-- A section the answer does not hold draws no card, so the tab works against a server on a build without that section ([rolling upgrades](rolling-upgrades.md#the-rules), rule 82).
+- The **Stewardship** card labels each state as the Stewardship tab does and draws no figure for a state with no item; with none at all it says "Nothing under stewardship needs attention." Under the figures it says where the [weekly reminder](stewardship.md#reminders) goes: "Reminders: inbox" and the name, "Reminders: off" when no inbox is named, or that reminders are not posted when `inbox_ok` is false for a named inbox. A `last_reminder` adds its week, its status in the Tasks page's words, when it was posted and a link that opens the task on the Tasks page. With `unavailable` `too_large` the card says the counts are not available and still says where the reminder goes; with `unreadable` no field is filled, so the card says the section could not be read and says nothing of the inbox.
+- A section the answer does not hold draws no card. A server on a build that does not know a section the tab names refuses the call with a validation error ([rolling upgrades](rolling-upgrades.md#the-rules), rule 82): the tab shows the queue's error state, and a retry that reaches a replica on this build is answered.
 - An answer without `state` draws no **Scheduled pass** card, so the tab works against a server on a build without it.
 - A caller below admin sees the tab and the role the report needs, and the tab does not call the operation. The role check is the server's; the tab's own check only avoids a refused call. Above the role line the tab shows the namespace's newest pass, when it started and how it ended, from one `run.list` call for the newest run of the agent `loom-curator`: a pass's row is a run every viewer of the namespace may list. A row whose id is not a pass's is not shown, and a read that fails leaves the role line alone.
 - Against a server that does not serve the operation the tab shows one line, "The curator's findings are not available on this deployment yet.", with no retry. Any other failure shows the queue's error state with a retry.
