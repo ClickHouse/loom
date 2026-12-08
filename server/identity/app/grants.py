@@ -365,15 +365,8 @@ async def handle_grants_pending_for_me(
         return GrantsPendingForMeOutput(rows=[])
     subjects = await subject_aliases(input.org, auth.subject)
     org_admin = auth.has_role(Role.ORG_ADMIN) and not auth.has_ns_roles()
-    claim = _claim_names(auth, input.org) if org_admin else None
-    rows = await _decidable(
-        auth,
-        input.org,
-        subjects,
-        without_admin=claim is not None,
-        claim=claim or [],
-        limit=input.limit,
-    )
+    claim = _claim_names(auth, input.org) if org_admin else []
+    rows = await _decidable(auth, input.org, subjects, claim=claim, limit=input.limit)
     return GrantsPendingForMeOutput(rows=[_pending_entry(r) for r in rows])
 
 
@@ -390,27 +383,20 @@ def _pending_entry(r: PendingGrant) -> _PendingForMeEntry:
 
 
 def _claim_names(auth: AuthInfo, org: str) -> list[str] | None:
-    """The namespaces of `org` a flat token's claim names at admin, as the gate's
-    `can_write` reads it (`write_namespaces`, else `namespaces`); empty for a claim of
-    `*`, and for a token whose platform authority the gate lets reach past its claim
-    (`_platform_reach`) unless it names `write_namespaces`, which hold even that
-    authority; None for a claim of no namespace, or a token of another org that no such
+    """The namespaces of `org` with no admin a flat token's claim reaches at admin, as the
+    gate's `can_write` reads it (`write_namespaces`, else `namespaces`): None (every one)
+    for a claim of `*`, and for a token whose platform authority reaches past its claim
+    (`authz.platform_reach`) unless it names `write_namespaces`, which hold even that
+    authority; [] for a claim of no namespace, or a token of another org that no such
     authority carries, which admit nothing. The statement then reads no namespace the
     gate would refuse for the claim alone."""
-    platform = not auth.write_namespaces and _platform_reach(auth)
+    from server.auth import authz
+
+    platform = not auth.write_namespaces and authz.platform_reach(auth, org)
     if auth.org not in ("*", org) and not platform:
-        return None
-    names = list(auth.write_namespaces or auth.namespaces)
-    if "*" in names or platform:
         return []
-    return names or None
-
-
-def _platform_reach(auth: AuthInfo) -> bool:
-    """Whether the gate's platform authority (`authz._platform_covers`) can admit `auth`
-    past its claim: a platform admin role the token wields
-    (`AuthorizationClaims.wielded_roles`)."""
-    return auth.has_role(Role.PLATFORM_ADMIN)
+    names = list(auth.write_namespaces or auth.namespaces)
+    return None if "*" in names or platform else names
 
 
 async def _decidable(
@@ -418,19 +404,20 @@ async def _decidable(
     org: str,
     subjects: list[str],
     *,
-    without_admin: bool,
-    claim: list[str],
+    claim: list[str] | None,
     limit: int,
 ) -> list[PendingGrant]:
-    """The requests the caller decides. One on a namespace with no admin waits on the
-    org's admins, whom `namespace.adopt` also admits: it is kept only where the gate
-    admits the caller as the namespace's admin, the check `grants.approve` makes, so a
-    restricted namespace, which no org authority reaches, is never named to them. The
-    gate runs after the read, so windows are read until `limit` rows pass, the rows run
-    out or `_MAX_WINDOWS` were read; then one more read takes the requests in the
-    caller's own namespaces, which need no gate. One `CachedGate` hands every check the
-    caller's grants from the cached grant map, and one registry read answers a window's
-    platform admin checks of whether a namespace is a repository."""
+    """The requests the caller decides: those in the namespaces they administer, and those
+    on the namespaces with no admin that `claim` reaches (`_claim_names`). One on a
+    namespace with no admin waits on the org's admins, whom `namespace.adopt` also
+    admits: it is kept only where the gate admits the caller as the namespace's admin,
+    the check `grants.approve` makes, so a restricted namespace, which no org authority
+    reaches, is never named to them. The gate runs after the read, so windows are read
+    until `limit` rows pass, the rows run out or `_MAX_WINDOWS` were read; then one more
+    read takes the requests in the caller's own namespaces, which need no gate. One
+    `CachedGate` hands every check the caller's grants from the cached grant map, and one
+    registry read answers a window's platform admin checks of whether a namespace is a
+    repository."""
     from server.auth import authz, fail_closed
     from server.auth.directory import repositories_read_once
 
@@ -440,12 +427,7 @@ async def _decidable(
     after: grants_repo.PendingCursor | None = None
     for _ in range(_MAX_WINDOWS):
         rows, after = await grants_repo.pending_to_decide(
-            org,
-            subjects,
-            without_admin=without_admin,
-            claim=claim,
-            after=after,
-            limit=max(limit, _WINDOW),
+            org, subjects, claim=claim, after=after, limit=max(limit, _WINDOW)
         )
         unchecked = {r.namespace for r in rows if not r.has_admin} - admitted.keys()
         with repositories_read_once(sorted(unchecked)):
@@ -463,7 +445,7 @@ async def _decidable(
         if after is None:
             return kept
     own, _ = await grants_repo.pending_to_decide(
-        org, subjects, without_admin=False, claim=claim, after=after, limit=limit - len(kept)
+        org, subjects, claim=[], after=after, limit=limit - len(kept)
     )
     return kept + own
 
@@ -520,18 +502,23 @@ async def revoke_grant(
 ) -> GrantsRevokeOutput:
     """`grants.revoke`; `may_take` raises for a row this caller must not
     revoke, checked before any change and again on the row read under the
-    grant's claim. Every live row of the person's (`_live_grant_rows`) goes."""
-    rows, unheld = await _live_grant_rows(input.org, input.namespace, input.subject)
-    if may_take is not None:
-        for _, row in rows:
-            may_take(row)
-    # Refused before any write when the person holds every admin row there. Each
-    # row's write checks again under the admins claim, so an admin revoked
-    # meanwhile can still stop a later row: the earlier ones stay revoked, and
-    # the namespace keeps an admin.
-    admins = sum(_active_admin(row) for _, row in rows)
-    if admins:
-        await _refuse_last_admin(input, also_going=admins - 1)
+    grant's claim. Every live row of the person's (`_live_grant_rows`) goes. The
+    rows and the admin count are read before any claim, past a write another
+    replica just made, as the reads under the claims are."""
+    from server.core.ch import own_write_reads
+
+    with own_write_reads():
+        rows, unheld = await _live_grant_rows(input.org, input.namespace, input.subject)
+        if may_take is not None:
+            for _, row in rows:
+                may_take(row)
+        # Refused before any write when the person holds every admin row there. Each
+        # row's write checks again under the admins claim, so an admin revoked
+        # meanwhile can still stop a later row: the earlier ones stay revoked, and
+        # the namespace keeps an admin.
+        admins = sum(_active_admin(row) for _, row in rows)
+        if admins:
+            await _refuse_last_admin(input, also_going=admins - 1)
     revoked_at = None
     taken: list[str] = []
     try:
@@ -552,24 +539,25 @@ async def revoke_grant(
     return GrantsRevokeOutput(revoked=True, revoked_at=revoked_at)
 
 
-async def _audit_stored_row(
-    input: GrantsRevokeInput, subject: str, *, unconfirmed: bool = False
+async def audit_stored_row(
+    op: str, org: str, namespace: str, subject: str, *, named: str, unconfirmed: bool = False
 ) -> None:
-    """The op's own audit row names the subject asked for; a row taken under
-    another spelling, or one of several, gets one of its own, so the log shows
-    whose grant went. `unconfirmed`: its insert raised, and it may not have landed."""
+    """The op's own audit row names the subject asked for (`named`); a row an op
+    takes under another spelling, or one of several, gets one of its own as its
+    write lands, so the log shows whose grant went. `unconfirmed`: its insert
+    raised, and it may not have landed."""
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
     from server.observability import audit
 
     auth = current_auth()
-    taken = {"namespace": input.namespace, "subject": subject, "named": input.subject}
+    taken = {"namespace": namespace, "subject": subject, "named": named}
     if unconfirmed:
         taken["landed"] = "unknown"
     await audit.emit(
-        "grants.revoke",
-        org=input.org,
-        namespace=input.namespace,
+        op,
+        org=org,
+        namespace=namespace,
         actor=auth.subject if auth is not None and auth.subject else "anonymous",
         subject=taken,
         request_id=request_id_var.get() or "",
@@ -718,7 +706,14 @@ async def _write_revoke(
         landed = True
     finally:
         if audited:
-            await _audit_stored_row(input, subject, unconfirmed=not landed)
+            await audit_stored_row(
+                "grants.revoke",
+                input.org,
+                input.namespace,
+                subject,
+                named=input.subject,
+                unconfirmed=not landed,
+            )
     return now
 
 

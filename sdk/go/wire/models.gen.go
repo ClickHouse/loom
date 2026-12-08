@@ -588,6 +588,18 @@ type ChangedFile struct {
 	Definitions *[]string `json:"definitions,omitempty"`
 }
 
+// ChecksHeld is a model used by Loom operations.
+type ChecksHeld struct {
+	MemoryKey     string          `json:"memory_key"`
+	Suite         string          `json:"suite"`
+	Revision      int64           `json:"revision"`
+	State         *string         `json:"state,omitempty"`
+	Passed        Optional[int64] `json:"passed,omitempty"`
+	Failed        Optional[int64] `json:"failed,omitempty"`
+	Unavailable   Optional[int64] `json:"unavailable,omitempty"`
+	ContentSHA256 *string         `json:"content_sha256,omitempty"`
+}
+
 // ChunkModelCount is a model used by Loom operations.
 type ChunkModelCount struct {
 	Model    string `json:"model"`
@@ -8231,23 +8243,24 @@ type MemoryBulkSetInput struct {
 
 // MemoryBulkSetOutput is the response from memory.bulk_set.
 type MemoryBulkSetOutput struct {
-	IgnoredArgs        *[]string           `json:"ignored_args,omitempty"`
-	DidYouMean         *map[string]string  `json:"did_you_mean,omitempty"`
-	Mirrored           *bool               `json:"mirrored,omitempty"`
-	Degraded           *[]string           `json:"degraded,omitempty"`
-	Written            []BulkSetResult     `json:"written"`
-	SkippedPinned      *[]string           `json:"skipped_pinned,omitempty"`
-	SkippedLocked      *[]string           `json:"skipped_locked,omitempty"`
-	SkippedBlacklisted *[]string           `json:"skipped_blacklisted,omitempty"`
-	Merged             *[]string           `json:"merged,omitempty"`
-	ValueUpdatesLinked *int64              `json:"value_updates_linked,omitempty"`
-	RejectedPinned     *[]string           `json:"rejected_pinned,omitempty"`
-	Duplicates         *[]string           `json:"duplicates,omitempty"`
-	Conflicted         *[]string           `json:"conflicted,omitempty"`
-	Unchecked          *int64              `json:"unchecked,omitempty"`
-	Retyped            *[]string           `json:"retyped,omitempty"`
-	IdentityDuplicates *map[string]string  `json:"identity_duplicates,omitempty"`
-	StageMs            *map[string]float64 `json:"stage_ms,omitempty"`
+	IgnoredArgs           *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored              *bool               `json:"mirrored,omitempty"`
+	Degraded              *[]string           `json:"degraded,omitempty"`
+	Written               []BulkSetResult     `json:"written"`
+	SkippedPinned         *[]string           `json:"skipped_pinned,omitempty"`
+	SkippedLocked         *[]string           `json:"skipped_locked,omitempty"`
+	SkippedBlacklisted    *[]string           `json:"skipped_blacklisted,omitempty"`
+	SkippedChecksRequired *[]ChecksHeld       `json:"skipped_checks_required,omitempty"`
+	Merged                *[]string           `json:"merged,omitempty"`
+	ValueUpdatesLinked    *int64              `json:"value_updates_linked,omitempty"`
+	RejectedPinned        *[]string           `json:"rejected_pinned,omitempty"`
+	Duplicates            *[]string           `json:"duplicates,omitempty"`
+	Conflicted            *[]string           `json:"conflicted,omitempty"`
+	Unchecked             *int64              `json:"unchecked,omitempty"`
+	Retyped               *[]string           `json:"retyped,omitempty"`
+	IdentityDuplicates    *map[string]string  `json:"identity_duplicates,omitempty"`
+	StageMs               *map[string]float64 `json:"stage_ms,omitempty"`
 }
 
 // MemoryChange is a model used by Loom operations.
@@ -8337,18 +8350,19 @@ type MemoryConsolidateInput struct {
 
 // MemoryConsolidateOutput is the response from memory.consolidate.
 type MemoryConsolidateOutput struct {
-	IgnoredArgs          *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean           *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored             *bool                      `json:"mirrored,omitempty"`
-	Degraded             *[]string                  `json:"degraded,omitempty"`
-	Consolidated         *[]MemoryConsolidateResult `json:"consolidated,omitempty"`
-	Examined             *int64                     `json:"examined,omitempty"`
-	ClustersFound        *int64                     `json:"clusters_found,omitempty"`
-	ClustersFailed       *int64                     `json:"clusters_failed,omitempty"`
-	ClustersRefusedLossy *int64                     `json:"clusters_refused_lossy,omitempty"`
-	SkippedInFlight      *int64                     `json:"skipped_in_flight,omitempty"`
-	TokensIn             *int64                     `json:"tokens_in,omitempty"`
-	TokensOut            *int64                     `json:"tokens_out,omitempty"`
+	IgnoredArgs            *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean             *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored               *bool                      `json:"mirrored,omitempty"`
+	Degraded               *[]string                  `json:"degraded,omitempty"`
+	Consolidated           *[]MemoryConsolidateResult `json:"consolidated,omitempty"`
+	Examined               *int64                     `json:"examined,omitempty"`
+	ClustersFound          *int64                     `json:"clusters_found,omitempty"`
+	ClustersFailed         *int64                     `json:"clusters_failed,omitempty"`
+	ClustersRefusedLossy   *int64                     `json:"clusters_refused_lossy,omitempty"`
+	ClustersChecksRequired *int64                     `json:"clusters_checks_required,omitempty"`
+	SkippedInFlight        *int64                     `json:"skipped_in_flight,omitempty"`
+	TokensIn               *int64                     `json:"tokens_in,omitempty"`
+	TokensOut              *int64                     `json:"tokens_out,omitempty"`
 }
 
 // MemoryConsolidateResult is a model used by Loom operations.
@@ -9305,12 +9319,13 @@ type MemoryImportOutput struct {
 
 // MemoryImportResult is a model used by Loom operations.
 type MemoryImportResult struct {
-	Index   int64   `json:"index"`
-	Key     string  `json:"key"`
-	Outcome string  `json:"outcome"`
-	Reason  *string `json:"reason,omitempty"`
-	HeldBy  *string `json:"held_by,omitempty"`
-	Note    *string `json:"note,omitempty"`
+	Index         int64   `json:"index"`
+	Key           string  `json:"key"`
+	Outcome       string  `json:"outcome"`
+	Reason        *string `json:"reason,omitempty"`
+	HeldBy        *string `json:"held_by,omitempty"`
+	ContentSHA256 *string `json:"content_sha256,omitempty"`
+	Note          *string `json:"note,omitempty"`
 }
 
 // MemoryImportTotals is a model used by Loom operations.

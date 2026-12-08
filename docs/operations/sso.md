@@ -444,15 +444,17 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   bot's name, the bot's org an `auth.machine_created` row marked `moved`, and
   neither row names the other org. Without a generated key, a create that failed
   once its save may have begun answers 503 `BACKEND_UNAVAILABLE` with
-  `outcome_unknown` and `retryable` false: sent again as it was, a create that
-  did save answers 422, so send it again with `replace`. On a
+  `outcome_unknown`: send it again with `replace`. Sent again as it was, a create
+  without `replace` that did save answers 422, so its 503 says `retryable` false;
+  a replace's says true. On a
   [cell](../architecture/cells.md#invariants) whose Postgres does not answer, these
   calls answer 503 for an org the server has not seen held and 409 `WRONG_CELL` for
   one it knows is placed in another cell, and every call answers 503 once the outage
   lasts longer than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; on the host,
   `loom bot disable` and `loom sso unlink` still revoke.
 - Replacing or disabling a bot revokes its tokens up to the next second plus
-  5 s, and both wait that out (about 6 s) before they return. Replica clocks
+  5 s, and both wait until 5 s past that cutoff, for a replica whose clock runs
+  behind (10 to 11 s in all), before they return. Replica clocks
   must agree within 5 s (NTP does): a replica ahead could issue a token from
   the old bot that survives, and one behind refuses the new key until its
   clock passes the cutoff.

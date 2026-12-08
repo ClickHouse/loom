@@ -895,30 +895,30 @@ What a run does not reach:
 
 ## Rolling upgrades
 
-An older build's erasure saga has no step for `loom.read_receipts`, so no receipt is
-queued while such a replica serves: an answer's receipt is queued only when every live
-replica's schema is at the table's migration or later (`every_live_replica_at` in
-`server/core/instances.py`). A receipt queued before stays queued until the process's
-sender writes it. The gate also closes while the process has no recent read
-of the list of live replicas: with none, it cannot tell that no older replica serves.
-The process's heartbeat reads the list and waits for a connection-pool slot as a read
-does, so read load that fills the pool closes the gate while reads still answer. Answers
-in that time get no receipt. The process logs which of the two causes closed the gate,
-at most once a minute, with the answers not recorded since it started. That line and its
-total are the sign
+An older build's erasure saga has no step for `loom.read_receipts`, so no receipt enters
+the process's receipt queue while such a replica serves: an answer's receipt enters it
+only when every live replica's schema is at the table's migration or later
+(`every_live_replica_at` in `server/core/instances.py`). A receipt already in the
+process's receipt queue stays there until the process's sender writes it. The gate also
+closes while the process has no recent read of the list of live replicas: with none, it
+cannot tell that no older replica serves. The process's heartbeat reads the list and
+waits for a connection-pool slot as a read does, so read load that fills the pool closes
+the gate while reads still answer. Answers in that time get no receipt. The process logs
+which of the two causes closed the gate, at most once a minute, with the answers not
+recorded since it started. That line and its total are the sign
 ([checking that receipts are written](#checking-that-receipts-are-written)).
 
 Before a rollback to an older build, the operator turns `read_receipts_enabled` off for
 the deployment (`loom settings set read_receipts_enabled false`) and runs
 `TRUNCATE TABLE loom.read_receipts SETTINGS max_table_size_to_drop = 0`, and runs it
 again for what this build wrote in between: a process leaves the list of live replicas
-before its shutdown drain sends the receipts still queued. The second truncate waits
-until every process of this build has exited and the send bound has passed since the
-last one exited (`send_bound_s` in `server/core/rmt_carry.py`, 80 s by default). A
-receipt insert is not guarded and is a waited async insert, whose rows stay queued when
-its query ends early, so elapsed time alone does not settle it: the operator also
-confirms that on every ClickHouse replica neither `system.processes` nor
-`system.asynchronous_inserts` shows an insert into the table.
+before its shutdown drain sends the receipts still in its receipt queue. The second
+truncate waits until every process of this build has exited and the send bound has
+passed since the last one exited (`send_bound_s` in `server/core/rmt_carry.py`, 80 s by
+default). A receipt insert is not guarded and is a waited async insert, whose rows stay
+in ClickHouse's async insert queue when its query ends early, so elapsed time alone does
+not settle it: the operator also confirms that on every ClickHouse replica neither
+`system.processes` nor `system.asynchronous_inserts` shows an insert into the table.
 Without the setting, ClickHouse refuses to truncate a table above its
 `max_table_size_to_drop`, 50 GB by default. Once this build serves alone again,
 `loom settings reset read_receipts_enabled` turns receipts back on

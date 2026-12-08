@@ -12,7 +12,7 @@ no case id and no case text. Nothing here checks a role: the caller's op does.""
 from __future__ import annotations
 
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from server.core.repo_base import _CHClient
 from server.knowledge.domain import suite_state, suites
@@ -95,3 +95,30 @@ async def for_keys(
             required=suite in required,
         )
     return out
+
+
+@dataclass(frozen=True)
+class Cover:
+    """The memory keys the required suites of one namespace cover, by the selections
+    of their current revisions. False when the namespace has no required suite."""
+
+    covered: suites.Coverage = field(default_factory=lambda: suites.coverage(()))
+    required: frozenset[str] = frozenset()
+
+    def covers(self, memory_key: str) -> bool:
+        """Whether the suite that covers `memory_key` is required."""
+        return self.covered.suite_for(memory_key) in self.required
+
+    def __bool__(self) -> bool:
+        return bool(self.required)
+
+
+async def required_cover(org: str, namespace: str, *, ch: _CHClient | None = None) -> Cover:
+    """Which memory keys of the namespace a required suite covers, from the one
+    selections statement `for_keys` reads. No counts are read: the answer says a key is
+    covered, never whether a content of it is checked."""
+    heads = await suites_repo.selections(org, namespace, ch=ch)
+    return Cover(
+        suites.coverage((h["suite"], h["memory_keys"], h["memory_key_prefixes"]) for h in heads),
+        frozenset(str(h["suite"]) for h in heads if h["required"]),
+    )

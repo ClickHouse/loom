@@ -1232,7 +1232,6 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await grants_repo.pending_to_decide(
         ORG,
         ["alice", "alice@x.io"],
-        without_admin=True,
         claim=[NS],
         after=(1_700_000_000, NS, "bob"),
         ch=ch,
