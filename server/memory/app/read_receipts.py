@@ -429,15 +429,17 @@ def hit_item(hit: Any, namespace: str) -> Item | None:
     return Item(MEMORY, *hit_row(hit, namespace), version or None)
 
 
-def other_claims(guidance: Any, place: str) -> list[Item]:
+def other_claims(guidance: Any, namespace: str) -> list[Item]:
     """The other definitions the dispute mark in a hit's `guidance` carries, as rows of
-    `place` (the hit's namespace), each at the version the mark names: an answer that
-    serves the guidance serves their text."""
+    the hit's `namespace`, each at the version the mark names: an answer that serves
+    the guidance serves their text."""
     detail = _field(guidance)("definition_dispute") if guidance else None
     if not detail:
         return []
     others = [_field(other) for other in _field(detail)("others") or []]
-    return [Item(MEMORY, place, str(get("memory_key")), int(get("version") or 0)) for get in others]
+    return [
+        Item(MEMORY, namespace, str(get("memory_key")), int(get("version") or 0)) for get in others
+    ]
 
 
 def _hit_items(hits: Iterable[Any], namespace: str) -> list[Item]:
