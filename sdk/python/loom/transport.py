@@ -349,7 +349,8 @@ class Transport:
             "X-Loom-SDK": SDK_IDENT,
             "X-Loom-Runtime": runtime_ident(),
         }
-        # None: 60 s, and an op that declares a longer attempt timeout gets that.
+        # None: 60 s, and an op that declares a longer timeout waits that long for its
+        # answer.
         self._timeout_set = timeout_s is not None
         self._timeout_s = _DEFAULT_TIMEOUT_S if timeout_s is None else float(timeout_s)
         self._client = httpx.AsyncClient(
@@ -673,8 +674,9 @@ class Transport:
                 a UUID is generated for an op the server replays (any but a
                 read-only one).
             timeout_s: Per-call override of the Transport's timeout. With
-                neither set, an op that declares a longer attempt timeout
-                (`OpSpec.client_timeout_s`) gets that one.
+                neither set, an op that declares a longer timeout
+                (`OpSpec.client_timeout_s`) waits that long for its answer;
+                its connect keeps the default.
             request_id: Sent as `X-Request-Id` when it is 1 to 64 letters,
                 digits, `.`, `_` or `-`, the form the server keeps; a UUID
                 is sent instead when it is omitted or of another form. The
