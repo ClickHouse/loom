@@ -153,8 +153,9 @@ class Operation:
     # notification: a payload-free op that needs neither rule must not set this.
     retains_no_payload: bool = False
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
-    # its caller set none; 0 leaves their own default (60 s). Set for an op whose handler can
-    # outlast that default (`PUBLISHER_WAIT_TIMEOUT_S`).
+    # its caller set none; 0 leaves their own default (60 s). Set it to the longest the
+    # handler can take where that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for an
+    # op that waits out publishers.
     client_timeout_s: int = 0
 
     @property
