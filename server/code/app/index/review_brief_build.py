@@ -782,6 +782,11 @@ async def _decorate_callers(
         st = stats.get(sid) or {}
         r["fan_in"] = int(st.get("fan_in_calls") or 0)
         r["fan_in_nontest"] = int(st.get("fan_in_nontest") or 0)
+        # The most any definition of the name has, an overload's or a C++ constructor's:
+        # one overload can be called from 20 sites and the name from thousands. The key
+        # rides only when it is larger.
+        if int(st.get("fan_in_name") or 0) > r["fan_in_nontest"]:
+            r["fan_in_name"] = int(st["fan_in_name"])
     return ids
 
 
@@ -1150,15 +1155,17 @@ async def _history_section(
 
 
 def _hubs(rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
-    """The touched definitions called from at least `code_symbol_uses_hub_fan_in` sites
-    outside tests, as (qualified name, path)."""
+    """The touched definitions whose name is called from at least
+    `code_symbol_uses_hub_fan_in` sites outside tests (`fan_in_name` when the row has it),
+    as (qualified name, path)."""
     from server.settings import settings
 
     threshold = int(settings.code_symbol_uses_hub_fan_in)
     return {
         (str(r["qualified_name"]), str(r["path"]))
         for r in rows
-        if threshold and int(r.get("fan_in_nontest") or 0) >= threshold
+        if threshold
+        and max(int(r.get("fan_in_nontest") or 0), int(r.get("fan_in_name") or 0)) >= threshold
     }
 
 

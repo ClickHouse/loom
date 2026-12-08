@@ -499,7 +499,13 @@ class _Repo:
         # the row shape CodeRepo.symbol_stats serves (fan_in_calls /
         # fan_in_nontest); there is no `fan_in` key
         return {
-            "s-load-scip": {"symbol_id": "s-load-scip", "fan_in_calls": 40, "fan_in_nontest": 31}
+            "s-load-scip": {
+                "symbol_id": "s-load-scip",
+                "fan_in_calls": 40,
+                "fan_in_nontest": 31,
+                # the most any definition of the name has: an overload's here
+                "fan_in_name": 45,
+            }
         }
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
@@ -842,6 +848,8 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     # The registration share rides only where there is one
     assert rows[0]["callers_registration"] == 2 and "callers_registration" not in rows[1]
     assert rows[0]["fan_in"] == 40 and rows[0]["fan_in_nontest"] == 31 and rows[1]["fan_in"] == 0
+    # the name's count rides only where it is larger than the row's own
+    assert rows[0]["fan_in_name"] == 45 and "fan_in_name" not in rows[1]
     assert secs["symbols"]["verdict"] == "touched" and secs["symbols"]["causes"] == [
         "treesitter_only"
     ]
