@@ -1066,14 +1066,7 @@ async def mark_peers_conflicted(
     # row's write is still listed in the new row's `conflict_with` (the peer write
     # below skips it); closing that would need the new row's write confirmed, and
     # a mark is best effort.
-    peers = await asyncio.gather(
-        *(
-            memory_repo.get_by_id(
-                p, org=org, namespace=namespace, scope=WHOLE_NAMESPACE, fresh=True, strong=True
-            )
-            for p in peer_ids
-        )
-    )
+    heads = await memory_repo.heads_by_ids(org, namespace, peer_ids, strong=True)
 
     def _peer_moved(row: Any) -> bool:
         """A peer the judgement no longer covers: retired, or revised or pinned since."""
@@ -1084,11 +1077,7 @@ async def mark_peers_conflicted(
         judged = peer_sha256.get(str(row.memory_id), "")
         return bool(row.pinned) or str(row.content_sha256 or "") != judged
 
-    live = [
-        p
-        for p, row in zip(peer_ids, peers, strict=True)
-        if row is not None and not _peer_moved(row)
-    ]
+    live = [p for p in peer_ids if (row := heads.get(p)) is not None and not _peer_moved(row)]
     # Strong: the row was just written (or revised under its own id), and a stale
     # read would rebuild the version before it at a higher one. A row retired since
     # (by a verdict reached since, or the resolver's) is left retired, and so are its
@@ -1141,7 +1130,7 @@ async def mark_peers_conflicted(
         return "moved"
     if new_is_proposal:
         return "conflict"
-    # The peers are read again here, not built from `peers` above. Those rows carry
+    # The peers are read again here, not built from `heads` above. Those rows carry
     # every column, but they were read before the new row was marked: a peer revised
     # or retired in the meantime would be written back over at a higher version,
     # undoing that change. Reading just before the write keeps that window small.

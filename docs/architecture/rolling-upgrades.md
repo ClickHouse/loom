@@ -1355,7 +1355,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_cli_curator.py` check N's side, and the mixed-version gate does not
     check this rule.
 
-83. **The curator's scheduled pass** (the worker `curator`, no migration): N's worker
+83. **The curator's scheduled pass** (the worker `curator`; `loom.namespace_finding_counts`,
+    migration `159_namespace_finding_counts.sql`): N's worker
     writes a row of `loom.agent_runs` for each pass, under the id `cur-` and ten digits
     ([the scheduled pass](curator.md#the-scheduled-pass)). N-1 has no such worker. A
     tick makes no pass while any live process of any deployment on the ClickHouse
@@ -1371,7 +1372,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     switch `LOOM_CURATOR_ENABLED` is read at start, so a replica runs the worker only
     once it runs N with the switch set. A rollback leaves the pass rows, which N-1
     serves as it serves any run; they hold counts and codes and follow the ledger's
-    retention. `tests/unit/test_curator_worker.py` checks N's side, and the
+    retention. The pass stores its finding counts in `loom.namespace_finding_counts`
+    only once every live process is at the migration that adds the table, read the
+    same way from a constant `tests/unit/test_finding_counts.py` holds to the file
+    name; a pass of an older build stores none, so a day can have no row during an
+    upgrade. N-1 neither reads nor writes the table, and a rollback leaves its rows to
+    their TTL. `tests/unit/test_curator_worker.py` checks N's side, and the
     mixed-version gate does not check this rule.
 
 84. **A namespace's skills** (`loom.skills`, migration `128_skills.sql`): N-1 serves no
@@ -1403,7 +1409,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `frontend/src/flows/KnowledgeSourceDialog.test.tsx` checks N's side, and the
     mixed-version gate does not check this rule.
 
-87. **Captured-memory provenance** (migration `159_captured_conflict_provenance.sql`): a
+87. **Captured-memory provenance** (migration `160_captured_conflict_provenance.sql`): a
     captured service-account token is issued only when every live replica advertises the
     resolver capability and its namespace uses `manual_review` as the general conflict
     policy. Captured writes check the live capability again, so a mixed rollout pauses them.
