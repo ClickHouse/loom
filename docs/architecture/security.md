@@ -304,8 +304,8 @@ counts as `writer` and why (`authz.with_unwielded_note`): the gate's refusals of
 org, of a namespace the token's claim and grants do not cover and of a role short of
 the op's; the MCP org check; the `/v1/admin` gate; the collection gate; erasure's
 refusals of a mirror and of a scope the token does not administer; a blacklist scope;
-an assigned source's removal; and the self-service repository rule. Every other refusal
-gives its own reason only. The `namespace.restricted_access` audit row of such a token
+an assigned source's removal; an instance transfer; and the self-service repository
+rule. Every other refusal gives its own reason only. The `namespace.restricted_access` audit row of such a token
 records the counted roles beside the minted ones (`wielded_roles`).
 
 A trusted caller holding the role acts for subjects of its own org only, unless its
@@ -1442,8 +1442,8 @@ no search leg returns it. The other reads that could serve its value follow thre
   carry `high` rows on purpose and write one per row. `loom instance export` is an
   operator's dump, like `dev/backup_loom.py`: it reads the deployment's stores with its
   own credentials, carries `high` rows into its owner-only bundle, and writes none. The
-  same export over the API (`instance.export`) answers only a platform admin's own token,
-  never a delegated or impersonating one, on a deployment with auth on; it stores the
+  same export over the API (`instance.export`) answers only a token that wields
+  `platform_admin` ([above](#who-wields-platform_admin)), on a deployment with auth on; it stores the
   bundle in ClickHouse for its retention, which only `instance.bundle.get_part` serves,
   and writes one `instance.export` audit row for the whole bundle and one
   `instance.bundle.get_part` row, by transfer and part, for each part read. A bundle's
