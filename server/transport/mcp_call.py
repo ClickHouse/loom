@@ -58,13 +58,17 @@ from server.transport._common import (
 )
 from server.transport._common import validation_errors as _validation_errors
 from server.transport.arg_check import (
-    IDENTITY_KEYS,
     PRIVATE_ARGUMENT_NAME_ERROR,
     asks_namespace,
     named_argument_error,
     private_argument_names_fit,
 )
-from server.transport.arg_feedback import feedback, refused_result, tool_error
+from server.transport.arg_feedback import (
+    feedback,
+    filled_identity_keys,
+    refused_result,
+    tool_error,
+)
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
 from server.transport.lean_results import (
     keep_coverage,
@@ -83,7 +87,7 @@ from server.transport.mcp_defaults import coerce_search_arguments, mcp_default_a
 from server.transport.mcp_identity import (
     _caller_defaults,
     acting_org,
-    fills_caller_org,
+    filled_org,
     note_default_namespace,
 )
 from server.transport.mcp_ledger import batch_allows_row, emit_token_refusal
@@ -309,15 +313,30 @@ _MCP_CROSS_AGENT_READS: frozenset[str] = frozenset(
 )
 
 
-def _forbidden_result(
-    op: Any, err: Exception, auth: Any, org: str | None, ns: str | None
+async def forbidden_result(
+    op: Operation | None, err: Exception, auth: Any, org: str | None, ns: str | None
 ) -> dict[str, Any]:
     """A role-check refusal. On a code/tracker index it says how to get in
-    and that retrying elsewhere will not help."""
-    if ar.is_plane_op(op.name) and ns:
-        # One answer whether or not the check ran, as the namespace screen gives.
-        subject = str(getattr(auth, "subject", "") or "")
-        return ar.mcp_result(ar.refusal(subject, org or "", ns))
+    and that retrying elsewhere will not help. A tool that is no op (`loom_activate`, an
+    unknown name) has no op to name: the gate's words alone."""
+    from server.auth import authz
+
+    if op is None:
+        said = {"error": str(err), "code": gates.ROLE_REFUSAL_CODE}
+        return {
+            "content": [{"type": "text", "text": said["error"]}],
+            "isError": True,
+            "structuredContent": said,
+        }
+    # A refused subject is no index's refusal, as on HTTP.
+    if ar.is_plane_op(op.name) and ns and not isinstance(err, authz.ActedForRefused):
+        # One answer whether or not the check ran, as the namespace screen gives. Above
+        # viewer the gate's note is told where the caller reads the index, as on HTTP.
+        refused = err if isinstance(err, PermissionError) else None
+        noted = await authz.wielding_admits_read(
+            auth, op.required_role, org or "", ns, refusal=refused
+        )
+        return ar.mcp_result(ar.refusal(auth, org or "", ns, noted=noted))
     msg = f"role check failed for {op.name}: {err}"
     body = {
         "error": msg,
@@ -375,7 +394,8 @@ async def _call_tool(
     refused = await _another_cells_org(req_id, op, arguments, auth)
     if refused is not None:
         return refused
-    explicit_identity = not IDENTITY_KEYS.isdisjoint(arguments)
+    # A scope the call names, which a retry example (made of the rest) would drop.
+    explicit_identity = not filled_identity_keys(op).isdisjoint(arguments)
     try:
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
     except (WrongCellError, LoomValidationError, PermissionError) as e:
@@ -383,7 +403,7 @@ async def _call_tool(
         # answers as the gate's refusal, the rest as the caller's tool error.
         return _ok(
             req_id,
-            _forbidden_result(op, e, auth, arguments.get("org"), None)
+            await forbidden_result(op, e, auth, arguments.get("org"), None)
             if isinstance(e, PermissionError)
             else refusal_result(e),
         )
@@ -739,7 +759,8 @@ async def _another_cells_org(
         await tenancy.acted_for_and_held(org, auth, principal=org == auth.org)
     except PermissionError as e:
         emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
-        return _ok(req_id, _forbidden_result(op, e, auth, org, present(arguments.get("namespace"))))
+        ns = present(arguments.get("namespace"))
+        return _ok(req_id, await forbidden_result(op, e, auth, org, ns))
     except (WrongCellError, LoomValidationError) as e:
         # The caller's to fix. The identity is not bound yet: the row names the org, which
         # the ledger blanks with the rest of the tuple (`events.for_this_cell`).
@@ -778,7 +799,7 @@ async def _bind_caller_identity(
     request_id = str(uuid.uuid4())
     bind_request(op.name, request_id)
 
-    # The caller's identity defaults fill what the call left out: the org `acting_org`
+    # The caller's identity defaults fill what the call left out: the org `filled_org`
     # names, and the namespace where `_takes_default_namespace`.
     try:
         defaults = await _caller_defaults(auth, client_name)
@@ -855,12 +876,11 @@ def _fill_identity_defaults(
     auth: Any,
 ) -> None:
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
-    place): the org `acting_org` names, where `fills_caller_org`; on every op but code.*
-    the default namespace where the call takes it, and the agent, user and session."""
+    place): the org `filled_org` names; on every op but code.* the default namespace
+    where the call takes it, and the agent, user and session."""
     # A blank or "-" org names none, as the gates read it.
-    if not present(arguments.get("org")) and fills_caller_org(op, auth):
-        if org := acting_org(op, arguments, auth):
-            arguments["org"] = org
+    if not present(arguments.get("org")) and (org := filled_org(op, auth)):
+        arguments["org"] = org
     if op.name.startswith("code."):
         return
     field_names = set(op.input_model.model_fields.keys())
@@ -981,7 +1001,7 @@ async def _named_input(
         )
         org = gates.resolve_org(op, arguments.get("org"), auth)
         ns = str(arguments.get("namespace") or "")
-        return _ok(req_id, _forbidden_result(op, e, auth, org, ns))
+        return _ok(req_id, await forbidden_result(op, e, auth, org, ns))
     if named is not arguments:
         arguments["namespace"] = named["namespace"]
     return _validated_input(
@@ -1079,7 +1099,7 @@ async def _authorize_call(
         _emit_refused(
             op.name, arguments, error_code=gates.ROLE_REFUSAL_CODE, request_id=request_id, error=e
         )
-        return _ok(req_id, _forbidden_result(op, e, auth, target.org, target.namespace))
+        return _ok(req_id, await forbidden_result(op, e, auth, target.org, target.namespace))
     except (IdentityIncompleteError, WrongCellError) as e:
         # HTTP's 400 IDENTITY_INCOMPLETE or 409 WRONG_CELL, as a tool result: escaping,
         # it would become a bare HTTP error with no JSON-RPC frame and lose the batch.

@@ -285,6 +285,28 @@ describe("with no namespace picked", () => {
     expect(blank()).toEqual([]);
   });
 
+  it("Usage badges an org admin's usage as the org's, and its empty state names the org", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["org_admin"], namespaces: [] },
+    });
+    answers = { "cost.summary": { rows: [] } };
+    render(<Spending />);
+    expect(await screen.findByText(/^No API calls against the org in the last 7 days\./)).toBeInTheDocument();
+    expect(screen.getByText("organization")).toHaveTextContent("organization acme");
+    expect(screen.queryByText(NO_NAMESPACE_PICKED)).toBeNull();
+  });
+
+  it("Health's projection failures say an empty org has none waiting", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["org_admin"], namespaces: [] },
+    });
+    answers = { "ops.projection_failures.list": { rows: [] } };
+    const user = userEvent.setup();
+    render(<Health />);
+    await user.click(await screen.findByRole("tab", { name: /Projection failures/ }));
+    expect(await screen.findByText("No write in the org is waiting on a projection.")).toBeInTheDocument();
+  });
+
   it("Usage reads an org admin's usage by namespace across the org, the one breakdown it offers", async () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["org_admin"], namespaces: [] },

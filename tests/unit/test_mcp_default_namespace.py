@@ -445,11 +445,12 @@ def _tracker_call(
     op_name: str = "tracker.item",
     tracker_org: str = "acme",
     auth: AuthInfo | None = None,
+    signup_org: str = "o",
 ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
     """A call of the tracker op `op_name` over MCP from `auth` (default `_platform_admin`),
-    whose default is `o/alice` (`o` is the sign-up org), on a deployment whose tracker org
-    is `tracker_org` and that sets no code org: its result, and the (org, namespace) its
-    handler ran in ("" for an op that takes no namespace)."""
+    whose default is `<signup_org>/alice`, on a deployment whose tracker org is
+    `tracker_org`, whose sign-up org is `signup_org` and that sets no code org: its result,
+    and the (org, namespace) its handler ran in ("" for an op that takes no namespace)."""
     import dataclasses
 
     import server.transport.mcp_call as mcp_call
@@ -465,7 +466,7 @@ def _tracker_call(
         return op.output_model(**_TRACKER_OUTPUTS[op_name])
 
     async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
-        return {"org": "o", "namespace": "alice", "agent": "a"}
+        return {"org": signup_org, "namespace": "alice", "agent": "a"}
 
     monkeypatch.setitem(
         mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_handler)
@@ -473,7 +474,7 @@ def _tracker_call(
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
     monkeypatch.setattr(settings, "tracker_org", tracker_org)
     monkeypatch.setattr(settings, "code_org", "")
-    monkeypatch.setattr(settings, "self_signup_org", "o")
+    monkeypatch.setattr(settings, "self_signup_org", signup_org)
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     RecordingCH(strict=False).install(monkeypatch)
@@ -535,6 +536,21 @@ def test_a_tracker_op_whose_org_is_required_runs_in_the_callers_org(
     result, ran = _tracker_call(monkeypatch, {}, op_name)
     assert result["isError"] is False, result
     assert ran == [("o", "")]
+
+
+@pytest.mark.parametrize("op_name", ["tracker.source.list", "tracker.contract"])
+def test_with_no_sign_up_org_an_org_wide_tokens_required_org_is_not_filled(
+    monkeypatch: pytest.MonkeyPatch, op_name: str
+) -> None:
+    """An org-wide token has no org of its own, and with no sign-up org no default fills a
+    required one: the call fails validation naming `org`, as over HTTP, and never takes the
+    tracker org the op gate would read."""
+    auth = _org_wide_writer()
+    result, ran = _tracker_call(monkeypatch, {}, op_name, auth=auth, signup_org="")
+    assert result["isError"] and not ran
+    body = result["structuredContent"]
+    assert body["code"] == "VALIDATION_FAILED"
+    assert [list(e["loc"]) for e in body["errors"]] == [["org"]]
 
 
 @pytest.mark.parametrize("org", ["acme", " acme "])

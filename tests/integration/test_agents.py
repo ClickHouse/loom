@@ -582,3 +582,297 @@ async def test_the_owning_agent_records_no_decision_that_two_definitions_both_ap
             assert (after.state, after.exceptions) == ("suspected", [])
     finally:
         set_current_auth(None)
+
+
+# ---- A token of the owning agent narrowed to one user or one session ----
+
+# The narrowings of tests/unit/test_agent_owner_ops.py; the second is "the pinned token".
+_NARROWINGS: tuple[dict[str, str], ...] = (
+    {"read_scope": "own_user"},
+    {"read_scope": "own_user", "read_user_id": "u1"},
+    {"read_user_id": "u1"},
+    {"read_scope": "own_session"},
+    {"read_scope": "own_session", "read_user_id": "u1"},
+)
+# Six facts by key, each under its user, with texts that share no wording, so the write's
+# own check flags none of them.
+_FACTS = {
+    "deploy_day": ("u1", "Deploys go out on Friday."),
+    "deploy_day_before": ("u1", "The release day is Thursday."),
+    "pager_owner": ("u2", "The storage team carries the pager."),
+    "pager_owner_before": ("u2", "Alerts page the platform group."),
+    "review_rule": ("u1", "Two approvals are needed before a merge."),
+    "review_rule_other": ("u2", "One reviewer signs off each change."),
+}
+# The three conflicts: one of each user, and one across the two.
+_PAIRS = (
+    ("deploy_day", "deploy_day_before"),
+    ("pager_owner", "pager_owner_before"),
+    ("review_rule", "review_rule_other"),
+)
+_OF_U1 = {key for key, (user, _) in _FACTS.items() if user == "u1"}
+_DECISIONS = ("allow", "revise", "contract")
+
+
+class _Flagged:
+    """An agent's namespace that holds the three conflicts, the agent's whole token and
+    its narrowed ones, the six ids by key, and the calls of a test over both transports."""
+
+    def __init__(self, client: Any, org: str, namespace: str) -> None:
+        self.client, self.org, self.namespace = client, org, namespace
+        self.whole = ""
+        self.narrowed: list[str] = []
+        self.ids: dict[str, str] = {}
+        # Each row's status, version and `conflict_with` once the conflicts are flagged.
+        self.flagged: dict[str, tuple[str, int, list[str]]] = {}
+
+    @property
+    def pinned(self) -> str:
+        return self.narrowed[1]
+
+    async def over_mcp(self, token: str, op: str, **arguments: Any) -> dict[str, Any]:
+        """The result of a `tools/call` of `loom_op` for `op` on the namespace."""
+        named = {"org": self.org, "namespace": self.namespace, **arguments}
+        call = {"name": "loom_op", "arguments": {"op": op, "arguments": named}}
+        answered = await self.client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert answered.status_code == 200, answered.text[:400]
+        result: dict[str, Any] = answered.json()["result"]
+        return result
+
+    async def over_http(self, token: str, op: str, **body: Any) -> Any:
+        return await self.client.post(
+            f"/v1/{op}",
+            json={"org": self.org, "namespace": self.namespace, **body},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    async def listed(self, token: str) -> list[dict[str, Any]]:
+        """The rows `conflicts.list` answers `token` over MCP."""
+        result = await self.over_mcp(token, "conflicts.list")
+        assert result.get("isError") is not True, result
+        rows: list[dict[str, Any]] = result["structuredContent"]["rows"]
+        return rows
+
+    async def keys(self, token: str) -> set[str]:
+        return {row["memory_key"] for row in await self.listed(token)}
+
+    async def settle(self, token: str, key: str, decision: str) -> dict[str, Any]:
+        """The result of `conflicts.resolve` over MCP on the row of `key`."""
+        return await self.over_mcp(
+            token, "conflicts.resolve", memory_id=self.ids[key], decision=decision
+        )
+
+    async def state(self) -> dict[str, tuple[str, int, list[str]]]:
+        """Each of the six rows as the store holds it: status, version, `conflict_with`."""
+        from server.identity.domain.read_scope import WHOLE_NAMESPACE
+        from server.memory import store as memory_repo
+
+        held = {}
+        for key, memory_id in self.ids.items():
+            row = await memory_repo.get_by_id(
+                memory_id,
+                org=self.org,
+                namespace=self.namespace,
+                scope=WHOLE_NAMESPACE,
+                strong=True,
+            )
+            assert row is not None, key
+            held[key] = (row.status, row.version, sorted(row.conflict_with))
+        return held
+
+    async def allowed(self) -> list[tuple[str, str]]:
+        """The pairs of keys on the namespace's allowlist."""
+        from server.memory.store import conflicts as conflicts_repo
+
+        with own_write_reads():
+            pairs = await conflicts_repo.allowlist_list(self.org, self.namespace, limit=10)
+        return [(pair["memory_key_a"], pair["memory_key_b"]) for pair in pairs]
+
+    async def control(self) -> None:
+        """The whole token settles the conflict of `deploy_day`: the conflicts could be
+        settled throughout, so a refusal before this was the narrowing's."""
+        with own_write_reads():
+            done = await self.settle(self.whole, "deploy_day", "allow")
+            assert done.get("isError") is not True, done
+            settled = done["structuredContent"]
+            assert settled["resolved"] is True and len(settled["affected_memory_ids"]) == 2
+            held = await self.state()
+            assert (held["deploy_day"][0], held["deploy_day_before"][0]) == ("active", "active")
+            assert await self.allowed() == [("deploy_day", "deploy_day_before")]
+            assert await self.keys(self.pinned) == {"review_rule"}
+
+
+def _refused_for_the_read_scope(result: dict[str, Any]) -> bool:
+    """A tool result that is the read scope gate's refusal, not the role's, the rate
+    limiter's or a server error."""
+    return (
+        result.get("isError") is True
+        and result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+        and "read scope" in result["content"][0]["text"]
+    )
+
+
+@pytest.fixture
+async def served(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`conflicts.list` and `conflicts.resolve` over MCP and HTTP in this process, on the
+    test's event loop: the real operations, handlers, gates and grant cache on a server
+    that requires a token, over the store of the `ch` fixture."""
+    import httpx
+    from fastapi import FastAPI
+
+    from server.auth.context import set_current_auth
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, bind_request_read_filters
+    from server.settings import settings
+    from server.transport import http as http_transport
+    from server.transport import mcp
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    monkeypatch.setattr(settings, "mcp_auth_mode", "required")
+    app = FastAPI()
+    app.include_router(http_transport.build_router())
+    mcp.attach(app)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
+    set_current_auth(None)
+    bind_request_read_filters(None, WHOLE_NAMESPACE)
+
+
+async def _flagged(client: Any) -> _Flagged:
+    """A trust and org of its own whose agent `a1` holds the six facts of two users,
+    flagged as three conflicts."""
+    import time
+
+    from server.auth import oauth, revocation
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import mint_token, verify_token
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app.conflicts import mark_peers_conflicted
+    from server.memory.app.write import handle_memory_set
+
+    m = await _trust()
+    org = m["org"]
+    a1 = await agents.ensure_namespace(m, "a1")
+    since = int(time.time())
+    with own_write_reads():
+        issued = await oauth._machine_tokens(
+            m, since, since + 600, {"by": "workload", "workload_sub": "a1"}, "a1", a1
+        )
+    await revocation.refresh()  # what every process loads before it verifies a token
+    scene = _Flagged(client, org, a1)
+    scene.whole = issued["access_token"]
+    # The agent's token as its exchange mints it, with the claims that narrow it.
+    scene.narrowed = [
+        mint_token(
+            subject=agents.subject(m["name"], "a1"),
+            org=org,
+            namespaces=[a1],
+            roles=[],
+            ns_roles={a1: "writer"},
+            ttl_seconds=600,
+            is_service_account=True,
+            parent_subjects=[machines.subject(m["name"])],
+            parent_iats=[since],
+            issued_at=since,
+            **narrowing,
+        )
+        for narrowing in _NARROWINGS
+    ]
+    try:
+        set_current_auth(verify_token(scene.whole))
+        with own_write_reads():
+            for key, (user, text) in _FACTS.items():
+                wrote = await handle_memory_set(
+                    MemorySetInput(
+                        org=org, namespace=a1, agent="a1", user_id=user, memory_key=key, value=text
+                    )
+                )
+                assert wrote.status == "active", (key, wrote)
+                scene.ids[key] = str(wrote.memory_id)
+            # Flagged by id, as a write's check and a `contradicts` edge flag a pair: the
+            # edge looks its two rows up under no user and would not find these.
+            for new, peer in _PAIRS:
+                flagged = await mark_peers_conflicted(
+                    org=org, new_memory_id=scene.ids[new], peer_ids=[scene.ids[peer]], namespace=a1
+                )
+                assert flagged == "conflict", (new, peer)
+    finally:
+        # No principal is left bound: each transport call binds its token's own.
+        set_current_auth(None)
+    scene.flagged = await scene.state()
+    assert {status for status, _, _ in scene.flagged.values()} == {"conflicted"}
+    return scene
+
+
+async def test_a_narrowed_agent_token_settles_nothing_and_lists_only_its_rows(
+    ch: Any, served: Any
+) -> None:
+    """Fails when a token of the owning agent pinned to one user lists a row, an id or a
+    count of another user's conflict, when it settles a conflict by any decision, on its
+    own user's rows or another's, when the refusal is the role's and not the read
+    scope's, or when a refused settlement leaves a new row version or an allowlist pair."""
+    scene = await _flagged(served)
+    with own_write_reads():
+        assert await scene.keys(scene.whole) == set(_FACTS)
+        own = await scene.listed(scene.pinned)
+        assert {row["memory_key"] for row in own} == _OF_U1
+        # No row outside the scope is named, not even by id: `review_rule` names no peer.
+        named = {peer for row in own for peer in row.get("conflict_with") or []}
+        assert named <= {scene.ids[key] for key in _OF_U1}
+        assert scene.ids["review_rule_other"] not in str(own)
+        counted = {}
+        for name, token in (("pinned", scene.pinned), ("whole", scene.whole)):
+            count = await scene.over_mcp(token, "conflicts.list", count_only=True)
+            counted[name] = count["structuredContent"]["total"]
+        assert counted == {"pinned": 3, "whole": 6}
+
+    # Its own user's row by every decision, and another user's row.
+    attempts = [("deploy_day", decision) for decision in _DECISIONS] + [("pager_owner", "allow")]
+    for key, decision in attempts:
+        refused = await scene.settle(scene.pinned, key, decision)
+        assert _refused_for_the_read_scope(refused), (key, decision, refused)
+    over_http = await scene.over_http(
+        scene.pinned, "conflicts.resolve", memory_id=scene.ids["deploy_day"], decision="allow"
+    )
+    assert over_http.status_code == 403, over_http.text[:400]
+    detail = over_http.json()["detail"]
+    assert detail["code"] == "AUTH_INSUFFICIENT" and "read scope" in detail["message"]
+
+    # Nothing was written: every row at the version it was flagged at, and no pair.
+    assert await scene.state() == scene.flagged
+    assert await scene.allowed() == []
+    await scene.control()
+
+
+async def test_fifty_parallel_refused_settles_write_nothing(ch: Any, served: Any) -> None:
+    """Fails when one of fifty settlements sent at once under narrowed tokens is anything
+    but the read scope's refusal (a settlement that ran, a rate limit, a server error),
+    when a listing in flight beside them is served under another request's read scope,
+    or when a row or the allowlist differs afterwards."""
+    scene = await _flagged(served)
+    keys = list(_FACTS)
+    with own_write_reads():
+        settles = [
+            scene.settle(scene.narrowed[i % 5], keys[i % 6], _DECISIONS[i % 3]) for i in range(50)
+        ]
+        listings = [scene.keys(scene.whole if i % 2 else scene.pinned) for i in range(20)]
+        answers = await asyncio.gather(*settles, *listings)
+    refusals, listed = answers[:50], answers[50:]
+    assert [i for i, result in enumerate(refusals) if not _refused_for_the_read_scope(result)] == []
+    assert listed[1::2] == [set(_FACTS)] * 10  # the whole token's
+    assert listed[0::2] == [_OF_U1] * 10  # the pinned token's
+
+    assert await scene.state() == scene.flagged
+    with own_write_reads():
+        pairs = await ch.query_one(
+            "SELECT count() AS n FROM loom.conflict_allowlist "
+            "WHERE org = {org:String} AND namespace = {ns:String}",
+            params={"org": scene.org, "ns": scene.namespace},
+        )
+    assert pairs["n"] == 0
+    await scene.control()

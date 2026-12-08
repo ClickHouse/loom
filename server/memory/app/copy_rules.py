@@ -28,7 +28,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.auth.authz import row_in_scope
+from server.auth.authz import row_in_scope, scope_refusal
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
 from server.core import leases
@@ -119,8 +119,12 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
         )
     # The same answer whether the source exists or not.
     if not await row_in_scope(input.org, input.from_namespace, Role.VIEWER):
-        raise AuthInsufficientError(
-            f"{owner.subject!r} cannot read {input.org}/{input.from_namespace}; cannot copy from it"
+        raise await scope_refusal(
+            f"{owner.subject!r} cannot read {input.org}/{input.from_namespace}; "
+            "cannot copy from it",
+            Role.VIEWER,
+            input.org,
+            input.from_namespace,
         )
     conditions = canonical(input.conditions)
     # A save is three reads and one insert, four reads for a new rule, which also counts
@@ -193,8 +197,11 @@ async def handle_copy_rule_delete(input: MemoryCopyRuleDeleteInput) -> MemoryCop
         caller = current_auth()
         owns = caller is not None and caller.subject == stored["owner"]
         if not owns and not await row_in_scope(input.org, input.namespace, Role.ADMIN):
-            raise AuthInsufficientError(
-                "a copy rule is deleted by its owner or an administrator of the namespace"
+            raise await scope_refusal(
+                "a copy rule is deleted by its owner or an administrator of the namespace",
+                Role.ADMIN,
+                input.org,
+                input.namespace,
             )
         version = await repo.next_rule_version(input.org, input.namespace, input.rule_id)
         await repo.insert(repo.tombstoned(stored, at=naive_utc_now(), version=version))
@@ -224,9 +231,12 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
     # On every call: the grant that let the owner save the rule may be gone, and the
     # caller need not be the owner.
     if not await row_in_scope(input.org, source, Role.VIEWER):
-        raise AuthInsufficientError(
+        raise await scope_refusal(
             f"the caller cannot read {input.org}/{source}, the source of copy rule "
-            f"{input.rule_id!r}"
+            f"{input.rule_id!r}",
+            Role.VIEWER,
+            input.org,
+            source,
         )
     await note_restricted_access(
         current_auth(), op="memory.copy_rule.run", org=input.org, namespace=source, transport="op"

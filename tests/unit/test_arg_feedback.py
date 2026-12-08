@@ -325,6 +325,7 @@ def _patched(monkeypatch: pytest.MonkeyPatch, tool: str, ran: list[Any]) -> None
         return {"org": "o", "namespace": "n", "agent": "claude-code"}
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: "o")
 
 
 def test_validation_failure_is_a_tool_result_the_model_reads(
@@ -367,6 +368,22 @@ def test_explicit_scope_does_not_get_a_scope_free_retry_example(
     assert "did you mean 'target.keys'?" in result["content"][0]["text"]
     assert "example:" not in result["content"][0]["text"]
     assert "example" not in result["structuredContent"]
+
+
+@pytest.mark.parametrize("arguments", [{}, {"namespace": "tracker-acme"}])
+def test_a_tracker_call_naming_its_namespace_keeps_the_retry_example(
+    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any]
+) -> None:
+    """A tracker op's `namespace` is an argument MCP asks for, not a scope its defaults
+    fill, so naming it keeps the retry example, which carries it."""
+    tool = "loom_tracker_flaky"
+    ran: list[Any] = []
+    _patched(monkeypatch, tool, ran)
+    params = {"name": tool, "arguments": dict(arguments)}
+    result = asyncio.run(mcp_call._call_tool(1, params, auth=None))["result"]
+    assert result["isError"] is True and not ran
+    namespace = arguments.get("namespace", "…")
+    assert result["structuredContent"]["example"] == {"namespace": namespace, "test_name": "…"}
 
 
 def test_a_refused_write_names_its_args(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from server.auth import authz
+from server.auth.authz import unwielded_note
 from server.core.ch import set_query_tag
 from server.core.errors import AuthInsufficientError
 from server.core.logging_config import log_value
@@ -92,7 +94,6 @@ async def require_org_admin(request: Request) -> AuthInfo | None:
 async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     """A per-namespace admin (a flat `admin` role, or a scoped token's
     `ns_roles`) is not deployment or org authority and never passes."""
-    from server.auth.authz import with_unwielded_note
     from server.auth.bearer import missing_bearer, verify_bearer_header
 
     info = await verify_bearer_header(request.headers.get("Authorization"))
@@ -105,8 +106,9 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
-                "message": with_unwielded_note(
-                    f"this admin endpoint requires the {needed.name} role", info
+                "message": unwielded_note(
+                    f"this admin endpoint requires the {needed.name} role",
+                    authz.wielding_admits(info),
                 ),
             },
         )
@@ -1069,7 +1071,7 @@ async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
         await tenancy.acted_for_and_held(named_org, info)
     except PermissionError as e:
         where = "the token's own org" if named_org is None else f"org {org!r}"
-        message = f"cannot {action} {where}: {tenancy.refused_because(e)}"
+        message = f"cannot {action} {where}: {tenancy.refused_because(e, info)}"
         raise HTTPException(
             status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": message}
         ) from e
@@ -1087,7 +1089,6 @@ async def admitted_orgs(info: AuthInfo | None, orgs: Iterable[str]) -> list[str]
     read naming no org keeps to these, as if the others held no rows; the first check that
     cannot be read raises its 503 and ends the others, so the read never answers for part
     of its orgs."""
-    from server.auth import authz
     from server.core.naming import named
 
     spanned = sorted(set(orgs))
@@ -1135,7 +1136,10 @@ def refuse_foreign_org(info: AuthInfo | None, org: str, action: str) -> None:
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
-                "message": f"cannot {action} org {org!r} from org {info.org!r}",
+                "message": unwielded_note(
+                    f"cannot {action} org {org!r} from org {info.org!r}",
+                    authz.wielding_admits(info),
+                ),
             },
         )
 

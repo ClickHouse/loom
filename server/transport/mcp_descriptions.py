@@ -96,8 +96,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "returns in ~50 ms and extracts in the background (search/ask "
         "report `pending_extraction` until it lands). Poll its `queue_id` with "
         "memory.extraction_status_mine and replay a failed one with "
-        "memory.extraction_retry_mine. `recalled_keys`: keys "
-        "your reads served this session; restating one is an echo, skipped."
+        "memory.extraction_retry_mine."
     ),
     "memory.get": (
         "WHAT: Fetch one memory by exact `memory_key`.\n"
@@ -2088,13 +2087,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order: conflicts, rows whose verification went stale, then proposals. A kind gives "
-        "its total, why its rows wait, and the op and role that settle them (`settle_op`, "
-        "`settle_role`). `kinds` names the kinds to list (omitted: all; `[]`: totals only). "
-        "`items` are memory rows, each kind's most served key first, with who verified the "
-        "row and its served reads over `window_days`, never its value; `entries` are waiting "
-        "things that are not memory rows. `not_listed` names a kind that was not read, by "
-        "role or by a failed read, with no total. `served_recorded: false`: the namespace "
+        "order: conflicts, rows whose verification went stale, reviews that need a person, "
+        "then proposals. A kind gives its total, why its rows wait, and the op and role that "
+        "settle them (`settle_op`, `settle_role`). `kinds` names the kinds to list (omitted: "
+        "all; `[]`: totals only). `items` are memory rows, each kind's most served key "
+        "first, with who verified the row and its served reads over `window_days`, never its "
+        "value; `entries` are waiting things that are not memory rows: a review names the "
+        "item under stewardship and its state. `not_listed` names a kind that was not read, "
+        "by role or by a failed read, with no total. `served_recorded: false`: the namespace "
         "recorded no served read, so the order is by last write."
     ),
     "namespace.summary": (
@@ -2482,14 +2482,15 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # kind's count.
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order: conflicts, rows whose verification went stale, then proposals. A call lists "
-        "one kind at most: with no `kinds` it returns each kind's `total`, why it waits and "
-        "the role that settles it (`settle_role`), and no rows; `kinds` set to one kind's "
-        "name adds at most five of its rows. A kind is listed whole only when its "
-        "`truncated` is false. `items` are memory rows, the most served key first: the row, "
-        "who verified it and its key's served reads over `window_days`, never its value. "
-        "`entries` are waiting things that are not memory rows. `not_listed` names a kind "
-        "that was not read, by role or by a failed read; it has no total. "
+        "order: conflicts, rows whose verification went stale, reviews that need a person, "
+        "then proposals. A call lists one kind at most: with no `kinds` it returns each "
+        "kind's `total`, why it waits and the role that settles it (`settle_role`), and no "
+        "rows; `kinds` set to one kind's name adds at most five of its rows. A kind is "
+        "listed whole only when its `truncated` is false. `items` are memory rows, the most "
+        "served key first: the row, who verified it and its key's served reads over "
+        "`window_days`, never its value. `entries` are waiting things that are not memory "
+        "rows: a review names the item under stewardship and its state. `not_listed` names "
+        "a kind that was not read, by role or by a failed read; it has no total. "
         "`served_recorded: false`: the namespace recorded no served read, so the order is "
         "by last write; it does not say that nothing was read."
     ),

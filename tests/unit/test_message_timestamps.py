@@ -19,7 +19,7 @@ import pytest
 from server.memory.api.models_bulk import MemorySetFromMessagesInput, _Message
 from server.memory.app.ask.rendering import _recorded_date
 from server.memory.app.extract import ExtractedFact
-from server.memory.app.extract.dates import apply_message_timestamps
+from server.memory.app.extract.dates import apply_message_timestamps, cited_turn_iso
 from server.memory.app.extract.handler import _message_dict
 from server.memory.app.extract.turns import _format_messages
 
@@ -257,3 +257,29 @@ def test_a_fact_dated_only_by_its_turn_is_compared_with_stored_memories(
         [],
         ["The parser is recursive."],
     ]
+
+
+def test_a_later_segment_fact_still_cites_the_turn_that_dated_it() -> None:
+    """A long capture is extracted one segment at a time: a fact is dated from its
+    segment's messages, then its indices are shifted to the whole conversation. The
+    shifted indices name the same turn, so the fact still reads as dated by its turn."""
+    from server.llm.client import LLMResult
+    from server.memory.app.extract import ExtractionResult, _message_stamp
+    from server.memory.domain.extracted_facts import _merge_extractions
+
+    messages = [
+        {"role": "user", "content": "first", "timestamp": "2024-10-01T08:10"},
+        {"role": "assistant", "content": "second", "timestamp": "2024-10-01T08:12"},
+        {"role": "user", "content": "third", "timestamp": "2024-10-01T09:30"},
+    ]
+
+    def _segment(start: int) -> tuple[int, ExtractionResult]:
+        fact = ExtractedFact("k", "A fact.", source_message_indices=[0])
+        llm = LLMResult(text="", tokens_in=0, tokens_out=0, provider="p", model="m")
+        return start, ExtractionResult(apply_message_timestamps([fact], messages[start:]), llm)
+
+    merged = _merge_extractions([_segment(0), _segment(2)])
+    stamps = [_message_stamp(m) for m in messages]
+    assert [f.source_message_indices for f in merged.facts] == [[0], [2]]
+    assert [f.valid_at for f in merged.facts] == ["2024-10-01T08:10:00", "2024-10-01T09:30:00"]
+    assert all(cited_turn_iso(f.source_message_indices, stamps) == f.valid_at for f in merged.facts)

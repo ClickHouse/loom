@@ -782,7 +782,8 @@ async def test_every_prerequisite_is_listed_once_with_who_changes_it(
         | _gates_called(curator_questions)
         | _gates_called(curator_drafts)
     )
-    assert called == reads - {"deployment_on"}
+    # `counts_ready` stops no pass: without it a pass runs and stores no finding counts.
+    assert called == (reads - {"deployment_on"}) | {"counts_ready"}
     (row,) = [w for w in registry._WORKERS if w.name == worker.WORKER]
     assert row.module == worker.__name__
     for switch in (False, True):
