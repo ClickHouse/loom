@@ -6,12 +6,16 @@ which limits. A host, an agent or a client program, opens one with
 `knowledge.corrections.open` and reads it with `knowledge.corrections.get`. A host that
 stopped opens the same inputs again and gets the same record back.
 The host records each stage of its work with `knowledge.corrections.checkpoint` and ends
-the correction with a result through `knowledge.corrections.close`.
+the correction with a result through `knowledge.corrections.close`. A correction that
+found something wrong ends with a [change plan](#change-plans): the rows to change, what
+each would say and the evidence for it.
 `knowledge.corrections.list` lists a namespace's corrections with the stopped ones
-marked, and `knowledge.corrections.cancel` ends an open one with a reason.
+marked, and `knowledge.corrections.cancel` ends an open one, or rejects a plan, with a
+reason.
 
-A correction changes no memory and no document. It is the record a later write names as
-its reason; the fix itself is an ordinary memory or document write. It is not a
+A correction changes no memory and no document, and neither does its plan. It is the
+record a later write names as its reason; the fix itself is an ordinary memory or
+document write. It is not a
 [knowledge report](knowledge-reports.md) either: a report is one person's statement that
 something is wrong, and a correction is the work that looks into reports, facts and
 documents.
@@ -199,11 +203,15 @@ with at most 8 reads open at a time.
 1 to 500 characters, screened as a cancel's is. Only the opener calls it, with the
 answers a checkpoint gives anyone else. The call is not audited.
 
-| `result`               | Means                                  |
-| ---------------------- | -------------------------------------- |
-| `no_correction_needed` | the investigation found nothing to fix |
-| `evidence_unavailable` | the evidence needed could not be read  |
-| `budget_exhausted`     | the work or the spend allowed ran out  |
+| `result`               | Means                                    |
+| ---------------------- | ---------------------------------------- |
+| `no_correction_needed` | the investigation found nothing to fix   |
+| `evidence_unavailable` | the evidence needed could not be read    |
+| `budget_exhausted`     | the work or the spend allowed ran out    |
+| `awaiting_review`      | the investigation proposes a change plan |
+
+`awaiting_review` takes `plan`, and `plan` goes with no other result: either without the
+other is refused with 422 `VALIDATION_FAILED`.
 
 | The correction is               | The call                                                                           |
 | ------------------------------- | ---------------------------------------------------------------------------------- |
@@ -212,8 +220,144 @@ answers a checkpoint gives anyone else. The call is not audited.
 | `closed` with another `result`  | is refused with 409 `PRECONDITION_FAILED`, `reason: "state"`, `state` and `result` |
 | `cancelled`                     | is refused with 409, `reason: "state"` and `state`                                 |
 
-A result is final: a closed correction takes no stage, no second result and no cancel,
-and the next open of the same inputs is a new attempt.
+A close that carries a plan is the same result only when the plan is the stored one: the
+same item names, actions, targets, values, `conflicting`, `supports` and `resolves`, and
+for each item the same set of cited namespace, address and revision. A repeat of it
+answers the stored correction with the stored `plan_sha256`, so a host whose reply was
+lost sends the call again. Any other plan is another result.
+
+A result is final: a closed correction takes no stage and no second result. A correction
+closed without a plan takes no cancel, and the next open of its inputs is a new attempt.
+A correction whose plan awaits review or is applied in part is still its opener's: the
+next open of the same inputs returns it, with `resumed: true`, the same `correction_id`
+and the same `plan_sha256`.
+
+## Change plans
+
+A plan is 1 to 10 items. Each item changes one memory row and names the evidence for the
+change. The plan is stored with the result in one version, and nothing in it is served to
+a search, a context pack or a recall: it is a record for the opener and the namespace's
+admins until a reviewer decides it.
+
+| Field         | Holds                                                                                                                                                |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `item`        | the item's name, unique in the plan: 1 to 64 letters, digits, `_`, `.` and `-`, starting with a letter or a digit                                    |
+| `action`      | `revise`, a new version of a memory row, or `add`, a row under a key that holds none                                                                 |
+| `target`      | `revise`: `memory_id`, `version` (an integer or its decimal text) and `content_sha256`, as `memory.get` or `memory.get_by_id` served them            |
+|               | `add`: `memory_key`, and `memory_type` (default `semantic`), `agent`, `user_id` and `session_id` (each default `-`); `agent: "*"` is refused         |
+| `value`       | the proposed content, as `memory.set` takes `value`                                                                                                  |
+| `citations`   | quotes from documents, each a reference and the quoted words, as [`knowledge.citations.check`](../features/knowledge.md#checking-a-quote) takes them |
+| `conflicting` | up to 10 [references](#references) to what contradicts the change; a document may be named at a revision, `document:<source URI>@<revision>`         |
+| `supports`    | up to 10 references to what supports it, in the same form                                                                                            |
+| `resolves`    | up to 10 ids of the knowledge reports the change resolves                                                                                            |
+
+The plan cites at most 50 quotes in all, in at most 4 namespaces with the correction's
+own counted, and keeps at most 16 KiB of references. Past a bound the call is refused
+with 422 and `reason` `too_many_citations`, `too_many_namespaces` or
+`references_too_large`. Two items that name the same row, or the same key to add, are
+refused with `reason: "duplicate_target"`.
+
+### Checks at submission
+
+The checks run under the author's token, in this order. The first one that fails refuses
+the call, names the item in `item`, and stores nothing: the correction stays `open`.
+
+1. **The target.** A `revise` reads the row as `memory.get_by_id` reads it, in the
+   correction's namespace. A row that does not exist, is in another namespace or is not
+   the author's to read is one answer: 409 `PRECONDITION_FAILED`,
+   `reason: "target_not_found"`. A row at another version or hash is 409
+   `target_changed`, and a proposal that awaits review 409 `target_not_served`. An `add`
+   whose key holds a row under that identity is 409 `key_holds_row`. A `revise` whose
+   value is what the row holds is 422 `no_change`. A definition, a procedure and a key
+   under `definition/` are 422 `type_not_supported`: each has its own review path.
+2. **Shared documents.** An item whose target is in the namespace-wide scope (`user_id`
+   and `session_id` both `-`) is read by every reader of the namespace, so it cites only
+   the namespace's own shared documents. A citation of another namespace's document, or
+   of a document written for one user, is 422 `citation_not_shared` with its `index`.
+3. **The citations.** One quote check covers every citation of the plan. A quote found
+   in the cited revision is kept as a token. A quote that is not in the cited revision
+   is counted and not kept. A citation the check could not compare is 422
+   `citation_unchecked` with the check's reason in `check_reason` (`superseded`,
+   `missing`, `unreadable`, `too_large`, `revision_not_recorded`, `quote_too_short`,
+   `over_budget` or `kind_not_checked`) and its `index` in the item: the author has just
+   read the document and can fix the citation.
+4. **Support.** Every supporting and conflicting reference is read under the author's
+   token. One that does not exist and one the author cannot read are one answer: 422
+   `reference_not_found` with `field` and `index`. An item then needs a quote that was
+   found, or a report among its `supports`; without either it is 422 `unsupported`.
+5. **Reports to resolve.** Each `resolves` entry is a report among the correction's
+   inputs or the item's `supports`, on a memory row a `revise` item of the plan revises:
+   the report's identity tuple and `target_key` are that row's. A report on a document,
+   on another row or with no target, and one the author cannot read, is 422
+   `report_not_resolved_by_plan`.
+6. **The write.** Each item is judged by a dry run of the `memory.set` it would become. A
+   `revise` writes under the row's identity, key and type with the row's own tags,
+   entities, confidence, pin and validity, on the condition that the row still holds the
+   named content; an `add` writes only where the key holds no row. A refusal of the
+   write (the blacklist, a lock, the sensitivity gate, a value over the limit) refuses
+   the plan with the write's own status and code. A text another key already states is
+   409 `already_stated` with that key, and a pinned row that holds or is close to the
+   value is 409 `PINNED_CONFLICT`. The dry run writes nothing, and a namespace's review
+   rule is not consulted by it.
+
+A run, a reflection, a gap, a memory and a document among the `supports` are recorded
+and never suffice: each is a hypothesis about what is wrong, not evidence of what is
+right. A report is a person's statement, and a found quote is the cited document's own
+words. A plan whose every quote missed is stored when it rests on a report.
+
+### What is stored
+
+The row keeps each item with its target as the server read it (the row's id, version,
+hash, key, type and identity tuple), the proposed value, the three lists, and in place of
+the citations one reference per cited document revision:
+`{kind, namespace, key, version, sha256, doc_sha256, recheck, missed}`. `recheck` holds
+the token of each quote that was found and `missed` counts the ones that were not. No
+quoted text and no document text is stored, so erasing a document leaves none of it in a
+plan.
+
+`plan_sha256` is the SHA-256, in hex, of the UTF-8 bytes of the stored plan: the items
+in their order as JSON with sorted keys and no spaces. It is what a reviewer approves.
+`plan_state` is `awaiting_review`, `plan_items` the number of items and `applied_items` 0.
+
+### What a reader is served
+
+`knowledge.corrections.get` serves `plan`, `plan_sha256`, `plan_state`, `plan_items` and
+`applied_items`. Everything below is computed under the reader's token on each read and
+never stored.
+
+| Field                             | Holds                                                                                                                                             |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `item`, `action`, `target`        | as stored; `target.version_text` is the version as a decimal string                                                                               |
+| `proposed`                        | the item's value                                                                                                                                  |
+| `existing`                        | the row's `value`, `version`, `version_text` and `content_sha256` now; `null` for an `add` and for a reader who cannot read the row               |
+| `target_changed`                  | `revise`: whether the row is no longer at the item's version and hash; `add`: whether the key now holds a row; `null` when the row cannot be read |
+| `citations`                       | one entry per kept token, then one per missed quote                                                                                               |
+| `verdict_counts`, `reason_counts` | the item's citations by verdict, always the three verdicts, and by reason                                                                         |
+| `note`                            | what the verdicts mean, the quote check's fixed text                                                                                              |
+| `supports`, `conflicting`         | `{ref, kind, readable}` each; `ref` is `null` for a record the reader cannot read now                                                             |
+| `resolves`                        | the report ids                                                                                                                                    |
+| `readers`                         | `namespace` when the target's `user_id` and `session_id` are both `-`, else `user`                                                                |
+| `affects`                         | a list of one `{kind: "memory", memory_id, memory_key, version_text}`; the id and version are empty for an `add`                                  |
+
+A citation entry is `{namespace, key, version, verdict, reason, passage, quote_spans}`.
+One quote check answers every stored token of the plan. `found` means the quoted words
+are in the cited text, on whole words; it does not mean they support the change. A
+document edited since reads `unchecked` with `superseded`. `passage` is the document's
+text from up to 240 characters before the quote to up to 240 after it, cut back to a
+word boundary at each end, in the form quotes are compared in, and `quote_spans` is the
+quote's `[start, end]` in code points of it. Both are set only on a `found` entry: the
+passage is cut from the text that verdict was reached on. A missed quote reads
+`not_in_cited_revision`.
+
+A document is named only when the reader's check read it: the verdict is `found` or
+`not_in_cited_revision`, or `unchecked` as `superseded` or `too_large`. Otherwise
+`namespace`, `key` and `version` are `null`, so a reader who cannot read a cited document
+gets a verdict and a reason and no address, revision or hash. No entry carries a token or
+a hash.
+
+A correction opened on a report about a document ends with a plan that resolves nothing,
+or with `no_correction_needed` and the document named as a gap in a stage: a plan
+changes memory rows, and a report is resolved only by a `revise` of the row it is about.
 
 ## Listing
 
@@ -253,27 +397,35 @@ that long. Opening the same inputs again resumes it.
 
 `actions` lists the review calls the caller may make on the correction now, each named
 by its op's last word, and `action_reasons` gives one reason code for each review call
-that is not offered. `cancel` is offered while the correction is `open`; on a closed or
+that is not offered. `cancel` is offered while the correction is `open`, and on a closed
+one while its plan is `awaiting_review` or `partly_applied`; on any other closed or
 cancelled one `action_reasons.cancel` is `state`. The host's own steps are never listed.
 
 ## Cancelling
 
-`knowledge.corrections.cancel` ends an open correction. Its opener and the admins of the
-namespace may call it. Anyone else gets 404 `RESOURCE_NOT_FOUND`, the answer for an id
-that does not exist, before any claim is taken.
+`knowledge.corrections.cancel` ends an open correction, and rejects the plan of a closed
+one. Its opener and the admins of the namespace may call it. Anyone else gets 404
+`RESOURCE_NOT_FOUND`, the answer for an id that does not exist, before any claim is
+taken.
 
 `reason` is required: 1 to 500 characters once trimmed. Text that reads as a credential,
 a card or identity number or a stated PIN is refused with 422 `VALIDATION_FAILED`,
 `reason: "sensitive_text"` and `field: "reason"`, and nothing is stored.
 
-| The correction is | The call                                                                  |
-| ----------------- | ------------------------------------------------------------------------- |
-| `open`            | writes the next version: `state` `cancelled`, the reason and `decided_by` |
-| `cancelled`       | answers the stored correction and writes nothing, whatever its reason     |
-| `closed`          | is refused with 409 `PRECONDITION_FAILED`, `reason: "state"` and `state`  |
+| The correction is                                        | The call                                                                                             |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `open`                                                   | writes the next version: `state` `cancelled`, the reason and `decided_by`                            |
+| `cancelled`                                              | answers the stored correction and writes nothing, whatever its reason                                |
+| `closed`, its plan `awaiting_review` or `partly_applied` | writes the next version: `plan_state` `rejected`, `decided_by` and the reason                        |
+| `closed`, its plan `rejected`                            | answers the stored correction and writes nothing, whatever its reason                                |
+| `closed` with no plan, or its plan `applied` or `stale`  | is refused with 409 `PRECONDITION_FAILED`, `reason: "state"`, `state` and, with a plan, `plan_state` |
 
-`decided_by` is the person behind the cancelling token, folded onto one spelling, also
-when the opener cancels. A token no person stands behind (an agent's own account) stores
+A rejection keeps the correction `closed` with its result, its `reason` and its plan; the
+rejecter's reason is stored as `decision_reason`. After it the next open of the same
+inputs is a new attempt.
+
+`decided_by` is the person behind the cancelling or rejecting token, folded onto one
+spelling, also when the opener cancels. A token no person stands behind (an agent's own account) stores
 its own subject, and a call with no token stores `-`. The answer is the
 correction as `knowledge.corrections.get` serves it to the caller. The call is audited.
 
@@ -296,6 +448,10 @@ opener creates the next attempt.
 | An external label         | 200 characters                    |
 | An external address       | 500 characters                    |
 | `cost.usd` of one stage   | 0 to 1000                         |
+| Items of one plan         | 1 to 10                           |
+| Citations of one plan     | 50, in at most 4 namespaces       |
+| References a plan keeps   | 16 KiB                            |
+| References in one list    | 10                                |
 
 `limits.max_refs` bounds the inspected references and the external sources of all stages
 together, so the row stays bounded.
@@ -325,12 +481,21 @@ of them in lower case with every spelling of the user.
 external labels and addresses and the opener's reason: no document text and no memory
 value.
 
+`plan` is the JSON text `plan_sha256` is taken over. It holds references and the author's
+proposed values: no document text and no quote. The version that stores a plan adds to
+`people` the filer of each report among its `supports` and `resolves`, the user of each
+record its references name and the `user_id` of each target, and adds those reports to
+`report_ids`.
+
 ### Writes
 
 One writer at a time opens an opener's input set: the open holds a claim on the id base
 for the read of the newest attempt and the insert. A checkpoint, a close and a cancel hold the
 same claim for their read of the correction and their insert, so two cancels at once
-write one version and two stages at once are both kept. A claim that stays held answers
+write one version and two stages at once are both kept. A plan's checks run before the
+claim is taken; the correction is read again under the claim, so a plan checked while a
+cancel landed is refused as a close of a cancelled correction is, and a close and a
+cancel at once leave one final state. A claim that stays held answers
 503 `OVERLOADED` with `retry_after_s: 1`.
 
 Every correction write of one organisation runs inside one write fence,
@@ -370,6 +535,12 @@ delete again after the first older replica serves, or accept no erasure request 
 this build serves again: an erasure the older build completes leaves the table
 ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
+A build that does not know change plans refuses `result: "awaiting_review"` with 422 and
+refuses a cancel of a closed correction with 409, so a plan is submitted and rejected
+only through a build that knows them. It serves a correction that holds a plan without
+the plan, and its open of the same inputs returns that correction while the plan awaits
+review.
+
 ## Without the dashboard
 
 No dashboard page shows corrections. The generated SDKs carry the six ops
@@ -394,9 +565,14 @@ and the age of its last write, then the `--cursor` of the next page when there i
 one report. `show` prints the correction with each input's kind, reference and revision
 (an input the caller cannot read prints as its kind and "not readable by you"), one line
 a stage, who cancelled it, and each review call with the reason for one that is not
-offered. A stage's line holds its position and name, its outcome, how many references it
+offered. For a plan it prints each item's name, action, target key and version and who
+reads the row, a unified diff of the row's content now and the proposed content, one
+line a citation with its verdict (and "a document you cannot read" where the document is
+withheld), the supporting and conflicting references and the reports it resolves, then
+the plan's state and `Plan hash:`. A passage is printed only with `--json`. A stage's line holds its position and name, its outcome, how many references it
 read and how many are gaps, how many external sources it names, its cost with who
 measured it (`$0.42 reported`) and its reason. `cancel`
-is a dry run that sends nothing unless it is given `--apply`. Each command takes `--json`
+is a dry run that sends nothing unless it is given `--apply`, and prints `rejected` when
+it rejected a plan. A plan is submitted as the `plan` of the close's JSON body. Each command takes `--json`
 for the operation's answer and exits 1 when the server refuses the call or no correction
 the caller can read has the id.

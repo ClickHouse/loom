@@ -7327,6 +7327,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # or more text compared than one document may hold, up to 2 MiB. Priced at those
     # bounds with bench/knowledge_citations_cost.py.
     "knowledge.citations.check": {"bulk": 750},
+    # "plan": a close that submits a change plan, or a get that serves one, which adds one
+    # quote check of at most 50 citations under the caller's token and a read of each
+    # item's target row. Not measured.
+    "knowledge.corrections.close": {"plan": 800},
+    "knowledge.corrections.get": {"plan": 800},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. Not measured.

@@ -1,4 +1,5 @@
-"""`loom corrections`: list a namespace's corrections, read one, and cancel an open one.
+"""`loom corrections`: list a namespace's corrections, read one, cancel an open one and
+reject a change plan.
 
   loom corrections list --namespace team
   loom corrections list --namespace team --state open --interrupted
@@ -27,12 +28,23 @@ name, its outcome, how many references it read and how many are gaps (missing or
 readable), how many external sources it names, its cost with who measured it (`$0.42
 reported`), and its reason.
 
-`cancel` ends an open correction with `--reason`, which is stored with it. Without
-`--apply` nothing is sent: the command prints what it would send, or with `--json` the
-operation's arguments. A cancelled correction is not resumed: the next open of the same
-inputs is a new attempt. A host's own steps take a JSON body: `loom call
-knowledge.corrections.open`, `loom call knowledge.corrections.checkpoint` and `loom call
-knowledge.corrections.close`, each with `--namespace` and `--data @file.json`.
+For a correction that ends in a change plan, `show` then prints each change: its name,
+its action, the key and version it changes and who reads that row; a unified diff of the
+row's content now and the proposed content (a string as it is, any other value as JSON
+with sorted keys); one line a citation, `<key>@<revision>  <verdict>` with the reason in
+brackets, as your token checks it now ("a document you cannot read" where the document
+is withheld); the citations by verdict; the supporting and conflicting references and
+the reports the change resolves. The plan's state and `Plan hash:` follow: the hash is
+what a reviewer approves. The text around a quote is printed only with `--json`.
+
+`cancel` ends an open correction with `--reason`, which is stored with it; on a
+correction whose plan awaits review or is applied in part it rejects the plan and prints
+`rejected`. Without `--apply` nothing is sent: the command prints what it would send, or
+with `--json` the operation's arguments. A cancelled correction and one whose plan was
+rejected are not resumed: the next open of the same inputs is a new attempt. A host's
+own steps take a JSON body: `loom call knowledge.corrections.open`, `loom call
+knowledge.corrections.checkpoint` and `loom call knowledge.corrections.close` (a plan is
+the body's `plan`), each with `--namespace` and `--data @file.json`.
 
 `--json` prints the operation's answer.
 
@@ -45,6 +57,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import difflib
 import json
 import sys
 from collections.abc import Mapping
@@ -65,7 +78,7 @@ PLAN_STATES = ("awaiting_review", "partly_applied", "applied", "rejected", "stal
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "corrections",
-        help="list a namespace's corrections, read one, and cancel an open one",
+        help="list a namespace's corrections, read one, cancel one and reject a change plan",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -110,11 +123,16 @@ def add_parser(sub: Any) -> None:
     )
     listing.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(listing)
-    show = action("show", "one correction with its inputs and the review calls you may make")
+    show = action(
+        "show", "one correction with its inputs, its change plan and the review calls you may make"
+    )
     show.add_argument("correction_id", metavar="CORRECTION_ID", help="the correction's id")
     show.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(show)
-    cancel = action("cancel", "end an open correction with a reason; a dry run without --apply")
+    cancel = action(
+        "cancel",
+        "end an open correction, or reject a change plan, with a reason; a dry run without --apply",
+    )
     cancel.add_argument("correction_id", metavar="CORRECTION_ID", help="the correction's id")
     cancel.add_argument(
         "--reason", required=True, metavar="TEXT", help="why, stored with the correction"
@@ -200,10 +218,75 @@ def _stage_line(position: int, stage: Mapping[str, Any]) -> str:
     return "    " + "  ".join(cells)
 
 
+def _content(value: Any) -> list[str]:
+    """Content as the diff shows it: a string as it is, any other value as JSON with
+    sorted keys."""
+    text = value if isinstance(value, str) else json.dumps(value, indent=2, sort_keys=True)
+    return text.splitlines()
+
+
+def _citation_line(citation: Mapping[str, Any]) -> str:
+    """`<key>@<revision>  <verdict>`, the reason in brackets; no key where the document
+    is withheld."""
+    where = "a document you cannot read"
+    if citation.get("key"):
+        where = f"{_line(citation['key'])}@{_line(citation.get('version', '-'))}"
+    reason = f" [{_line(citation['reason'])}]" if citation.get("reason") else ""
+    return f"        {where}  {_line(citation.get('verdict') or '-')}{reason}"
+
+
+def _references(entries: Any) -> str:
+    """References on one line; one the reader cannot read prints as its kind."""
+    named = [
+        _line(r["ref"]) if r.get("ref") else f"a {_line(r.get('kind') or 'record')} you cannot read"
+        for r in entries or []
+        if isinstance(r, Mapping)
+    ]
+    return ", ".join(named) or "-"
+
+
+def _item_lines(item: Mapping[str, Any]) -> list[str]:
+    """One change of a plan: its name, action, target and readers, the diff of the row's
+    content now and the proposed content, its citations and their counts, its
+    references and the reports it resolves."""
+    stated = item.get("target")
+    target: Mapping[str, Any] = stated if isinstance(stated, Mapping) else {}
+    revises = item.get("action") == "revise"
+    at = f"version {_line(target.get('version_text') or '-')}" if revises else "a new key"
+    lines = [
+        f"    {_line(item.get('item') or '-')}  {_line(item.get('action') or '-')}"
+        f"  {_line(target.get('memory_key') or '-')}  {at}"
+        f"  readers: {_line(item.get('readers') or '-')}"
+    ]
+    existing = item.get("existing")
+    if revises and not isinstance(existing, Mapping):
+        lines.append("      the row is not readable by you")
+    elif item.get("target_changed"):
+        lines.append("      the row has changed since the plan was written")
+    before = _content(existing.get("value")) if isinstance(existing, Mapping) else []
+    diff = difflib.unified_diff(
+        before, _content(item.get("proposed")), "existing", "proposed", lineterm=""
+    )
+    lines += [f"      {_line(row)}" for row in diff]
+    cited = [c for c in item.get("citations") or [] if isinstance(c, Mapping)]
+    if cited:
+        counts = item.get("verdict_counts") or {}
+        lines.append(
+            "      citations     "
+            + ", ".join(f"{_line(counts[verdict])} {_line(verdict)}" for verdict in counts)
+        )
+        lines += [_citation_line(c) for c in cited]
+    lines.append(f"      supports      {_references(item.get('supports'))}")
+    lines.append(f"      conflicting   {_references(item.get('conflicting'))}")
+    resolves = ", ".join(_line(r) for r in item.get("resolves") or []) or "-"
+    lines.append(f"      resolves      {resolves}")
+    return lines
+
+
 def render_show(correction: Mapping[str, Any]) -> str:
     """One correction: its state, result and reason, its opener and attempt, its limits,
-    each input, each stage, who cancelled it, and each review call with whether it is
-    offered."""
+    each input, each stage, each change of its plan with the plan's state and hash, who
+    cancelled it or rejected its plan, and each review call with whether it is offered."""
     limits = correction.get("limits") or {}
     lines = [
         _line(correction.get("correction_id")),
@@ -225,8 +308,17 @@ def render_show(correction: Mapping[str, Any]) -> str:
     if stages:
         lines.append("  stages")
         lines += [_stage_line(n, stage) for n, stage in enumerate(stages, start=1)]
+    changes = [i for i in correction.get("plan") or [] if isinstance(i, Mapping)]
+    if changes:
+        lines.append("  plan")
+        for item in changes:
+            lines += _item_lines(item)
+        lines.append(f"  plan state      {_plan(correction)}")
+        lines.append(f"  Plan hash: {_line(correction.get('plan_sha256') or '-')}")
     if correction.get("state") == "cancelled":
         lines.append(f"  cancelled by    {_line(correction.get('decided_by') or '-')}")
+    if correction.get("plan_state") == "rejected":
+        lines.append(f"  rejected by     {_line(correction.get('decided_by') or '-')}")
     lines.append("  review calls")
     lines += [f"    {_line(name):<10}  offered" for name in correction.get("actions") or []]
     lines += [
@@ -286,6 +378,8 @@ def _cancel(args: argparse.Namespace, base_url: str | None) -> int:
     correction = answer.get("correction") or {}
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
+    elif correction.get("plan_state") == "rejected":
+        print(f"rejected: {_line(correction.get('correction_id'))}")
     else:
         print(
             f"{_line(correction.get('state'))}: {_line(correction.get('correction_id'))}"

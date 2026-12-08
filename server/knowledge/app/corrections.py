@@ -5,12 +5,14 @@ reflections. Each input is read under the caller's own token and kept as a refer
 with the revision and content hash read, never its text. The same opener opening the
 same inputs again gets the stored correction back, so a host that stopped resumes it.
 The opener records each stage of the work with what it inspected, what it read outside
-Loom, its outcome and its cost, and closes the correction with a coded result.
+Loom, its outcome and its cost, and closes the correction with a coded result. A
+correction that found something wrong is closed `awaiting_review` with a change plan
+(`server.knowledge.app.correction_plan`).
 The opener and the namespace's admins read a correction, list the namespace's
-corrections (an opener their own) and cancel an open one with a reason; anyone else is
-answered as for an id that does not exist. A correction changes no memory. Rules live in
-`server.knowledge.domain.corrections`, statements in `server.knowledge.store.corrections`
-(docs/architecture/corrections.md).
+corrections (an opener their own), cancel an open one and reject a plan with a reason;
+anyone else is answered as for an id that does not exist. A correction changes no memory.
+Rules live in `server.knowledge.domain.corrections`, statements in
+`server.knowledge.store.corrections` (docs/architecture/corrections.md).
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from server.knowledge.api.models_corrections import (
     CorrectionInput,
     CorrectionLimits,
     CorrectionListItem,
+    CorrectionPlanItemServed,
     CorrectionStage,
     KnowledgeCorrectionsCancelInput,
     KnowledgeCorrectionsCancelOutput,
@@ -54,7 +57,9 @@ from server.knowledge.api.models_corrections import (
     KnowledgeCorrectionsOpenInput,
     KnowledgeCorrectionsOpenOutput,
 )
+from server.knowledge.app import correction_plan as plans
 from server.knowledge.app import record_writes, report_refs
+from server.knowledge.domain import correction_plan as plan_rules
 from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
 from server.memory.app.provenance import writer_actor
@@ -105,10 +110,13 @@ def _refusal(
 
 
 def _served(
-    row: dict[str, Any], inputs: list[dict[str, Any]], stages: list[dict[str, Any]]
+    row: dict[str, Any],
+    inputs: list[dict[str, Any]],
+    stages: list[dict[str, Any]],
+    plan: list[dict[str, Any]],
 ) -> Correction:
-    """A stored version as the wire serves it, with `inputs` and the `stages`' inspected
-    references as this reader may see them."""
+    """A stored version as the wire serves it, with `inputs`, the `stages`' inspected
+    references and the `plan`'s items as this reader may see them."""
     limits = json.loads(row["limits"])
     offered, refused = rules.actions(row)
     updated_at = to_naive_utc(row["updated_at"])
@@ -135,6 +143,11 @@ def _served(
         ),
         actions=offered,
         action_reasons=refused,
+        plan=[CorrectionPlanItemServed(**item) for item in plan],
+        plan_sha256=row["plan_sha256"],
+        plan_state=row["plan_state"],
+        plan_items=int(row["plan_items"]),
+        applied_items=int(row["applied_items"]),
         opened_at=row["opened_at"],
         updated_at=row["updated_at"],
     )
@@ -295,17 +308,20 @@ def _opened(row: dict[str, Any], caller: Caller) -> bool:
 
 async def _served_to(row: dict[str, Any], caller: Caller) -> Correction:
     """The correction as `caller`, who reads it, is served it. Every distinct reference
-    of the inputs and the stages is read once under the caller's token, grouped by kind,
-    for `changed_since`. The opener is served each reference as stored; an admin is
-    served one that read finds nothing for with its kind and state alone. An input is
-    read as it is stored, a document's address whole; only a stage's reference names a
-    document's revision after its address."""
+    of the inputs, the stages and the plan is read once under the caller's token,
+    grouped by kind, for `changed_since`. The opener is served each reference as stored;
+    an admin is served one that read finds nothing for with its kind and state alone. An
+    input is read as it is stored, a document's address whole; only a stage's reference
+    names a document's revision after its address. A plan's items are served as
+    `plans.served` computes them for this reader."""
     inputs: list[dict[str, Any]] = json.loads(row["inputs"])
     stages: list[dict[str, Any]] = json.loads(row["stages"])
+    items = plan_rules.stored_items(row["plan"])
     inspected = [i for stage in stages for i in stage["inspected"]]
+    named = {i["ref"] for i in inputs} | {rules.read_ref(i["ref"])[0] for i in inspected}
     now = await report_refs.revisions_now(
         row,
-        sorted({i["ref"] for i in inputs} | {rules.read_ref(i["ref"])[0] for i in inspected}),
+        sorted(named | set(plan_rules.named_refs(items))),
         admin=caller.admin,
         person=caller.person,
     )
@@ -318,6 +334,7 @@ async def _served_to(row: dict[str, Any], caller: Caller) -> Correction:
         row,
         [rules.shown(i, now[i["ref"]], own=own) for i in inputs],
         [{**stage, "inspected": [read(i) for i in stage["inspected"]]} for stage in stages],
+        await plans.served(row, items, now) if items else [],
     )
 
 
@@ -412,26 +429,46 @@ def _cancelled(row: dict[str, Any], reason: str, caller: Caller) -> dict[str, An
     return record_writes.stamped(changed, caller.opener)
 
 
+def _rejected(row: dict[str, Any], reason: str, caller: Caller) -> dict[str, Any]:
+    """The next version of `row` with its plan rejected by `caller` for `reason`: the
+    correction stays closed with its result and its plan, and every other column is the
+    one read. `decided_by` is the rejecter's person, as `_cancelled` stores it."""
+    changed = {
+        **row,
+        "version": int(row["version"]) + 1,
+        "plan_state": plan_rules.REJECTED,
+        "decided_by": caller.person or "-",
+        "decision_reason": reason,
+        "updated_at": _now_ms(),
+    }
+    return record_writes.stamped(changed, caller.opener)
+
+
 async def cancel_correction(
     org: str, namespace: str, correction_id: str, reason: str, caller: Caller
 ) -> KnowledgeCorrectionsCancelOutput:
-    """End an open correction for its opener or an admin of the namespace, with a
-    `reason` that `screened` passed. A cancelled one is answered as stored, whatever the
-    repeat's reason; a closed one is refused with its state. A caller who may not read
-    the correction is answered as for a missing id before any claim is taken."""
+    """End an open correction, or reject the plan of a closed one that awaits review or
+    is applied in part, for its opener or an admin of the namespace, with a `reason`
+    that `screened` passed. A cancelled correction and a rejected plan are answered as
+    stored, whatever the repeat's reason; any other closed one is refused with its state
+    and its plan's. A caller who may not read the correction is answered as for a
+    missing id before any claim is taken."""
     started_s = int(time.time())
     row = await corrections_store.latest(org, namespace, correction_id)
     if row is None or not _reads(row, caller):
         raise _absent()
     async with _claimed(org, namespace, correction_id) as row:
-        if row["state"] != "cancelled":
+        if row["state"] != "cancelled" and row["plan_state"] != plan_rules.REJECTED:
             if "cancel" not in rules.actions(row)[0]:
+                plan_state = {"plan_state": row["plan_state"]} if row["plan_state"] else {}
                 raise PreconditionFailedError(
                     f"a {row['state']} correction cannot be cancelled",
                     reason="state",
                     state=row["state"],
+                    **plan_state,
                 )
-            row = _cancelled(row, reason, caller)
+            end = _cancelled if row["state"] == "open" else _rejected
+            row = end(row, reason, caller)
             await record_writes.fenced_insert(
                 row,
                 started_s,
@@ -442,15 +479,18 @@ async def cancel_correction(
     return KnowledgeCorrectionsCancelOutput(correction=await _served_to(row, caller))
 
 
-async def _own(org: str, namespace: str, correction_id: str, caller: Caller, refusal: str) -> None:
-    """Pass the opener of the correction. A caller who may not read it is answered as
-    for a missing id, and an admin who did not open it with `refusal`: a host's steps
-    are the opener's alone."""
+async def _own(
+    org: str, namespace: str, correction_id: str, caller: Caller, refusal: str
+) -> dict[str, Any]:
+    """Pass the opener of the correction and answer it as stored now. A caller who may
+    not read it is answered as for a missing id, and an admin who did not open it with
+    `refusal`: a host's steps are the opener's alone."""
     row = await corrections_store.latest(org, namespace, correction_id)
     if row is None or not _reads(row, caller):
         raise _absent()
     if not _opened(row, caller):
         raise AuthInsufficientError(refusal)
+    return row
 
 
 def _stage_asked(input: KnowledgeCorrectionsCheckpointInput) -> dict[str, Any]:
@@ -568,17 +608,48 @@ async def _checkpoint(
     return KnowledgeCorrectionsCheckpointOutput(correction=await _served_to(row, caller))
 
 
+def _with_plan(row: dict[str, Any], submitted: plans.Submitted) -> dict[str, Any]:
+    """The columns a submitted plan sets: its text, its hash, its state and item count,
+    and the persons and reports it adds to the ones the row names."""
+    people = {*row["people"], *submitted.people}
+    return {
+        "plan": submitted.plan,
+        "plan_sha256": plan_rules.plan_sha256(submitted.plan),
+        "plan_state": plan_rules.RESULT,
+        "plan_items": submitted.items,
+        "applied_items": 0,
+        "people": sorted(p for p in people if p and p != "-"),
+        "report_ids": list(dict.fromkeys([*row["report_ids"], *submitted.report_ids])),
+    }
+
+
 async def close_correction(
-    org: str, namespace: str, correction_id: str, result: str, reason: str, caller: Caller
+    org: str,
+    namespace: str,
+    correction_id: str,
+    result: str,
+    reason: str,
+    caller: Caller,
+    plan: plans.Asked | None = None,
 ) -> KnowledgeCorrectionsCloseOutput:
     """End the open correction `caller` opened with `result` and a `reason` that
     `screened` passed. A correction closed with that result is answered as stored; one
-    closed with another result or cancelled is refused with its state."""
+    closed with another result or cancelled is refused with its state. `plan` is the
+    change plan of an `awaiting_review` close, as `plans.asked` passed it: it is checked
+    under the caller's token before the claim is taken and stored with the result in one
+    version. A correction that holds another plan is refused as one closed with another
+    result."""
     started_s = int(time.time())
-    await _own(org, namespace, correction_id, caller, "only the opener closes a correction")
+    head = await _own(org, namespace, correction_id, caller, "only the opener closes a correction")
+    submitted = None
+    if plan is not None and head["state"] == "open":
+        submitted = await plans.checked(head, plan, admin=caller.admin, person=caller.person)
     async with _claimed(org, namespace, correction_id) as row:
+        same = plan is None or plan_rules.same_plan(
+            plan_rules.stored_items(row["plan"]), plan.items, plan.cited()
+        )
         try:
-            fresh = rules.takes_result(row, result)
+            fresh = rules.takes_result(row, result, same_plan=same)
         except rules.CorrectionRefused as e:
             raise _refusal(e, row) from e
         if fresh:
@@ -590,6 +661,8 @@ async def close_correction(
                 "reason": reason,
                 "updated_at": _now_ms(),
             }
+            if submitted is not None:
+                closed |= _with_plan(row, submitted)
             row = record_writes.stamped(closed, caller.opener)
             await record_writes.fenced_insert(
                 row,
@@ -665,7 +738,10 @@ async def handle_knowledge_corrections_close(
     # The fleet and the reason are checked before the directory names the caller's person.
     await record_writes.require_rollout(every_replica_stores_corrections, "corrections")
     reason = screened(input.reason, "reason")
+    if (input.result == plan_rules.RESULT) != (input.plan is not None):
+        raise ValidationError("`plan` goes with the result awaiting_review, and only with it")
+    plan = None if input.plan is None else plans.asked(input.org, input.namespace, input.plan)
     caller = await _caller(input.org, input.namespace, reads=False)
     return await close_correction(
-        input.org, input.namespace, input.correction_id, input.result, reason, caller
+        input.org, input.namespace, input.correction_id, input.result, reason, caller, plan
     )

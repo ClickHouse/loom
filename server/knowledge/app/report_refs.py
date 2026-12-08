@@ -112,12 +112,8 @@ async def revisions_now(
     gate = asyncio.Semaphore(READS_AT_ONCE)
 
     async def reports(ids: list[str]) -> dict[str, int]:
-        rows = await reports_store.latest_many(org, namespace, ids)
-        return {
-            f"report:{r['report_id']}": int(r["version"])
-            for r in rows
-            if _reads_report(r, admin=admin, person=person)
-        }
+        found = await readable_reports(org, namespace, ids, admin=admin, person=person)
+        return {f"report:{ident}": int(r["version"]) for ident, r in found.items()}
 
     async def memories(ids: list[str]) -> dict[str, int]:
         from server.memory.app.handlers import live_versions_by_ids
@@ -232,6 +228,15 @@ def _reads_report(row: dict[str, Any], *, admin: bool, person: str | None) -> bo
     person stands behind is no report's filer: with auth off the caller reads as an
     admin."""
     return admin or (bool(person) and row["reporter"] == person)
+
+
+async def readable_reports(
+    org: str, namespace: str, report_ids: list[str], *, admin: bool, person: str | None
+) -> dict[str, dict[str, Any]]:
+    """The reports among `report_ids` the caller reads, each as it is stored, by id, from
+    one statement; one that is absent and one the caller may not read are both left out."""
+    rows = await reports_store.latest_many(org, namespace, report_ids)
+    return {str(r["report_id"]): r for r in rows if _reads_report(r, admin=admin, person=person)}
 
 
 async def _read_report(

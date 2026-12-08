@@ -381,9 +381,9 @@ _CENSUS: tuple[Substrate, ...] = (
         "knowledge_reports.delete",
         sequential=True,
     ),
-    # A correction holds references with revisions and hashes, and names the people it
-    # rests on; the user scope also counts the corrections the user decided, until the
-    # step clears their name from them.
+    # A correction holds references with revisions and hashes and the values its change
+    # plan proposes, and names the people it rests on; the user scope also counts the
+    # corrections the user decided, until the step clears their name from them.
     Substrate(
         "loom.corrections",
         "1",

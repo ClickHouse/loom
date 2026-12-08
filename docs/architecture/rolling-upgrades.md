@@ -2288,6 +2288,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      mixed-version gate checks what each build answers to a list with `known_as_of`
      and with `as_of`.
 
+130. **A correction's change plan** (`plan` on `knowledge.corrections.close` with the
+     result `awaiting_review`, the plan fields of `knowledge.corrections.get`, a
+     rejection through `knowledge.corrections.cancel`; no migration, the plan columns
+     are in `loom.corrections` since migration 150): N-1 does not know the result. Its
+     `knowledge.corrections.close` refuses `awaiting_review` with 422 and its
+     `knowledge.corrections.cancel` refuses a closed correction with 409, so a plan is
+     submitted and rejected only through N: send the call again through N. N-1 serves a
+     correction that holds a plan with its `result` and without the plan, its hash and
+     its state, lists it with `plan_state` and the two counts, and returns it to an
+     open of the same inputs while the plan awaits review, as N does. Every version N-1
+     writes is of an open correction, which holds no plan, so N-1 changes no plan
+     column, and its erasure steps delete a correction a plan rests on by the same
+     `people` column. N reads the stored references as untrusted text and answers every
+     verdict from a check under the reader's token. No gate holds the rollout, and a
+     rollback leaves the stored plans in place, unread.
+     `tests/integration/test_corrections.py` checks the plan; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

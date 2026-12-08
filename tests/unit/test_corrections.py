@@ -1024,7 +1024,7 @@ def test_an_input_document_is_read_at_its_address_whole(
 
 def test_the_results_are_distinct_and_final(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(set(rules.RESULTS)) == 3 and "awaiting_review" not in rules.RESULTS
-    assert typing.get_args(CorrectionResultWire) == rules.RESULTS
+    assert typing.get_args(CorrectionResultWire) == (*rules.RESULTS, "awaiting_review")
     asked = {"stage": "s", "outcome": "completed", "reason": "", "inspected": [], "external": []}
     asked |= {"outputs": [], "cost": {}}
     limits = json.dumps({"max_stages": 20, "max_refs": 50, "max_usd": 0})
@@ -1066,8 +1066,11 @@ def test_the_results_are_distinct_and_final(store: _Store, monkeypatch: pytest.M
         assert (detail["reason"], detail["state"]) == ("state", "cancelled")
         assert "result" not in detail
     assert len(store.inserts) == inserts == written + 2
-    with pytest.raises(PydanticValidationError):
+    # The fourth result takes a plan, and a plan goes with no other result.
+    with pytest.raises(ValidationError):
         _close(cid, "awaiting_review")
+    with pytest.raises(PydanticValidationError):
+        _close(cid, "applied")
 
 
 def test_only_the_opener_records_a_stage_and_closes(
@@ -1385,6 +1388,9 @@ def test_the_correction_modules_import_no_model_client() -> None:
         "server/knowledge/domain/corrections.py",
         "server/knowledge/store/corrections.py",
         "server/knowledge/app/corrections.py",
+        "server/knowledge/domain/correction_plan.py",
+        "server/knowledge/app/correction_plan.py",
+        "server/knowledge/app/citation_passage.py",
         "server/knowledge/app/record_writes.py",
         "server/knowledge/app/report_refs.py",
         "server/knowledge/api/models_corrections.py",
