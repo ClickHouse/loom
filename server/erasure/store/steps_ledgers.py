@@ -776,6 +776,20 @@ async def delete_chunk_vector_state_by_namespace(
     return n
 
 
+async def delete_chunk_vector_build_row(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> None:
+    """The namespace's `build` row alone (a status word, counters and a cursor that is a
+    copy of a `loom.chunks` key). The slot is in the predicate, so a `method` or a
+    `reset` row written while the delete runs stays."""
+    await erasure_mutations.run_lightweight_delete(
+        "loom.chunk_vector_state",
+        where="org = {org:String} AND namespace = {ns:String} AND slot = 'build'",
+        params={"org": org, "ns": namespace},
+        ch=ch,
+    )
+
+
 async def delete_memory_drops_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
