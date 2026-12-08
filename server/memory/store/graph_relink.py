@@ -325,7 +325,7 @@ async def retired_page(
     """The next `limit` rows of the namespace retired behind another row and not
     deleted, after the row `after` names (its agent, user, session and memory key; the
     first ones when it is empty), in the memory table's order. With `since`, only the
-    rows retired from then on."""
+    rows retired from then on, and a row retired as of a later date until that date."""
     columns = ("agent", "user_id", "session_id", "memory_key")
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     where = written = ""
@@ -333,9 +333,11 @@ async def retired_page(
         where = f"AND ({_past(columns)})"
         params.update({f"after_{i}": value for i, value in enumerate(after)})
     if since is not None:
-        # A retirement carries `updated_at` forward. A duplicate's stamps `invalid_at`;
-        # a value update's is dated by its version, the wall-clock nanoseconds it was
-        # written at (`next_version`).
+        # A retirement carries `updated_at` forward. A duplicate's stamps `invalid_at`,
+        # and only that dates one a verdict wrote one above the version it read. A
+        # value update's `invalid_at` is the date of the row it was retired behind, so
+        # its version dates it: the wall-clock nanoseconds it was written at
+        # (`next_version`).
         written = """AND (updated_at >= {since:DateTime} OR invalid_at >= {since:DateTime}
                OR version >= toUnixTimestamp64Nano(toDateTime64({since:DateTime}, 9)))"""
         params["since"] = since

@@ -461,14 +461,18 @@ async def _retired_behind(
     ch: Any, loser: dict[str, Any], winner: dict[str, Any], *, dated: bool = True
 ) -> None:
     """`loser` retired behind `winner`, with no follow of the retirement. The new
-    version keeps the row's `updated_at`, as the store's retirement does: a duplicate's
-    stamps `invalid_at` (`dated`), a value update's only draws its version."""
+    version keeps the row's `updated_at`, as the store's retirement does. `dated` is a
+    duplicate retired by a verdict reached after its write
+    (`supersede_duplicates(judged=True)`): one above the version read, with `invalid_at`
+    stamped. Otherwise a value update's, which only draws its version."""
     from server.memory import store as M
 
-    retired = {**loser, "version": M.next_version(), "status": "superseded"}
-    retired["superseded_by"] = str(winner["memory_id"])
+    retired = {**loser, "status": "superseded", "superseded_by": str(winner["memory_id"])}
     if dated:
+        retired["version"] = int(loser["version"]) + 1
         retired["invalid_at"] = naive_utc_now()
+    else:
+        retired["version"] = M.next_version()
     await M.insert_memory_versions([retired], ch=ch)
 
 
@@ -520,7 +524,9 @@ async def test_a_later_sweep_links_what_a_retirement_since_the_sweep_before_kept
 ) -> None:
     # Fails when a later sweep finds the retired rows by `updated_at`: a retirement
     # carries it forward, so a row first written two hours ago and retired now would be
-    # read by no sweep after the first and its winner would never be linked.
+    # read by no sweep after the first and its winner would never be linked. The row's
+    # first version is two hours old too, so only `invalid_at` dates the retirement a
+    # verdict wrote one version above it, and only the version dates a value update's.
     from server.memory import store as M
     from server.memory.app.graph_relink import relink_namespace
 
