@@ -1,4 +1,5 @@
-"""Edit-batch source reads retain each verified test site."""
+"""Edit-batch source reads retain each verified test site, and a batch's cancel passes
+through them."""
 
 from __future__ import annotations
 
@@ -250,13 +251,13 @@ async def test_edit_batch_owns_a_read_when_its_last_waiter_leaves(
 async def test_a_cancel_while_example_reads_wind_down_reaches_the_caller(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A batch cancelled while its example reads wind down after a failed read raises the
-    cancel, not the read's error."""
+    """A batch cancelled while its shared example read winds down after another target's
+    read failed raises the cancel, not the read's error."""
     from server.code.app.symbol import symbol
 
     winding = asyncio.Event()
 
-    async def example():
+    async def example() -> None:
         try:
             await asyncio.Future()
         except asyncio.CancelledError:
@@ -265,16 +266,20 @@ async def test_a_cancel_while_example_reads_wind_down_reaches_the_caller(
                 await asyncio.sleep(0)
             raise
 
-    async def fails(input, target, **kwargs):
+    async def read(_input: Any, target: str, **_: Any) -> None:
         reads = _EDIT_EXAMPLE_READS.get()
         assert reads is not None
-        reads._start(("example",), example)
+        if target == "waits":  # cancelled when the other fails; the shield keeps its read
+            await reads.read(("example",), example)
         await asyncio.sleep(0)
         raise BackendUnavailableError("the index did not answer")
 
-    monkeypatch.setattr(symbol, "_edit_context_for_target", fails)
-    monkeypatch.setattr(symbol, "_shared_read_key", lambda target: "one")
-    batch = asyncio.create_task(symbol._read_edit_targets(None, ["a"], {"a": None}))
+    monkeypatch.setattr(symbol, "_edit_context_for_target", read)
+    monkeypatch.setattr(symbol, "_shared_read_key", lambda target: target)
+    names = ["waits", "fails"]
+    batch = asyncio.create_task(
+        symbol._read_edit_targets(None, names, {name: name for name in names})
+    )
     await asyncio.wait_for(winding.wait(), 5)
     batch.cancel()
     with pytest.raises(asyncio.CancelledError):
