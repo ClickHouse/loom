@@ -1805,6 +1805,7 @@ function RepoDetail({
             id={id}
             siblings={siblings}
             repo={repo}
+            onChanged={onJoined}
             onRetired={() => {
               onJoined();
               onBack();
@@ -3072,11 +3073,14 @@ export function AccessTab({
   siblings = [],
   repo: repoRow,
   onRetired,
+  onChanged,
 }: {
   id: CodeId;
   siblings?: CodeRepoSummary[];
   repo?: CodeRepoSummary;
   onRetired?: () => void;
+  /** The repository list's re-read, after a retirement that left this branch. */
+  onChanged?: () => void;
 }) {
   const whoami = useStore((s) => s.whoami);
   const [orgReadable, setOrgReadable] = useState<boolean>(false);
@@ -3745,8 +3749,9 @@ export function AccessTab({
                   try {
                     const out = await removeCodeRepoAll(id.org, id.namespace, repoRow.repo);
                     toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
-                    // The page leaves only an index that is gone.
+                    // The page leaves only an index that is gone; otherwise it re-reads its siblings.
                     if (out.removed.some((r) => r.namespace === id.namespace)) onRetired?.();
+                    else if (out.removed.length > 0) onChanged?.();
                   } catch (err) {
                     toastError(`Couldn't remove ${repoRow.repo}`, err);
                   } finally {

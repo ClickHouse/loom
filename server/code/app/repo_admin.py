@@ -503,7 +503,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     return out
 
 
-def repo_remove_all_audit_subject(input: Any, response: Any) -> dict[str, Any]:
+def repo_remove_all_audit_subject(input: CodeRepoRemoveAllInput, response: Any) -> dict[str, Any]:
     """What a repository's retirement records: the request and the namespaces it retired
     and refused, which the anchor alone does not name."""
     subject = input.model_dump(mode="json")
@@ -589,7 +589,11 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
                     namespace=branch.namespace,
                     branch=branch.git_branch,
                     code=str(detail.get("code") or "INTERNAL_ERROR"),
-                    message=str(detail.get("message") or "the retirement failed; retry"),
+                    message=str(
+                        detail.get("message")
+                        or "the retirement did not finish: the server log names the step; "
+                        "a branch no longer listed is erased with erasure.request"
+                    ),
                 )
             )
     return out

@@ -728,6 +728,7 @@ function actionMenu(card: CardModel, code: CodeActions, record: RecordActionProp
     if (c.branches.length > 1) all.push({ label: "Choose branches…", onSelect: () => code.onManage(c) });
     const removeAll = code.onRemoveAll;
     if (removeAll && c.branches.some((b) => b.my_role === "admin"))
+      // No icon: the split button's menu reads an icon's label into the item's name.
       all.push({ label: "Remove repository…", onSelect: () => removeAll(c) });
     if (!c.maintained && c.pendingCount === 0 && branchState(c.primary) !== "closed")
       all.push({ label: "Request maintainer access", onSelect: () => code.onRequest(c.primary, "admin") });

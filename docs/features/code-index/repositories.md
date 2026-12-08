@@ -77,7 +77,8 @@ chunks carry a vector; until then `code.search` answers lexically
 | `code.repo.add_branch`      | admin  | index another branch of a repository you maintain; it inherits remote, token, prefixes and access, and reuses its source's embeddings                     |
 | `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                       |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))           |
-| `code.repo.remove`          | admin  | retire a self-service index; `confirm` must equal the namespace                                                                                           |
+| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                 |
+| `code.repo.remove_all`      | admin  | retire every branch of a repository you administer; `confirm` must equal the repository                                                                   |
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
@@ -167,7 +168,8 @@ Rules:
   directory row is missing or not `kind = code` is refused with
   `REPO_NAMESPACE_SHARED`. The code plane writes a `code` row only for a name with no
   directory row, so a namespace registered for something else first is refused. Rows
-  written under a name that had no directory row of its own are not told apart. Retiring the entry of
+  written under a name that had no directory row of its own are not told apart.
+  Retiring the entry of
   `LOOM_CODE_NAMESPACE` also ends that default: a code call that names no namespace is
   refused with `DEFAULT_NAMESPACE_REFUSED`.
 - `code.repo.remove_all` retires a repository with every branch of it the caller
