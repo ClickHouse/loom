@@ -13,12 +13,15 @@ leaves something to decide, only when the deployment's workers may read it, and 
 restricted namespace only after the worker-access audit row is written.
 
 What waits is the stewardship attention of the namespace (`stewardship.attention`) and
-the counts of `waiting`; `domain.reminders` holds the rule and the brief. A posted
-brief is never rewritten: its counts are those of the moment it was posted.
+the counts of `waiting`: the pending proposals with the days the oldest has waited, the
+open problem reports and the pending drafts. `domain.reminders` holds the rule and the
+brief. A posted brief is never rewritten: its counts are those of the moment it was
+posted, and it holds numbers only, never a key, a term or a text of what it counts.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -30,8 +33,12 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.leases import LeaseBusy, cluster_lease
 from server.identity.app import restricted_access
+from server.knowledge.app.report_counts import open_report_counts
 from server.memory.app import curator_gates, stewardship
 from server.memory.domain import reminders as rules
+from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
+from server.memory.store import curator as curator_store
+from server.memory.store import learnings
 from server.memory.store import reminders as store
 from server.settings import settings
 from server.tasks.app import reminders as tasks
@@ -54,11 +61,31 @@ _LEASE_TTL_S = 120
 _START = ("", "")
 
 
+# The candidates only a namespace admin lists: the definition drafts and the curator's.
+_DRAFTS = "org = {org:String} AND namespace = {ns:String} AND source_kind IN {kinds:Array(String)}"
+
+
 async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
     """The counts, beyond stewardship, of what waits in the namespace, by key: the one
-    place a count joins the reminder. A count that cannot be read raises, and nothing
-    is posted from a partial read."""
-    return {}
+    place a count joins the reminder. The pending proposals and the whole days the
+    oldest has waited by the store's clock (the read `curator.status` makes), the open
+    problem reports of every kind, and the pending drafts, which only the namespace's
+    admins list: their number alone is returned. The three are read side by side. A
+    count that cannot be read raises, and nothing is posted from a partial read."""
+    queue, reports, drafts = await asyncio.gather(
+        curator_store.proposal_queue(org, namespace),
+        open_report_counts(org, namespace),
+        learnings.quality_by_namespace(
+            _DRAFTS, {"org": org, "ns": namespace, "kinds": list(PRIVATE_CANDIDATE_KINDS)}, None
+        ),
+    )
+    return {
+        "proposals_pending": queue["pending"],
+        "proposals_oldest_days": queue["oldest_days"],
+        "reports_open": reports.total,
+        # One row a namespace, so at most one; none for a namespace with no draft.
+        "drafts_pending": sum(int(row["pending"]) for row in drafts),
+    }
 
 
 def _cursor(stored: str) -> tuple[str, str]:

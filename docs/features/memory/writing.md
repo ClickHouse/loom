@@ -834,6 +834,8 @@ pin: 1
   Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it (5): deploy-checklist  fix with memory.pin
 unpin: 1
   Pinned, with no use labelled in 30 days: spring-sale-banner  fix with memory.unpin
+stewardship: nothing waits
+reminders: off
 `loom curator status --namespace support --json` prints each write's arguments.
 ```
 

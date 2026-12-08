@@ -10673,7 +10673,17 @@ class CuratorStatusInput(TypedDict, total=False):
     namespace: Required[str]
     sections: NotRequired[
         list[
-            Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions", "budget"]
+            Literal[
+                "proposals",
+                "flagged",
+                "stale",
+                "primer",
+                "pin",
+                "unpin",
+                "opinions",
+                "budget",
+                "stewardship",
+            ]
         ]
     ]
     limit: NotRequired[int]
@@ -10687,7 +10697,17 @@ class CuratorStatusBody(TypedDict, total=False):
     namespace: NotRequired[str]
     sections: NotRequired[
         list[
-            Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions", "budget"]
+            Literal[
+                "proposals",
+                "flagged",
+                "stale",
+                "primer",
+                "pin",
+                "unpin",
+                "opinions",
+                "budget",
+                "stewardship",
+            ]
         ]
     ]
     limit: NotRequired[int]
@@ -10712,6 +10732,7 @@ class CuratorStatusOutput(TypedDict, total=False):
     unpin: NotRequired[Optional["CuratorFindings"]]
     opinions: NotRequired[Optional["CuratorOpinions"]]
     budget: NotRequired[Optional["CuratorBudget"]]
+    stewardship: NotRequired[Optional["CuratorStewardship"]]
 
 
 class CuratorLastPass(TypedDict, total=False):
@@ -10836,6 +10857,26 @@ class CuratorBudget(TypedDict, total=False):
     curator_cap_usd: NotRequired[float]
     curator_spent_24h_usd: NotRequired[float]
     unavailable: NotRequired[str]
+
+
+class CuratorStewardship(TypedDict, total=False):
+    "The namespace's items under stewardship in counts, and where its weekly reminder"
+
+    by_state: NotRequired[dict[str, int]]
+    nobody_to_act: NotRequired[int]
+    reminder_inbox: NotRequired[str]
+    inbox_ok: NotRequired[bool]
+    last_reminder: NotRequired[Optional["CuratorLastReminder"]]
+    unavailable: NotRequired[str]
+
+
+class CuratorLastReminder(TypedDict, total=False):
+    "The newest weekly reminder task of the namespace in its reminder inbox."
+
+    task_id: Required[str]
+    week: Required[str]
+    status: Required[str]
+    created_at: Required[str]
 
 
 class DecisionChainInput(TypedDict, total=False):

@@ -2959,7 +2959,7 @@ export interface CostSummaryOutput {
 export interface CuratorStatusInput {
   org: string;
   namespace: string;
-  sections?: Array<"proposals" | "flagged" | "stale" | "primer" | "pin" | "unpin" | "opinions" | "budget">;
+  sections?: Array<"proposals" | "flagged" | "stale" | "primer" | "pin" | "unpin" | "opinions" | "budget" | "stewardship">;
   limit?: number;
   memory_ids?: string[];
 }
@@ -3064,6 +3064,22 @@ export interface CuratorBudget {
   unavailable?: string;
 }
 
+export interface CuratorStewardship {
+  by_state?: Record<string, number>;
+  nobody_to_act?: number;
+  reminder_inbox?: string;
+  inbox_ok?: boolean;
+  last_reminder?: CuratorLastReminder | null;
+  unavailable?: string;
+}
+
+export interface CuratorLastReminder {
+  task_id: string;
+  week: string;
+  status: string;
+  created_at: string;
+}
+
 export interface CuratorStatusOutput {
   mode?: string;
   state?: "off" | "deployment_off" | "waiting" | "ok" | "failed" | "overdue" | null;
@@ -3078,6 +3094,7 @@ export interface CuratorStatusOutput {
   unpin?: CuratorFindings | null;
   opinions?: CuratorOpinions | null;
   budget?: CuratorBudget | null;
+  stewardship?: CuratorStewardship | null;
 }
 
 export interface DecisionChainInput {
