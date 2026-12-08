@@ -82,8 +82,9 @@ async def delete_links_outside(
     rewrites every part holding a matching row, with its `by_fact` projection: a drop of
     hundreds of rows is one mutation where a list of its links is one per parameter
     batch. A link written to one of `values` after the caller read them is matched like
-    the ones it read. A row's values and entities travel in the same statement.
-    Parameters only: a mutation with a subquery is refused on a replicated table."""
+    the ones it read. Each statement that names a row's values names that row's
+    entities. Parameters only: a mutation with a subquery is refused on a replicated
+    table."""
     by_row: dict[str, list[str]] = {}
     for memory_id, sha in values:
         by_row.setdefault(memory_id, []).append(sha)
@@ -96,7 +97,8 @@ async def delete_links_outside(
         # slices, each with the row's entities.
         for row_values in chunks([(memory_id, sha) for sha in sorted(set(shas))]):
             rows.append((row_values, row_kept, row_named))
-    # A chunk of rows is measured whole, so each of its three lists fits one parameter.
+    # A chunk is measured whole, so its three lists each fit one parameter. A full slice
+    # goes alone with its row's entities, which are at most 24 names of 256 characters.
     for part in chunks(rows):
         await ch.execute(
             """

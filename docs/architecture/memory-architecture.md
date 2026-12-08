@@ -830,7 +830,7 @@ row re-set naming fewer entities, drops its links to any other pair (a write, af
 response, with one intent for the whole write), and those edges end, when that write
 landed, unless another row names them; a failed drop is left to `projection_repair`. The
 drop deletes its links with one statement per parameter batch of rows, not of links: it
-names each row's values and the entities the row keeps, because a delete is a mutation
+names each row's values and the entities the row keeps (a row with more values than one parameter carries takes one statement per slice of them, each with its entities), because a delete is a mutation
 that rewrites every part holding a matching link together with the part's `by_fact`
 projection. The drop, and its replay, reads the row as it is then: a row no longer
 `high` is skipped (a later plain write's links are its own), and one still `high` keeps

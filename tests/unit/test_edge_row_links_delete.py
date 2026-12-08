@@ -95,8 +95,8 @@ async def test_a_delete_of_more_rows_than_one_parameter_carries_is_split_by_row(
 
 
 async def test_a_row_with_two_values_is_named_once_with_both() -> None:
-    # Fails when the statement names a row once per value: its entity lists would
-    # repeat, and a row could be split between two statements.
+    # Fails when the statement names a row once per value: its id and its entity lists
+    # would repeat.
     (row,) = _ids(1)
     ch = RecordingCH()
     await edge_row_links.delete_links_outside(
