@@ -42,7 +42,7 @@ SearchableMemoryType = str
 Scope = Literal["private", "shared"]
 SENTINEL = "-"
 
-from loom.errors import from_response  # noqa: E402
+from loom.errors import LoomError, from_response  # noqa: E402
 from loom.records import MemoryRecordClient, MemorySchemaClient  # noqa: E402
 from loom.run import credit_answer, current_run_id  # noqa: E402  (after the module constants)
 from loom.session_protection import (  # noqa: E402
@@ -499,6 +499,14 @@ class MemorySearchHit:
     evidence_count: int | None = None
     acted_count: int | None = None
     pinned: bool | None = None
+
+
+class HistoryRows(list[dict[str, Any]]):
+    """One page of `MemoryClient.history`: the revisions, newest first (it IS a
+    ``list`` of rows), plus ``next_cursor``, which reads the page of older revisions
+    and is None when none remain."""
+
+    next_cursor: str | None = None
 
 
 class MemorySearchResult(list[MemorySearchHit]):
@@ -1877,18 +1885,99 @@ class MemoryClient:
         run_id: str | None = None,
         agent_id: str | None = None,
         limit: int = 50,
-    ) -> builtins.list[dict[str, Any]]:
+        since: datetime | None = None,
+        until: datetime | None = None,
+        cursor: str | None = None,
+    ) -> HistoryRows:
         """Enumerate the version history of `memory_key`. Includes
         tombstoned + redacted rows so the timeline is complete — the
         natural complement of memory.redact (find the version to redact)
         and a full audit trail surface for compliance flows.
+
+        `since` and `until` are record times: only the revisions recorded after
+        `since` and at or before `until` are returned. Each row says what the
+        revision asserted and for how long it stood: `valid_from`, `valid_to`
+        and `valid_basis`, `retired_at`, `amend`, and `held_for` (`start` when
+        it was recorded, `end` when the next listed revision was). The return
+        is the page's rows, a list whose `next_cursor` is set while older
+        revisions remain: call again with the same key, identity, `since` and
+        `until` and `cursor=rows.next_cursor`. Raises `LoomError` when the
+        server names `since`, `until` or `cursor` in `ignored_args`: it did not
+        read the bound and answered the newest revisions.
+
+        To compare two revisions, read each text with `get(key, version=...)`.
         """
         payload: dict[str, Any] = self._identity(
             user_id, session_id, run_id=run_id, agent_id=agent_id
         )
         payload.update({"memory_key": memory_key, "limit": limit})
+        if since is not None:
+            payload["since"] = since.isoformat()
+        if until is not None:
+            payload["until"] = until.isoformat()
+        if cursor is not None:
+            payload["cursor"] = cursor
         r = await self._agent.transport.post("/v1/memory.history", payload)
-        return list(r.get("rows", []))
+        ignored = [f for f in ("since", "until", "cursor") if f in (r.get("ignored_args") or ())]
+        if ignored:
+            raise LoomError(
+                f"memory.history: this server does not read {', '.join(ignored)}: it "
+                "answered the newest revisions, not the ones asked for"
+            )
+        rows = HistoryRows(r.get("rows", []))
+        rows.next_cursor = r.get("next_cursor")
+        return rows
+
+    async def changes(
+        self,
+        since: datetime,
+        *,
+        until: datetime | None = None,
+        agent: str | None = None,
+        user_id: str | None = None,
+        session_id: str | None = None,
+        kinds: builtins.list[str] | None = None,
+        limit: int = 500,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """List the keys of this namespace that changed between two record times.
+
+        `since` is exclusive and `until` inclusive (now when it is not sent). A
+        key is listed when its newest version differs between the two: `kind` is
+        `added`, `revised`, `retired`, `deleted` or `restored`, with
+        `version_before` and `version_after`, `changed_at`, and the `actor`,
+        `source_class` and `source_trace` of the after version. No entry carries
+        a value: read the two texts with `get(key, version=...)`.
+
+        `agent`, `user_id` and `session_id` keep the list to one agent, user or
+        session; left out, the list holds every one the token may read. `kinds`
+        keeps the page to those kinds. `counts` holds the number of changed keys
+        by kind for the whole window, on every page, whatever `kinds` and
+        `limit` say.
+
+        The answer carries a `coverage` block that names every reason it may be
+        incomplete. While `truncated` is true, call again with the same `since`,
+        `until`, `agent`, `user_id`, `session_id` and `kinds` and
+        `cursor=next_cursor`; a read that sent no `until` keeps the first
+        page's time on every page.
+        """
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "since": since.isoformat(),
+            "limit": limit,
+        }
+        if until is not None:
+            payload["until"] = until.isoformat()
+        for name, value in (("agent", agent), ("user_id", user_id), ("session_id", session_id)):
+            if value is not None:
+                payload[name] = value
+        if kinds:
+            payload["kinds"] = list(kinds)
+        if cursor is not None:
+            payload["cursor"] = cursor
+        result: dict[str, Any] = await self._agent.transport.post("/v1/memory.changes", payload)
+        return result
 
     async def redact(
         self,

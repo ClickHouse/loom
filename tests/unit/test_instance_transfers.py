@@ -26,6 +26,7 @@ import pydantic
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
+from server.auth.authz import UNWIELDED_NOTE
 from server.cli import instance_jobs
 from server.cli.instance_bundle import SECTIONS, BundleWriter, TransferRefused, pack
 from server.core.ch_params import FIELD_BYTES
@@ -278,19 +279,24 @@ async def _download(tid: str) -> bytes:
     [
         None,
         principal(Role.ORG_ADMIN, org="ops", namespaces=()),
-        # A platform admin's authority is the principal's own, never a delegated token's.
+        # Only a token that wields platform_admin: never a delegated token, the subject a
+        # trusted caller acts for or a third-party client's session.
         principal(Role.PLATFORM_ADMIN, org="ops", namespaces=(), creator="root@example.com"),
         principal(
             Role.PLATFORM_ADMIN, org="ops", namespaces=(), impersonated_by="root@example.com"
         ),
+        principal(Role.PLATFORM_ADMIN, org="ops", namespaces=(), session_id="family-1"),
     ],
 )
 async def test_only_a_platform_admins_own_token_reaches_a_transfer(
     ledger: _Store, auth: Any
 ) -> None:
-    with acting_as(auth), pytest.raises(AuthInsufficientError, match="platform admin's own"):
+    with acting_as(auth), pytest.raises(AuthInsufficientError, match="wields platform_admin") as e:
         await h.handle_export(InstanceExportInput(orgs=["acme"]))
     assert ledger.rows == {}
+    # A token holding the role it does not wield is told why it counts as writer.
+    held = auth is not None and Role.PLATFORM_ADMIN in auth.roles
+    assert e.value.message.endswith(UNWIELDED_NOTE) is held
 
 
 async def test_no_transfer_runs_with_auth_off(

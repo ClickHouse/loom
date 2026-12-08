@@ -43,18 +43,18 @@ def _admit(info: AuthInfo | None, action: str) -> account_admin.Admit:
 
 
 def _only_a_person(info: AuthInfo | None, done: str, on_host: str) -> None:
-    """Only a human admin may create lasting credentials or change human sign-in."""
+    """Only a human admin may create lasting credentials or change human sign-in. A
+    third-party client's session never gets here: it does not wield platform_admin
+    (`AuthorizationClaims.wielded_roles`), so `require_admin` refuses it."""
     if info is None:
         return
-    third_party_session = bool(info.session_id) and not info.first_party
-    if info.is_service_account or info.subject.startswith("sa:") or third_party_session:
+    if info.is_service_account or info.subject.startswith("sa:"):
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
                 "message": f"{done} by a person signed in to Loom as a platform admin, or on "
-                f"the host (`{on_host}`), never with a service account's token or a "
-                "third-party client's session",
+                f"the host (`{on_host}`), never with a service account's token",
             },
         )
 
