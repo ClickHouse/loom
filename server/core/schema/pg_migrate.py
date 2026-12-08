@@ -307,17 +307,11 @@ async def _migrate(
 
 
 async def _apply(conn: Any, name: str, sql: str, digest: str, *, schema: str = "loom") -> None:
-    import asyncpg
-
     record = f"INSERT INTO {schema}.pg_migrations (filename, checksum) VALUES ($1, $2)"
-    for attempt in range(1, pg_online_index.LOCK_ATTEMPTS + 1):
-        try:
-            async with conn.transaction():
-                await conn.execute(sql)
-                await conn.execute(record, name, digest)
-            return
-        except asyncpg.exceptions.LockNotAvailableError:
-            if attempt == pg_online_index.LOCK_ATTEMPTS:
-                raise
-            log.warning("Postgres migration %s waited too long for a lock; retrying", name)
-            await sleep(attempt)
+
+    async def _attempt() -> None:
+        async with conn.transaction():
+            await conn.execute(sql)
+            await conn.execute(record, name, digest)
+
+    await pg_online_index.retry_lock_waits(f"Postgres migration {name}", _attempt)

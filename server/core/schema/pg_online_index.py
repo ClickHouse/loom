@@ -5,13 +5,13 @@ from __future__ import annotations
 import logging
 import re
 from asyncio import sleep
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
 log = logging.getLogger(__name__)
 
-# Tries before the boot fails on a table lock held past `lock_timeout`; a migration file
-# (`pg_migrate._apply`) and the predicate print share it.
+# Tries before the boot fails on a table lock held past `lock_timeout`.
 LOCK_ATTEMPTS = 5
 
 _ID = r"[a-z_][a-z0-9_]{0,62}"
@@ -32,6 +32,20 @@ _CREATE = re.compile(
     rf"\((?P<columns>{_COLUMN}(?:\s*,\s*{_COLUMN})*)\)"
     rf"(?:\s+WHERE\s+(?P<predicate>{_PREDICATE}))?\s*;\s*"
 )
+
+
+async def retry_lock_waits[T](what: str, attempt: Callable[[], Awaitable[T]]) -> T:
+    """Await `attempt`, trying again after a lock wait past `lock_timeout`, LOCK_ATTEMPTS
+    tries in all."""
+    import asyncpg
+
+    for n in range(1, LOCK_ATTEMPTS):
+        try:
+            return await attempt()
+        except asyncpg.exceptions.LockNotAvailableError:
+            log.warning("%s waited too long for a lock; retrying", what)
+            await sleep(n)
+    return await attempt()
 
 
 @dataclass(frozen=True)
@@ -110,18 +124,15 @@ WHERE n.nspname = $1 AND c.relname = $2
 
 async def _printed_predicate(conn: Any, index: OnlineIndex) -> str | None:
     """The declared predicate as this server prints it, from an index on an empty copy of
-    the table, so the comparison holds across Postgres versions. Rolled back.
+    the table, so the comparison holds across Postgres versions. The copy is dropped.
 
     The copy needs ACCESS SHARE on the table, which waits behind another replica's ALTER
     (ACCESS EXCLUSIVE); a wait past `lock_timeout` is retried as an ordinary file's is."""
-    import asyncpg
-
     if index.predicate is None:
         return None
-    for attempt in range(1, LOCK_ATTEMPTS + 1):
-        transaction = conn.transaction()
-        await transaction.start()
-        try:
+
+    async def _print() -> str:
+        async with conn.transaction():
             await conn.execute(
                 f'CREATE TEMP TABLE online_index_predicate (LIKE "{index.schema}"."{index.table}")'
             )
@@ -133,15 +144,10 @@ async def _printed_predicate(conn: Any, index: OnlineIndex) -> str | None:
                 "SELECT pg_get_expr(indpred, indrelid) FROM pg_index "
                 "WHERE indrelid = 'pg_temp.online_index_predicate'::regclass"
             )
-            return printed
-        except asyncpg.exceptions.LockNotAvailableError:
-            if attempt == LOCK_ATTEMPTS:
-                raise
-            log.warning("online-index %s waited too long for a lock; retrying", index.qualified)
-        finally:
-            await transaction.rollback()
-        await sleep(attempt)
-    raise AssertionError
+            await conn.execute("DROP TABLE online_index_predicate")
+        return printed
+
+    return await retry_lock_waits(f"online-index {index.qualified}", _print)
 
 
 async def ready(conn: Any, index: OnlineIndex) -> bool | None:

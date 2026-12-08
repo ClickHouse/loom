@@ -73,7 +73,7 @@ DECISION_RECORD = 8  # a deleted decision's record to retire, once its delete is
 OLD_VECTORS = 16  # the vectors of the version a revision that is not embedded replaced
 SEARCHED = MEMORY_ROW | SEARCH_DOC  # the targets a search reads
 
-# A delivery still owed, on alias `d`: the predicate of the partial index
+# A delivery still owed and not parked, on alias `d`: the predicate of the partial index
 # memory_deliveries_owed, which a read can use only when it spells this out.
 _OWED_DELIVERY = "NOT d.settled AND d.lease_until <> 'infinity'"
 
@@ -1071,16 +1071,17 @@ async def claim_due(limit: int, *, scope: tuple[str, str] | None = None) -> list
     (storage-authority.md, "Delivery"). `scope`: only those of one (org, namespace), in
     journal order."""
     started = time.monotonic()
-    # Any delivery still owing a target; one out of attempts is parked here or comes back
-    # for its stub (`pg_delivery._last_attempt`).
-    where = "d.lease_until < now() AND NOT d.settled"
-    order = "lease_until"
     args: list[Any] = [
         limit,
         float(settings.pg_delivery_lease_seconds),
         settings.pg_delivery_max_attempts,
     ]
-    if scope is not None:
+    if scope is None:
+        # Any delivery still owing a target; one out of attempts is parked here or comes
+        # back for its stub (`pg_delivery._last_attempt`).
+        where = "d.lease_until < now() AND NOT d.settled"
+        order = "lease_until"
+    else:
         # `lease_until < now()` already leaves parked rows out, but only the spelled-out
         # predicate lets the planner read the namespace through memory_deliveries_owed.
         where = f"d.lease_until < now() AND {_OWED_DELIVERY} AND d.org = $4 AND d.namespace = $5"

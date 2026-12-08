@@ -199,7 +199,7 @@ absence of constraints and expressions, and valid/ready state, and that each
 text column is indexed with the C collation, from its own collation or the
 statement's clause. The predicate is compared as the server prints it, the
 declared one from an index on an empty temporary copy of the table that is
-rolled back, so a Postgres major upgrade that prints it differently refuses
+dropped again, so a Postgres major upgrade that prints it differently refuses
 nothing. Because the check runs on every boot of a build carrying a partial
 index, the migration role needs the `TEMP` privilege on the database, and each
 boot briefly takes an `ACCESS SHARE` lock on the indexed table, bounded by the

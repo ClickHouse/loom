@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 import pytest
 
 from server.core.schema import pg_online_index
@@ -102,14 +104,7 @@ class _BusyTable:
         self.prints = 0
 
     def transaction(self):
-        class _Transaction:
-            async def start(self) -> None:
-                return None
-
-            async def rollback(self) -> None:
-                return None
-
-        return _Transaction()
+        return contextlib.nullcontext()
 
     async def fetchrow(self, sql, *args):
         return self.row
