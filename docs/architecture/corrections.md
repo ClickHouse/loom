@@ -235,18 +235,20 @@ and the same `plan_sha256`.
 
 ## Change plans
 
-A plan is 1 to 10 items. Each item changes one memory row and names the evidence for the
-change. The plan is stored with the result in one version, and nothing in it is served to
+A plan is 1 to 10 items. Each item changes one memory row, one definition or one
+procedure, and names the evidence for the change. A plan may mix the three kinds. The
+plan is stored with the result in one version, and nothing in it is served to
 a search, a context pack or a recall: it is a record for the opener and the namespace's
 admins until a reviewer decides it.
 
 | Field         | Holds                                                                                                                                                |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `item`        | the item's name, unique in the plan: 1 to 64 letters, digits, `_`, `.` and `-`, starting with a letter or a digit                                    |
-| `action`      | `revise`, a new version of a memory row, or `add`, a row under a key that holds none                                                                 |
+| `action`      | `revise`, a new version of a memory row; `add`, a row under a key that holds none; `procedure`, a revision of a procedure's graph                    |
 | `target`      | `revise`: `memory_id`, `version` (an integer or its decimal text) and `content_sha256`, as `memory.get` or `memory.get_by_id` served them            |
 |               | `add`: `memory_key`, and `memory_type` (default `semantic`), `agent`, `user_id` and `session_id` (each default `-`); `agent: "*"` is refused         |
-| `value`       | the proposed content, as `memory.set` takes `value`                                                                                                  |
+|               | `procedure`: the procedure's `memory_key`, `agent`, `user_id` and `session_id` (each default `-`), and `graph_digest`                                |
+| `value`       | the proposed content, as `memory.set` takes `value`; for a `procedure` the proposed graph, as `procedure.revise` takes `graph`                       |
 | `citations`   | quotes from documents, each a reference and the quoted words, as [`knowledge.citations.check`](../features/knowledge.md#checking-a-quote) takes them |
 | `conflicting` | up to 10 [references](#references) to what contradicts the change; a document may be named at a revision, `document:<source URI>@<revision>`         |
 | `supports`    | up to 10 references to what supports it, in the same form                                                                                            |
@@ -255,8 +257,24 @@ admins until a reviewer decides it.
 The plan cites at most 50 quotes in all, in at most 4 namespaces with the correction's
 own counted, and keeps at most 16 KiB of references. Past a bound the call is refused
 with 422 and `reason` `too_many_citations`, `too_many_namespaces` or
-`references_too_large`. Two items that name the same row, or the same key to add, are
-refused with `reason: "duplicate_target"`.
+`references_too_large`. Two items that name the same row, the same key to add or the
+same procedure are refused with `reason: "duplicate_target"`.
+
+A definition and a procedure are each served in their own way, so an item for one is
+published through that record's own path and held to its rules:
+
+- **A definition item** is a `revise` of a row of type `definition`, or an `add` with
+  `memory_type: "definition"`. It names the namespace-wide row the shared layer governs:
+  `agent`, `user_id` and `session_id` all `-`, under a key that begins `definition/` and
+  is longer than that prefix. Any other definition item, and a row of another type
+  under `definition/`, is 422 `VALIDATION_FAILED` with `reason: "definition_scope"`: an
+  agent's own definition row is not what the namespace is served.
+- **A procedure item** has `action: "procedure"`. `graph_digest` is the digest of the
+  graph the procedure serves, 16 hex characters: the item was written against that
+  graph. `procedure.revise` answers it as `digest`; for a procedure that was never
+  revised, a submission with another digest is refused 409 `target_changed` and names
+  it as `current_digest`. A row of type `procedural` named by a `revise` or an `add` is
+  422 `type_not_supported`.
 
 ### Checks at submission
 
@@ -269,9 +287,14 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    `reason: "target_not_found"`. A row at another version or hash is 409
    `target_changed`, and a proposal that awaits review 409 `target_not_served`. An `add`
    whose key holds a row under that identity is 409 `key_holds_row`. A `revise` whose
-   value is what the row holds is 422 `no_change`. A definition, a procedure and a key
-   under `definition/` are 422 `type_not_supported`: each has its own review path. A
-   value that reads as a credential, a card or identity number or a stated PIN, and a
+   value is what the row holds is 422 `no_change`. A `procedure` item reads the
+   procedure with sequential consistency. A key that holds no procedure, or one the
+   author cannot read, is 409 `target_not_found`. A procedure that serves a graph of
+   another digest is 409 `target_changed` with `current_digest`. The proposed graph is
+   held to the rules of `procedure.revise`: a graph they refuse is 422 with their text,
+   the graph the procedure serves is 422 `no_change`, and a topology the procedure's
+   evaluation rejected is 422 `rejected_topology` with the `revision` that rejected it.
+   An accept never forces a rejected topology. A value that reads as a credential, a card or identity number or a stated PIN, and a
    `revise` of a row whose sensitivity is `high`, are 422 `sensitive_text`: a plan's
    value is served on each read of the correction with no audit of a sensitive read.
 2. **Shared documents.** An item whose target is in the namespace-wide scope (`user_id`
@@ -290,8 +313,9 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    `reference_not_found` with `field` and `index`. An item then needs a quote that was
    found, or a report among its `supports`; without either it is 422 `unsupported`.
 5. **Reports to resolve.** Each `resolves` entry is a report among the correction's
-   inputs or the item's `supports`, on a memory row a `revise` item of the plan revises:
-   the report's identity tuple and `target_key` are that row's. A report on a document,
+   inputs or the item's `supports`, on a memory row a `revise` item of the plan revises
+   or the procedure a `procedure` item revises: the report's identity tuple and
+   `target_key` are that row's or that procedure's. A report on a document,
    on another row or with no target, and one the author cannot read, is 422
    `report_not_resolved_by_plan`.
 6. **The write.** Each item is judged by a dry run of the `memory.set` it would become. A
@@ -301,7 +325,16 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    refusal of the write (the blacklist, a lock, a value over the row's `char_limit`)
    refuses the plan with the write's own status and code. A text another key already
    states is 409 `already_stated` with that key, and a pinned row that holds or is close
-   to the value is 409 `PINNED_CONFLICT`. The dry run writes nothing.
+   to the value is 409 `PINNED_CONFLICT`. The dry run writes nothing. A `procedure`
+   item's dry run is the write a revision makes: the procedure's value with the proposed
+   graph and its steps, under the row's hash, so the blacklist and the sensitivity gate
+   judge the graph's texts before the plan is stored.
+7. **A definition's promotion.** A definition item then passes the refusals its
+   promotion makes before it writes: a value that is not a JSON object with a non-empty
+   string `term` and an optional list of string `aliases` is 422 `VALIDATION_FAILED`; a
+   namespace at its ceiling of shared definitions is 409 `DEFINITION_CEILING`; a term or
+   an alias another shared definition holds is 409 `DEFINITION_NAME_TAKEN`; a value that
+   reads as medium or high sensitivity is 422 `SENSITIVE_DEFINITION_REFUSED`.
 
 A run, a reflection, a gap, a memory and a document among the `supports` are recorded
 and never suffice: each is a hypothesis about what is wrong, not evidence of what is
@@ -332,8 +365,11 @@ computed under the reader's token on each read and never stored.
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `item`, `action`, `target`        | as stored; `target.version_text` is the version as a decimal string                                                                               |
 | `proposed`, `redacted`            | the item's value; `null` with `redacted: true` once the version it published was [redacted](#redacting-a-published-version)                       |
+| `proposed_steps`                  | `procedure`: the steps a revision to the proposed graph serves, in order; empty for any other item                                                |
 | `existing`                        | the row's `value`, `version`, `version_text` and `content_sha256` now; `null` for an `add` and for a reader who cannot read the row               |
+|                                   | `procedure`: the `graph` the procedure serves now, its `revision`, its `digest` and its `steps`                                                   |
 | `target_changed`                  | `revise`: whether the row is no longer at the item's version and hash; `add`: whether the key now holds a row; `null` when the row cannot be read |
+|                                   | `procedure`: whether the procedure serves a graph of another digest than the item's `graph_digest`                                                |
 | `citations`                       | one entry per kept token, then one per missed quote                                                                                               |
 | `verdict_counts`, `reason_counts` | the item's citations by verdict, always the three verdicts, and by reason                                                                         |
 | `note`                            | what the verdicts mean, the quote check's fixed text                                                                                              |
@@ -341,6 +377,7 @@ computed under the reader's token on each read and never stored.
 | `resolves`                        | the report ids                                                                                                                                    |
 | `readers`                         | `namespace` when the target's `user_id` and `session_id` are both `-`, else `user`                                                                |
 | `affects`                         | a list of one `{kind: "memory", memory_id, memory_key, version_text}`; the id and version are empty for an `add`                                  |
+|                                   | a definition item adds `{kind: "shared_definition", memory_key}`; a `procedure` item holds one `{kind: "procedure", memory_key, revision}`        |
 
 A citation entry is `{namespace, key, version, verdict, reason, passage, quote_spans}`.
 One quote check answers every stored token of the plan; the close that stores a plan
@@ -363,14 +400,17 @@ hash.
 
 A correction opened on a report about a document ends with a plan that resolves nothing,
 or with `no_correction_needed` and the document named as a gap in a stage: a plan
-changes memory rows, and a report is resolved only by a `revise` of the row it is about.
+changes memory rows, definitions and procedures, and a report is resolved only by a
+`revise` of the row, or a `procedure` item on the procedure, it is about.
 
 ## Accepting a plan
 
 `knowledge.corrections.apply` publishes a plan. It takes `correction_id` and
 `approved_sha256`, the `plan_sha256` the reviewer read, so a reviewer approves exactly
-that text. Each item becomes a memory write of the reviewer's own; the correction itself
-writes no memory. The op is not served over MCP: a session that read a plan does not
+that text. Each item becomes a memory write of the reviewer's own, a definition item
+also its promotion, and a procedure item a revision of the procedure
+([definition and procedure items](#definition-and-procedure-items)); the correction
+itself writes no memory. The op is not served over MCP: a session that read a plan does not
 publish it. It is called over HTTP, through an SDK, or with `loom corrections accept`.
 
 ### Who accepts
@@ -409,23 +449,30 @@ plan that takes no decision.
    item's key is read with sequential consistency. A served head under exactly the
    item's `agent`, `user_id` and `session_id` that carries the item's trace and the hash
    of the item's value is this plan's own write: the item is recorded `applied` with
-   that head's `memory_id`, `version` and `content_sha256`.
-5. **The recheck**, all of it before any write. A `revise` needs its row at the item's
-   `version` and `content_sha256`; an `add` needs its key free under the item's
-   identity. One quote check covers the plan's stored tokens under the reviewer's
-   token, and each token of an item still to publish must read `found`.
+   that head's `memory_id`, `version` and `content_sha256`. A definition item is
+   recorded only when the shared layer also holds that content; when it does not, the
+   promotion is made here and its outcome recorded
+   ([after a stop](#definition-and-procedure-items)). A procedure item is recorded when
+   the procedure serves the item's graph.
+5. **The recheck** of the items still to publish, all of it before any of their writes.
+   A `revise` needs its row at the item's `version` and `content_sha256`; an `add` needs
+   its key free under the item's identity; a `procedure` needs the procedure serving the
+   graph of the item's `graph_digest`. One quote check covers the plan's stored tokens
+   under the reviewer's token, and each token of an item still to publish must read
+   `found`.
 6. **The writes**, one item at a time in plan order, each stored with its outcome
    before the next begins.
 
-| The recheck finds                                                                              | The call                                                                                           |
-| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| a citation the reviewer's check could not read                                                 | answers 403 `AUTH_INSUFFICIENT`, `reason: "citation_unreadable"` and `item`; the plan is unchanged |
-| a check that ran out of budget (`over_budget`)                                                 | answers 503 `OVERLOADED`; the plan is unchanged                                                    |
-| a moved target, or a citation that reads `superseded`, `missing`, `too_large` or was not found | stores the plan `stale` and answers 409 `PRECONDITION_FAILED`, `reason: "stale"`                   |
+| The recheck finds                                                                              | The call                                                                                                            |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| a citation the reviewer's check could not read                                                 | answers 403 `AUTH_INSUFFICIENT`, `reason: "citation_unreadable"` and `item`; the plan is as the resume read left it |
+| a check that ran out of budget (`over_budget`)                                                 | answers 503 `OVERLOADED`; the plan is as the resume read left it                                                    |
+| a moved target, or a citation that reads `superseded`, `missing`, `too_large` or was not found | stores the plan `stale` and answers 409 `PRECONDITION_FAILED`, `reason: "stale"`                                    |
 
 The 403 names the item and never the document, so a reviewer who can read the document
 accepts the plan. The 409 carries `plan_state: "stale"` and `items`, each
-`{item, reason}` with `target_changed`, `key_holds_row` or the check's reason
+`{item, reason}` with `target_changed`, `key_holds_row`, `target_not_found` for a
+procedure that is gone, or the check's reason
 (`not_in_cited_revision` for a quote that is no longer in the cited revision).
 
 A stale plan is final: each item's text was written against a revision that is no
@@ -450,10 +497,61 @@ An item is published through the ordinary `memory.set`, with every check of that
 A `revise` writes only while the row holds the item's target hash, and an `add` only
 while the key holds no row.
 
+### Definition and procedure items
+
+A plan that wrote a definition or a procedure as a plain memory row would publish it by
+a second route and skip the rules of the first. So the accept calls the record's own
+path, under the reviewer's token, and writes no shared row and no procedure row itself.
+
+**A definition item.** The refusals of [check 7](#checks-at-submission) run again; one
+that refuses records the item `refused` with its code and writes nothing. The item's row
+is then written as any item's, with `agent: "-"`, type `definition` and no expiry. The
+promotion follows: the `memory.promote` a reviewed definition draft makes, naming the
+`content_sha256` of the row just written as the hash it approves, with the trace as its
+`rationale`. The item is `applied`, with `promoted: true` and `promotion_event`, only
+once the promotion answered: until then no reader of the namespace is served the text.
+A promotion refused after the row was written (a name taken or the ceiling reached in
+between) records the item `refused` with the promotion's code. The row stays, carrying
+the trace, and the next accept promotes it.
+
+**A procedure item.** The procedure is revised as `procedure.revise` revises it, never
+with `force`, with the trace as the revision's `reason`. The revision compares the
+item's `graph_digest` with the graph of the row it reads, and its write holds only
+while that row is the newest, so another writer's revision that lands after the recheck
+is never revised over. The row version the revision writes carries the trace as its
+`source_trace` and the reviewer as its `actor`; a later write of the procedure carries
+no trace, so only that version names the plan. A procedure that serves another graph by
+then, and any refusal of the revision, records the item `refused` with the code; the
+next accept finds the moved target and stores the plan `stale`.
+
+A revision serves at once and stays under test until the procedure's own evaluation
+accepts it or restores the graph before it. The outcome says so with `under_test: true`,
+and the correction does not wait for that verdict: the plan is `applied` when the
+revision serves. The outcome is not updated when that verdict lands. `under_test` is
+`false` when the item proposed the accepted graph of a revision under test, which
+withdraws that revision and leaves none.
+
+**After a stop.** A definition item is found again by its trace and content hash, as
+any item's row is. The accept then reads the key's shared row with sequential
+consistency. When a live shared row holds that content the item is `applied`; its
+`promotion_event` is empty, since the call that made the promotion stopped before it
+stored the outcome. When none does, the promotion is made, with no recheck and no second
+version of the row, before the plan's other items are judged: a stale item does not
+leave a written definition unpromoted. A procedure item is found again by the digest of
+the graph the procedure serves: when it is the digest of the item's graph, whoever
+revised to it, the item is `applied` with the procedure's current `revision`, the row's
+`version`, the `digest` and whether the row holds a revision under test. So an accept
+stopped between a write and a promotion, between a promotion and its outcome, or
+between a revision and its outcome ends with one row version, one served definition and
+one revision.
+
 ### Outcomes
 
 `outcomes` holds one entry per item an accept reached:
-`{item, state, memory_id, version, version_text, content_sha256, code, reason}`.
+`{item, state, memory_id, version, version_text, content_sha256, code, reason}`, and for
+an applied definition item `promoted` and `promotion_event`. An applied procedure item
+holds `memory_key`, `version`, `revision`, `digest` and `under_test`, with no
+`memory_id` and no `content_sha256`.
 
 | `state`   | Means                                                                                              |
 | --------- | -------------------------------------------------------------------------------------------------- |
@@ -496,7 +594,9 @@ refuses every correction write; the rows already published are ordinary memory r
 
 `memory.redact` of a version whose trace names a correction also removes that text from
 the correction, and so does a redaction that scrubs such a version as a later copy of
-the version it names. When the plan item's value has the redacted version's hash, one version
+the version it names. When the plan item's value has the redacted version's hash, or
+the item is a `procedure` item (the redacted row holds the whole procedure and the item
+only its graph, so no hash is compared), one version
 of the correction stores the item with no value and `redacted: true`, and empties every
 stage's `reason`, the closing `reason` and `decision_reason`, since each may quote the
 text. `plan_sha256` keeps naming what was approved. That version keeps the `actor` and
@@ -705,6 +805,13 @@ grade `cited` and the trace are a grade and a trace to it. It does not refuse th
 and the resume read counts a head only inside an accept by an independent admin who
 named the plan's hash, so a forged trace publishes nothing a direct write would not.
 
+A build that does not know definition and procedure items refuses a plan with a
+`procedure` action or a definition target with 422. It serves the rows such an item
+published as any rows. Its accept does not know the two paths: it stores a plan that
+holds a procedure item `stale` and revises nothing, and it publishes a definition item's
+row with no promotion, which `memory.promote` then makes. So while two builds serve,
+accept a plan that holds such an item through the build that stored it.
+
 ## Without the dashboard
 
 No dashboard page shows corrections. The generated SDKs carry the seven ops
@@ -732,7 +839,10 @@ one report. `show` prints the correction with each input's kind, reference and r
 (an input the caller cannot read prints as its kind and "not readable by you"), one line
 a stage, who cancelled it, and each review call with the reason for one that is not
 offered. For a plan it prints each item's name, action, target key and version and who
-reads the row, a unified diff of the row's content now and the proposed content, one
+reads the row, a unified diff of the row's content now and the proposed content (for a
+definition also "served to every reader of the namespace after promotion"; for a
+procedure its key, the digest it was written against and a diff of the steps it serves
+and the proposed steps), one
 line a citation with its verdict (and "a document not named to you" where the document
 is withheld), the supporting and conflicting references and the reports it resolves, then
 the plan's state and `Plan hash:`. A passage is printed only with `--json`. A stage's line holds its position and name, its outcome, how many references it
@@ -743,7 +853,9 @@ it rejected a plan. `accept` takes the `Plan hash:` that `show` printed as `--sh
 Without `--apply` it reads the correction and prints each item it would publish (name,
 action and target key), says when `--sha256` is not the plan's hash, and prints the
 reason when the caller may not accept; it sends nothing. With `--apply` it prints one
-line an item, `applied` with the key and the version or `refused` with the write's code,
+line an item, `applied` with the key and the version (`v<version> (promoted)` for a
+definition, `revision <n> (under test)` for a procedure) or `refused` with the write's
+code,
 then the plan's state, and exits 0 only when the plan reads `applied`. A plan is
 submitted as the `plan` of the close's JSON body. Each command takes `--json`
 for the operation's answer and exits 1 when the server refuses the call or no correction
