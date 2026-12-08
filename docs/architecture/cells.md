@@ -1010,23 +1010,32 @@ read-only scope, lists any tenancy row the directory does not place.
   (`gates.authorize`) checks the org the transport resolves (`gates.resolve_org`, with
   its caller defaults and plane orgs) after `check_acted_for` and before
   personal-namespace provisioning, for HTTP and MCP alike (over MCP a call for another
-  cell's org answers `isError`, so a batch keeps its other answers; a call in the
-  token's own org, as `gates.resolve_org` resolves it, is checked before the caller's
-  defaults are read, since they live in that org, and a `loom_search` naming another org
-  and no namespace before its fan-out there, in the gate's order, since that org's
-  grants live in its cell). A middleware checks the verified bearer's own org on the
-  routes outside the registry that act in it (the routes the census marks `token`; for
-  an org-wide or org-less token on the caller's routes that fall back to it, the
-  sign-up org, checked with no principal, so it is recorded or refused, never placed).
-  A principal that may not act in the org (a token of another org) is refused first,
-  with the gate's 403, so it records, places and learns nothing: not whether the cell
-  holds the org, nor where it is placed. The other routes outside the registry that name
-  an org check it in the gate's order (`tenancy.acted_for_and_held`), directly (the task
-  watch) or through `check_authorized` or `admit_org` (the admin routes, `ratelimit.set`
-  among them), so a subject `check_acted_for` refuses there gets a 403 that names no
-  cell; only those with no verified principal (a sign-up, an agent claim, a signed push,
-  a provider's redirect) check the cell alone, and the census lists them. An op whose
-  org field is named otherwise (`from_org`) reaches the same check through
+  cell's org answers `isError`, so a batch keeps its other answers). MCP checks two
+  calls earlier, in the gate's order. A call acting in
+  the caller's own org (an org-wide token's sign-up org), which a call naming no org
+  acts in once its defaults fill it in (a code.* call acts in the code plane's org), is
+  checked before the caller's defaults are read, since they live in that org. A
+  `loom_search` naming another org and no namespace is checked before its fan-out
+  there, since that org's grants live in its cell. A token whose own org this cell does
+  not hold has no default namespace here. A platform admin's or org-wide token's
+  defaults read asks only whether this cell holds that org (`tenancy.is_held`, which
+  knows an org placed elsewhere without a read), placing and recording nothing, and
+  answers 503 when the row cannot be read; on a cell in `recording` whose directory
+  answers `attaching` it reads them through the gate, which records the org, as its
+  first call in that org would. That first call is checked as above, and its call in an
+  org this cell holds goes on to the gate. A middleware checks the verified bearer's own
+  org on the routes outside the registry that act in it (the routes the census marks
+  `token`; for an org-wide or org-less token on the caller's routes that fall back to
+  it, the sign-up org, checked with no principal, so it is recorded or refused, never
+  placed). A principal that may not act in the org (a token of another org) is refused
+  first, with the gate's 403, so it records, places and learns nothing: not whether the
+  cell holds the org, nor where it is placed. The other routes outside the registry that
+  name an org check it in the gate's order, directly (the task watch) or through
+  `check_authorized` or `admit_org` (the admin routes, `ratelimit.set` among them), so a
+  subject `check_acted_for` refuses there gets a 403 that names no cell; only those with
+  no verified principal (a sign-up, an agent claim, a signed push, a provider's
+  redirect) check the cell alone, and the census lists them. An op whose org field is
+  named otherwise (`from_org`) reaches the same check through
   `check_authorized`, and a census test lists every such field. A refusal written before
   the check (malformed JSON, an unknown argument, a validation failure) names no org the
   cell does not hold in its telemetry or code trace. A unit test lists every route of

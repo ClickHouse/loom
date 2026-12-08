@@ -646,7 +646,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 
 ## `namespace.worklist`
 
-The live memories of one namespace that wait for a person's decision, by kind, the most served key first.
+List what waits for a person's decision in one namespace, by kind.
 
 `POST /v1/namespace.worklist` · MCP `loom_namespace_worklist` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -655,7 +655,8 @@ The live memories of one namespace that wait for a person's decision, by kind, t
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `window_days` | `int` | `30` | Served reads are counted over this many UTC days, today included. |
-| `limit` | `int` | `10` | At most this many items of each kind. |
+| `limit` | `int` | `10` | At most this many items or entries of each listed kind. |
+| `kinds` | `list[str] \| None` | `None` | The kinds whose items or entries are listed, by name: every kind when omitted, none for an empty list. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -663,8 +664,11 @@ The live memories of one namespace that wait for a person's decision, by kind, t
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `computed_at` | `datetime` | When the reads started. |
 | `window_days` | `int` | The UTC days, today included, the served reads were counted over. |
-| `kinds` | `list[WorklistKind]` | One per kind, in a fixed order, present with a total of 0 when nothing waits. |
-| `items` | `list[WorklistItem]` | The listed rows: kinds in the order of `kinds`; inside a kind the most served key first, then the oldest write. |
+| `kinds` | `list[WorklistKind]` | One per kind read for the caller, in a fixed order, present with a total of 0 when nothing waits. |
+| `items` | `list[WorklistItem]` | The listed memory rows: kinds in the order of `kinds`; inside a kind the most served key first, then the oldest write. |
+| `entries` | `list[WorklistEntry]` | The listed things that are not memory rows: kinds in the order of `kinds`. |
+| `not_listed` | `list[WorklistNotListed]` | The kinds that were not read for the caller, in the fixed order, each with its cause. |
+| `unknown_kinds` | `list[str]` | The names the call gave in `kinds` that the server does not know. |
 | `served_recorded` | `bool` | False when the namespace recorded no served read in the window: every count is 0 and the order is by last write. |
 | `served_covers` | `str` | What the served count holds and what it leaves out. |
 

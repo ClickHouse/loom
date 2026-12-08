@@ -31,7 +31,7 @@ from typing import Any, Literal
 from fastapi import HTTPException
 
 from server.core.ch import sequential_reads
-from server.core.errors import ValidationError
+from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import sha256_value
 from server.core.repo_base import query_all_sliced
 from server.identity.app.reviewers import NotAReviewer, independent, reviewer_subjects
@@ -312,7 +312,11 @@ async def _write_unrefused(
     ledger names the rows whose value an earlier deletion refuses
     (`refusals.refused_rows`): each stays pending as `value_refused` in `out`, and the
     rest are inserted once. A refusal of that second insert means the ledger changed
-    under the call, and fails it; so does a refusal the ledger attributes to no row."""
+    under the call, and fails it; so does a refusal the ledger attributes to no row.
+
+    A required suite refuses a whole insert too, and names the rows it holds: a
+    requirement or a revision published after `_required_checks` read. Each held row
+    stays pending as `checks_required`, and the rest are inserted once."""
     import server.memory.store as memory_repo
     from server.memory.domain.proposal_review import reviewed_changes
     from server.memory.store import refusals
@@ -325,20 +329,45 @@ async def _write_unrefused(
 
     try:
         await insert(to_write, decided)
+        return to_write, decided
     except ValidationError as e:
         if e.extra.get("reason") != "forgotten":
             raise
-        refused = set(await refusals.refused_rows(ch, to_write))
-        if not refused:
+        left = {
+            n: _undecided(str(decided[n].memory_key), triage.VALUE_REFUSED, decided[n])
+            for n in await refusals.refused_rows(ch, to_write)
+        }
+        if not left:
             raise
-        at = {result.memory_key: n for n, result in enumerate(out)}
-        for n in refused:
-            key = str(decided[n].memory_key)
-            out[at[key]] = _undecided(key, triage.VALUE_REFUSED, decided[n])
-        to_write = [row for n, row in enumerate(to_write) if n not in refused]
-        decided = [row for n, row in enumerate(decided) if n not in refused]
-        await insert(to_write, decided)
+    except ChecksRequiredError as e:
+        held = {entry.identity: entry for entry in e.held}
+        left = {
+            n: _undecided(entry.memory_key, triage.CHECKS_REQUIRED, decided[n], _checks_of(entry))
+            for n, row in enumerate(to_write)
+            if (entry := held.get(memory_repo.identity_key(row))) is not None
+        }
+        if not left:
+            raise
+    at = {result.memory_key: n for n, result in enumerate(out)}
+    for result in left.values():
+        out[at[result.memory_key]] = result
+    to_write = [row for n, row in enumerate(to_write) if n not in left]
+    decided = [row for n, row in enumerate(decided) if n not in left]
+    await insert(to_write, decided)
     return to_write, decided
+
+
+def _checks_of(entry: Any) -> suite_checks.Checks:
+    """The checks a held entry of a suite's refusal carries, as an acceptance words them."""
+    return suite_checks.Checks(
+        suite=entry.suite,
+        revision=entry.revision,
+        state=entry.state,
+        passed=entry.passed,
+        failed=entry.failed,
+        unavailable=entry.unavailable,
+        required=True,
+    )
 
 
 async def _picked(

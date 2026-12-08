@@ -16,11 +16,14 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from server.auth import tenancy
+from server.auth import scim, tenancy
 from server.auth.jwt import AuthInfo
 from server.core import cell, cell_router, errors
 from server.operations.base import Role
 from server.settings import settings
+
+# The SCIM deactivation read, which conftest stands in for in every test.
+_SCIM_DEACTIVATED = scim.deactivated
 
 
 def _auth(org: str, *roles: Role) -> AuthInfo:
@@ -1545,6 +1548,216 @@ def test_the_mcp_pre_checks_refusal_row_names_no_tenant(monkeypatch: pytest.Monk
     (row,) = rows
     assert (row.org, row.namespace, row.agent, row.subject, row.args) == ("-", "-", "-", "", {})
     assert row.error_code == "WRONG_CELL"
+
+
+@pytest.mark.parametrize(
+    ("mode", "org"),
+    [("enforced", "placed-elsewhere"), ("enforced", "new"), ("recording", "new")],
+)
+def test_the_mcp_pre_check_refuses_a_subject_the_gate_refuses_before_the_cells_check(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, mode: str, org: str
+) -> None:
+    """A token whose subject the gate refuses (revoked, deprovisioned) gets the gate's
+    refusal over MCP, as over HTTP: it learns nothing of where its org is placed, and
+    places or records nothing for it."""
+    from server.auth import authz
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+
+    cell_pg.mode = mode
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
+    ledgered: list[str] = []
+
+    async def _refused(auth: Any, org: Any) -> None:
+        raise authz.ActedForRefused("the subject is deprovisioned")
+
+    monkeypatch.setattr(authz, "check_acted_for", _refused)
+    monkeypatch.setattr(
+        mcp_call, "emit_token_refusal", lambda *_a, **k: ledgered.append(k["error_code"])
+    )
+    op = OPERATIONS_BY_NAME["memory.set"]
+    answer = asyncio.run(mcp_call._another_cells_org(1, op, {"memory_key": "k"}, _auth(org)))
+    assert answer is not None
+    result = answer["result"]
+    assert result["isError"] is True
+    assert result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert "us-1" not in str(result)
+    assert calls == [] and cell_pg.writes == [] and ledgered == ["AUTH_INSUFFICIENT"]
+
+
+def _pre_check_rows(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, bool]]:
+    """The refusal rows `_another_cells_org` writes, as (code, org, server fault). The
+    sign-up org is `placed-elsewhere`, which `us-1` holds."""
+    from server.auth import authz
+    from server.transport import mcp_call
+
+    monkeypatch.setattr(settings, "self_signup_org", "placed-elsewhere")
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    monkeypatch.setattr(authz, "_ENDED", {})
+    rows: list[tuple[str, str, bool]] = []
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda *_a, **k: rows.append((k["error_code"], k["org"], k.get("server_fault", False))),
+    )
+    return rows
+
+
+def _pre_check(
+    token: AuthInfo, args: dict[str, Any], op_name: str = "memory.set"
+) -> dict[str, Any] | None:
+    """`_another_cells_org`'s answer to a call of the op named `op_name`."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+
+    op = OPERATIONS_BY_NAME[op_name]
+    return asyncio.run(mcp_call._another_cells_org(1, op, args, token))
+
+
+def _scim_users(monkeypatch: pytest.MonkeyPatch, answer: Any) -> Any:
+    """The real SCIM deactivation read over a fake `loom.scim_users` answering `answer`."""
+    from tests.unit.ch_fake import RecordingCH
+
+    monkeypatch.setattr(scim, "deactivated", _SCIM_DEACTIVATED)
+    return RecordingCH().on("FROM loom.scim_users", answer).install(monkeypatch, "server.auth.scim")
+
+
+def _person(org: str) -> AuthInfo:
+    """A token whose subject is an email, which the SCIM deactivation read checks."""
+    from dataclasses import replace
+
+    return replace(_auth(org), subject="alice@example.com")
+
+
+def test_the_mcp_pre_check_checks_an_org_wide_tokens_sign_up_org(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org-wide token's call naming no org acts in the sign-up org its defaults fill in,
+    so on a cell that does not hold that org it answers WRONG_CELL before the defaults are
+    read, on every toolset, as the middleware answers on the routes that fall back to it.
+    So does one naming the sign-up org; a call naming another org is the gate's."""
+    rows = _pre_check_rows(monkeypatch)
+    for args in ({"memory_key": "k"}, {"memory_key": "k", "org": "placed-elsewhere"}):
+        answer = _pre_check(_auth("*"), args)
+        assert answer is not None
+        assert answer["result"]["structuredContent"]["code"] == "WRONG_CELL"
+        assert "us-1" in str(answer)
+    assert rows == [("WRONG_CELL", "placed-elsewhere", False)] * 2
+    assert _pre_check(_auth("*"), {"memory_key": "k", "org": "held"}) is None
+    assert len(rows) == 2
+
+
+@pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])
+def test_the_mcp_pre_check_checks_the_org_a_tracker_call_acts_in(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, token_org: str
+) -> None:
+    """A tracker call naming no org acts in the caller's org, which its defaults fill in
+    (`_fill_identity_defaults`), not the tracker plane's: that is the org checked."""
+    monkeypatch.setattr(settings, "tracker_org", "held")
+    rows = _pre_check_rows(monkeypatch)
+    args = {"namespace": "tracker-held", "numbers": [1]}
+    answer = _pre_check(_auth(token_org), args, "tracker.item")
+    assert answer is not None
+    assert answer["result"]["structuredContent"]["code"] == "WRONG_CELL"
+    assert "us-1" in str(answer)
+    assert rows == [("WRONG_CELL", "placed-elsewhere", False)]
+    assert _pre_check(_auth(token_org), {**args, "org": "held"}, "tracker.item") is None
+    assert len(rows) == 1
+
+
+@pytest.mark.parametrize("args", [{}, {"org": "acme"}])
+def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Any]
+) -> None:
+    """Over `_call_tool`, the org the pre-check resolves (and checks when it is the
+    caller's own) is the one the handler runs in."""
+    import dataclasses
+
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from tests.unit.ch_fake import RecordingCH
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(settings, "tracker_org", "acme")
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(tenancy, "_held", {"o", "acme"})
+    RecordingCH(strict=False).install(monkeypatch)
+    checked: list[str | None] = []
+    acting_org = mcp_call._acting_org
+
+    def _acting(*a: Any) -> str | None:
+        checked.append(acting_org(*a))
+        return checked[-1]
+
+    monkeypatch.setattr(mcp_call, "_acting_org", _acting)
+    op = OPERATIONS_BY_NAME["tracker.item"]
+    ran: list[str] = []
+
+    async def _handler(inp: Any) -> Any:
+        ran.append(inp.org)
+        return op.output_model(items=[], unknown=[])
+
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_handler)
+    )
+    admin = _auth("o", Role.PLATFORM_ADMIN)
+    arguments = {"namespace": "tracker-acme", "numbers": [1], **args}
+    params = {"name": op.mcp_tool_name, "arguments": arguments}
+    result = asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "tracker"))["result"]
+    assert result["isError"] is False, result
+    assert ran == checked == [args.get("org", "o")]
+
+
+@pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])
+def test_the_mcp_pre_check_refuses_a_scim_deactivated_subject_before_the_cells_check(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, token_org: str
+) -> None:
+    """The acted-for check as it runs: SCIM deactivated the subject, and another cell holds
+    the org the call acts in (the token's own, or an org-wide token's sign-up org). The
+    answer is the gate's refusal, which names no cell."""
+    ch = _scim_users(monkeypatch, [{"x": 1}])
+    rows = _pre_check_rows(monkeypatch)
+    answer = _pre_check(_person(token_org), {"memory_key": "k"})
+    assert ch.statements("FROM loom.scim_users")
+    assert answer is not None
+    assert answer["result"]["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert "us-1" not in str(answer)
+    assert rows == [("AUTH_INSUFFICIENT", "placed-elsewhere", False)]
+
+
+def test_the_mcp_pre_check_refuses_a_tracker_call_as_the_index_screen_does(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tracker call refused by the acted-for check gets the index refusal naming its
+    namespace, the answer the namespace screen gives, not the bare role refusal."""
+    _scim_users(monkeypatch, [{"x": 1}])
+    rows = _pre_check_rows(monkeypatch)
+    args = {"namespace": "tracker-acme", "numbers": [1]}
+    answer = _pre_check(_person("placed-elsewhere"), args, "tracker.item")
+    assert answer is not None
+    body = answer["result"]["structuredContent"]
+    assert (body["code"], body["namespace"]) == ("AUTH_INSUFFICIENT", "tracker-acme")
+    assert "us-1" not in str(answer)
+    assert rows == [("AUTH_INSUFFICIENT", "placed-elsewhere", False)]
+
+
+def test_the_mcp_pre_check_raises_the_acted_for_checks_503(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SCIM read that fails is the server's: raised as a 503 and counted against it,
+    never answered with the cell check's WRONG_CELL."""
+
+    def _down(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("clickhouse is down")
+
+    _scim_users(monkeypatch, _down)
+    rows = _pre_check_rows(monkeypatch)
+    with pytest.raises(errors.BackendUnavailableError) as raised:
+        _pre_check(_person("placed-elsewhere"), {"memory_key": "k"})
+    assert "us-1" not in str(raised.value)
+    assert rows == [(raised.value.code, "placed-elsewhere", True)]
 
 
 @pytest.mark.asyncio

@@ -17,7 +17,12 @@ from server.core import pg, pg_lease
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError, LoomServerError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    ChecksRequiredError,
+    LoomServerError,
+    ValidationError,
+)
 from server.core.hashing import hash_text
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.vectors import codes_state
@@ -1461,7 +1466,12 @@ async def _bulk_set_once(
         await _bulk_mark_same_key(ch, input, state)
         _intra_pairs = await _bulk_intra_batch_pairs(ch, input, state)
 
-    await _bulk_insert(ch, state)
+    try:
+        await _bulk_insert(ch, state)
+    except ChecksRequiredError as e:
+        # The call carried every entry's value, so the hash of a `high` entry is its own.
+        e.mark_value_carried()
+        raise
     _bulk_clock.mark("insert")
     try:
         await _bulk_follow_ups(

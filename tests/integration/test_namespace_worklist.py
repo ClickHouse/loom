@@ -1,6 +1,6 @@
-"""namespace.worklist over real rows: the conflicted rows, the proposed rows and the rows
-whose verification went stale, by kind, ordered by the served reads of each row's key,
-with each kind's whole count.
+"""namespace.worklist over real rows: the conflicted rows, the rows whose verification
+went stale and the proposed rows, by kind, ordered by the served reads of each row's key,
+with each kind's whole count, and `kinds` choosing which kinds are listed.
 
 Rows that need no embedding are inserted directly; a read whose rule is under test is a
 real `memory.search`. Served rows are background inserts, so a test that reads one
@@ -11,8 +11,11 @@ Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 
 from __future__ import annotations
 
+import threading
+import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -21,6 +24,7 @@ import pytest
 
 from server.memory.domain import trust
 from server.memory.store.sql import attested_sql
+from server.settings.catalog import OP_BUDGETS_P99_MS
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 
@@ -183,6 +187,11 @@ def _items(out: dict[str, Any], kind: str) -> list[dict[str, Any]]:
 
 def _kinds(out: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {k["kind"]: k for k in out["kinds"]}
+
+
+def _totals(out: dict[str, Any]) -> dict[str, int]:
+    """Each kind's whole count, by kind name."""
+    return {k["kind"]: k["total"] for k in out["kinds"]}
 
 
 def _verified(sha: str, by: str = "human:alice", at: datetime = BASE_AT) -> dict[str, Any]:
@@ -355,7 +364,7 @@ def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
     out = tenant.worklist(limit=2)
     kinds = _kinds(out)
-    assert [k["kind"] for k in out["kinds"]] == ["conflict", "proposal", STALE]
+    assert [k["kind"] for k in out["kinds"]] == ["conflict", STALE, "proposal"]
     assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (3, True)
     assert (kinds["proposal"]["total"], kinds["proposal"]["truncated"]) == (2, False)
     # Two of each kind, the conflicts first; with no served read, the oldest write first.
@@ -378,7 +387,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
     waiting = tenant.remember(
         "proposal/kept", "release notes are drafted on fridays", proposed=True
     )
-    assert [k["total"] for k in tenant.worklist()["kinds"]] == [3, 3, 0]
+    assert _totals(tenant.worklist()) == {"conflict": 3, "proposal": 3, STALE: 0}
 
     # A settled conflict is a newer version under another status; a deleted one a tombstone.
     tenant.row("conflict/resolved", "active", version=2, memory_id=resolved)
@@ -401,7 +410,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
     tenant.call("memory.delete", {"agent": "bot", "memory_key": "proposal/deleted"})
 
     out = tenant.worklist()
-    assert [k["total"] for k in out["kinds"]] == [1, 1, 0]
+    assert _totals(out) == {"conflict": 1, "proposal": 1, STALE: 0}
     assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [
         ("conflict", kept),
         ("proposal", waiting["memory_id"]),
@@ -412,10 +421,13 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
     out = tenant.worklist()
     assert [(k["kind"], k["total"], k["truncated"]) for k in out["kinds"]] == [
         ("conflict", 0, False),
-        ("proposal", 0, False),
         (STALE, 0, False),
+        ("proposal", 0, False),
     ]
     assert out["items"] == [] and out["served_recorded"] is False
+    # Every kind is a memory row every reader lists: nothing is an entry or withheld.
+    assert (out["entries"], out["not_listed"], out["unknown_kinds"]) == ([], [], [])
+    assert all((k["listing_role"], k["capped"]) == ("viewer", False) for k in out["kinds"])
     assert (out["org"], out["namespace"], out["window_days"]) == (tenant.org, NS, 30)
     assert all(k["reason"] and k["settle_op"] for k in out["kinds"])
     assert "key lookups" in out["served_covers"]
@@ -545,13 +557,13 @@ def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> N
     out = tenant.worklist()
     assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [
         ("conflict", both),
-        ("proposal", proposed),
         (STALE, both),
+        ("proposal", proposed),
     ]
     assert [(k["kind"], k["total"]) for k in out["kinds"]] == [
         ("conflict", 1),
-        ("proposal", 1),
         (STALE, 1),
+        ("proposal", 1),
     ]
 
 
@@ -582,8 +594,8 @@ def test_items_carry_who_verified_and_when(tenant: _Tenant) -> None:
     ] == [
         ("conflict", "conflict/unverified", "", None),
         ("conflict", "conflict/verified", "human:alice", when),
-        ("proposal", "proposal/verified", "human:alice", when),
         (STALE, "fact/edited", "process:ci", when),
+        ("proposal", "proposal/verified", "human:alice", when),
     ]
 
 
@@ -602,7 +614,7 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
     tenant.row("search/resize", "proposed")
     sentinel = tenant.remember("oncall/rota", "the on-call rota changes hands on thursdays")
     out = tenant.worklist()
-    assert [k["total"] for k in out["kinds"]] == [1, 1, 0]
+    assert _totals(out) == {"conflict": 1, "proposal": 1, STALE: 0}
     # Background rows land after the answer: a counted read of the sentinel is awaited, so
     # a row the worklist call had written would have landed too.
     tenant.read_until_served(
@@ -623,3 +635,65 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
         assert all(r == (sentinel["memory_id"],) for r in used), (table, used)
     audited = rows("SELECT DISTINCT event_type FROM loom.audit_log")
     assert not [r for r in audited if "worklist" in str(r[0])], audited
+
+
+def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
+    conflicts = [tenant.row(f"conflict/{i}", "conflicted") for i in range(3)]
+    proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
+    whole = {"conflict": 3, "proposal": 2, STALE: 0}
+    # An empty list counts every kind and lists none.
+    out = tenant.worklist(kinds=[], limit=2)
+    assert _totals(out) == whole
+    assert (out["items"], out["entries"], out["unknown_kinds"]) == ([], [], [])
+    assert _kinds(out)["conflict"]["truncated"] is True
+    # A named kind is listed under the limit; the others are counted.
+    out = tenant.worklist(kinds=["proposal"], limit=1)
+    assert _totals(out) == whole
+    assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [("proposal", proposals[0])]
+    # A name the server does not know is skipped and returned, once.
+    out = tenant.worklist(kinds=["later_kind", "conflict", "later_kind"])
+    assert out["unknown_kinds"] == ["later_kind"]
+    assert [i["memory_id"] for i in out["items"]] == conflicts
+    assert _totals(out) == whole
+    # Omitted, every kind is listed.
+    assert len(tenant.worklist()["items"]) == 5
+    for bad in ({"kinds": ["k"] * 21}, {"kinds": ["k" * 65]}, {"kinds": "conflict"}):
+        assert tenant.post("namespace.worklist", bad).status_code == 422, bad
+
+
+def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tenant) -> None:
+    seeded, readers = 200, 40
+    statuses = ("conflicted", "proposed")
+    writing = threading.Event()
+
+    def write() -> None:
+        for n in range(seeded):
+            tenant.row(f"stress/{n}", statuses[n % 2])
+            writing.set()
+
+    def read() -> tuple[httpx.Response, float]:
+        started = time.perf_counter()
+        r = tenant.post("namespace.worklist", {"limit": 100})
+        return r, (time.perf_counter() - started) * 1000
+
+    with ThreadPoolExecutor(max_workers=readers + 1) as pool:
+        writer = pool.submit(write)
+        # The reads start once the first row landed, all at once, while the rest land.
+        assert writing.wait(timeout=60)
+        answers = [f.result() for f in [pool.submit(read) for _ in range(readers)]]
+        writer.result()
+    assert [r.status_code for r, _ in answers] == [200] * readers
+    per_kind = seeded // len(statuses)
+    for r, _ in answers:
+        totals = _totals(r.json())
+        # A read during the writes counts the rows that landed, never more than were written.
+        assert 0 <= totals["conflict"] <= per_kind and 0 <= totals["proposal"] <= per_kind
+        assert totals[STALE] == 0
+        assert len(r.json()["items"]) <= 2 * 100
+    timings = sorted(ms for _, ms in answers)
+    p99 = timings[min(len(timings) - 1, round(0.99 * len(timings)))]
+    assert p99 <= OP_BUDGETS_P99_MS["namespace.worklist"], timings
+    # Once the writes are done the count is exact.
+    out = tenant.worklist(limit=100)
+    assert _totals(out) == {"conflict": per_kind, "proposal": per_kind, STALE: 0}
+    assert len(out["items"]) == seeded
