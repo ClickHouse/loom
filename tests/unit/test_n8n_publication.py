@@ -1,4 +1,4 @@
-"""Publication tags select the independent package version without releasing the server."""
+"""The n8n publish job selects a stable package version from its tag and publishes it once."""
 
 from __future__ import annotations
 
@@ -50,9 +50,13 @@ def test_publication_tag_selects_a_stable_package(
 
 
 _FAKE_NPM = """#!/bin/sh
-# view succeeds once the version is in the fake registry; publish acts by $PUBLISH.
+# view succeeds once the version is in the fake registry, which lags a racing
+# publish by $LAG views; publish acts by $PUBLISH.
 case "$1" in
-  view) test -e "$REGISTRY/published" ;;
+  view)
+    echo view >> "$REGISTRY/views"
+    test -e "$REGISTRY/published" || exit 1
+    test "$(wc -l < "$REGISTRY/views")" -gt "$LAG" ;;
   publish)
     echo publish >> "$REGISTRY/calls"
     case "$PUBLISH" in
@@ -65,17 +69,26 @@ esac
 
 
 @pytest.mark.parametrize(
-    ("already", "publish", "succeeds", "publishes"),
+    ("already", "publish", "lag", "succeeds", "publishes"),
     [
-        (True, "ok", True, False),
-        (False, "ok", True, True),
-        (False, "race", True, True),
-        (False, "fail", False, True),
+        (True, "ok", 0, True, False),
+        (False, "ok", 0, True, True),
+        (False, "race", 0, True, True),
+        (False, "race", 4, True, True),
+        (False, "race", 20, False, True),
+        (False, "fail", 0, False, True),
     ],
-    ids=["already-published", "published", "lost-race", "refused"],
+    ids=[
+        "already-published",
+        "published",
+        "lost-race",
+        "lost-race-stale-registry",
+        "lost-race-registry-never-shows-it",
+        "refused",
+    ],
 )
 def test_publication_stops_once_the_version_is_published(
-    tmp_path: Path, already: bool, publish: str, succeeds: bool, publishes: bool
+    tmp_path: Path, already: bool, publish: str, lag: int, succeeds: bool, publishes: bool
 ) -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/n8n-publish.yml").read_text())
     step = next(
@@ -88,6 +101,8 @@ def test_publication_stops_once_the_version_is_published(
     npm = bin_dir / "npm"
     npm.write_text(_FAKE_NPM)
     npm.chmod(0o755)
+    (bin_dir / "sleep").write_text("#!/bin/sh\n")
+    (bin_dir / "sleep").chmod(0o755)
     registry = tmp_path / "registry"
     registry.mkdir()
     if already:
@@ -101,6 +116,7 @@ def test_publication_stops_once_the_version_is_published(
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "REGISTRY": str(registry),
             "PUBLISH": publish,
+            "LAG": str(lag),
         },
         capture_output=True,
         text=True,
