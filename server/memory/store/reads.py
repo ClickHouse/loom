@@ -1806,7 +1806,7 @@ async def live_tally(
     return (int(row["n"]), row["latest"]) if row else (0, None)
 
 
-async def live_rows(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+async def live_row_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     """The namespace's memory rows that are not tombstoned, with no read scope."""
     ch = ch or _default_client()
     row = await ch.query_one(

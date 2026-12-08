@@ -1021,11 +1021,12 @@ async def handle_memory_keys(input: MemoryKeysInput) -> MemoryKeysOutput:
     return MemoryKeysOutput(keys=keys, truncated=len(rows) > input.limit)
 
 
-async def live_rows(org: str, namespace: str, ch: Any = None) -> int:
-    """Every live memory row of the namespace, whatever the caller may read."""
+async def live_row_count(org: str, namespace: str, *, ch: Any | None = None) -> int:
+    """How many memory rows of the namespace are not tombstoned, whatever the caller may
+    read."""
     import server.memory.store as memory_repo
 
-    return await memory_repo.live_rows(org, namespace, ch=ch)
+    return await memory_repo.live_row_count(org, namespace, ch=ch)
 
 
 async def memory_tally(org: str, namespace: str) -> tuple[int, datetime | None]:

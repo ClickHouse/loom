@@ -215,6 +215,22 @@ def test_the_denominator_is_read_once_per_ttl_and_the_verdict_holds(clock):
     assert len(ch.counts) == 2
 
 
+def test_each_org_and_namespace_has_its_own_count(clock):
+    totals = {("acme", "shop"): 1500, ("acme", "other"): 10, ("globex", "shop"): 20}
+
+    class _PerScope(_Counted):
+        async def query_one(self, sql, params=None):
+            self.counts.append((sql, params))
+            return {"n": totals[(params["org"], params["ns"])]}
+
+    ch = _PerScope([{"protected_history": 0, "n": 1}], total=0)
+    out: list = []
+    for org, ns in totals:
+        asyncio.run(pol._eval_leaf(_FRACTION, _ctx(org=org, namespace=ns), ch, out))
+    assert [leaf.value["namespace_rows"] for leaf in out] == [1500, 10, 20]
+    assert [params for _, params in ch.counts] == [{"org": org, "ns": ns} for org, ns in totals]
+
+
 def test_a_count_leaf_reads_no_denominator(clock):
     ch = _Counted([{"protected_history": 0, "n": 120}], total=1500)
     out: list = []

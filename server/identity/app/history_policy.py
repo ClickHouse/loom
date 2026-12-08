@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import math
 import time
 from datetime import datetime
 from typing import Any
@@ -227,37 +228,38 @@ _count_tasks: dict[tuple[str, str], asyncio.Task[int]] = {}
 
 
 async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
-    """The namespace's live rows, recounted once the count is a TTL old; while one recount
-    runs, a count under two TTLs old is served and an older one waits."""
+    """How many live rows the namespace holds, recounted once the count is a TTL old;
+    while one recount runs, a count under two TTLs old is served and an older one waits."""
     from server.settings import settings
 
     key = (org, namespace)
     ttl = float(settings.policy_count_ttl_seconds)
     now = time.monotonic()
-    hit = _row_counts.get(key)
-    if hit is not None and now - hit[0] < ttl:
-        return hit[1]
+    counted_at, rows = _row_counts.get(key, (-math.inf, 0))
+    age = now - counted_at
+    if age < ttl:
+        return rows
     task = _count_tasks.get(key)
     if task is None:
-        # The count serves every caller in the namespace, so it runs in a context of its
-        # own, with no caller's request id or deadline, and under the org's quota key.
+        # The count serves every caller in the namespace, so no caller's request id or
+        # deadline goes with it.
         task = detached_task(_count_rows(org, namespace, ch), name="policy-namespace-rows")
         _count_tasks[key] = task
         task.add_done_callback(functools.partial(_count_done, key, now))
-    if hit is not None and now - hit[0] < 2 * ttl:
-        return hit[1]
+    if age < 2 * ttl:
+        return rows
     return await asyncio.shield(task)
 
 
 async def _count_rows(org: str, namespace: str, ch: Any) -> int:
     from server.core.ch import set_query_tag, set_quota_key
-    from server.memory.app.query import live_rows
+    from server.memory.app.query import live_row_count
 
     set_query_tag("policy.namespace_rows")
     # A key no subject has (`<org>:<subject>` is the callers' form): the read is charged
     # to the org, and no one caller's exhausted quota refuses it for the others.
     set_quota_key(f"{org}:")
-    return await live_rows(org, namespace, ch)
+    return await live_row_count(org, namespace, ch=ch)
 
 
 def _count_done(key: tuple[str, str], started: float, task: asyncio.Task[int]) -> None:

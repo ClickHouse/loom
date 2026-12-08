@@ -209,4 +209,4 @@ async def summarize(
         SUMMARY_SQL,
         params={"org": org, "ns": namespace, "hours": int(since_hours), "lim": int(limit)},
     )
-    return rows, await memory_repo.live_rows(org, namespace, ch=ch)
+    return rows, await memory_repo.live_row_count(org, namespace, ch=ch)
