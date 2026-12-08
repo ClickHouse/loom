@@ -149,8 +149,8 @@ async def _erase_once(
             await refusals.lock_postgres(
                 conn, [], erasure=("namespace" if user_id is None else "user_id", org, value)
             )
-        # Advancing each generation locks it: the scope's commits wait for this
-        # transaction, and an admission that captured the old one checks again.
+        # Advancing each generation makes an admission that captured the old one check its
+        # gap again, and a redaction (which takes only this row) waits.
         scoped: list[str] | None = None  # a user's scope reads the org's evidence
         if user_id is None:
             args: list[Any] = [org, sorted(set(namespaces or []))]

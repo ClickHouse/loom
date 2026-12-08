@@ -760,9 +760,9 @@ async def commit_versions(
             await check_policy(
                 conn, {s: g for s, g in admission.generations.items() if s not in per_scope}
             )
-        # No generation lock needed: erasures and forgets write what these read while
-        # holding the same refusal locks exclusively; an erasure that records refusals
-        # without them has an open ledger row, which the refusal check answers 503 for.
+        # No generation lock needed: erasures and forgets write what these read under one
+        # of these refusal locks taken exclusively; an erasure's capture without them runs
+        # under an open ledger row, which the refusal check answers 503 for.
         await _refuse_stale_rows(conn, stored, admission)
         await refusals.check_postgres(conn, stored)
         bumped = await conn.fetch(

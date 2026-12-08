@@ -1180,13 +1180,21 @@ async def test_a_request_whose_key_a_retry_took_over_cannot_commit_under_it(
     )
 
 
+async def _blocked_by(watcher: Any, pid: int) -> int | None:
+    """A backend waiting on a lock `pid` holds, read from another connection than the
+    holder's: inside an open transaction pg_stat_activity is one snapshot."""
+    return await watcher.fetchval(
+        "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", pid
+    )
+
+
 @pytest.mark.usefixtures("process_ch")
 async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_waits_for_it(
     call: Any, pg_conn: Any, pg_authority: str, org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A commit blocked on its namespace's generation row already holds its reads of the
-    refusals and the erasure evidence; a memory.delete of the same value waits for that
-    commit, and a later commit of the value is refused."""
+    """A commit blocked on its namespace's generation row has already read the refusals
+    and the erasure evidence; a memory.delete of the same value waits for that commit,
+    and a later commit of the value is refused."""
     import asyncpg
 
     from server.core import pg
@@ -1203,11 +1211,6 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
     copy = {**head, "memory_key": "copy", "memory_id": str(uuid.uuid4())}
     watcher = await asyncpg.connect(pg_authority)
 
-    async def blocked_by(pid: int) -> int | None:
-        return await watcher.fetchval(
-            "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", pid
-        )
-
     def commit(row: dict[str, Any]) -> Any:
         return pg_memory.commit_versions([row], [audit_row_for(row, request_id="", writer="")])
 
@@ -1223,7 +1226,7 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
         )
         tasks.append(asyncio.create_task(commit({**copy, "version": rows.next_version()})))
         writer = await eventually(
-            lambda: blocked_by(pg_conn.get_server_pid()),
+            lambda: _blocked_by(watcher, pg_conn.get_server_pid()),
             description="the commit waits for the namespace's generation row",
         )
         read = await watcher.fetchval(
@@ -1235,7 +1238,9 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
         assert read == 2, "refusals and erasure evidence are read before the generation lock"
         delete = {"namespace": ns, "agent": "a", "memory_key": "k"}
         tasks.append(asyncio.create_task(call("memory.delete", delete)))
-        await eventually(lambda: blocked_by(writer), description="the delete waits for the commit")
+        await eventually(
+            lambda: _blocked_by(watcher, writer), description="the delete waits for the commit"
+        )
         open_tx = False
         await tx.rollback()
         await asyncio.wait_for(asyncio.gather(*tasks), timeout=30)
@@ -1253,14 +1258,14 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
         await pg.close_pool()
 
 
-@pytest.mark.parametrize("first", ["erasure", "forget"])
+@pytest.mark.parametrize("holder", ["erasure", "forget"])
 @pytest.mark.usefixtures("process_ch")
 async def test_a_commit_waits_for_an_erasure_or_a_forget_holding_its_refusal_locks(
     call: Any,
     pg_conn: Any,
     pg_authority: str,
     org: str,
-    first: str,
+    holder: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A commit that reaches its refusal locks while an erasure or a forget holds them
@@ -1285,7 +1290,7 @@ async def test_a_commit_waits_for_an_erasure_or_a_forget_holding_its_refusal_loc
     open_tx = True
     commit = None
     try:
-        if first == "erasure":
+        if holder == "erasure":
             await refusals.lock_postgres(pg_conn, [], erasure=("namespace", org, ns))
             await pg_conn.execute(
                 "INSERT INTO loom.erased_memories (org, namespace, memory_id) VALUES ($1, $2, $3)",
@@ -1300,15 +1305,12 @@ async def test_a_commit_waits_for_an_erasure_or_a_forget_holding_its_refusal_loc
             pg_memory.commit_versions([row], [audit_row_for(row, request_id="", writer="")])
         )
         await eventually(
-            lambda: watcher.fetchval(
-                "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
-                pg_conn.get_server_pid(),
-            ),
-            description=f"the commit waits for the {first}",
+            lambda: _blocked_by(watcher, pg_conn.get_server_pid()),
+            description=f"the commit waits for the {holder}",
         )
         open_tx = False
         await tx.commit()
-        if first == "erasure":
+        if holder == "erasure":
             with pytest.raises(pg_memory.MemoryErased):
                 await asyncio.wait_for(commit, timeout=30)
         else:
@@ -1321,6 +1323,95 @@ async def test_a_commit_waits_for_an_erasure_or_a_forget_holding_its_refusal_loc
         if commit is not None:
             commit.cancel()
             await asyncio.gather(commit, return_exceptions=True)
+        await watcher.close()
+        await pg.close_pool()
+
+
+@pytest.mark.parametrize("scope", ["namespace", "user"])
+@pytest.mark.usefixtures("process_ch")
+async def test_an_erasure_waits_for_a_commit_that_read_its_evidence_then_removes_its_rows(
+    call: Any,
+    pg_conn: Any,
+    pg_authority: str,
+    org: str,
+    scope: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A commit blocked on its namespace's generation row has already read the erasure
+    evidence: the erasure step waits for it on a refusal lock, then removes what it
+    committed and keeps the memory's id, so a later commit of the memory answers 404.
+    A namespace erasure takes the namespace's lock exclusively, a user erasure the
+    organization's."""
+    import asyncpg
+
+    from server.core import pg
+    from server.erasure.store import steps_pg
+    from server.memory.store import pg_memory, rows
+    from server.memory.store.pg_publish import audit_row_for
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 60_000)  # waits on purpose
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    written = await call("memory.set", _set(ns, "k", "the door code is 1357", user_id=user))
+    assert written.status_code == 200, written.text
+    head = await _head_row(pg_conn, org, ns)
+
+    def commit() -> Any:
+        row = {**head, "version": rows.next_version()}
+        return pg_memory.commit_versions([row], [audit_row_for(row, request_id="", writer="")])
+
+    watcher = await asyncpg.connect(pg_authority)
+    tx = pg_conn.transaction()
+    await tx.start()
+    open_tx = True
+    tasks: list[asyncio.Task[Any]] = []
+    try:
+        await pg_conn.execute(
+            "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR UPDATE",
+            org,
+            ns,
+        )
+        tasks.append(asyncio.create_task(commit()))
+        writer = await eventually(
+            lambda: _blocked_by(watcher, pg_conn.get_server_pid()),
+            description="the commit waits for the namespace's generation row",
+        )
+        if scope == "namespace":
+            tasks.append(asyncio.create_task(steps_pg._erase_once(org, [ns], None)))
+        else:
+            tasks.append(asyncio.create_task(steps_pg._erase_once(org, None, user)))
+        eraser = await eventually(
+            lambda: _blocked_by(watcher, writer), description="the erasure waits for the commit"
+        )
+        on_a_refusal_lock = await watcher.fetchval(
+            "SELECT count(*) FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' "
+            "AND NOT granted",
+            eraser,
+        )
+        assert on_a_refusal_lock == 1
+        open_tx = False
+        await tx.rollback()
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout=30)
+        assert not await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+        )
+        assert await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.erased_memories "
+            "WHERE org = $1 AND namespace = $2 AND memory_id = $3",
+            org,
+            ns,
+            uuid.UUID(str(head["memory_id"])),
+        )
+        with pytest.raises(pg_memory.MemoryErased):
+            await commit()
+    finally:
+        if open_tx:
+            await tx.rollback()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await watcher.close()
         await pg.close_pool()
 

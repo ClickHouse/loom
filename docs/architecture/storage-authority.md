@@ -413,10 +413,11 @@ sequenceDiagram
      queues on: a row of a memory erased since its read answers 404
      ([erasure](#erasure)), a verdict that links one sends the write back to its check,
      then a value a deletion refused answers 422 `forgotten`. None of these reads needs
-     that lock: erasures and forgets write what these reads see under the refusal locks,
-     taken exclusively, so they wait for this commit; an erasure that records refusals
-     without those locks has an open ledger row, and the refusal check answers 503 while
-     it is open;
+     that lock: erasures and forgets write what these reads see under one of the
+     commit's refusal locks, taken exclusively, so either they wait for this commit or
+     this commit waits for them and reads what they wrote; an erasure that records
+     refusals without those locks has an open ledger row, and the refusal check answers
+     503 while it is open;
    - the namespace generation is advanced by the number of rows, which locks it; when
      it had moved past the captured one, the rows committed in the gap are read in
      this transaction and the admission's gap check runs on them
