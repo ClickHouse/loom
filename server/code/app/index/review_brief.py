@@ -790,11 +790,9 @@ DRIFT_PLACED = "drift_placed"
 # version without `history_named`, serves this build's briefs as stored. No later build
 # reads it: the release after this one deletes the write and the constant.
 HISTORY_NAMED = "history_named"
-# Set on every merged brief this build makes; a brief of this version whose history verdict
-# is `regressions`, or whose history read the cap cut (`not_read`), without it is built
-# again on read (`_outdated`), to rank its rows by the blamed lines and hubs and read hubs
-# last (`review_brief_build._rank_history`). Raising PAYLOAD_VERSION deletes it and that
-# clause.
+# Set on every merged brief this build makes; a `regressions` or `not_read` history without
+# it is built again on read (`_outdated`), to read hubs last and rank its rows
+# (`review_brief_build.build_brief`). Raising PAYLOAD_VERSION deletes it and that clause.
 HISTORY_RANKED = "history_ranked"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
