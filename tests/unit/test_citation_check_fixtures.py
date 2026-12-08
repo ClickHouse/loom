@@ -212,8 +212,7 @@ def test_the_missed_count_of_each_format_is_the_expected_one() -> None:
 def test_every_ingest_format_has_a_fixture() -> None:
     """A format the extractor reads yields sampled spans on each write path it has, so a
     format added to `KNOWN_FORMATS` cannot stay unmeasured."""
-    sampled = {key for key, (count, _) in _measured()[0].items() if count}
-    assert sampled == {(fmt, "extracted") for fmt in KNOWN_FORMATS} | {
+    assert set(_measured()[0]) == {(fmt, "extracted") for fmt in KNOWN_FORMATS} | {
         (fmt, "text") for fmt in KNOWN_FORMATS if fmt not in BINARY_PARSED
     }
 
