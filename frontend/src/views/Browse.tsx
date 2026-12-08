@@ -1030,8 +1030,8 @@ function JoinDialog({
   // Only the roles above the one held: asking for one held changes nothing.
   const visibleRoles = holdsGrant ? JOIN_ROLES.filter((opt) => RANK[opt.value] > RANK[currentRole]) : JOIN_ROLES;
   if (!target) return null;
-  // Access no row caps (`claimStanding`) may give more than nothing, which this page cannot tell: the alert
-  // says nothing of its holder's access.
+  // Access no row caps (`claimStanding`) may give more than nothing, which this page cannot
+  // tell: the alert says nothing of its holder's access.
   const { claimed, uncapped } = claimStanding(whoami, target.ns);
   const capped = currentRole === "jwt" && claimed;
   const willPend = (r: JoinRole) => {
@@ -1132,6 +1132,7 @@ function RequestAccessCard({
   existingRole: "viewer" | "writer" | "admin" | "jwt" | undefined;
   onSuccess: () => void;
 }) {
+  const whoami = useStore((s) => s.whoami);
   const [role, setRole] = useState<JoinRole>("viewer");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1222,7 +1223,7 @@ function RequestAccessCard({
               }
             />
           )}
-          {existingRole === "jwt" && <ClaimCapNotice />}
+          {existingRole === "jwt" && claimStanding(whoami, typedName).claimed && <ClaimCapNotice />}
           {error && <div className="text-xs text-danger mt-3">{error}</div>}
         </div>
       </div>

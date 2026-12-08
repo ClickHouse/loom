@@ -380,6 +380,36 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
     expect(dialog).not.toHaveTextContent("The request itself gives no access");
   });
 
+  it("shows a service account beside its `jwt` row no cap notice, in the join dialog or on the Request access card", async () => {
+    // A service account may read through its creator's grants, which no row of its own caps.
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "sa:bot",
+        org: "acme",
+        roles: ["writer"],
+        namespaces: ["alpha", "secret-ops"],
+        is_service_account: true,
+      },
+    });
+    listMine.mockResolvedValue([
+      { ...entry("active"), role: "jwt" },
+      { ...entry("active"), namespace: "secret-ops", role: "jwt" },
+    ]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Join" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(await screen.findByRole("radio", { name: "Writer" }));
+    expect(dialog).toHaveTextContent("Your writer request waits in the admin queue");
+    expect(dialog).not.toHaveTextContent("a grant here caps it");
+    expect(dialog).not.toHaveTextContent("The request itself gives no access");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.type(screen.getByLabelText("Search namespaces"), "secret-ops");
+    expect(await screen.findByRole("button", { name: "Request access" })).toBeEnabled();
+    expect(screen.queryByText(/a grant here caps it/)).toBeNull();
+  });
+
   it("offers no Leave where the caller's access is the token's claim", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", namespaces: ["alpha"] } });
     listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);

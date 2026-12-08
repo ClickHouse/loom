@@ -55,9 +55,10 @@ export const roleWord = (kind: string | undefined, role: string) => (kind === "c
  *  caps a claim. `claimed`: the token names `ns`, so a row there caps the claim (platform
  *  authority and a service account aside). `uncapped`: what the caller reaches there no row of
  *  theirs caps, and the dashboard cannot see: platform authority (a platform admin reads a
- *  restricted repository), a service account (one that inherits reads through its creator's
- *  grants, `authz._grant_role`) or a `*` claim that does not name `ns` (none reads a
- *  restricted namespace). */
+ *  restricted repository), a service account (a token made on the dashboard is decided by its
+ *  creator's live grant, `authz._check_delegated`, and one that inherits reads through its
+ *  creator's where its own row grants nothing live, `authz._grant_role`) or a `*` claim that
+ *  does not name `ns` (none reads a restricted namespace). */
 export function claimStanding(whoami: WhoAmI | null, ns: string): { claimed: boolean; uncapped: boolean } {
   const unseen = hasPlatformAdminClaim(whoami) || whoami?.is_service_account === true;
   const named = whoami?.namespaces ?? [];
@@ -67,8 +68,8 @@ export function claimStanding(whoami: WhoAmI | null, ns: string): { claimed: boo
 
 /** What withdrawing a request leaves: a member keeps the role they hold, and anyone else had
  *  only the request. A token that names the namespace stays capped by the withdrawn row, which
- *  goes unsaid on a repository: one readable by every principal of its org admits the token
- *  before any row caps it. A repository's admins are its maintainers. */
+ *  goes unsaid on a repository: one readable by its org admits the token before any row caps
+ *  it. A repository's admins are its maintainers. */
 export const withdrawWords = ({ held, claimed = false, kind }: { held: boolean; claimed?: boolean; kind?: string }) => {
   const admin = roleWord(kind, "admin");
   return held

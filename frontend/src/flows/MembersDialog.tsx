@@ -608,8 +608,8 @@ export function MembersDialog({
                             !(await confirmAction({
                               title: `Withdraw your ${roleWord(r.requested_role)} request on ${name}?`,
                               // Reading the members takes a role held here, a claim no grant caps
-                              // (a `*` claim, platform authority) or an org-readable repository:
-                              // withdrawing keeps each.
+                              // (a `*` claim, platform authority), a service account's creator's
+                              // grant or an org-readable repository: withdrawing keeps each.
                               message: withdrawWords({ held: true, kind }),
                               confirmLabel: "Withdraw",
                             }))

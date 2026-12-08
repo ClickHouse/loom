@@ -139,7 +139,9 @@ describe("PendingRequestBanner", () => {
       "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
       ["*", "alerts"],
     ],
-    // A service account that inherits reads through its creator's grants, whatever its own row.
+    // A service account's token made on the dashboard is decided by its creator's live grant,
+    // whatever its own row; one that inherits reads through its creator's where its row grants
+    // nothing live.
     [
       "a service account's request beside the token's claim says nothing of its access",
       { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
@@ -181,7 +183,7 @@ describe("PendingRequestBanner", () => {
   ])(
     "names a repository's request with no grant beside it in its words, and says nothing of access%s",
     async (_, named) => {
-      // An org-readable repository admits every principal of its org, a token's claim included,
+      // An org-readable repository admits its org's principals, a token's claim included,
       // which this row cannot tell.
       useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", namespaces: named } });
       // `namespace.list_mine` names the approvers only of a member's request, never of this one.
