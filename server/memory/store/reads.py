@@ -1352,9 +1352,9 @@ async def list_by_namespace(
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
-      - include_lapsed: False leaves out a row past its `expires_at` or its `valid_to`,
-                     and the shell an `anonymize` expiry left, none of which
-                     search serves
+      - include_lapsed: False leaves out a row past its `expires_at` or its
+                     `valid_to`, and the shell an `anonymize` expiry left, none of
+                     which search serves
       - exclude_transcripts: no trajectory transcript rows (`TRANSCRIPT_ROW_SQL`)
       - exclude_memory_types: none of these types
 
