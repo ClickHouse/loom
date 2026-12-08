@@ -3,6 +3,7 @@ when the embedder fails or the history is behind, and the statements it builds."
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -94,6 +95,33 @@ async def test_embedder_down_words_leg_answers(monkeypatch: pytest.MonkeyPatch) 
     assert sent == ["value_distance", "score"]
     assert [h.matched_on for h in out.results] == ["vector"] and out.degraded == []
     assert out.coverage is not None and out.coverage.complete is True
+
+
+async def test_the_two_legs_are_in_flight_together(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each leg waits, inside its statement, until the other has started. Fails by the
+    timeout when the legs run one after the other: the first then waits for a leg the
+    search has not sent."""
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+    started = {"value_distance": asyncio.Event(), "score": asyncio.Event()}
+    in_flight: list[str] = []
+    most = 0
+
+    async def _candidates(sql: str, params: dict[str, Any], measure: str) -> list[Candidate]:
+        nonlocal most
+        in_flight.append(measure)
+        most = max(most, len(in_flight))
+        started[measure].set()
+        await started["score" if measure == "value_distance" else "value_distance"].wait()
+        in_flight.remove(measure)
+        return [Candidate(KEY, "abc", 0.2 if measure == "value_distance" else 2.0)]
+
+    monkeypatch.setattr(store, "candidates", _candidates)
+    asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="when does it ship")
+    with degradations.unit():
+        async with asyncio.timeout(1):
+            out = await past_time.search_at(asked, INSTANTS)
+    assert most == 2 and in_flight == []
+    assert [h.memory_key for h in out.results] == ["k"]
 
 
 async def test_search_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> None:

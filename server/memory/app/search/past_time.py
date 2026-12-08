@@ -190,8 +190,8 @@ async def _legs(
 ) -> tuple[list[Candidate], list[Candidate], int]:
     """The candidates of the vector leg and of the words leg, each in its order, and the
     most either returns: `max(4 x top_k, 60)`, three times that about a world time,
-    where the rule may turn candidates down. The legs read different tables and neither
-    waits for the other, so they run at once: the search waits for the slower one."""
+    where the rule may turn candidates down. Neither leg reads the other's rows, so they
+    run at once: the search waits for the slower one."""
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
     limit = max(4 * int(input.top_k), 60) * (1 if instants.world is None else 3)
