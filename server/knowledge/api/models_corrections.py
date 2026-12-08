@@ -9,7 +9,12 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import named
 from server.knowledge.api.models_citations import MAX_CITATIONS, Citation, Verdict
-from server.knowledge.domain.correction_plan import ITEM_NAME_PATTERN, MAX_ITEM_REFS, MAX_ITEMS
+from server.knowledge.domain.correction_plan import (
+    ITEM_NAME_PATTERN,
+    MAX_ITEM_REFS,
+    MAX_ITEMS,
+    MAX_REPORTS,
+)
 from server.knowledge.domain.corrections import (
     ID_PATTERN,
     MAX_ADDRESS_CHARS,
@@ -270,7 +275,8 @@ class CorrectionPlanItem(BaseModel):
         max_length=MAX_ITEM_REFS,
         description="Ids of the reports the change resolves: each among the correction's"
         " inputs or the item's supports, on a row a revise item of the plan revises or"
-        " the procedure a procedure item revises.",
+        " the procedure a procedure item revises; a report with no target only on an add"
+        f" item for the whole namespace. At most {MAX_REPORTS} distinct ids in a plan.",
     )
 
 
@@ -444,6 +450,28 @@ class CorrectionOutcome(BaseModel):
         return self
 
 
+class CorrectionReportLine(BaseModel):
+    """What an accept did with one report the plan resolves."""
+
+    report_id: str
+    state: Literal["resolved", "dismissed", "open"] = Field(
+        description="resolved: the report is resolved on `resolution_revision`. dismissed:"
+        " someone dismissed it. open: `reason` holds it; a repeat of the accept tries again."
+    )
+    resolution_revision: str = Field(
+        default="",
+        description="resolved: the revision the report is resolved on, as decimal text.",
+    )
+    reason: str = Field(
+        default="",
+        description="open: item_refused (an item that lists the report is not applied),"
+        " under_test (the procedure revision is not accepted yet), revision_replaced (the"
+        " procedure serves another graph), the report's own refusal code such as"
+        " target_gone, not_served_revision or awaits_promotion, or resolve_failed.",
+    )
+    item: str = Field(default="", description="open, item_refused: the item not applied.")
+
+
 class Correction(BaseModel):
     correction_id: str
     version: int
@@ -485,6 +513,12 @@ class Correction(BaseModel):
         default_factory=list,
         description="What an accept did with each item it reached; empty while nobody"
         " accepted the plan.",
+    )
+    reports: list[CorrectionReportLine] = Field(
+        default_factory=list,
+        description="What the last accept did with each report the plan resolves; empty"
+        " while nobody accepted the plan. The plan is applied once each is resolved or"
+        " dismissed.",
     )
     cost_usd: float = Field(default=0, description="The sum of the stages' cost.usd.")
     limits: CorrectionLimits
@@ -722,7 +756,9 @@ class KnowledgeCorrectionsApplyInput(BaseModel):
     on alone. The plan awaits review or is applied in part, and `approved_sha256` is its
     `plan_sha256`. A plan whose target or cited document changed since it was written is
     stored `stale` and refused; an item the write refuses is recorded and the rest are
-    published. A repeat publishes nothing twice."""
+    published. Each report the plan resolves is then resolved on the revision its item
+    published, or stays open with a reason. A repeat publishes nothing twice and settles
+    the reports still open."""
 
     org: str
     namespace: str
@@ -738,4 +774,8 @@ class KnowledgeCorrectionsApplyOutput(BaseModel):
     correction: Correction
     outcomes: list[CorrectionOutcome] = Field(
         default_factory=list, description="Each item's outcome, as the correction holds it."
+    )
+    reports: list[CorrectionReportLine] = Field(
+        default_factory=list,
+        description="One line for each report the plan resolves, as this call left it.",
     )

@@ -2196,8 +2196,9 @@ def test_the_mcp_pre_check_checks_an_org_wide_tokens_sign_up_org(
 ) -> None:
     """An org-wide token's call naming no org acts in the sign-up org its defaults fill in,
     so on a cell that does not hold that org it answers WRONG_CELL before the defaults are
-    read, on every toolset, as the middleware answers on the routes that fall back to it.
-    So does one naming the sign-up org; a call naming another org is the gate's."""
+    read, on every toolset, as the middleware answers on the routes that fall back to it
+    (both check that org with no principal). So does one naming the sign-up org; a call
+    naming another org is the gate's."""
     rows = _pre_check_rows(monkeypatch)
     for args in ({"memory_key": "k"}, {"memory_key": "k", "org": "placed-elsewhere"}):
         answer = _pre_check(_auth("*"), args)
@@ -2209,30 +2210,47 @@ def test_the_mcp_pre_check_checks_an_org_wide_tokens_sign_up_org(
     assert len(rows) == 2
 
 
+def test_the_mcp_pre_check_of_a_sign_up_org_configured_here_is_a_503(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sign-up org is checked with no principal, as the middleware checks it: one this
+    cell is configured for and has not placed yet answers the retryable 503, counted
+    against the server, not WRONG_CELL."""
+    rows = _pre_check_rows(monkeypatch)
+    monkeypatch.setattr(settings, "self_signup_org", "sign-up")
+    monkeypatch.setattr(cell, "mine", lambda: {"configured_orgs": ["sign-up"]})
+    with pytest.raises(errors.BackendUnavailableError) as raised:
+        _pre_check(_auth("*"), {"memory_key": "k"})
+    assert "not placed yet" in str(raised.value)
+    assert rows == [(raised.value.code, "sign-up", True)]
+
+
 @pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])
 def test_the_mcp_pre_check_checks_the_org_a_tracker_call_acts_in(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, token_org: str
 ) -> None:
-    """A tracker call naming no org acts in the caller's org, which its defaults fill in
-    (`_fill_identity_defaults`), not the tracker plane's: that is the org checked."""
+    """A tracker call naming no org acts in the tracker org, as over HTTP
+    (`gates.org_for_op`): no default fills in the caller's, so the caller's org, placed in
+    another cell, is not checked for it. A call naming the caller's org is."""
     monkeypatch.setattr(settings, "tracker_org", "held")
     rows = _pre_check_rows(monkeypatch)
     args = {"namespace": "tracker-held", "numbers": [1]}
-    answer = _pre_check(_auth(token_org), args, "tracker.item")
+    assert _pre_check(_auth(token_org), args, "tracker.item") is None
+    assert rows == []
+    answer = _pre_check(_auth(token_org), {**args, "org": "placed-elsewhere"}, "tracker.item")
     assert answer is not None
     assert answer["result"]["structuredContent"]["code"] == "WRONG_CELL"
     assert "us-1" in str(answer)
     assert rows == [("WRONG_CELL", "placed-elsewhere", False)]
-    assert _pre_check(_auth(token_org), {**args, "org": "held"}, "tracker.item") is None
-    assert len(rows) == 1
 
 
-@pytest.mark.parametrize("args", [{}, {"org": "acme"}])
+@pytest.mark.parametrize("args", [{}, {"org": "o"}])
 def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     monkeypatch: pytest.MonkeyPatch, args: dict[str, Any]
 ) -> None:
     """Over `_call_tool`, the org the pre-check resolves (and checks when it is the
-    caller's own) is the one the handler runs in."""
+    caller's own) is the one the handler runs in: the tracker org for a call naming
+    none."""
     import dataclasses
 
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -2246,13 +2264,13 @@ def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     monkeypatch.setattr(tenancy, "_held", {"o", "acme"})
     RecordingCH(strict=False).install(monkeypatch)
     checked: list[str | None] = []
-    acting_org = mcp_call._acting_org
+    acting_org = mcp_call.acting_org
 
     def _acting(*a: Any) -> str | None:
         checked.append(acting_org(*a))
         return checked[-1]
 
-    monkeypatch.setattr(mcp_call, "_acting_org", _acting)
+    monkeypatch.setattr(mcp_call, "acting_org", _acting)
     op = OPERATIONS_BY_NAME["tracker.item"]
     ran: list[str] = []
 
@@ -2268,7 +2286,7 @@ def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     params = {"name": op.mcp_tool_name, "arguments": arguments}
     result = asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "tracker"))["result"]
     assert result["isError"] is False, result
-    assert ran == checked == [args.get("org", "o")]
+    assert ran == checked == [args.get("org", "acme")]
 
 
 @pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])

@@ -5,7 +5,9 @@ item. The failure cases run the handlers in process with the caller set through 
 auth seam: an accept killed between an item's write and its outcome, between a
 definition's write and its promotion and after it, two reviewers at once, a cancel
 racing an accept, a claim that expires between two items, the erasure of the filer and
-of the accepter, and the largest plan."""
+of the accepter, and the largest plan. The reports a plan resolves follow: each resolved
+on the revision its item published, held open with a reason, or settled by a dismissal,
+with a resolve that fails once and an accept killed before it stored the lines."""
 
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ import time
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -37,16 +40,22 @@ from server.knowledge.api.models_corrections import (  # noqa: E402
     KnowledgeCorrectionsCancelInput,
     KnowledgeCorrectionsCloseInput,
 )
+from server.knowledge.api.models_reports import (  # noqa: E402
+    KnowledgeReportsSubmitInput,
+    KnowledgeReportsUpdateInput,
+)
 from server.knowledge.app import citations as citations_app  # noqa: E402
 from server.knowledge.app import corrections as corrections_app  # noqa: E402
 from server.knowledge.app import corrections_apply, record_writes  # noqa: E402
+from server.knowledge.store import reports as reports_store  # noqa: E402
 from server.memory.api.models_crud import MemoryGetInput, MemorySetInput  # noqa: E402
 from server.memory.api.models_lifecycle import MemoryProvenanceInput  # noqa: E402
 from server.memory.api.models_procedure import (  # noqa: E402
     ProcedureAddInput,
+    ProcedureEvolveInput,
     ProcedureReviseInput,
 )
-from server.memory.app import procedure_evolve  # noqa: E402
+from server.memory.app import procedure_evolve, procedure_ledger  # noqa: E402
 from server.memory.app import promote as memory_promote  # noqa: E402
 from server.memory.app import write as memory_write  # noqa: E402
 from server.memory.app.evidence_reads import handle_memory_provenance  # noqa: E402
@@ -1724,3 +1733,547 @@ async def test_two_reviewers_accepting_a_procedure_item_at_once_revise_once(
     key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": PROCEDURE}
     value = (await handle_memory_get(MemoryGetInput(**key))).value
     assert [r["revision"] for r in value["revisions"]] == [2] and value["revision"] == 2
+
+
+# The report phase: each report a plan resolves is resolved on what its item published.
+
+
+async def _report(team: _Team, token: str, report_id: str) -> dict[str, Any]:
+    """One report as `token` reads it."""
+    return dict((await team.call(token, "knowledge.reports.get", report_id=report_id))["report"])
+
+
+async def _missing(team: _Team, token: str) -> str:
+    """The id of a report with no target `token` filed: the knowledge is missing."""
+    filed = await team.call(
+        token, "knowledge.reports.submit", kind="missing", problem="No refund policy."
+    )
+    return str(filed["report_id"])
+
+
+def _line(report_id: str, state: str, **held: str) -> dict[str, str]:
+    """A report's line as the wire serves it."""
+    line = {"report_id": report_id, "state": state}
+    return {**line, "resolution_revision": "", "reason": "", "item": "", **held}
+
+
+async def _reported_fact(team: _Team, author: str) -> tuple[str, str, str, dict[str, Any]]:
+    """A plan of one `revise` of a fact `author` reported, cited from the handbook and
+    naming the report in `resolves`: its id, its hash, the report and the fact."""
+    fact = await _fact(team, author)
+    document = await _handbook(team, author)
+    report = await _report_on(team, author)
+    revise = _revise(
+        fact, citations=[_cite(document)], supports=[f"report:{report}"], resolves=[report]
+    )
+    cid, sha = await _awaiting(team, author, [revise], [f"report:{report}"])
+    return cid, sha, report, fact
+
+
+async def test_the_report_is_resolved_on_the_published_revision(team: _Team) -> None:
+    """Fails when the report is not resolved, its resolution names another revision than
+    the one the item published, the line differs from the report, or `get` serves a
+    line before an accept ran."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    cid, sha, report, fact = await _reported_fact(team, ann)
+    assert (await _read(team, bob, cid))["reports"] == []
+    accepted = await _accept(team, bob, cid, sha)
+    assert accepted.status_code == 200, accepted.text
+    answer = accepted.json()
+    (outcome,) = answer["outcomes"]
+    assert outcome["state"] == "applied" and outcome["version_text"] != fact["version_text"]
+    resolved = _line(report, "resolved", resolution_revision=outcome["version_text"])
+    assert answer["reports"] == [resolved] == answer["correction"]["reports"]
+    assert (answer["correction"]["plan_state"], answer["correction"]["actions"]) == ("applied", [])
+    assert (await _read(team, ann, cid))["reports"] == [resolved]
+    stored = await _report(team, bob, report)
+    assert (stored["state"], stored["resolution_revision"], stored["version"]) == (
+        "resolved",
+        outcome["version_text"],
+        2,
+    )
+    # The report's version is the reviewer's own write, and the lines live in `outcomes`.
+    row = await get_client().query_one(
+        "SELECT written_by FROM loom.knowledge_reports FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND report_id = {id:String}"
+        " SETTINGS select_sequential_consistency = 1",
+        params={"org": team.org, "ns": team.ns, "id": report},
+    )
+    assert row is not None and team.name("bob") in row["written_by"]
+    head = (await _heads(team.org, team.ns))[cid]
+    assert json.loads(head["outcomes"])[-1] == resolved
+    assert team.name("bob") in head["actor"]
+
+
+async def test_a_partly_applied_plan_leaves_the_report_open_and_names_the_item(
+    team: _Team,
+) -> None:
+    """Fails when a report is resolved while an item that lists it is refused, the line
+    does not name that item, or the repeat that publishes the item leaves it open."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    fact = await _fact(team, ann)
+    document = await _handbook(team, ann)
+    report = await _report_on(team, ann)
+    cited = [_cite(document)]
+    plan = [
+        _revise(fact, citations=cited, resolves=[report]),
+        _add("pricing/b", "b", value="The mark is zq-held-phrase here.", citations=cited)
+        | {"resolves": [report]},
+    ]
+    cid, sha = await _awaiting(team, ann, plan, [f"report:{report}"])
+    banned = await team.call(
+        bob,
+        "blacklist.add",
+        pattern="zq-held-phrase",
+        pattern_type="substring",
+        scope="namespace",
+        reason="consent",
+        created_by="bob",
+    )
+    first = await _accept(team, bob, cid, sha)
+    assert first.status_code == 200, first.text
+    answer = first.json()
+    assert [(o["item"], o["state"]) for o in answer["outcomes"]] == [
+        ("price", "applied"),
+        ("b", "refused"),
+    ]
+    assert answer["reports"] == [_line(report, "open", reason="item_refused", item="b")]
+    assert answer["correction"]["plan_state"] == "partly_applied"
+    assert answer["correction"]["actions"] == ["cancel", "apply"]
+    held = await _report(team, bob, report)
+    assert (held["state"], held["version"], held["resolution_revision"]) == ("open", 1, "")
+    await team.call(bob, "blacklist.remove", pattern_id=banned["pattern_id"])
+    second = await _accept(team, bob, cid, sha)
+    assert second.status_code == 200, second.text
+    again = second.json()
+    price = next(o for o in again["outcomes"] if o["item"] == "price")
+    assert again["reports"] == [
+        _line(report, "resolved", resolution_revision=price["version_text"])
+    ]
+    assert again["correction"]["plan_state"] == "applied"
+    assert (await _report(team, bob, report))["resolution_revision"] == price["version_text"]
+
+
+async def test_a_report_without_a_target_is_resolved_on_the_added_row(team: _Team) -> None:
+    """Fails when a report with no target is admitted on a `revise` item or an `add` in
+    a user's scope, the refusal lacks the item and the entry's index, the report's
+    stored reference is not the added row's key and agent, or its revision is not the
+    published one."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    fact = await _fact(team, ann)
+    document = await _handbook(team, ann)
+    missing = await _missing(team, ann)
+    cited = [_cite(document)]
+    cid = await _opened(team, ann, [f"report:{missing}"])
+    own = _add("pricing/refund", citations=cited, resolves=[missing])
+    own["target"] = {**own["target"], "user_id": "u1"}
+    for plan in ([_revise(fact, citations=cited, resolves=[missing])], [own]):
+        refused = await _submit(team, ann, cid, plan)
+        assert _refused(refused) == (
+            422,
+            "VALIDATION_FAILED",
+            "report_not_resolved_by_plan",
+        ), refused.text
+        detail = refused.json()["detail"]
+        assert (detail["item"], detail["index"]) == (plan[0]["item"], 0)
+    got = await _submit(
+        team, ann, cid, [_add("pricing/refund", citations=cited, resolves=[missing])]
+    )
+    assert got.status_code == 200, got.text
+    accepted = await _accept(team, bob, cid, got.json()["correction"]["plan_sha256"])
+    assert accepted.status_code == 200, accepted.text
+    answer = accepted.json()
+    (outcome,) = answer["outcomes"]
+    assert answer["reports"] == [
+        _line(missing, "resolved", resolution_revision=outcome["version_text"])
+    ]
+    assert answer["correction"]["plan_state"] == "applied"
+    stored = await _report(team, bob, missing)
+    assert (
+        stored["state"],
+        stored["resolution_kind"],
+        stored["resolution_key"],
+        stored["resolution_agent"],
+        stored["resolution_revision"],
+    ) == ("resolved", "memory", "pricing/refund", "cli", outcome["version_text"])
+    added = await team.call(ann, "memory.get", agent="cli", memory_key="pricing/refund")
+    assert added["version_text"] == outcome["version_text"]
+
+
+async def test_a_resolve_the_report_record_refuses_keeps_its_reason(team: _Team) -> None:
+    """Fails when a report on a row whose promoted shared copy holds the older text is
+    resolved, the line is not `open` with `awaits_promotion`, the publication is undone,
+    or the repeat after the promotion leaves the report open."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    fact = await _fact(team, ann)
+    key = {"agent": "cli", "memory_key": "pricing/plan"}
+    await team.call(bob, "memory.promote", **key, approved_sha256=fact["content_sha256"])
+    cid, sha, report, fact = await _reported_fact(team, ann)
+    first = await _accept(team, bob, cid, sha)
+    assert first.status_code == 200, first.text
+    answer = first.json()
+    (outcome,) = answer["outcomes"]
+    assert outcome["state"] == "applied"
+    assert answer["reports"] == [_line(report, "open", reason="awaits_promotion")]
+    assert (answer["correction"]["plan_state"], answer["correction"]["applied_items"]) == (
+        "partly_applied",
+        1,
+    )
+    assert answer["correction"]["actions"] == ["cancel", "apply"]
+    # The publication stands, and the report is as it was filed.
+    row = await _row(team.org, team.ns, "pricing/plan")
+    assert str(row["version"]) == outcome["version_text"] and "$12" in str(row["value"])
+    assert (await _report(team, bob, report))["version"] == 1
+    # The shared copy is promoted from the published text: the same accept settles the line.
+    await team.call(bob, "memory.promote", **key, approved_sha256=outcome["content_sha256"])
+    second = await _accept(team, bob, cid, sha)
+    assert second.status_code == 200, second.text
+    again = second.json()
+    assert again["outcomes"] == answer["outcomes"]
+    assert again["reports"] == [
+        _line(report, "resolved", resolution_revision=outcome["version_text"])
+    ]
+    assert again["correction"]["plan_state"] == "applied"
+    assert len(await _versions_of(team.org, team.ns, "pricing/plan", cid)) == 1
+
+
+async def _versions_of(org: str, namespace: str, key: str, cid: str) -> list[dict[str, Any]]:
+    """Every stored version of `key` the correction `cid` published."""
+    return [v for v in await _history(org, key, namespace) if cid in v["source_trace"]]
+
+
+async def test_a_dismissed_report_settles_the_plan(team: _Team) -> None:
+    """Fails when a report someone dismissed keeps the plan open, is resolved by the
+    accept, or gains a version from it."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    cid, sha, report, _ = await _reported_fact(team, ann)
+    await team.call(
+        bob, "knowledge.reports.update", report_id=report, action="dismiss", reason="Not a defect."
+    )
+    accepted = await _accept(team, bob, cid, sha)
+    assert accepted.status_code == 200, accepted.text
+    answer = accepted.json()
+    assert answer["reports"] == [_line(report, "dismissed")]
+    assert answer["correction"]["plan_state"] == "applied"
+    stored = await _report(team, bob, report)
+    assert (stored["state"], stored["version"], stored["resolution_revision"]) == (
+        "dismissed",
+        2,
+        "",
+    )
+
+
+async def test_a_repeated_accept_resolves_once(team: _Team) -> None:
+    """Fails when a repeat of the accept gives the report a second version from the
+    plan, changes its resolution, or publishes the applied item again."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    fact = await _fact(team, ann)
+    document = await _handbook(team, ann)
+    report = await _report_on(team, ann)
+    cited = [_cite(document)]
+    plan = [
+        _revise(fact, citations=cited, resolves=[report]),
+        _add("pricing/b", "b", value="The mark is zq-kept-phrase here.", citations=cited),
+    ]
+    cid, sha = await _awaiting(team, ann, plan, [f"report:{report}"])
+    await team.call(
+        bob,
+        "blacklist.add",
+        pattern="zq-kept-phrase",
+        pattern_type="substring",
+        scope="namespace",
+        reason="consent",
+        created_by="bob",
+    )
+    answers = []
+    for _ in range(2):
+        got = await _accept(team, bob, cid, sha)
+        assert got.status_code == 200, got.text
+        answers.append(got.json())
+    first, second = answers
+    price = first["outcomes"][0]
+    resolved = _line(report, "resolved", resolution_revision=price["version_text"])
+    # The report's item is applied: it is resolved while the plan's other item is refused.
+    assert first["reports"] == [resolved] == second["reports"]
+    assert [a["correction"]["plan_state"] for a in answers] == ["partly_applied"] * 2
+    assert second["outcomes"][0] == price
+    stored = await _report(team, bob, report)
+    assert (stored["version"], stored["resolution_revision"]) == (2, price["version_text"])
+    assert len(await _versions_of(team.org, team.ns, "pricing/plan", cid)) == 1
+
+
+async def test_the_first_scenario_end_to_end(team: _Team) -> None:
+    """Fails when a fact one person reported, another investigated against a shared
+    document and an independent admin accepted is not served corrected to a later
+    search, or its report is not resolved on the revision that search is served."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    # An admin reads a report someone else filed: the investigator is one.
+    cat, dan = team.token("cat", "writer"), team.token("dan", "admin")
+    fact = await _fact(team, ann)
+    document = await _handbook(team, ann)
+    report = await _report_on(team, cat)
+    cid = await _opened(team, dan, [f"report:{report}"])
+    read = [f"document:{document['uri']}@{document['revision']}", f"memory:{fact['memory_id']}"]
+    staged = await team.send(
+        dan,
+        "knowledge.corrections.checkpoint",
+        correction_id=cid,
+        stage="read",
+        outcome="completed",
+        inspected=read,
+    )
+    assert staged.status_code == 200, staged.text
+    revise = _revise(fact, citations=[_cite(document)], supports=[f"report:{report}"])
+    got = await _submit(team, dan, cid, [{**revise, "resolves": [report]}])
+    assert got.status_code == 200, got.text
+    sha = got.json()["correction"]["plan_sha256"]
+    # The author does not accept their own plan; an independent admin does.
+    own = await _accept(team, dan, cid, sha)
+    assert _refused(own) == (403, "AUTH_INSUFFICIENT", "actor"), own.text
+    accepted = await _accept(team, bob, cid, sha)
+    assert accepted.status_code == 200, accepted.text
+    answer = accepted.json()
+    (outcome,) = answer["outcomes"]
+    assert answer["correction"]["plan_state"] == "applied"
+    assert answer["reports"] == [
+        _line(report, "resolved", resolution_revision=outcome["version_text"])
+    ]
+    deadline = time.monotonic() + 30
+    while True:
+        found = await team.call(cat, "memory.search", agent="cli", query="what the plan costs")
+        hits = [hit for hit in found["results"] if hit["memory_key"] == "pricing/plan"]
+        if hits or time.monotonic() > deadline:
+            break
+        await asyncio.sleep(0.5)
+    assert len(hits) == 1 and "The plan is $12 a month." in hits[0]["content_excerpt"], found
+    assert "$10" not in json.dumps(found)
+    served = await team.call(cat, "memory.get", agent="cli", memory_key="pricing/plan")
+    mine = await _report(team, cat, report)
+    assert (mine["state"], mine["resolution_revision"]) == ("resolved", served["version_text"])
+    assert served["source_trace"] == f"correction:{cid}:price"
+
+
+# In process, as above: the procedure's evaluation and the failures of the report phase.
+
+
+async def _reported_in_process(
+    monkeypatch: pytest.MonkeyPatch, org: str, *, procedure: bool = False
+) -> tuple[str, str, str]:
+    """A plan alice submitted, in process, that revises a fact, or with `procedure` a
+    procedure, and names a report on it in `resolves`: its id, its hash and the report."""
+    _as(monkeypatch, org, "alice", Role.WRITER)
+    memory, report = await _fact_and_report(org)
+    if not procedure:
+        cid = (await _open(org, [f"report:{report}"])).correction.correction_id
+        body = _plan_body(org, cid, memory, supports=[f"report:{report}"], resolves=[report])
+        closed = await corrections_app.handle_knowledge_corrections_close(body)
+        return cid, closed.correction.plan_sha256, report
+    await handle_procedure_add(
+        ProcedureAddInput(
+            org=org, namespace=NS, agent="cli", name="refund", situation="A refund.", steps=STEPS
+        )
+    )
+    filed = await corrections_tests.reports_app.handle_knowledge_reports_submit(
+        KnowledgeReportsSubmitInput(
+            org=org,
+            namespace=NS,
+            agent="cli",
+            kind="outdated",
+            target_kind="memory",
+            target_key=PROCEDURE,
+            problem="A step is missing.",
+        )
+    )
+    on_steps = str(filed.report_id)
+    cid = (await _open(org, [f"report:{on_steps}"])).correction.correction_id
+    item = _steps(_digest(_graph(*STEPS)), supports=[f"report:{on_steps}"], resolves=[on_steps])
+    closed = await corrections_app.handle_knowledge_corrections_close(
+        KnowledgeCorrectionsCloseInput(
+            org=org,
+            namespace=NS,
+            correction_id=cid,
+            result="awaiting_review",
+            reason=WORDS,
+            plan=[item],
+        )
+    )
+    return cid, closed.correction.plan_sha256, on_steps
+
+
+async def _stored_report(org: str, report_id: str) -> dict[str, Any]:
+    row = await reports_store.latest(org, NS, report_id)
+    assert row is not None
+    return row
+
+
+async def _evaluated(monkeypatch: pytest.MonkeyPatch, org: str, *, after_ok: int) -> str:
+    """The verdict of the procedure's evaluation on a ledger where the graph before
+    succeeded on 8 runs of 10 and the revision under test on `after_ok` of 10."""
+    runs = AsyncMock(return_value={1: (10, 8), 2: (10, after_ok)})
+    monkeypatch.setattr(procedure_ledger, "stats_by_revision", runs)
+    monkeypatch.setattr(procedure_ledger, "cost_by_revision", AsyncMock(return_value={}))
+    out = await procedure_evolve.handle_procedure_evolve(
+        ProcedureEvolveInput(
+            org=org, namespace=NS, agent="cli", memory_key=PROCEDURE, gate_mode="margin"
+        )
+    )
+    return str(out.gate)
+
+
+@pytest.mark.usefixtures("rolled_out")
+async def test_a_report_on_a_procedure_under_test_stays_open_with_that_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a report on a procedure is resolved while its revision is under test,
+    the line names another reason than `under_test`, or the accept after the
+    evaluation accepted the revision does not resolve it on the version the row is
+    served at then."""
+    org = unique_org("corru")
+    cid, sha, report = await _reported_in_process(monkeypatch, org, procedure=True)
+    _as(monkeypatch, org, "bob", Role.ADMIN)
+    first = await _apply(org, cid, sha)
+    (outcome,) = first.outcomes
+    assert (outcome.state, outcome.under_test) == ("applied", True)
+    assert [line.model_dump() for line in first.reports] == [
+        _line(report, "open", reason="under_test")
+    ]
+    assert first.correction.plan_state == "partly_applied"
+    assert "apply" in first.correction.actions
+    assert (await _stored_report(org, report))["state"] == "open"
+    assert await _evaluated(monkeypatch, org, after_ok=9) == "accept"
+    key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": PROCEDURE}
+    served = await handle_memory_get(MemoryGetInput(**key))
+    # The evaluation rewrote the row: the version the accept published is not served.
+    assert served.version != outcome.version and "pending_revision" not in served.value
+    second = await _apply(org, cid, sha)
+    assert [line.model_dump() for line in second.reports] == [
+        _line(report, "resolved", resolution_revision=str(served.version))
+    ]
+    assert second.correction.plan_state == "applied"
+    assert second.outcomes == first.outcomes
+    stored = await _stored_report(org, report)
+    assert (stored["state"], stored["resolution_revision"]) == ("resolved", str(served.version))
+    assert len(await _history(org, PROCEDURE)) == 1
+
+
+@pytest.mark.usefixtures("rolled_out")
+async def test_a_reverted_procedure_revision_leaves_the_report_open_as_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a report on a procedure whose revision the evaluation reverted is
+    resolved, the line names another reason than `revision_replaced`, or the plan stays
+    open once someone dismissed the report."""
+    org = unique_org("corrv")
+    cid, sha, report = await _reported_in_process(monkeypatch, org, procedure=True)
+    _as(monkeypatch, org, "bob", Role.ADMIN)
+    await _apply(org, cid, sha)
+    assert await _evaluated(monkeypatch, org, after_ok=1) == "revert"
+    second = await _apply(org, cid, sha)
+    assert [line.model_dump() for line in second.reports] == [
+        _line(report, "open", reason="revision_replaced")
+    ]
+    assert second.correction.plan_state == "partly_applied"
+    assert (await _stored_report(org, report))["state"] == "open"
+    # The line cannot settle through the plan: the report's own op closes it.
+    await corrections_tests.reports_app.handle_knowledge_reports_update(
+        KnowledgeReportsUpdateInput(
+            org=org, namespace=NS, report_id=report, action="dismiss", reason="Reverted."
+        )
+    )
+    third = await _apply(org, cid, sha)
+    assert [line.model_dump() for line in third.reports] == [_line(report, "dismissed")]
+    assert third.correction.plan_state == "applied"
+
+
+@pytest.mark.usefixtures("rolled_out")
+async def test_a_resolve_that_fails_after_publication_is_retried_by_the_next_accept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a report update that fails once fails the accept, the plan reads
+    `applied` before the retry, the publication is repeated, or the report stays open
+    after the retry."""
+    org = unique_org("corrf")
+    cid, sha, report = await _reported_in_process(monkeypatch, org)
+    _as(monkeypatch, org, "bob", Role.ADMIN)
+    update = corrections_tests.reports_app.handle_knowledge_reports_update
+    failed: list[str] = []
+
+    async def fails_once(input: KnowledgeReportsUpdateInput) -> Any:
+        if not failed:
+            failed.append(input.report_id)
+            raise ConnectionError("the store did not answer")
+        return await update(input)
+
+    monkeypatch.setattr(
+        corrections_tests.reports_app, "handle_knowledge_reports_update", fails_once
+    )
+    first = await _apply(org, cid, sha)
+    assert failed == [report]
+    (outcome,) = first.outcomes
+    assert outcome.state == "applied"
+    assert [line.model_dump() for line in first.reports] == [
+        _line(report, "open", reason="resolve_failed")
+    ]
+    assert first.correction.plan_state == "partly_applied"
+    assert (await _stored_report(org, report))["state"] == "open"
+    retried = await _apply(org, cid, sha)
+    assert retried.outcomes == first.outcomes
+    assert [line.model_dump() for line in retried.reports] == [
+        _line(report, "resolved", resolution_revision=str(outcome.version))
+    ]
+    assert retried.correction.plan_state == "applied"
+    stored = await _stored_report(org, report)
+    assert (stored["state"], stored["resolution_revision"], stored["version"]) == (
+        "resolved",
+        str(outcome.version),
+        2,
+    )
+    assert len(await _history(org, "pricing/plan")) == 1
+
+
+@pytest.mark.usefixtures("rolled_out")
+async def test_an_accept_killed_after_the_resolve_reads_the_report_as_resolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the retry of an accept that resolved the report and stopped before
+    it stored the line calls the resolve again, or does not read the line `resolved`
+    on the report's own revision."""
+    org = unique_org("corrl")
+    cid, sha, report = await _reported_in_process(monkeypatch, org)
+    _as(monkeypatch, org, "bob", Role.ADMIN)
+    update = corrections_tests.reports_app.handle_knowledge_reports_update
+    resolves: list[str] = []
+
+    async def counted(input: KnowledgeReportsUpdateInput) -> Any:
+        resolves.append(input.report_id)
+        return await update(input)
+
+    monkeypatch.setattr(corrections_tests.reports_app, "handle_knowledge_reports_update", counted)
+    store = record_writes.fenced_insert
+    dropped: list[int] = []
+
+    async def drops_the_lines(row: dict[str, Any], *args: Any, **kw: Any) -> None:
+        # The process stops after the report's own write and before the lines are sent.
+        lines = [o for o in json.loads(row.get("outcomes") or "[]") if "report_id" in o]
+        if lines and not dropped:
+            dropped.append(int(row["version"]))
+            raise ConnectionError("the process was killed")
+        await store(row, *args, **kw)
+
+    monkeypatch.setattr(record_writes, "fenced_insert", drops_the_lines)
+    with pytest.raises(ConnectionError):
+        await _apply(org, cid, sha)
+    assert resolves == [report] and len(dropped) == 1
+    resolved = await _stored_report(org, report)
+    assert (resolved["state"], resolved["version"]) == ("resolved", 2)
+    head = (await _heads(org, NS))[cid]
+    assert head["plan_state"] == "partly_applied"
+    assert [o["item"] for o in json.loads(head["outcomes"])] == ["price"]
+    retried = await _apply(org, cid, sha)
+    assert resolves == [report]
+    assert [line.model_dump() for line in retried.reports] == [
+        _line(report, "resolved", resolution_revision=resolved["resolution_revision"])
+    ]
+    assert retried.correction.plan_state == "applied"
+    assert retried.outcomes[0].version_text == resolved["resolution_revision"]
+    assert (await _stored_report(org, report))["version"] == 2

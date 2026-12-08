@@ -12,7 +12,7 @@ import { PageContainer } from "../layout/PageContainer";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { Alert, PageHeader, TabTrigger, Unavailable } from "../components/ui";
 import { Modal } from "../components/ui/Modal";
-import { useNamespaceRoleRead } from "../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { callReason } from "../lib/callReason";
 import { isMemoryNamespace } from "../lib/namespace";
 import { hasPlatformAdminClaim } from "../lib/role";
@@ -144,9 +144,12 @@ export function Setup() {
           <TabTrigger value="tokens" icon="key">
             {TAB_LABELS.tokens}
           </TabTrigger>
-          <TabTrigger value="memory" icon="light-bulb">
-            {TAB_LABELS.memory}
-          </TabTrigger>
+          {/* Memory's filters, import and webhooks are the picked namespace's. */}
+          {!!namespace && (
+            <TabTrigger value="memory" icon="light-bulb">
+              {TAB_LABELS.memory}
+            </TabTrigger>
+          )}
           {!!memoryNamespace && (
             <TabTrigger value="structure" icon="table">
               {TAB_LABELS.structure}
@@ -161,9 +164,7 @@ export function Setup() {
         <Tabs.Content value="tokens">
           <TokensSection tokens={tokens} reloadTokens={loadTokens} formOpen={formOpen} onFormOpenChange={setFormOpen} />
         </Tabs.Content>
-        <Tabs.Content value="memory">
-          <MemoryTab />
-        </Tabs.Content>
+        <Tabs.Content value="memory">{namespace ? <MemoryTab /> : <p>{NO_NAMESPACE_PICKED}</p>}</Tabs.Content>
         <Tabs.Content value="structure">
           {/* Keyed by scope: another namespace starts with no rows, draft or dialog of this one. */}
           {!memoryNamespace ? (
@@ -251,7 +252,14 @@ const VERDICT_STATES: Record<string, BadgeState> = {
   merged: "info",
   duplicate: "info",
   rejected_pinned: "danger",
+  rejected_checks_required: "danger",
 };
+
+/** The sections a required regression suite refused, for the result line: "" when none. */
+function suiteRefused(rows: ImportCuratedResult["rows"]): string {
+  const keys = rows.filter((r) => r.verdict === "rejected_checks_required").map((r) => r.memory_key);
+  return keys.length ? ` · ${keys.length} refused by a required regression suite: ${keys.join(", ")}` : "";
+}
 
 /** `unavailable`: why the caller cannot import. The tab closes this dialog when it appears;
  *  the guard in run covers the render before it does. */
@@ -315,6 +323,7 @@ function ImportCuratedPanel({ unavailable }: { unavailable: string | null }) {
         <div className="border-t border-border pt-3">
           <div className="text-xs text-text-muted mb-2">
             Result · {result.rows.length} section{result.rows.length === 1 ? "" : "s"}
+            {suiteRefused(result.rows)}
           </div>
           <div className="space-y-1.5">
             {result.rows.map((r, i) => (

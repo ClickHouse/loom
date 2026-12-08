@@ -661,9 +661,11 @@ query timed out or was killed leaves `system.processes` while its rows stay queu
 Before the second delete of those tables, confirm that on every ClickHouse replica
 neither `system.processes` nor `system.asynchronous_inserts` shows an insert into the
 table, and wait for one that does to end: killing it leaves its rows queued, and
-`SYSTEM FLUSH ASYNC INSERT QUEUE` sends the queued ones at once.
+`SYSTEM FLUSH ASYNC INSERT QUEUE` on that replica (or `ON CLUSTER <LOOM_CH_CLUSTER>`)
+sends the queued ones at once.
 Before rolling back to a build without knowledge gaps (one before
-`095_knowledge_gaps.sql`), turn `LOOM_KNOWLEDGE_GAPS_ENABLED` off where it is on and run
+`095_knowledge_gaps.sql`), turn `LOOM_KNOWLEDGE_GAPS_ENABLED` off where it is on (read at
+startup: restart each newer process) and run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.search_misses SETTINGS max_table_size_to_drop = 0`
 and the same for `knowledge_gaps`, then run both again once every process of the newer
 build has exited, the send bound (80 s by default) has passed since the last one exited

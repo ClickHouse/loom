@@ -1206,6 +1206,7 @@ jobs:
           tests/integration/test_proposal_checks_requirement.py
           tests/integration/test_documented_pending_edit_count.py
           tests/integration/test_required_suite_write_gate.py
+          tests/integration/test_required_suite_batches.py
           tests/integration/test_memory_by_id.py
           tests/integration/test_memory_bulk.py
           tests/integration/test_memory_pin.py

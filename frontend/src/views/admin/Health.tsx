@@ -30,7 +30,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { PageContainer } from "../../layout/PageContainer";
 import { Alert, LoadingSkeleton, PageHeader, Stat, TabTrigger } from "../../components/ui";
-import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
 import { isCollectionName } from "../../lib/namespace";
 import { NamespaceHealthPanel } from "./NamespaceHealth";
@@ -181,13 +181,19 @@ export function Health() {
   // Both are this namespace's, so they stay for every role: a role that cannot read or
   // repair sees the tab with what it needs, and nothing is read for it.
   const roleRead = useNamespaceRoleRead(identity.namespace);
-  const namespaceReason = callReason("memory.health", roleRead, whoami, identity.namespace);
-  const repairsReason = callReason("memory.sweep_expired", roleRead, whoami, identity.namespace);
+  // With no namespace picked neither has a namespace to read or repair.
+  const noNamespace = identity.namespace ? null : NO_NAMESPACE_PICKED;
+  const namespaceReason = noNamespace ?? callReason("memory.health", roleRead, whoami, identity.namespace);
+  const repairsReason = noNamespace ?? callReason("memory.sweep_expired", roleRead, whoami, identity.namespace);
   const [tab, setTab] = useState<HealthTab>(seesWorkers ? "workers" : "extraction");
 
-  // Drop the consolidations sub-tab entirely until a run has landed.
+  // Drop the consolidations sub-tab entirely until a run has landed, and with no namespace.
   useAbortableEffect(
     (signal, live) => {
+      if (!identity.namespace) {
+        setHasConsolidations(false);
+        return;
+      }
       listConsolidations({ org: identity.org, namespace: identity.namespace }, { limit: 1, signal })
         .then((r) => {
           if (live()) setHasConsolidations((r.rows || []).length > 0);
@@ -687,7 +693,9 @@ export function parseOpMix(d: unknown): OpMixData | null {
  *  check). Any other failed read is said as one. */
 export function OpMixPanel() {
   const identity = useIdentity();
-  const [scope, setScope] = useState<"namespace" | "org">("namespace");
+  const [picked, setScope] = useState<"namespace" | "org">("namespace");
+  // With no namespace picked the org is the only scope there is.
+  const scope = identity.namespace ? picked : "org";
   const [op, setOp] = useState<
     { check: OpsHealthCheck; data: OpMixData | null; scope: typeof scope } | null | undefined
   >(undefined);
@@ -751,15 +759,17 @@ export function OpMixPanel() {
       ) : (
         <Badge size="sm" state="neutral" text={`org · ${identity.org}`} />
       )}
-      <ButtonGroup
-        aria-label="Operation mix scope"
-        options={[
-          { value: "namespace", label: "This namespace" },
-          { value: "org", label: "Whole org" },
-        ]}
-        selected={scope}
-        onClick={(value) => setScope(value === "org" ? "org" : "namespace")}
-      />
+      {identity.namespace && (
+        <ButtonGroup
+          aria-label="Operation mix scope"
+          options={[
+            { value: "namespace", label: "This namespace" },
+            { value: "org", label: "Whole org" },
+          ]}
+          selected={scope}
+          onClick={(value) => setScope(value === "org" ? "org" : "namespace")}
+        />
+      )}
       {summary}
     </div>
   );

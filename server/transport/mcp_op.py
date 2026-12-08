@@ -198,7 +198,7 @@ def loom_op_description(listed: Set[str], *, writes: bool) -> str:
         '{"op": "help", "query": "<words>"} finds ops and arguments; then '
         '{"op": "memory.related", "arguments": {"memory_key": "deploy_day"}}.\n'
         f'"(via loom_op)" routes here.{such_as} '
-        "Prefer a fitting listed tool; identity and namespace default as usual."
+        "Prefer a fitting listed tool; identity and a memory namespace default as usual."
     )
 
 

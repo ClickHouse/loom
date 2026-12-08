@@ -130,7 +130,9 @@ class _Server:
             assert asked_plan.approved_sha256 == (self.correction or {})["plan_sha256"]
             held = {**(self.correction or _correction()), **self.accepted}
             answer = KnowledgeCorrectionsApplyOutput(
-                correction=Correction(**held), outcomes=held["outcomes"]
+                correction=Correction(**held),
+                outcomes=held["outcomes"],
+                reports=held.get("reports", []),
             )
         else:
             assert op == "knowledge.corrections.cancel", op
@@ -619,6 +621,63 @@ def test_accept_exits_nonzero_on_a_partly_applied_plan(
         "plan state: partly_applied 1/2",
         "",
     ]
+
+
+def test_show_and_accept_print_one_line_a_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` or `accept` hides a report the plan resolves, the revision it
+    was resolved on, the code that holds it open or the item that code names, or when
+    `accept` exits 0 while a report is open."""
+    reports = [
+        {"report_id": "r1", "state": "resolved", "resolution_revision": "1765000000000000009"},
+        {"report_id": "r2", "state": "dismissed"},
+        {"report_id": "r3", "state": "open", "reason": "item_refused", "item": "refunds"},
+        {"report_id": "r4", "state": "open", "reason": "awaits_promotion"},
+    ]
+    partly = {"plan_state": "partly_applied", "applied_items": 1, "outcomes": OUTCOMES}
+    partly |= {"reports": reports}
+    server = _wired(monkeypatch, tmp_path, _Server(correction=_planned(), accepted=partly))
+    code, out, _ = _run(capsys, "accept", CID, "--sha256", HASH, "--apply")
+    assert code == 1
+    assert out.split("\n")[1:] == [
+        "refunds  refused  BLACKLISTED",
+        "report r1: resolved on revision 1765000000000000009",
+        "report r2: dismissed",
+        "report r3: open (item_refused, item refunds)",
+        "report r4: open (awaits_promotion)",
+        "plan state: partly_applied 1/2",
+        "",
+    ]
+    server.correction = _planned(**partly)
+    code, out, err = _run(capsys, "show", CID)
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    at = lines.index("  plan state      partly_applied 1/2")
+    assert lines[at - 4 : at] == [
+        "    report r1: resolved on revision 1765000000000000009",
+        "    report r2: dismissed",
+        "    report r3: open (item_refused, item refunds)",
+        "    report r4: open (awaits_promotion)",
+    ]
+    # A plan whose items are applied stays open while a report is: the exit code says so.
+    held = {"plan_state": "partly_applied", "applied_items": 2, "reports": reports[3:]}
+    held |= {"outcomes": [OUTCOMES[0], {"item": "refunds", "version": 9, **APPLIED}]}
+    server.correction, server.accepted = _planned(), held
+    code, out, _ = _run(capsys, "accept", CID, "--sha256", HASH, "--apply")
+    assert code == 1 and out.split("\n")[2:4] == [
+        "report r4: open (awaits_promotion)",
+        "plan state: partly_applied 2/2",
+    ]
+    # `--json` prints the op's answer, lines included.
+    code, out, _ = _run(capsys, "accept", CID, "--sha256", HASH, "--apply", "--json")
+    assert json.loads(out)["reports"] == [
+        {**reports[3], "resolution_revision": "", "item": ""},
+    ]
+    # A correction no accept reached prints no report line.
+    server.correction = _planned()
+    _, out, _ = _run(capsys, "show", CID)
+    assert not [line for line in out.split("\n") if line.startswith("    report r")]
 
 
 def _two_kinds() -> dict[str, Any]:

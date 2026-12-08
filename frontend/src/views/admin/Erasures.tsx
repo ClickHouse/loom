@@ -17,7 +17,7 @@ import {
 } from "../../api";
 import { useIdentity, useStore } from "../../lib/state";
 import { hasAdminClaim, hasOrgAdminClaim, hasWriterClaim } from "../../lib/role";
-import { needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { ACCESS_LOADING, roleGap, rolesUnseen } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
 import { ApiError } from "../../lib/errors";
@@ -67,16 +67,21 @@ export function ErasuresPanel() {
   const [details, setDetails] = useState<string | null>(null);
 
   const orgWide: ScopeKind[] = hasOrgAdminClaim(whoami) ? ["user_id"] : [];
-  const eraseScopes: ScopeKind[] = [
-    ...(role === "admin" && hasWriterClaim(whoami) ? ["namespace" as const] : []),
-    ...orgWide,
-  ];
-  const exportScopes: ScopeKind[] = [...(hasAdminClaim(whoami) ? ["namespace" as const] : []), ...orgWide];
+  // With no namespace picked there is no namespace to name: only the org-wide scope is left.
+  const here: ScopeKind[] = identity.namespace ? ["namespace"] : [];
+  const eraseScopes: ScopeKind[] = [...(role === "admin" && hasWriterClaim(whoami) ? here : []), ...orgWide];
+  const exportScopes: ScopeKind[] = [...(hasAdminClaim(whoami) ? here : []), ...orgWide];
   // Both stay in view for whoever reaches no scope, with what the token or the role lacks:
   // export gates on the token's flat claim alone, erasure on admin here and a writer claim.
   // Before whoami is read neither is known, and export never turns on a namespace role.
   const exportReason =
-    exportScopes.length > 0 ? null : !whoami ? ACCESS_LOADING : "Exporting data needs a token with an admin claim.";
+    exportScopes.length > 0
+      ? null
+      : !whoami
+        ? ACCESS_LOADING
+        : hasAdminClaim(whoami)
+          ? NO_NAMESPACE_PICKED
+          : "Exporting data needs a token with an admin claim.";
   // erasure.request names no namespace to the transport, which refuses a token scoped per
   // namespace outright (`_check_scoped_without_target`): its line is the flat claim's, never
   // the server-decides one roleGap gives such a token.
@@ -85,6 +90,7 @@ export function ErasuresPanel() {
     const writerClaim = "Erasing data needs a token with a writer claim or above.";
     if (eraseScopes.length > 0) return null;
     if (!whoami) return ACCESS_LOADING;
+    if (!ns) return NO_NAMESPACE_PICKED;
     if (rolesUnseen(whoami)) return writerClaim;
     const gap = roleGap(roleRead, whoami, ns);
     if (gap) return gap;

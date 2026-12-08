@@ -188,6 +188,9 @@ type ChainNodeRow = wire.ChainNodeRow
 // ChangedFile is a model used by Loom operations.
 type ChangedFile = wire.ChangedFile
 
+// ChecksHeld is a model used by Loom operations.
+type ChecksHeld = wire.ChecksHeld
+
 // ChunkModelCount is a model used by Loom operations.
 type ChunkModelCount = wire.ChunkModelCount
 
@@ -895,6 +898,9 @@ type CorrectionPlanTarget = wire.CorrectionPlanTarget
 
 // CorrectionPlanTargetServed is a model used by Loom operations.
 type CorrectionPlanTargetServed = wire.CorrectionPlanTargetServed
+
+// CorrectionReportLine is a model used by Loom operations.
+type CorrectionReportLine = wire.CorrectionReportLine
 
 // CorrectionStage is a model used by Loom operations.
 type CorrectionStage = wire.CorrectionStage
