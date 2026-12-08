@@ -153,7 +153,7 @@ async def test_a_predicate_print_waiting_on_a_lock_is_tried_five_times(
     async def _no_sleep(_: float) -> None:
         return None
 
-    monkeypatch.setattr(pg_online_index.pg.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(pg_online_index.pg, "sleep", _no_sleep)
     index = pg_online_index.parse(_partial("NOT settled"))
     assert index is not None
     conn = _BusyTable(busy, _catalog_row())
@@ -163,6 +163,20 @@ async def test_a_predicate_print_waiting_on_a_lock_is_tried_five_times(
         with pytest.raises(asyncpg.exceptions.LockNotAvailableError):
             await pg_online_index.ready(conn, index)
     assert conn.prints == 5
+
+
+@pytest.mark.asyncio
+async def test_a_role_without_temp_is_refused_with_the_grant() -> None:
+    import asyncpg
+
+    class _NoTemp(_BusyTable):
+        async def execute(self, sql, *args):
+            raise asyncpg.exceptions.InsufficientPrivilegeError("42501")
+
+    index = pg_online_index.parse(_partial("NOT settled"))
+    assert index is not None
+    with pytest.raises(ValueError, match="GRANT TEMP ON DATABASE"):
+        await pg_online_index.ready(_NoTemp(0, _catalog_row()), index)
 
 
 @pytest.mark.asyncio

@@ -108,6 +108,8 @@ async def _printed_predicate(conn: Any, index: OnlineIndex) -> str | None:
 
     The copy needs ACCESS SHARE on the table, which waits behind another replica's ALTER
     (ACCESS EXCLUSIVE); a wait past `lock_timeout` is retried as an ordinary file's is."""
+    import asyncpg
+
     if index.predicate is None:
         return None
 
@@ -127,7 +129,13 @@ async def _printed_predicate(conn: Any, index: OnlineIndex) -> str | None:
             )
         return printed
 
-    return await pg.retry_lock_waits(f"online-index {index.qualified}", _print)
+    try:
+        return await pg.retry_lock_waits(f"online-index {index.qualified}", _print)
+    except asyncpg.exceptions.InsufficientPrivilegeError as e:
+        raise ValueError(
+            f"online-index {index.qualified}: this role may not create the temporary table "
+            "its predicate check needs: GRANT TEMP ON DATABASE <database> TO <role>"
+        ) from e
 
 
 async def ready(conn: Any, index: OnlineIndex) -> bool | None:
