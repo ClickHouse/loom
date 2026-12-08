@@ -228,7 +228,7 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
         raise _invalid(e) from None
     except account_admin.SaveUnfinished as e:  # it may be saved: its only key must not be lost
         log.exception("bots.create %s may be half done", log_value(input.name))
-        state = account_admin.unfinished_state(e.replaced)
+        state = account_admin.unfinished_state(e.tokens_left)
         if not private:
             # Sent again as it was, a create without replace that did save finds its bot
             # and answers 422, so only a replace is retryable unchanged; no wait to name.
