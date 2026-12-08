@@ -1,8 +1,12 @@
 """History-policy evaluation: each compiled leaf of a rule runs as one point
 query against the caller's slice of the trace, and the verdicts combine into
-the call's decision. The rule grammar and compiler are
-`server/identity/domain/policy_rules.py`; the rules of a namespace are cached
-here per process, with a TTL and explicit invalidation.
+the call's decision. A `breadth_within` `fraction` leaf also divides by the
+namespace's live-row count. The rule grammar and compiler are
+`server/identity/domain/policy_rules.py`.
+
+Two caches live here per process, each per (org, namespace) with the policy
+TTL: the rules, with explicit invalidation, and the live-row count, whose
+count in hand is still served under two TTLs while one recount runs.
 """
 
 from __future__ import annotations
@@ -10,10 +14,12 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import math
 import time
 from datetime import datetime
 from typing import Any
 
+from server.core.background import detached_task, register_deferred_task
 from server.core.errors import caller_text
 from server.identity.domain.policy_rules import (
     All,
@@ -73,47 +79,59 @@ def _iso(v: Any) -> Any:
 
 
 # Per (org, namespace), a breadth fraction's denominator: the last count as
-# (counted_at, rows), and the count running now.
+# (counted_at, rows), and the last count started as (started_at, task).
 _counted: dict[tuple[str, str], tuple[float, int]] = {}
-_counting: dict[tuple[str, str], asyncio.Task[int]] = {}
+_counting: dict[tuple[str, str], tuple[float, asyncio.Task[int]]] = {}
 
 
 async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
     """The namespace's live rows, counted at most once per policy TTL on this replica.
     While a recount runs, a call is served the count in hand if it is under two TTLs old;
-    otherwise it waits for the recount, which one cancelled caller leaves running."""
+    otherwise it waits for the recount, which one cancelled caller leaves running. A failed
+    count is not retried within a TTL of its start: its error is the answer until then."""
     from server.settings import settings
 
     key = (org, namespace)
     ttl = float(settings.policy_cache_ttl_seconds)
     now = time.monotonic()
     hit = _counted.get(key)
-    if hit and now - hit[0] < ttl:
+    age = now - hit[0] if hit else math.inf
+    if hit and age < ttl:
         return hit[1]
-    task = _counting.get(key)
-    if task is None:
-        from server.core.background import create_deferred_task
-        from server.memory.app.exposure_ledger import namespace_rows
-
-        task = create_deferred_task(
-            namespace_rows(org, namespace, ch), name="policy-namespace-rows"
+    started, task = _counting.get(key, (-math.inf, None))
+    if task is None or (task.done() and now - started >= ttl):
+        # The count serves every caller in the namespace, so it runs in a context of its
+        # own: no caller's quota key, request id or deadline.
+        task = register_deferred_task(
+            detached_task(_count_rows(org, namespace, ch), name="policy-namespace-rows")
         )
-        _counting[key] = task
+        _counting[key] = (now, task)
         task.add_done_callback(functools.partial(_count_done, key, now))
-    if hit and now - hit[0] < 2 * ttl:
+    if hit and age < 2 * ttl:
         return hit[1]
     return await asyncio.shield(task)
 
 
+async def _count_rows(org: str, namespace: str, ch: Any) -> int:
+    from server.core.ch import set_query_tag
+    from server.memory.app.exposure_ledger import namespace_rows
+
+    set_query_tag("policy.namespace_rows")
+    return await namespace_rows(org, namespace, ch)
+
+
 def _count_done(key: tuple[str, str], started: float, task: asyncio.Task[int]) -> None:
-    _counting.pop(key, None)
-    # exception() also retrieves a failure that every waiter left behind.
-    if not task.cancelled() and task.exception() is None:
-        _counted[key] = (started, task.result())
+    if task.cancelled():  # only at shutdown
+        return
+    e = task.exception()  # also retrieves a failure that every waiter left behind
+    if e is not None:
+        log.warning("policy live-row count of %s/%s failed: %s", key[0], key[1], e)
+        return
+    _counted[key] = (started, task.result())
 
 
-def _failed(leaf: Any, e: Exception, started: float, out: list[LeafResult]) -> _LeafError:
-    """A failed leaf, reported on the decision; the caller raises it."""
+def _leaf_failure(leaf: Any, e: Exception, started: float, out: list[LeafResult]) -> _LeafError:
+    """Reports a failed leaf on the decision and returns the error for the caller to raise."""
     log.warning("history policy leaf %s failed: %s", leaf.op, e)
     msg = f"{leaf.op}: {caller_text(e)}"[:400]  # the text stays in the log
     out.append(
@@ -139,7 +157,7 @@ async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]
     try:
         rows = await ch.query_all(compiled.sql, compiled.params)
     except Exception as e:  # a failed leaf is reported on the decision, then raised
-        raise _failed(leaf, e, started, out) from e
+        raise _leaf_failure(leaf, e, started, out) from e
     row = rows[0] if len(rows) == 1 and isinstance(rows[0], dict) else {}
     marker = row.get("protected_history")
     if not isinstance(marker, (bool, int)) or marker != 0:
@@ -162,7 +180,7 @@ async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]
             try:
                 total = await _cached_namespace_rows(ctx.org, ctx.namespace, ch)
             except Exception as e:  # reported on the decision, then raised
-                raise _failed(leaf, e, started, out) from e
+                raise _leaf_failure(leaf, e, started, out) from e
             frac = (n / total) if total else 0.0
             value.update(namespace_rows=total, fraction=round(frac, 4))
             holds = _compare_float(frac, leaf.cmp, float(leaf.fraction or 0.0))

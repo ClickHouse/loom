@@ -57,11 +57,13 @@ def clock(monkeypatch):
     from tests.unit.clock_fake import ManualClock
 
     pol._counted.clear()
+    pol._counting.clear()
     monkeypatch.setattr(settings, "policy_cache_ttl_seconds", 30)
     c = ManualClock(t=1000.0)
     monkeypatch.setattr(pol.time, "monotonic", c.monotonic)
     yield c
     pol._counted.clear()
+    pol._counting.clear()
 
 
 def test_rule_parses_and_counts_as_one_leaf():
@@ -220,12 +222,20 @@ def test_a_count_leaf_reads_no_denominator(clock):
     assert ch.counts == [] and out[-1].value == {"distinct_keys": 120}
 
 
-def test_a_failed_count_is_the_leaf_error_and_is_not_kept(clock):
-    class _Down(_Counted):
-        async def query_one(self, sql, params=None):
-            self.counts.append((sql, params))
-            raise OSError("count unavailable")
+class _Fails(_Counted):
+    """Counts fail while `down` is set."""
 
+    down = True
+
+    async def query_one(self, sql, params=None):
+        self.counts.append((sql, params))
+        await asyncio.sleep(0)
+        if self.down:
+            raise OSError("count unavailable")
+        return {"n": self.total}
+
+
+def test_a_failed_count_is_the_leaf_error_until_a_ttl_passes(clock):
     rule = rules.parse_rule(
         {
             "policy_id": "p",
@@ -234,12 +244,63 @@ def test_a_failed_count_is_the_leaf_error_and_is_not_kept(clock):
             "condition": {"op": "breadth_within", "within": "1h", "cmp": "gt", "fraction": 0.05},
         }
     )
-    down = _Down([{"protected_history": 0, "n": 120}], total=0)
-    verdict = asyncio.run(pol.evaluate_rule(rule, _ctx(), down))
-    assert verdict.holds is None and verdict.errors and verdict.leaves[0].error
-    up = _Counted([{"protected_history": 0, "n": 120}], total=1500)
-    assert asyncio.run(pol.evaluate_rule(rule, _ctx(), up)).denies is True
-    assert len(up.counts) == 1
+    ch = _Fails([{"protected_history": 0, "n": 120}], total=1500)
+
+    async def calls():
+        verdict = await pol.evaluate_rule(rule, _ctx(), ch)
+        assert verdict.holds is None and verdict.errors and verdict.leaves[0].error
+        ch.down = False
+        clock.advance(29)
+        assert (await pol.evaluate_rule(rule, _ctx(), ch)).holds is None  # no new count
+        assert len(ch.counts) == 1
+        clock.advance(1)
+        assert (await pol.evaluate_rule(rule, _ctx(), ch)).denies is True
+
+    asyncio.run(calls())
+    assert len(ch.counts) == 2
+
+
+def test_a_failed_recount_is_logged_and_not_retried_within_a_ttl(clock, caplog):
+    ch = _Fails([{"protected_history": 0, "n": 120}], total=1500)
+    ch.down = False
+
+    async def calls():
+        assert await pol._eval_leaf(_FRACTION, _ctx(), ch, []) is True
+        clock.advance(30)
+        ch.down, ch.total = True, 3000
+        assert await pol._eval_leaf(_FRACTION, _ctx(), ch, []) is True  # 120 / 1500
+        await asyncio.wait([task for _, task in pol._counting.values()])
+        assert "count of acme/shop failed: count unavailable" in caplog.text
+        ch.down = False
+        clock.advance(29)  # the count in hand is 59 s old, the failed recount 29 s
+        assert await pol._eval_leaf(_FRACTION, _ctx(), ch, []) is True
+        assert len(ch.counts) == 2
+        clock.advance(2)  # both past their windows: the call waits for a recount
+        assert await pol._eval_leaf(_FRACTION, _ctx(), ch, []) is False  # 120 / 3000
+
+    asyncio.run(calls())
+    assert len(ch.counts) == 3
+
+
+def test_the_count_runs_outside_the_callers_context(clock):
+    from server.core import ch as ch_mod
+
+    seen: dict = {}
+
+    class _Seen(_Counted):
+        async def query_one(self, sql, params=None):
+            seen.update(quota=ch_mod.quota_key_var.get(), tag=ch_mod.current_query_tag())
+            return await super().query_one(sql, params)
+
+    async def call():
+        ch_mod.set_quota_key("acme:alice")
+        ch_mod.set_query_tag("memory.search req-1")
+        return await pol._eval_leaf(
+            _FRACTION, _ctx(), _Seen([{"protected_history": 0, "n": 1}], 10), []
+        )
+
+    asyncio.run(call())
+    assert seen == {"quota": "", "tag": "policy.namespace_rows"}
 
 
 def test_a_cancelled_caller_leaves_the_shared_count_to_the_others(clock):
@@ -269,33 +330,6 @@ def test_a_cancelled_caller_leaves_the_shared_count_to_the_others(clock):
     assert len(ch.counts) == 1
 
 
-def test_a_count_failing_after_its_only_caller_left_is_not_served_to_the_next(clock):
-    counting, released = asyncio.Event(), asyncio.Event()
-
-    class _FailsLate(_Counted):
-        async def query_one(self, sql, params=None):
-            self.counts.append((sql, params))
-            if len(self.counts) == 1:
-                counting.set()
-                await released.wait()
-                raise OSError("count unavailable")
-            return {"n": self.total}
-
-    ch = _FailsLate([{"protected_history": 0, "n": 120}], total=1500)
-
-    async def calls():
-        first = asyncio.create_task(pol._eval_leaf(_FRACTION, _ctx(), ch, []))
-        await counting.wait()
-        first.cancel()
-        await asyncio.sleep(0)
-        released.set()
-        await asyncio.wait(list(pol._counting.values()))
-        return await pol._eval_leaf(_FRACTION, _ctx(), ch, [])
-
-    assert asyncio.run(calls()) is True
-    assert len(ch.counts) == 2
-
-
 def test_a_recount_serves_the_count_in_hand_under_two_ttls(clock):
     counting, released = asyncio.Event(), asyncio.Event()
 
@@ -318,7 +352,7 @@ def test_a_recount_serves_the_count_in_hand_under_two_ttls(clock):
         await counting.wait()
         assert await pol._eval_leaf(_FRACTION, _ctx(), ch, out) is True  # no second recount
         released.set()
-        await asyncio.wait(list(pol._counting.values()))
+        await asyncio.wait([task for _, task in pol._counting.values()])
         assert await pol._eval_leaf(_FRACTION, _ctx(), ch, out) is False  # 120 / 3000
         clock.advance(60)  # two TTLs: the next call waits for its recount
         ch.total = 1500
