@@ -510,7 +510,7 @@ async def test_under_postgres_a_reinstated_rows_document_is_left_to_the_delivery
     """The commit owes the search document of the embedded row it reinstates, and the
     rollback inserts no stub for it: one inserted before the publish would be judged by
     the embedding worker against ClickHouse's head, which still holds the old version.
-    The delivery worker builds the document once the row is in ClickHouse. A tombstone,
+    The delivery worker builds the document once the commit's lease ends. A tombstone,
     which no worker fills, is inserted: a reinstated delete's and a removed key's, which
     retire the key's vectors."""
     from server.memory.store import pg_memory, pg_publish

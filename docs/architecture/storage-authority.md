@@ -523,13 +523,15 @@ read commits through `lifecycle.insert_versions_over_heads`, only over the versi
 read; the writers that recheck no head are listed under [Redaction](#redaction). A
 copy that writes a live row's search document (a restore, an Undo) writes it under its
 commit's lease and owes it until then, so the delivery worker builds one the lease or a
-failure cut off. A rollback owes a reinstated live row's document and writes none: the
-embedding worker would judge a stub inserted before the publish against ClickHouse's
-old head, so the delivery worker builds the document once the rows are in ClickHouse. A period digest's row, which rechecks no head, writes its
-document the same way (`lifecycle.insert_documented_versions`), and links its lineage only
-when the row and its document reached ClickHouse at its commit, where a user erasure
-reaches the lineage through it; a row left pending, or whose document was refused, goes
-without its lineage until a rewrite.
+failure cut off. A period digest's row, which rechecks no head, writes its document the
+same way (`lifecycle.insert_documented_versions`), and links its lineage only when the
+row and its document reached ClickHouse at its commit, where a user erasure reaches the
+lineage through it; a row left pending, or whose document was refused, goes without its
+lineage until a rewrite. A rollback owes a reinstated live row's document and writes
+none: the embedding worker would judge a stub inserted before the publish against
+ClickHouse's old head. The delivery worker builds the document once the commit's lease
+(`LOOM_PG_REQUEST_LEASE_SECONDS`) ends; the rollback still writes its tombstones'
+stubs, which retire the keys' vectors.
 `memory.reject` and `memory.clear` write their changes as revisions, and their vectors
 are re-emitted at the revision's version (a search document a writer still owes, at an
 older version, lands under them). The table TTL a retention setting puts on

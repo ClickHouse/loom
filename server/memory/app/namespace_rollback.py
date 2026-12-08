@@ -74,12 +74,12 @@ async def apply_rollback(
     applied: Applied,
 ) -> None:
     """Re-insert reinstated heads and tombstone removed ones, a batch at a time over the
-    heads read just before it (`_write`), with a stub embedding row per touched key for the
-    worker to drain; under Postgres only a tombstone's (`_write`). A row that is not
-    embedded ('high', or a non-searchable type) gets no stub: its excerpt would carry the
-    value into search. Counts in `applied` what landed,
-    batch by batch: a key erased since the plan is not reinstated, and one deleted since
-    is not removed again."""
+    heads read just before it (`_write`), with a stub embedding row per touched key: a live
+    key's for the embedding worker to fill, a tombstone's to retire the key's vectors, and
+    under Postgres the tombstones' alone (`_write`). A row that is not embedded ('high', or
+    a non-searchable type) gets no stub: its excerpt would carry the value into search.
+    Counts in `applied` what landed, batch by batch: a key erased since the plan is not
+    reinstated, and one deleted since is not removed again."""
     from server.embedding import get_embedder
     from server.memory.app import blacklist_guard
     from server.memory.domain.excerpt import build_excerpt
@@ -253,7 +253,7 @@ async def _write(
     delete's, which retire the key's vectors. A live stub inserted before the publish
     would be judged by the embedding worker against ClickHouse's head, which holds the old
     version until then: the delivery worker builds the documents the commit owes once the
-    rows are in ClickHouse, and the commit's settle read finds none of them."""
+    commit's lease ends, and the commit's settle read finds none of them."""
     from server.memory.app.high_fence import fence_high, fenced_once_committed
 
     unembedded = [p.row for p in batch if not p.embedded]
