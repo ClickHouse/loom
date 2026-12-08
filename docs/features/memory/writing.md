@@ -403,10 +403,14 @@ hash comes with its value from `memory.get_by_id`.
 
 The listing starts from the newest proposal. `order="oldest"`
 (`loom call memory.proposals order=oldest`) starts it from the proposal that waited longest,
-by when each was first written, so `limit` and the scan cap (`memory_proposals_scan_cap`)
-keep the oldest rows in place of the newest. `total` and `count_only` answer the same number
-in either order. A server a release behind lists the newest first and names `order` in
-`ignored_args`.
+so `limit` and the scan cap (`memory_proposals_scan_cap`) keep the oldest rows in place of
+the newest. Both orders go by when each proposal was first written, to the second. Within
+one second they go by each row's last write, in the direction of the order, then by id, in
+one id order for both, so the same rows list in the same order every time. A later write
+moves a row among those of its second, and it can be Loom's own: entity extraction rewrites
+a batch of rows at one version, and those rows then go by id. `total` and `count_only`
+answer the same number in either order. A server a release behind lists the newest first,
+with no set order within one second, and names `order` in `ignored_args`.
 
 Each listed proposal carries `advice` and `advice_reasons`. `advice` is `ready` with
 `accept` emptied by a blocker; `reject` comes only from the policy's fail limit, and no
