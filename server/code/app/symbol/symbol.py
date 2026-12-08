@@ -934,7 +934,7 @@ async def _edit_context_at_commit(
                 targets.append(answered[head].model_copy(update={"name": name}))
         out.edit_targets = targets
         out.names_not_read = [caller_name[head] for head in out.names_not_read]
-        # only the names this answer reads or lists
+        # only the placed names this answer reads or lists keep an entry
         shown = {target.name for target in targets} | set(out.names_not_read)
         differs = [row for row in differs if row["name"] in shown]
     if differs:
@@ -1240,7 +1240,7 @@ def _cut_to_reads(
     with one `_shared_read_key` share a read; runs in no definition take none of the
     `limit` reads: the first `limit` are answered and each one past them is listed."""
     admitted: set[str] = set()
-    outside_answered = 0  # runs in no definition answered so far
+    outside_answered = 0
     read: list[str] = []
     unread: list[str] = []
     unread_keys: set[str] = set()

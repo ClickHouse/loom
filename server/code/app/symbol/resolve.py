@@ -96,16 +96,8 @@ def _containing(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
     """The rows whose span contains `line`, tightest first (a lambda's enclosing function
     beats the file-level one); ties keep their input order. A single-line span (scip) only
     contains its own line."""
-
-    def contains(r: dict[str, Any]) -> bool:
-        lo, hi = _span(r)
-        return lo <= line <= hi
-
-    def width(r: dict[str, Any]) -> int:
-        lo, hi = _span(r)
-        return hi - lo
-
-    return sorted(filter(contains, rows), key=width)
+    inside = [r for r in rows if _span(r)[0] <= line <= _span(r)[1]]
+    return sorted(inside, key=lambda r: _span(r)[1] - _span(r)[0])
 
 
 def _innermost(rows: list[dict[str, Any]], line: int) -> dict[str, Any] | None:
@@ -159,8 +151,13 @@ async def definitions_by_file(
     return dict(zip(paths, await gather_edit_reads(paths, read_file), strict=True))
 
 
+# Near misses a missed name or line lists, one count for every path that lists them.
+# not a setting: part of a not_found answer's shape, not an operator's knob
+_NEAR_LIMIT = 10
+
+
 def near_line_candidates(
-    rows: list[dict[str, Any]], lines: list[int], *, limit: int = 10
+    rows: list[dict[str, Any]], lines: list[int], *, limit: int = _NEAR_LIMIT
 ) -> dict[int, list[dict[str, Any]]]:
     """The candidates `near_misses` gives each of `lines`, lines of one file in no
     definition, from one sort of its rows by end and one by start: the rows nearest such
@@ -303,7 +300,7 @@ def _joined(row: dict[str, Any]) -> bool:
 
 
 async def _functions_near(
-    repo: CodeRepo, org: str, ns: str, path: str, line: int, *, limit: int = 10
+    repo: CodeRepo, org: str, ns: str, path: str, line: int, *, limit: int = _NEAR_LIMIT
 ) -> list[dict[str, Any]]:
     """Functions in `path` ordered by distance to `line` — the candidates
     for a path:line lookup that landed at file scope, read as the lookup reads the file
@@ -336,7 +333,13 @@ def _near_outline_names(
 
 
 async def near_misses(
-    repo: CodeRepo, org: str, ns: str, name: str, *, fallback: str = "", limit: int = 10
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    name: str,
+    *,
+    fallback: str = "",
+    limit: int = _NEAR_LIMIT,
 ) -> list[dict[str, Any]]:
     """Suggest declarations related to the missed name or source line."""
     loc = _parse_location(name)
