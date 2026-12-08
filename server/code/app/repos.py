@@ -18,6 +18,11 @@ from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT
+from server.identity.domain.join_policy import (
+    CODE_KIND,
+    effective_join_policy,
+    listed_when_restricted,
+)
 from server.observability import degradations
 from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
@@ -306,7 +311,6 @@ async def _listing_gate(
     read per repository. A failed grants read leaves the gate to its own."""
     from server.auth.authz import check_authorized
     from server.identity.app.namespace_classification import is_restricted_cached
-    from server.identity.domain.join_policy import CODE_KIND, listed_when_restricted
 
     if auth is None:
         return True
@@ -332,8 +336,7 @@ async def _listing_gate(
         policy = policies.get(key)
         if policy is None or getattr(auth, "org", None) not in ("*", cfg.org):
             return None
-        # Its members and requesters see their own row whatever the rule, as the join
-        # answers them there.
+        # Its members and requesters see their own row whatever the rule.
         if key in standing:
             return False
         # A restricted entry, only when its rule is approval: namespace.browse lists it
@@ -364,12 +367,12 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
     (`member` / `pending` / `none`), → the caller's active role, and the set
     of entries that HAVE an active admin (None when that read
     failed, which the caller renders as "maintained"), for every configured
-    code namespace. Three statements; a failed read lists only what the caller
-    reads, and the listing never fails on it."""
+    code namespace. Three statements. A failed policies read lists only what the caller
+    reads; a failed grants read leaves the gate its own read; the listing fails on
+    neither."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
-    from server.identity.domain import join_policy as _jp
 
     keys = [(c.org, c.namespace) for c in configured_repos()]
     if not keys:
@@ -415,7 +418,7 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
             _aliases(),
         )
         for r in rows:
-            policies[(str(r["org"]), str(r["namespace"]))] = _jp.effective_join_policy(r)
+            policies[(str(r["org"]), str(r["namespace"]))] = effective_join_policy(r)
         if subject:
             grants = await ch.query_all(
                 """
@@ -426,14 +429,17 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
                 """,
                 params={"subs": subs, "keys": keys},
             )
-            # One person may hold rows under several spellings: the highest active role
-            # counts, as the gate's own read takes it, and any grant outranks a request.
+            # One person may hold rows under several spellings. As the gate's own read
+            # (`authz.grant_role_for`), the active row whose role ranks highest by its exact
+            # name counts, read as `authz.grant_role` reads it; any grant outranks a request.
+            ranks: dict[tuple[str, str], int] = {}
             for g in grants:
                 key = (str(g["org"]), str(g["namespace"]))
                 status = str(g.get("status") or "active")
-                role = str(g.get("role") or "").strip().lower()  # as `authz.grant_role` reads it
-                if status == "active" and grant_rank(role) > grant_rank(roles.get(key)):
-                    roles[key] = role
+                role = str(g.get("role") or "")
+                if status == "active" and (key not in ranks or grant_rank(role) > ranks[key]):
+                    ranks[key] = grant_rank(role)
+                    roles[key] = role.strip().lower()
                 if status == "pending":
                     standing.setdefault(key, "pending")
                 else:
@@ -442,7 +448,7 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
         # gate the listing read them, so a failed read must leave it None and
         # the gate reads each grant for itself.
         maintained = maintained_now
-    except Exception as err:  # noqa: BLE001 — a failed read lists only what the caller reads
+    except Exception as err:  # noqa: BLE001 — the listing must not fail on the directory read
         degradations.partial("identity", "directory_state_unread", err)
         return policies, standing, roles, maintained
     return policies, standing, roles, maintained

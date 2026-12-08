@@ -217,14 +217,18 @@ async def test_directory_state_reads_admin_grants_for_all_keys_once(monkeypatch)
 @pytest.mark.asyncio
 async def test_directory_state_reads_the_callers_grants_in_any_case(monkeypatch) -> None:
     """The caller's grants match whatever the case of the stored subject, as the gate's
-    own grant read does, and a role in any case or padding counts as the gate reads it. Of
-    one person's rows on a namespace, the highest active role counts and a grant outranks a
-    request; a pending row alone is a request, standing but no role."""
+    own grant read does. Of one person's rows on a namespace, the active one whose role
+    ranks highest by its exact name counts, read in any case or padding, as the gate reads
+    it; a grant outranks a request, and a pending row alone is a request, standing but no
+    role."""
     import server.code.domain.index.repos as repos
     import server.core.ch as ch_mod
 
+    other = "code-clickhouse-25-8"
     monkeypatch.setattr(
-        repos, "configured_repos", lambda: [_cfg(MASTER), _cfg(BRANCH), _cfg(PRIVATE)]
+        repos,
+        "configured_repos",
+        lambda: [_cfg(MASTER), _cfg(BRANCH), _cfg(PRIVATE), _cfg(other)],
     )
     seen: dict[str, Any] = {}
 
@@ -236,11 +240,14 @@ async def test_directory_state_reads_the_callers_grants_in_any_case(monkeypatch)
                 return []
             seen["sql"], seen["subs"] = " ".join(sql.split()), params["subs"]
             return [
-                {"org": ORG, "namespace": MASTER, "status": "active", "role": "Admin"},
+                {"org": ORG, "namespace": MASTER, "status": "active", "role": "admin"},
                 {"org": ORG, "namespace": MASTER, "status": "active", "role": "viewer"},
                 {"org": ORG, "namespace": BRANCH, "status": "active", "role": " Writer "},
                 {"org": ORG, "namespace": BRANCH, "status": "pending", "role": "viewer"},
                 {"org": ORG, "namespace": PRIVATE, "status": "pending", "role": "viewer"},
+                # The gate's read orders by the exact name: `viewer` outranks `Admin`.
+                {"org": ORG, "namespace": other, "status": "active", "role": "Admin"},
+                {"org": ORG, "namespace": other, "status": "active", "role": "viewer"},
             ]
 
     from server.auth import aliases as _al
@@ -255,8 +262,9 @@ async def test_directory_state_reads_the_callers_grants_in_any_case(monkeypatch)
         (ORG, MASTER): "member",
         (ORG, BRANCH): "member",
         (ORG, PRIVATE): "pending",
+        (ORG, other): "member",
     }
-    assert roles == {(ORG, MASTER): "admin", (ORG, BRANCH): "writer"}
+    assert roles == {(ORG, MASTER): "admin", (ORG, BRANCH): "writer", (ORG, other): "viewer"}
 
 
 @pytest.mark.asyncio

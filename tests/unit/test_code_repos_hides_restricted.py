@@ -4,9 +4,9 @@ its join rule lets that caller ask — open or approval — including a
 restricted repository whose rule is approval; a restricted one with any other
 rule is hidden from a caller with no grant or request there, as the join
 answers such a caller. Its members and requesters keep their row whatever the
-rule. Closed entries, entries whose rule is unread and callers from another
-org see nothing (flat ADMIN still sees a standard closed entry flagged
-unreadable, the adopt path)."""
+rule; anyone else sees no closed entry and no entry whose rule is unread (flat
+ADMIN still sees a standard closed entry flagged unreadable, the adopt path), and
+a caller from another org sees nothing."""
 
 from __future__ import annotations
 
