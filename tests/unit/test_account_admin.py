@@ -244,11 +244,27 @@ def test_a_saved_bot_stands_when_its_audit_row_fails(world, monkeypatch) -> None
     assert "triage" in world["bots"]
 
 
-def test_a_cutoff_covers_a_replica_whose_clock_runs_ahead(world) -> None:
+def _cutoff_read_at(monkeypatch) -> float:
+    """Pins the clock `from_now_on` reads at 1000.999 and returns that instant: just before
+    a second, the cutoff is nearest the read plus the skew."""
+    read_at = datetime.fromtimestamp(1_000.999, UTC)
+
+    class Pinned(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return read_at
+
+    monkeypatch.setattr(revocation, "datetime", Pinned)
+    return read_at.timestamp()
+
+
+def test_a_cutoff_covers_a_replica_whose_clock_runs_ahead(world, monkeypatch) -> None:
+    now = _cutoff_read_at(monkeypatch)
     asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
     asyncio.run(account_admin.disable_bot("triage", by="ops"))
-    ahead = time.time() + revocation.CLOCK_SKEW_S  # `since` on that replica
-    assert world["cutoff"].timestamp() > ahead
+    ahead = now + revocation.CLOCK_SKEW_S  # `since` on that replica
+    # Past it, and taken from the pinned read rather than another clock.
+    assert ahead < world["cutoff"].timestamp() <= ahead + 1
 
 
 def test_the_wait_covers_a_replica_whose_clock_runs_behind(monkeypatch) -> None:
@@ -277,6 +293,8 @@ def test_a_disable_waits_out_its_cutoff(world, monkeypatch) -> None:
 
 
 def test_adopting_ends_tokens_from_any_replica_but_not_the_next_sign_in(world, monkeypatch) -> None:
+    now = _cutoff_read_at(monkeypatch)
+
     async def link(email: str, accounts: list[tuple[str, str]], by: str) -> list[tuple[str, str]]:
         return accounts
 
@@ -292,7 +310,8 @@ def test_adopting_ends_tokens_from_any_replica_but_not_the_next_sign_in(world, m
     asyncio.run(account_admin.adopt(plan, by="ops", keep_tokens=False))
     # Past every token issued so far, a replica's clock ahead included, as a
     # bot's cutoff is; and waited out, so a sign-in once adopt returns is past it.
-    assert world["cutoff"].timestamp() >= time.time() + revocation.CLOCK_SKEW_S
+    ahead = now + revocation.CLOCK_SKEW_S
+    assert ahead < world["cutoff"].timestamp() <= ahead + 1
     assert waited == [world["cutoff"]]
 
 

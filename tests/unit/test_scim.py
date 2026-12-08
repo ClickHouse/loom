@@ -2656,8 +2656,8 @@ async def test_a_quick_reactivation_keeps_a_token_an_ahead_clock_issued_before_i
     # A replica whose clock runs ahead issued a token just before the deactivation.
     world.person("lee@example.com", "lee")
     uid = await _create("lee@example.com")
-    await scim.update(uid, active=False)
     ahead = int(time.time()) + revocation.CLOCK_SKEW_S
+    await scim.update(uid, active=False)
     await scim.update(uid, active=True)  # at once
     assert await world.keeps_out("lee", issued_at=ahead)
 
