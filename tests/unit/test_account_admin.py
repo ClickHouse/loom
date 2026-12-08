@@ -342,7 +342,7 @@ def test_a_cutoff_refused_after_the_save_says_the_bot_may_be_saved(world, monkey
     with pytest.raises(account_admin.SaveUnfinished, match="may be saved") as unfinished:
         asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
     assert isinstance(unfinished.value.__cause__, GrantBusyError)
-    assert "its old tokens not yet cut off" in unfinished.value.state
+    assert unfinished.value.tokens_left
     assert world["bots"]["triage"]["ns_roles"] == [("triage", "viewer")]
 
 
@@ -451,7 +451,7 @@ def test_a_failure_from_the_save_on_says_the_bot_may_be_saved(
         asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
     assert cause in str(unfinished.value.__cause__)
     left = existed and (refused or not finished)
-    assert ("old tokens not yet cut off" in unfinished.value.state) is left
+    assert unfinished.value.tokens_left is left
     assert ("old tokens not yet cut off" in str(unfinished.value)) is left
     assert world["bots"]["triage"]["ns_roles"] == [("triage", "viewer")]
     made = [e for e, _ in world["audited"][before:]]

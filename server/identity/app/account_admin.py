@@ -542,15 +542,20 @@ async def admit_bot_move(name: str, org: str, admit: Admit) -> frozenset[str]:
     return frozenset({org, found["org"]})
 
 
+def unfinished_state(tokens_left: bool) -> str:
+    """What a `SaveUnfinished` may leave, in Loom's words: never the failure's text."""
+    return "may be saved" + (", its old tokens not yet cut off" if tokens_left else "")
+
+
 class SaveUnfinished(Exception):
     """`create_bot` failed once its save had begun: the bot is saved, or may be, and with
-    `tokens_left` the tokens of the bot it replaced may not be cut off yet. The failure is
-    its `__cause__`; `state` says what may be left, without the failure's text. Anything
-    else `create_bot` raises came before the save, so nothing of the bot was written."""
+    `tokens_left` the tokens of the bot it replaced may not be cut off yet
+    (`unfinished_state`). The failure is its `__cause__`. Anything else `create_bot`
+    raises came before the save, so nothing of the bot was written."""
 
     def __init__(self, name: str, cause: Exception, *, tokens_left: bool) -> None:
-        self.state = "may be saved" + (", its old tokens not yet cut off" if tokens_left else "")
-        super().__init__(f"bot {name!r} {self.state}: {cause}")
+        self.tokens_left = tokens_left
+        super().__init__(f"bot {name!r} {unfinished_state(tokens_left)}: {cause}")
 
 
 async def create_bot(

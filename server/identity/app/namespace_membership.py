@@ -48,15 +48,15 @@ async def handle_namespace_join(
     request for more stays on file when `viewer` is granted at once beside it. A closed
     namespace refuses the join, and to a caller with no grant or request there it answers
     as an absent name does. A restricted one also answers a caller with no grant or
-    request there as an absent name does, unless it is a repository whose rule resolves
-    to `approval`. A collection and a repository `writer` join are refused. A new request
-    emails the namespace's admins (`invites.tell_admins`). On a namespace with no admin it
-    waits on the org's admins (`grants.pending_for_me`), and one on a restricted namespace
-    with no admin, which no org authority reaches, is refused. The join decides over
-    every live row of the caller's, stored under any of their spellings (`_caller_rows`),
-    and writes over one of them rather than file a second one under the spelling they
-    signed in by: a row that already holds a request, which a new request replaces, then
-    the highest active grant, then the row spelled as the caller.
+    request there as an absent name does, unless it is a repository (a `code` directory
+    row) whose rule resolves to `approval`. A collection and a repository `writer` join are
+    refused. A new request emails the namespace's admins (`invites.tell_admins`). On a
+    namespace with no admin it waits on the org's admins (`grants.pending_for_me`), and one
+    on a restricted namespace with no admin, which no org authority reaches, is refused. The
+    join decides over every live row of the caller's, stored under any of their spellings
+    (`_caller_rows`), and writes over one of them rather than file a second one under the
+    spelling they signed in by: a row that already holds a request, which a new request
+    replaces, then the highest active grant, then the row spelled as the caller.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.

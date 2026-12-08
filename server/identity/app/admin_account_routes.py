@@ -228,18 +228,19 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
         raise _invalid(e) from None
     except account_admin.SaveUnfinished as e:  # it may be saved: its only key must not be lost
         log.exception("bots.create %s may be half done", log_value(input.name))
+        state = account_admin.unfinished_state(e.tokens_left)
         if not private:
             # Sent again as it was, a create without replace that did save finds its bot
             # and answers 422, so only a replace is retryable unchanged; no wait to name.
             detail = {
                 "code": "BACKEND_UNAVAILABLE",
-                "message": f"bot {input.name!r} {e.state}: send it again with replace",
+                "message": f"bot {input.name!r} {state}: send it again with replace",
                 "outcome_unknown": True,
                 "retryable": input.replace,
             }
             raise HTTPException(status_code=503, detail=detail) from e
         answer["warning"] = (
-            f"the bot {e.state}: send this again with replace, or use the key it carries"
+            f"the bot {state}: send this again with replace, or use the key it carries"
         )
     return answer
 

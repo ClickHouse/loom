@@ -2,7 +2,7 @@
 
 The access row wins over the deployment's entry (`_with_registry`), the
 handler writes registry + directory and drops the classification cache, a
-widening needs `confirm`, a restricted index is never open; the QA binding
+widening needs `confirm`, the op never sets a restricted index open; the QA binding
 override is read before the config map and "" clears it."""
 
 from __future__ import annotations
@@ -250,7 +250,7 @@ async def test_set_access_writes_registry_and_directory_and_needs_confirm_to_wid
         and out.directory_updated is True
         and out.effective_within_s > 0
     )
-    # a restricted index is never open; unknown values are refused; not a repo
+    # the op never sets a restricted index open; unknown values are refused; not a repo
     with pytest.raises(ValidationError) as e:
         await h.handle_code_repo_set_access(
             SimpleNamespace(
