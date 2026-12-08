@@ -60,6 +60,7 @@ from server.transport._common import validation_errors as _validation_errors
 from server.transport.arg_check import (
     IDENTITY_KEYS,
     PRIVATE_ARGUMENT_NAME_ERROR,
+    asks_namespace,
     named_argument_error,
     private_argument_names_fit,
 )
@@ -278,14 +279,15 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     note_default_namespace(True, arguments["namespace"], auth)
 
 
-def _in_home_org(
+def _takes_default_namespace(
     op: Operation, arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any
 ) -> bool:
-    """Whether the call acts in the caller's own org, whose namespace the default one is:
-    the org it names is none or the defaults' (any, with no token on a single-user server).
-    A code or tracker call never is: its namespace names an index, which no default fills,
-    as over HTTP."""
-    if ar.is_plane_op(op.name):
+    """Whether the caller's default memory namespace may fill the call's: the call acts in
+    the caller's own org, whose namespace that is (the org it names is none or the
+    defaults'; any, with no token on a single-user server). That namespace never names a
+    code or tracker index, as over HTTP: a code call's comes from the connection's code
+    scope or the code plane, and a tracker call names its own (`asks_namespace`)."""
+    if asks_namespace(op.name) or op.name.startswith("code."):
         return False
     org = present(arguments.get("org"))
     return auth is None or org in (None, (defaults or {}).get("org"))
@@ -776,8 +778,8 @@ async def _bind_caller_identity(
     request_id = str(uuid.uuid4())
     bind_request(op.name, request_id)
 
-    # The caller's identity defaults fill what the call left out; which org and namespace a
-    # code or tracker call takes: `fills_caller_org` and `_in_home_org`.
+    # The caller's identity defaults fill what the call left out: the org `acting_org`
+    # names, and the namespace where `_takes_default_namespace`.
     try:
         defaults = await _caller_defaults(auth, client_name)
     except LoomServerError as e:
@@ -788,14 +790,14 @@ async def _bind_caller_identity(
         raise
     explicit_agent = bool(arguments.get("agent"))
     # A call takes the default namespace when it names none (a blank or "-" names none,
-    # as the gates read it) and acts in the caller's own org.
-    in_home_org = _in_home_org(op, arguments, defaults, auth)
-    unaddressed_away = not in_home_org and not present(arguments.get("namespace"))
+    # as the gates read it) and the default may fill it.
+    default_fits = _takes_default_namespace(op, arguments, defaults, auth)
+    unaddressed_away = not default_fits and not present(arguments.get("namespace"))
     if unaddressed_away:
         # No default fills it there: a required namespace fails validation naming it, an
         # optional one runs org-wide.
         arguments.pop("namespace", None)
-    takes_default_ns = not present(arguments.get("namespace")) and in_home_org
+    takes_default_ns = not present(arguments.get("namespace")) and default_fits
     # An empty default namespace (a delegated token whose claim holds no home)
     # is not filled in: the call then fails validation naming `namespace`.
     filled_ns = (

@@ -44,7 +44,9 @@ IDENTITY_KEYS: frozenset[str] = frozenset(
 
 def asks_namespace(op_name: str) -> bool:
     """Whether MCP asks a call of `op_name` for its `namespace` instead of filling it: a
-    tracker op's names a tracker index, which no default fills."""
+    tracker op's names a tracker index, which no default fills (a code op's comes from the
+    connection's code scope or the code plane). The listed schema, `loom_op` help, the
+    validation feedback and the defaults fill read it."""
     return op_name.startswith("tracker.")
 
 

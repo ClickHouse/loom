@@ -1,11 +1,10 @@
 """MCP transport — caller identity / provenance resolution.
 
-Leaf module: client-name slugification, the session→agent cache, whether a call's
-org is filled with the caller's (`fills_caller_org`, read by the defaults fill, the
-pre-dispatch screen and the cell pre-check alike) and the org it then acts in
-(`acting_org`, read by the screen and the pre-check), and the caller's default
-workspace (its namespace from `server.identity.app.caller_home`, which the token mint
-also asks for its `saves_to`).
+Leaf module: client-name slugification, the session→agent cache, the org a call acts
+in (`acting_org`, read by the defaults fill, the pre-dispatch screen and the cell
+pre-check alike, and `fills_caller_org`, whether that org is filled in, which the fill
+also reads), and the caller's default workspace (its namespace from
+`server.identity.app.caller_home`, which the token mint also asks for its `saves_to`).
 No imports back into ``server.transport.mcp``; constants come from ``mcp_config``.
 """
 
