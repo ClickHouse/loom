@@ -1252,15 +1252,17 @@ errors get the one reconnect-retry. A statement that gets no pool slot within
 `LOOM_CH_POOL_WAIT_MS` fails with 503 `OVERLOADED` (`LOOM_CH_POOL_MAXSIZE` slots per
 process).
 
-The request pool is one of four gates in the client. Each of the other three keeps one
-kind of work from waiting behind requests, and requests from waiting behind it:
+The request pool is one of five gates in the client. The pool's share stands in front of
+it for work that fans out wider than the pool. Each of the other three keeps one kind of
+work from waiting behind requests, and requests from waiting behind it:
 
-| Gate         | Slots per process      | What waits on it                                                                           | When it is full                                 |
-| ------------ | ---------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------- |
-| Request pool | `LOOM_CH_POOL_MAXSIZE` | every statement not named below, for as long as it runs                                    | 503 `OVERLOADED` after `LOOM_CH_POOL_WAIT_MS`   |
-| Streams      | 4 (`STREAM_SLOTS`)     | a read whose body the client pulls at its own pace (`raw_stream`), until the stream closes | the same 503                                    |
-| Heartbeats   | 1 (`HEARTBEAT_SLOTS`)  | the instance heartbeat's statements (`heartbeat_slot()`)                                   | the same 503                                    |
-| Proofs       | 4 (`PROOF_SLOTS`)      | a coordination session (`coordination_session`), from its entry to its exit                | the session waits, inside its caller's deadline |
+| Gate         | Slots per process              | What waits on it                                                                           | When it is full                                                   |
+| ------------ | ------------------------------ | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| Request pool | `LOOM_CH_POOL_MAXSIZE`         | every statement not named below, for as long as it runs                                    | 503 `OVERLOADED` after `LOOM_CH_POOL_WAIT_MS`                     |
+| Pool share   | half of `LOOM_CH_POOL_MAXSIZE` | a statement of the review brief's build (`bulk_share()`), before its pool slot             | waits up to its class deadline (0: no ceiling), then the same 503 |
+| Streams      | 4 (`STREAM_SLOTS`)             | a read whose body the client pulls at its own pace (`raw_stream`), until the stream closes | the same 503                                                      |
+| Heartbeats   | 1 (`HEARTBEAT_SLOTS`)          | the instance heartbeat's statements (`heartbeat_slot()`)                                   | the same 503                                                      |
+| Proofs       | 4 (`PROOF_SLOTS`)              | a coordination session (`coordination_session`), from its entry to its exit                | the session waits, inside its caller's deadline                   |
 
 The pool, the streams and the heartbeat share one connector with room for the three. A
 coordination session, in which a
@@ -1295,6 +1297,26 @@ fills inside the lane. The history policy gate a `lead` leg passes runs before t
 enters the lane, and the tracker binding gate its history leg's op runs reads outside it
 (`shared_work()`), so their statements hold ordinary pool slots and are never refused as
 best-effort work.
+
+The review brief's build waits where `lead` is refused: its reads are its answer, while
+`lead`'s are extras. Its sections start more statements at once than a process's pool
+holds, so they run in the pool's share (`bulk_share()`): half the pool per process, at
+least one slot, and none while the pool gate is off or on a record database's client. A
+statement past the share waits for one of its slots up to its class deadline
+(`LOOM_CH_TIMEOUT_READ_S` for a read; 0 is no ceiling), and is then refused with 503
+`OVERLOADED` as any refusal: each holder ends inside that deadline, but the queue in
+front of a waiter grows with the briefs in flight on the process. With a share slot, a
+statement waits for its pool slot as any statement, and once more after 1 s when that
+wait runs out. Best-effort, coordination-session, heartbeat and shared-work statements
+take no share slot. The other half of the
+pool stays free for the process's other requests, less the process-wide fills a brief
+awaits, which run outside the share (`shared_work()`, `shared_context()`). A reconnect's
+vector probe runs as shared work too, since it runs inside a statement that holds a
+share slot. A brief can still be refused when other work on the process holds more than
+half of the pool. The gauges `loom.ch.pool.share_in_use` and `share_waiters` count the
+share per process, and a request's ledger row carries `out_ch_share_wait_ms`, its longest
+wait for a share slot, `out_ch_share_peak`, the most share slots it held at once, and
+`out_ch_refused`, its statements answered 503 `OVERLOADED`.
 
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`production`, `interactive`, `bench`, `background`): `priority`, `max_threads`, and for
@@ -1475,7 +1497,7 @@ rows. When any replica is older, every Loom session turns the cache off when it 
   window or `LIMIT BY`; every vector leg filters `embedding_dim > 0`.
 - Vector tables are written as new versions.
 - Every statement carries a `log_comment` and a class deadline, and runs under a slot of
-  one of the client's four gates.
+  the request pool, the streams, the heartbeat or the proof gate.
 - `memory_versions` receives every `memory` row, and the column lists match.
 - No table that holds memory content has a schema TTL.
 - Every `loom.*` table is in `_CENSUS`, `STEP_ONLY_TABLES`, `CANONICAL_OWNER_TABLES` or

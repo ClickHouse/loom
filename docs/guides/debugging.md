@@ -144,6 +144,9 @@ SELECT request_id, trace_id, operation, latency_ms, response_tokens,
        args['out_lesson_chars'] AS lesson_chars,
        args['out_lesson_rows_omitted'] AS omitted_lessons,
        args['out_ch_elapsed_ms'] AS ch_ms,
+       args['out_ch_refused'] AS ch_refused,
+       args['out_ch_share_wait_ms'] AS share_wait_ms,
+       args['out_ch_share_peak'] AS share_peak,
        args['out_stage_ms'] AS stages
 FROM loom.agent_events
 WHERE org = 'acme' AND namespace = 'repository'

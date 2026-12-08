@@ -1770,13 +1770,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      (`placement_pending`: the recorded symbol stage stamp is not N's, as while N-1 holds
      the ingest, or N re-extracts after a parser change and has not healed those files), and
      a brief N builds then whose build names `placement_pending` is not stored. On a
-     rebuild, that replica then serves the old brief for five minutes without building it; a
+     rebuild, that server process then serves the old brief for five minutes without
+     building it; a
      later read once placement runs builds it. Which files N holds during its re-extraction
      is rule 4's. A build that cannot store its brief writes the old one again with
      `rebuilt_for` set to its version, with the replaced row's `version` column plus one, so
      any build stored later replaces it, and neither build tries that row again until a
-     higher version serves, whatever made the build fail; a row whose marker could not be
-     written is built again by the next read. A rebuild's `version` is its host's clock: on
+     higher version serves, whatever made the build fail, except an `OVERLOADED` refusal; a
+     row whose marker could not be written is built again by the next read. N writes no
+     marker for a build refused with `OVERLOADED`, serving the old brief per process for 30
+     seconds before it tries again, and builds again a marker whose notes name
+     `OVERLOADED`, such as one N-1 writes for a refused build while both serve; N-1
+     keeps honoring N's markers, none of which name `OVERLOADED`. A rebuild's `version` is its host's clock: on
      a host whose clock runs behind the stale row's writer by more than the time since that
      write, the stored rebuild loses to the row, and reads build again until the clock
      passes it. Both builds read the same rows, so a rollback leaves rebuilt briefs as newer

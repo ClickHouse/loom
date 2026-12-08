@@ -441,6 +441,8 @@ def _register_process_gauges(meter: Any) -> None:
     for key, desc in (
         ("in_use", "Pooled ClickHouse connections in use by this process"),
         ("waiters", "Statements waiting for a ClickHouse pool slot in this process"),
+        ("share_in_use", "Slots of the pool's share in use by this process"),
+        ("share_waiters", "Statements waiting for a slot of the pool's share in this process"),
         ("overloaded_total", "Statements refused with 503 OVERLOADED (cumulative)"),
         ("timeouts_total", "Statements cut at their class deadline (cumulative)"),
     ):

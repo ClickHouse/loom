@@ -249,6 +249,26 @@ def test_request_work_columns_flatten_the_bag() -> None:
     }
 
 
+def test_refusals_and_the_pool_share_reach_the_row_and_a_marked_row_keeps_counts() -> None:
+    from server.observability.event_args import marked_request_args
+
+    bag = rw.begin()
+    rw.note_ch_refused()
+    rw.note_ch_refused()
+    rw.note_share_wait(12.34)
+    rw.note_share_wait(3.0)  # the longest wait is kept, not the sum
+    for delta in (1, 1, 1, -1, -1, 1, -1, -1):
+        rw.note_share_held(delta)
+    cols = request_work_columns(bag)
+    assert cols == {
+        "out_ch_refused": "2",
+        "out_ch_share_wait_ms": "12.3",
+        "out_ch_share_peak": "3",
+    }
+    assert bag.ch_share_in_use == 0
+    assert marked_request_args(cols) == cols
+
+
 def test_an_empty_bag_adds_nothing_and_none_is_tolerated() -> None:
     assert request_work_columns(rw.begin()) == {}
     assert request_work_columns(None) == {}

@@ -278,7 +278,8 @@ inserts, committed or batched, sequential re-reads), not process affinity.
 
 **Why a bounded wait:** when ClickHouse slows, an unbounded queue turns every request into
 a client timeout after the work was queued anyway. A short wait fails fast with a retryable 503. The gauges `loom.ch.pool.in_use`, `waiters`, `overloaded_total` and `timeouts_total`
-show which side is saturated.
+show which side is saturated, and `share_in_use` and `share_waiters` show the pool's share,
+where the review brief's build waits ([request pool](clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
 
 ### Traffic classes
 

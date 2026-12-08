@@ -37,11 +37,13 @@ from server.code.app.index import pr_overlay as po
 from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
+from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
 from server.code.app.symbol.impact import STAGE_READ_TTL_S, placement_held
 from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.epistemic import CAUSE_PLACEMENT_PENDING
 from server.code.store.index import CodeRepo
+from server.core import request_work
 from server.core.errors import ValidationError
 from server.memory.app.recall_credit import is_measurement_label
 from server.observability import degradations
@@ -324,9 +326,25 @@ _HELD_BUILD = review_brief_build.impact_failure(CAUSE_PLACEMENT_PENDING)
 
 
 # Stored briefs, by org, namespace, PR, the row's commit (an open PR's head or the merge
-# commit) and payload version, whose last build reported `placement_pending`: served stale,
-# unbuilt, on this replica for as long as a stage read is kept (`impact.STAGE_READ_TTL_S`)
-_HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], bool] = TtlCache(STAGE_READ_TTL_S)
+# commit) and payload version, served stale and unbuilt on this replica, with the cause and
+# notes of the last build: one that reported `placement_pending`, for as long as a stage
+# read is kept (`impact.STAGE_READ_TTL_S`); one refused OVERLOADED, for as long as a failed
+# probe is (`PROBE_ERROR_TTL_S`)
+_HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], tuple[str, list[str] | None]] = TtlCache(
+    STAGE_READ_TTL_S
+)
+
+
+def _refused(notes: Any) -> bool:
+    """Whether a build's notes name an OVERLOADED refusal (`caller_text`'s form)."""
+    return any("(OVERLOADED:" in str(n) for n in notes or [])
+
+
+def _marker_holds(payload: dict[str, Any]) -> bool:
+    """A build of this or a newer version marked the row, for a cause other than a
+    refusal: a marker whose notes name OVERLOADED is built again."""
+    marked = int(payload.get(REBUILT_FOR) or 0) >= rb.PAYLOAD_VERSION
+    return marked and not _refused(payload.get(REBUILD_NOTES))
 
 
 async def _rebuild(
@@ -346,7 +364,7 @@ async def _rebuild(
     from server.code.domain.index.repos import repo_for_namespace
 
     pr_number = int(stale.get("pr_number") or 0)
-    if int(stale.get(REBUILT_FOR) or 0) >= rb.PAYLOAD_VERSION:
+    if _marker_holds(stale):
         return _stale_served(stale, REBUILD_FAILED, stale.get(REBUILD_NOTES))
     if not store:
         return _stale_served(stale, "not stored by this read")
@@ -358,8 +376,12 @@ async def _rebuild(
         return _stale_served(stale, gap)
     # nor here, until placement runs on the PR's files
     held_key = (org, ns, pr_number, sha, int(stale.get("v") or 0))
-    if held_key in _HELD_REBUILDS or await placement_held(repo, org, ns, _brief_paths(stale)):
+    held = _HELD_REBUILDS.get(held_key)
+    if held is not None:
+        return _stale_served(stale, *held)
+    if await placement_held(repo, org, ns, _brief_paths(stale)):
         return _stale_served(stale, PLACEMENT_PENDING)
+    refused_before = request_work.ch_refused()
     with code_span("review_brief.rebuild") as sp, degradations.scoped() as own:
         try:
             fresh, source = await _build_at(
@@ -386,8 +408,14 @@ async def _rebuild(
         symbols = (fresh.get("sections") or {}).get("symbols") or {}
         if _HELD_BUILD in (symbols.get("failed") or []):
             # a file the stored brief does not list was held: no marker, as above
-            _HELD_REBUILDS.put(held_key, True)
+            _HELD_REBUILDS.put(held_key, (PLACEMENT_PENDING, None))
             return _stale_served(stale, PLACEMENT_PENDING)
+    if request_work.ch_refused() > refused_before or _refused(notes):
+        # A busy pool is not the brief's fault: no marker, and a read after the hold builds
+        # again. The notes test also sees what the count cannot: a probe's cached refusal,
+        # one counted on another request's bag, and the stream and heartbeat gates.
+        _HELD_REBUILDS.put(held_key, (REBUILD_FAILED, notes), ttl_s=PROBE_ERROR_TTL_S)
+        return _stale_served(stale, REBUILD_FAILED, notes)
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
         if row is None:
@@ -395,7 +423,7 @@ async def _rebuild(
         latest = json.loads(str(row.get("payload") or "{}"))
         if not _outdated(latest):
             return latest, "precomputed"  # another replica stored the rebuilt brief
-        if int(latest.get(REBUILT_FOR) or 0) >= rb.PAYLOAD_VERSION:
+        if _marker_holds(latest):
             # a build of this or a newer version marked it meanwhile
             return _stale_served(latest, REBUILD_FAILED, latest.get(REBUILD_NOTES))
         stale = latest
