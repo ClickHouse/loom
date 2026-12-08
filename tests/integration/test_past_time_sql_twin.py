@@ -240,7 +240,13 @@ async def test_scope_too_large_refused_before_reading(
             )
 
     def ledger_rows() -> int:
-        stored = ch_client.query("SELECT count() FROM loom.erasure_requests").result_rows
+        # The rows the ledger's parts hold. A lightweight delete, which other tests run on
+        # the ledger, hides a row from `count()` but leaves it in its part until a merge,
+        # and the statement reads it there.
+        stored = ch_client.query(
+            "SELECT sum(rows) FROM system.parts"
+            " WHERE database = 'loom' AND table = 'erasure_requests' AND active"
+        ).result_rows
         return int(stored[0][0])
 
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows // 4)
