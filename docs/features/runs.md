@@ -226,7 +226,7 @@ the measured cost.
 ```bash
 loom call run.reliance run_id=<id> --namespace <namespace>
 # With what the run was served from two other namespaces the caller can read:
-loom call run.reliance run_id=<id> 'namespaces=["<other>","<another>"]' --namespace <namespace>
+loom call run.reliance run_id=<id> namespaces:='["<other>","<another>"]' --namespace <namespace>
 ```
 
 ```python
@@ -335,7 +335,7 @@ narrowed token: an item's receipts count reads other users made.
 
 ```bash
 loom call run.revision_runs key=<key> --namespace <namespace>
-loom call run.revision_runs kind=document key=<source uri> since=<ISO time> limit=20 \
+loom call run.revision_runs kind=document key=<source uri> since=<ISO time> limit:=20 \
   --namespace <namespace>
 ```
 
