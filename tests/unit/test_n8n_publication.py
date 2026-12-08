@@ -50,12 +50,12 @@ def test_publication_tag_selects_a_stable_package(
 
 
 _FAKE_NPM = """#!/bin/sh
-# view succeeds once the version is in the fake registry, which lags a racing
-# publish by $LAG views; publish acts by $PUBLISH.
+# view finds the version once it is in the fake registry and $LAG views of it
+# have come back stale; publish acts by $PUBLISH.
 case "$1" in
   view)
-    echo view >> "$REGISTRY/views"
     test -e "$REGISTRY/published" || exit 1
+    echo view >> "$REGISTRY/views"
     test "$(wc -l < "$REGISTRY/views")" -gt "$LAG" ;;
   publish)
     echo publish >> "$REGISTRY/calls"
