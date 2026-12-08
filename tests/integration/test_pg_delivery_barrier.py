@@ -98,7 +98,7 @@ async def test_the_barrier_and_admission_read_the_owed_deliveries_through_their_
                 sent.append(sql)
                 rows = await conn.fetch(sql, *args)
                 # One row per scope: another org's generation would add a second.
-                scopes = [r["scope"] for r in rows if "scope" in r.keys()]
+                scopes = [(r.get("org"), r["scope"]) for r in rows if "scope" in r.keys()]
                 assert len(set(scopes)) == len(scopes), rows
                 return rows
 
@@ -152,11 +152,14 @@ async def test_the_barrier_and_admission_read_the_owed_deliveries_through_their_
 
 
 def _deliveries_read(plan: Any) -> float:
-    """The memory_deliveries rows a plan read, kept or filtered out, over all its loops."""
+    """The memory_deliveries rows a plan read, kept or filtered out, and the entries a
+    bitmap scan of one of its indexes collected, over all its loops."""
     read = 0.0
     if plan.get("Relation Name") == "memory_deliveries":
-        kept = plan["Actual Rows"] + plan.get("Rows Removed by Filter", 0)
-        read += kept * plan["Actual Loops"]
+        read = plan["Actual Rows"] + plan.get("Rows Removed by Filter", 0)
+    elif plan.get("Index Name", "").startswith("memory_deliveries"):
+        read = plan["Actual Rows"]  # a Bitmap Index Scan, which names no table
+    read *= plan["Actual Loops"]
     return read + sum(_deliveries_read(child) for child in plan.get("Plans", []))
 
 

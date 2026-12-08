@@ -200,15 +200,18 @@ text column is indexed with the C collation, from its own collation or the
 statement's clause. The predicate is compared as the server prints it, the
 declared one from an index on an empty temporary copy of the table that is
 rolled back, so a Postgres major upgrade that prints it differently refuses
-nothing. A matching incomplete index is dropped concurrently and rebuilt; a
-different same-named object refuses without being dropped. A recorded but absent
-or invalid index refuses as corruption. Even when every file is recorded, a
-build carrying an online file validates its index and acknowledges a fresh WAL
-fence: a primary-visible ledger row after a cancelled synchronous COMMIT is
-insufficient. An interrupted build, drop or ledger write is retried from
-catalogs and the existing ledger, without a separate job table. Cancellation
-terminates the migration session before asyncpg can wait indefinitely on
-rollback.
+nothing. Because the check runs on every boot of a build carrying a partial
+index, the migration role needs the `TEMP` privilege on the database, and each
+boot briefly takes an `ACCESS SHARE` lock on the indexed table, bounded by the
+session's `lock_timeout`. A matching incomplete index is dropped concurrently
+and rebuilt; a different same-named object refuses without being dropped. A
+recorded but absent or invalid index refuses as corruption. Even when every file
+is recorded, a build carrying an online file validates its index and
+acknowledges a fresh WAL fence: a primary-visible ledger row after a cancelled
+synchronous COMMIT is insufficient. An interrupted build, drop or ledger write
+is retried from catalogs and the existing ledger, without a separate job table.
+Cancellation terminates the migration session before asyncpg can wait
+indefinitely on rollback.
 
 The router's dedicated migration connection has no statement timeout; its
 serving pool retains its statement limit. The runner preserves a borrowed

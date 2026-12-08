@@ -93,6 +93,22 @@ async def test_a_c_collated_column_needs_no_collate_clause(database, tmp_path) -
     assert await pg_online_index.ready(conn, index) is True
 
 
+async def test_a_text_column_of_the_default_collation_needs_the_collate_clause(
+    database,
+) -> None:
+    conn, connect = database
+    await _migrate(connect)
+    await conn.execute("CREATE TABLE loom_router.plain (name text)")
+    index = pg_online_index.parse(
+        "-- loom:online-index loom_router.plain_name ON loom_router.plain (name)\n"
+        "CREATE INDEX CONCURRENTLY plain_name ON loom_router.plain USING btree (name);\n"
+    )
+    assert index is not None
+    await conn.execute(index.sql)
+    with pytest.raises(ValueError, match="different definition.*collations"):
+        await pg_online_index.ready(conn, index)
+
+
 async def test_install_from_empty(database) -> None:
     _, connect = database
     assert await _migrate(connect) == _journal()

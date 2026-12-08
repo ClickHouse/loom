@@ -451,7 +451,7 @@ async def unsearchable_through(
         args.append([n for n in namespaces if not pg.unstorable(n)])
         scoped = " AND g.scope = ANY($3::text[])"
     # The namespace list filters scope_generations, so each listed namespace is one probe
-    # of memory_deliveries_owed that stops at its first owed row.
+    # of memory_deliveries_owed that stops at its first row owing one of `owed`.
     rows = await pg.fetch(
         "SELECT g.scope, g.generation FROM loom.scope_generations g "
         f"WHERE g.org = $1{scoped} AND EXISTS ("
