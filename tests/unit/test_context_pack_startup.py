@@ -184,14 +184,10 @@ def _stored(
     )
 
 
-def _startup_memories(
-    monkeypatch: pytest.MonkeyPatch, path: Path, *rows: str
-) -> tuple[str, dict[str, Any]]:
-    """The memories section, and its meta, of a startup pack with no query whose listing
-    runs its own statements on clickhouse-local against the real `loom.memory` table."""
+def _listing_on(monkeypatch: pytest.MonkeyPatch, path: Path, *rows: str) -> None:
+    """`list_by_namespace` runs its own statements on clickhouse-local, against the real
+    `loom.memory` table holding `rows`."""
     from server.memory import store as memory_repo
-    from server.memory.api.models_context import ContextPackInput
-    from server.memory.app.context_pack import handle_context_pack
 
     ch = KeptCH(path, ddl("memory"))
     run(list(rows), "SELECT 1", path=path)
@@ -202,6 +198,16 @@ def _startup_memories(
 
     monkeypatch.setattr(memory_repo, "list_by_namespace", _list)
 
+
+def _startup_memories(
+    monkeypatch: pytest.MonkeyPatch, path: Path, *rows: str
+) -> tuple[str, dict[str, Any]]:
+    """The memories section, and its meta, of a startup pack with no query whose listing
+    runs its own statements on clickhouse-local against the real `loom.memory` table."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    _listing_on(monkeypatch, path, *rows)
     _no_clickhouse(monkeypatch)
     out = asyncio.run(
         handle_context_pack(
@@ -274,12 +280,12 @@ def test_another_namespaces_pins_leave_out_what_the_home_listing_does(
     """Another namespace's pins are listed under the home recall's statement flags: a
     lapsed pin, the shell an expiry left and a pin on trial take none of their places."""
     from server.identity.app import namespace_guide
-    from server.memory import store as memory_repo
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import _read_other_namespace
 
-    ch = KeptCH(tmp_path, ddl("memory"))
-    rows = [
+    _listing_on(
+        monkeypatch,
+        tmp_path,
         _stored("pins/lapsed", "Lapsed pin.", 10, namespace="other", pinned=True, lapsed=True),
         _stored("pins/ended", "Ended pin.", 20, namespace="other", pinned=True, ended=True),
         _stored("pins/shell", "Shell.", 30, namespace="other", pinned=True, anonymized=True),
@@ -287,17 +293,11 @@ def test_another_namespaces_pins_leave_out_what_the_home_listing_does(
         _stored(
             "pins/standing", "Deploys go out on Tuesdays.", 3600, namespace="other", pinned=True
         ),
-    ]
-    run(rows, "SELECT 1", path=tmp_path)
-    listing = memory_repo.list_by_namespace
-
-    async def _list(ident: Any, **kw: Any) -> list[Any]:
-        return await listing(ident, ch=ch, **kw)
+    )
 
     async def _guide(org: str, namespace: str) -> None:
         return None
 
-    monkeypatch.setattr(memory_repo, "list_by_namespace", _list)
     monkeypatch.setattr(namespace_guide, "current_guide", _guide)
     input = ContextPackInput(org="o", namespace="ns", agent="a", mode="startup", top_k=5)
     read = asyncio.run(_read_other_namespace(input, "other"))

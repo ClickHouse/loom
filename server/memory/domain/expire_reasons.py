@@ -1,5 +1,5 @@
 """The `expire_reason` prefix a blacklist sweep stamps on its tombstones, and the
-`redaction_reason` the expiry sweep stamps on an anonymized row.
+`redaction_reason` prefix the expiry sweep stamps on an anonymized row.
 
 The write fence (server/memory/app/write_fence.py) tells a sweep's tombstone from a
 delete's by the blacklist prefix, so that prefix lives only on the sweep's tombstone: a
