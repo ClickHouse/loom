@@ -79,6 +79,29 @@ async def test_a_wave_over_a_stale_key_is_left_to_the_key_by_key_takeover() -> N
 
 
 @pytest.mark.asyncio
+async def test_a_live_key_refuses_a_wave_that_also_holds_a_stale_key() -> None:
+    """The holder read sorts a live holder ahead of a stale one: one row decides."""
+    c = CHClient()
+    await c.connect()
+    names = _names(4)
+    stale = await leases.take(names[0], ttl_s=1, ch=c)
+    assert stale is not None
+    live = None
+    try:
+        await asyncio.sleep(2.5)
+        live = await leases.take(names[2], ttl_s=60, ch=c)
+        assert live is not None
+        with pytest.raises(leases.LeaseBusy) as busy:
+            await leases.take_free(names, ttl_s=60, ch=c)
+        assert str(busy.value) == names[2]
+    finally:
+        await stale.release()
+        if live is not None:
+            await live.release()
+        await c.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_a_strict_insert_over_a_taken_key_lands_none_and_releases_only_its_own() -> None:
     """The read saw the wave free, then another holder took one key before the insert."""
     c = CHClient()
