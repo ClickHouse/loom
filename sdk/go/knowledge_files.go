@@ -306,6 +306,7 @@ func (c *clientTransport) fileRequest(
 		start := time.Now()
 		if cause := waitRetry(ctx, delay); cause != nil {
 			e.cause = cause
+			e.Retryable = false
 			return nil, nil, e
 		}
 		slept += max(delay, time.Since(start))
@@ -321,7 +322,10 @@ func (c *clientTransport) fileOnce(
 		if e, ok := result.(*Error); ok {
 			e.redirected = redirects.followed
 			if method == http.MethodGet && e.Code == "NETWORK" && e.cause != nil {
-				e.Retryable = ctx.Err() == nil && (failedDial(e.cause) || ambiguousNetwork(e.cause))
+				_, retryableStatus := classByStatus(e.Status)
+				e.Retryable = ctx.Err() == nil &&
+					(e.Status == 0 || e.Status == http.StatusOK || retryableStatus) &&
+					(failedDial(e.cause) || ambiguousNetwork(e.cause))
 			}
 			// An unread receipt or redirected refusal cannot exclude storage of the upload.
 			if method == http.MethodPost && (e.cause != nil && !failedDial(e.cause) ||

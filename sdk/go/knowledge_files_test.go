@@ -750,6 +750,7 @@ func TestKnowledgeDownloadRetryableFailures(t *testing.T) {
 		name       string
 		requestErr error
 		readErr    error
+		status     int
 		cancel     bool
 		tooLarge   bool
 		retryable  bool
@@ -762,6 +763,14 @@ func TestKnowledgeDownloadRetryableFailures(t *testing.T) {
 		{name: "cancelled-request", requestErr: timeout, cancel: true},
 		{name: "size-limit", tooLarge: true},
 		{name: "permanent-request-error", requestErr: errors.New("invalid transport configuration")},
+		{name: "truncated-401", status: 401, readErr: io.ErrUnexpectedEOF},
+		{name: "truncated-403", status: 403, readErr: io.ErrUnexpectedEOF},
+		{name: "truncated-404", status: 404, readErr: io.ErrUnexpectedEOF},
+		{name: "truncated-410", status: 410, readErr: io.ErrUnexpectedEOF},
+		{name: "truncated-413", status: 413, readErr: io.ErrUnexpectedEOF},
+		{name: "truncated-415", status: 415, readErr: io.ErrUnexpectedEOF},
+		{name: "truncated-422", status: 422, readErr: io.ErrUnexpectedEOF},
+		{name: "truncated-503", status: 503, readErr: io.ErrUnexpectedEOF, retryable: true},
 	} {
 		for _, pathAPI := range []bool{false, true} {
 			name := "bytes"
@@ -780,7 +789,11 @@ func TestKnowledgeDownloadRetryableFailures(t *testing.T) {
 					if test.requestErr != nil {
 						return nil, test.requestErr
 					}
-					resp := &http.Response{StatusCode: 200, Header: make(http.Header),
+					status := test.status
+					if status == 0 {
+						status = 200
+					}
+					resp := &http.Response{StatusCode: status, Header: make(http.Header),
 						Body: io.NopCloser(iotest.ErrReader(test.readErr)), ContentLength: -1}
 					if test.tooLarge {
 						resp.ContentLength = defaultFileMaxBytes + 1
@@ -906,6 +919,38 @@ func TestKnowledgeFileRateWaitingBoundaries(t *testing.T) {
 			}
 			if mode == "cancelled" && !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("lost cancellation: %v", err)
+			}
+		})
+	}
+}
+
+func TestKnowledgeFileCancelledRateWaitIsNotRetryable(t *testing.T) {
+	for _, upload := range []bool{false, true} {
+		t.Run(strconv.FormatBool(upload), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var calls atomic.Int32
+			httpClient := &http.Client{Transport: fileRoundTripper(func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				cancel()
+				return &http.Response{StatusCode: 429, Header: http.Header{
+					"Retry-After": {"1"}, "X-Request-Id": {"cancelled-refusal"},
+				}, Body: io.NopCloser(strings.NewReader(`{"detail":{"code":"RATE_LIMITED","message":"quota"}}`))}, nil
+			})}
+			policy := DefaultRetryPolicy()
+			policy.RateLimitMaxWait = time.Second
+			client := New(Config{HTTPClient: httpClient, Org: "org", Namespace: "docs", Retry: &policy})
+			var err error
+			if upload {
+				_, err = client.Knowledge.UploadBytes(ctx, []byte("x"), "x")
+			} else {
+				_, err = client.Knowledge.DownloadBytes(ctx, "repo://manual.pdf")
+			}
+			var e *Error
+			if !errors.As(err, &e) || !errors.Is(err, context.Canceled) || e.Retryable ||
+				e.Status != 429 || e.Code != "RATE_LIMITED" || e.RequestID != "cancelled-refusal" ||
+				e.Message != "quota" || calls.Load() != 1 {
+				t.Fatalf("cancelled refusal: %v calls=%d", err, calls.Load())
 			}
 		})
 	}
