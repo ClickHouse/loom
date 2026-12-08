@@ -21993,6 +21993,8 @@ class NamespaceRollbackOutput(TypedDict, total=False):
     truncated: NotRequired[bool]
     sample: NotRequired[list[dict[str, Any]]]
     applied_at: NotRequired[Optional[str]]
+    held: NotRequired[list["ChecksHeld"]]
+    held_total: NotRequired[int]
 
 
 class NamespaceSearchCategoriesInput(TypedDict, total=False):

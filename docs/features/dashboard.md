@@ -1325,8 +1325,8 @@ it replaces stop counting, and sends the whole suite as one revision, made from 
 revision the page read. The switch **Require passing results for new text under these
 keys** is one of those changes: under it the page says **Every write of new text under
 these keys is refused until passing results are recorded for that text: a direct write,
-an update, a restore, a copy and an accepted proposal. A promotion to shared memory is
-not checked yet.**, the confirmation of a publish of a required suite adds that every
+an update, a restore, a copy, an accepted proposal and a promotion to shared memory.**,
+the confirmation of a publish of a required suite adds that every
 write of new text under these keys is refused until results are recorded for the
 revision being published, and after the publish the page says when a server a release
 behind did not turn the requirement on, or off. After **Publish**:

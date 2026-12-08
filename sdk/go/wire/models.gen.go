@@ -11788,6 +11788,8 @@ type NamespaceRollbackOutput struct {
 	Truncated          *bool                         `json:"truncated,omitempty"`
 	Sample             *[]map[string]json.RawMessage `json:"sample,omitempty"`
 	AppliedAt          Optional[string]              `json:"applied_at,omitempty"`
+	Held               *[]ChecksHeld                 `json:"held,omitempty"`
+	HeldTotal          *int64                        `json:"held_total,omitempty"`
 }
 
 // NamespaceSearchCategoriesInput is the request to namespace.search_categories.
