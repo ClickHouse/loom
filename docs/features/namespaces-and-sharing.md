@@ -618,9 +618,30 @@ reviewed rework plan. Vocabulary is registered with `namespace.register_category
 `namespace.register_ontology`, `namespace.list_ontology` (entity types and relation verbs
 for the [entity graph](entity-graph.md)).
 
+Registering a name that is registered replaces its description and summary. A register
+that carries `if_match_sha256` is refused with 409 `PRECONDITION_FAILED` unless what its
+caller read still holds: `absent` requires that no live category has the name, and a hash
+is the SHA-256 of the description the caller read from `namespace.list_categories`. The
+summary is not compared. The refusal names the category and returns no hash: read the
+categories again. A guarded register whose description and summary the live category
+already holds writes nothing and answers `written: false` with that category's id, so
+sending a guarded create again is safe. Every register takes a claim on the category's
+name, so of two guarded registers of one name one writes. A register that does not get
+the claim within 5 seconds answers 503 `OVERLOADED` and wrote nothing; the op is not
+idempotent, so the answer carries `retryable: false`, and sending it again is safe.
+
+Every answer of a server that checks `if_match_sha256` carries `written`: `true` when a
+row was written, `false` when none was. A server that does not check the field replaces
+the category, names `if_match_sha256` in `ignored_args` and answers without `written`,
+so a guarded caller treats a write as checked only when `written` is present. A missing
+`written` is `None` in the Rust client, an unset `Optional` in the Go client, `undefined`
+in the TypeScript client, and no `written` key in the Python and Ruby results.
+
 Category search compares only vectors from the query's embedding model with the same
-dimension as the query vector. After changing models, re-register a category to make
-it searchable with that model.
+dimension as the query vector. After changing models, or after a register that answered
+`embedded: false`, register the category again without `if_match_sha256` to make it
+searchable: a guarded register of the description and summary the category already
+holds writes nothing and embeds nothing.
 
 Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 `namespace.rollback`) are covered in
@@ -762,8 +783,8 @@ and calls no model. Each proposal names:
 - **`apply`**: the ordinary write, its arguments (`args_complete: false` when they are a
   part to merge into each request), the role it needs and its guard.
   `namespace.guide_set` refuses a guide that moved past `expected_revision`;
-  `namespace.register_category` has no revision check, so the categories are read again
-  just before applying.
+  a category draft sends `if_match_sha256: "absent"`, so `namespace.register_category`
+  refuses it when a category of that name was registered after the drafts were read.
 - **`refs`**: each exact name the draft's text says in plain words, for a caller that
   acts on it. A setting is named as it is changed: `settings.set <field>` when it changes
   live, its `LOOM_` variable when only the environment sets it. A `skipped` reason about a
