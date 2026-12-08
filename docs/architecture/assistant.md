@@ -394,9 +394,9 @@ keeps:
   `loom ch-setup`, `loom ch-setup --apply-analyst-sql`), and a boot whose user has
   access management also writes them alone when the stored ones differ from its
   settings and the stored version is not newer than its own; nothing else does, so they
-  never touch the version. They are read at boot,
-  not live; with [analysis key rotation](#analysis-key-rotation-limits), `loom doctor`
-  reports a caps profile that differs from the server's settings.
+  never touch the version. They are read at boot, not live; with
+  [analysis key rotation](#analysis-key-rotation-limits), `loom doctor` reports a caps
+  profile that differs from the server's settings.
 - **No granted table without its policy.** By default ClickHouse lets a user with no
   policy on a table read every row of it, so each policy is replaced in place, every
   other user's before the analyst's, before any grant is given; then every grant and
@@ -467,9 +467,9 @@ serves on a check that has not passed; past three probe intervals with no answer
 ClickHouse error shows as its code and error name, with what it means for a cause Loom
 knows (a password the server's rules refuse, a missing privilege); the password gets its
 own fix, every other cause the default (except a finding a write repairs on a server that
-cannot write, below), and an error without a code shows its kind. The
-driver's text and the names of policies and databases go to the server log, and the 503
-a caller gets names no cause. Unless the stored version is newer than its own, a replica
+cannot write, below), and an error without a code shows its kind. The driver's text and
+the names of policies and databases go to the server log, and the 503 a caller gets
+names no cause. Unless the stored version is newer than its own, a replica
 that writes the entities itself writes them again under the lease after a check failed
 with a definite answer that a write repairs: a table without its policy, a canary under
 another key (with [analysis key rotation](#analysis-key-rotation-limits), checked again once three settle times have
@@ -478,7 +478,8 @@ a rotation looks the same), a grant outside the allowlist. On a server whose
 `LOOM_CH_USER` cannot manage access entities, such a finding adds that the server never
 writes the analyst user, and its fix names an admin's two ways: give `LOOM_CH_USER`
 access management, so the next probe writes the analyst user and later builds keep it
-current, or run `loom ch-setup --apply-analyst-sql` in a server's environment now and
+current, or run `loom ch-setup --apply-analyst-sql` in a server's environment, with
+`LOOM_CH_USER` and `LOOM_CH_PASSWORD` set to a user with access management, now and
 again after each upgrade and each change to the `insights.query` caps. The probe flags
 neither an older stored version nor changed caps, so an upgrade or a caps change can
 need it with no finding. A policy Loom did not write, which a write cannot remove, is
