@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any
@@ -20,6 +20,10 @@ from server.observability import audit
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# The API's check of an org an account or bot action reaches, which raises to refuse it;
+# the host CLI passes none.
+Admit = Callable[[str], Awaitable[None]]
 
 _BOT_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 # A person's service accounts are `sa:<name>-<6 hex>`: a bot named so would
@@ -349,10 +353,16 @@ async def _carry_revoked(revoked: list[dict[str, Any]], owner: str, by: str) -> 
     return sorted(carried)
 
 
-async def unlink(email: str, org: str = "", *, by: str) -> list[tuple[str, str]]:
+async def unlink(
+    email: str, org: str = "", *, by: str, admit: Admit | None = None
+) -> list[tuple[str, str]]:
     """Stop new SSO sign-ins with `email` reaching its linked accounts (in `org`),
-    and the grants stored under `email` admitting them."""
+    and the grants stored under `email` admitting them. `admit` is awaited for each
+    org the accounts are in, before anything is written."""
     accounts = [a for a in await sso_links.linked(email) if org in ("", a[0])]
+    if admit:
+        for account_org in sorted({a[0] for a in accounts}):
+            await admit(account_org)
     await sso_links.unlink(email, accounts, by)
     for account_org, namespace in accounts:
         await audit.emit(
@@ -365,15 +375,22 @@ async def unlink(email: str, org: str = "", *, by: str) -> list[tuple[str, str]]
     return accounts
 
 
-async def password_link(email: str, org: str = "", *, by: str) -> tuple[str, list[str]]:
+async def password_link(
+    email: str, org: str = "", *, by: str, admit: Admit | None = None
+) -> tuple[str, list[str]]:
     """A one-time code that sets the password of `email`'s SSO accounts, and
-    their names. Raises ValueError when there is nothing, or more than one org."""
+    their names. Raises ValueError when there is nothing, or more than one org.
+    `admit` is awaited for each org of the accounts first, so a caller refused in one
+    links nothing and never gets the refusal that lists the orgs."""
     from server.identity.app import password_link as links
 
     accounts = await links.sso_accounts(email, org)
     if not accounts:
         raise ValueError(f"{email} has no SSO account (one without a password)")
     orgs = sorted({a["org"] for a in accounts})
+    if admit:
+        for account_org in orgs:
+            await admit(account_org)
     if len(orgs) > 1:
         raise ValueError(f"{email} has accounts in {orgs}; name the org")
     return await links.make_link(email, accounts, by=by), [a["namespace"] for a in accounts]
@@ -616,13 +633,23 @@ def _could_both_take(a: dict[str, str], b: dict[str, str]) -> bool:
     return True
 
 
-async def disable_bot(name: str, *, by: str) -> bool:
+async def disable_bot(name: str, *, by: str, admit: Admit | None = None) -> bool:
     """Refuse the bot's proofs and revoke the tokens it holds; False if there
-    is no such bot. Run again, it finishes a disable that stopped part way."""
+    is no such bot. Run again, it finishes a disable that stopped part way.
+    `admit` is awaited for the bot's org before the bot's lock is taken."""
+    admitted = None
+    if admit:
+        found = await machines.get(name, active_only=False)
+        if found is None:
+            return False
+        admitted = found["org"]
+        await admit(admitted)
     async with bot_change(name):  # a replace running now must not save it active again
         bot = await machines.get(name, active_only=False)
         if bot is None:
             return False
+        if admitted is not None and bot["org"] != admitted:
+            raise ValueError(f"bot {name!r} moved to another org; send this again")
         await machines.save(bot, by=by, active=False)
     # Waited out, as a replace's is, so a bot made again at once is not refused.
     await revocation.wait_out(
@@ -634,16 +661,21 @@ async def disable_bot(name: str, *, by: str) -> bool:
     return True
 
 
-async def provision_agent(name: str, agent: str, *, by: str) -> tuple[str, str]:
+async def provision_agent(
+    name: str, agent: str, *, by: str, admit: Admit | None = None
+) -> tuple[str, str]:
     """Make the namespace of agent `agent` of the trust `name` before its first
     exchange, as that exchange makes it (`agents.ensure_namespace`: the trust's
     tag, the agent as its one owner, the trust's `max_agents`), so grants can
     name the agent's subject first; its first exchange adopts it. Returns the
     org and the namespace. Run again, it changes nothing. Raises ValueError for
-    a trust that tells no agents apart, or a namespace the trust refuses."""
+    a trust that tells no agents apart, or a namespace the trust refuses.
+    `admit` is awaited for the trust's org, where the namespace is made."""
     bot = await machines.get(name)
     if bot is None or not bot["agent_claim"]:
         raise ValueError(f"no active bot {name!r} with an agent claim")
+    if admit:
+        await admit(bot["org"])
     if not agents.AGENT.fullmatch(agent):
         # As its claim must give it: the name is refused, never rewritten.
         raise ValueError("agent: lower-case letters, digits and '-', at most 63")

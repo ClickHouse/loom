@@ -201,6 +201,22 @@ def test_replacing_a_bot_ends_the_tokens_it_had(world) -> None:
     assert world["revoked"][-1] == ("sa:triage", "bot disabled")
 
 
+def test_a_bot_moved_to_another_org_after_its_disable_was_admitted_is_left(world) -> None:
+    # The bot's org is admitted before the bot's lock is taken; a replace that moves it to
+    # another org in between must not have it disabled there unchecked.
+    asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+    admitted: list[str] = []
+
+    async def admit(org: str) -> None:
+        admitted.append(org)
+        world["bots"]["triage"] = {**world["bots"]["triage"], "org": "beta"}
+
+    with pytest.raises(ValueError, match="moved to another org"):
+        asyncio.run(account_admin.disable_bot("triage", by="ops", admit=admit))
+    assert admitted == ["acme"]
+    assert world["bots"]["triage"]["active"] and world["revoked"] == []
+
+
 def test_a_token_minted_from_the_old_row_during_a_replace_is_revoked(world, monkeypatch) -> None:
     # A request reads the bot while its replacement is being saved: its token
     # is issued as of that read, and the replace's cutoff, taken after the

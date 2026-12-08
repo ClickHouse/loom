@@ -310,8 +310,7 @@ async def _check_authorized_claims(
     # authorize here (the op gate checked before it got this far).
     from server.auth import tenancy
 
-    await check_acted_for(auth, org)
-    await tenancy.ensure_held(org, auth)
+    await tenancy.acted_for_and_held(org, auth)
 
     if auth.creator:
         await _check_creator(auth, required_role, org, namespace)

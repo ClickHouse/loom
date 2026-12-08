@@ -584,7 +584,16 @@ async def test_a_deleted_namespace_is_not_judged_until_it_is_registered_again(
     assert (await _marks(ch, org))["office_location"] == 2
 
 
-async def _pair(ch: Any, org: str, old: str, new: str, axis: int, *, gap: bool = True) -> None:
+async def _pair(
+    ch: Any,
+    org: str,
+    old: str,
+    new: str,
+    axis: int,
+    *,
+    gap: bool = True,
+    values: tuple[str, str] = ("The office is in Paris", "The office moved to Rome"),
+) -> None:
     """An older row and, a second later (or at once), a newer owed one close to it."""
     from server.memory.app import after_write, conflicts
     from server.memory.domain.conflicts import ConflictResult
@@ -594,10 +603,10 @@ async def _pair(ch: Any, org: str, old: str, new: str, axis: int, *, gap: bool =
 
     with pytest.MonkeyPatch.context() as m:
         m.setattr(conflicts, "check_on_commit", clear)
-        await _set(org, "s1", old, "The office is in Paris")
+        await _set(org, "s1", old, values[0])
         if gap:
             await _later()
-        await _set(org, "s2", new, "The office moved to Rome")
+        await _set(org, "s2", new, values[1])
         await after_write.drain()
     await _place(ch, org, "s1", old, _vec((axis, 1.0)), owed=False)
     await _place(ch, org, "s2", new, _vec((axis, 0.8), (axis + 1, 0.6)), owed=True)
