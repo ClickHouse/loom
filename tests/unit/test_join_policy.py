@@ -606,7 +606,9 @@ async def test_a_config_restriction_over_a_memory_row_answers_a_stranger_as_an_a
     import server.identity.app.namespace_membership as ns
     from server.core.errors import NotFoundError
 
-    ch = _wire(monkeypatch, _row(kind="memory", join_policy="approval", classification="standard"))
+    ch = wire_join(
+        monkeypatch, directory_row(kind="memory", join_policy="approval", classification="standard")
+    )
     monkeypatch.setattr(ns, "config_classification", lambda *_: "restricted")
     with pytest.raises(NotFoundError):
         await ns.handle_namespace_join(_join("viewer"))
