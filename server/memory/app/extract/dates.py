@@ -26,6 +26,14 @@ from server.memory.domain.extraction_temporal import (
 )
 
 
+def cited_turn_iso(indices: list[int] | None, stamps: list[str]) -> str | None:
+    """The time of the latest stamped message among `indices`, as the ISO text a fact
+    is anchored with (`apply_message_timestamps`); None when none of them is stamped.
+    `stamps` holds each message's `_message_stamp`."""
+    cited = [stamps[i] for i in (indices or []) if 0 <= i < len(stamps) and stamps[i]]
+    return max(cited).replace(" ", "T") + ":00" if cited else None
+
+
 def apply_message_timestamps(
     facts: list[ExtractedFact], messages: list[dict[str, object]]
 ) -> list[ExtractedFact]:
@@ -41,19 +49,17 @@ def apply_message_timestamps(
         return facts
     out: list[ExtractedFact] = []
     for f in facts:
-        idxs = [i for i in (f.source_message_indices or []) if 0 <= i < len(stamps) and stamps[i]]
-        if not idxs:
+        iso = cited_turn_iso(f.source_message_indices, stamps)  # latest cited turn
+        if iso is None:
             out.append(f)
             continue
-        stamp = max(stamps[i] for i in idxs)  # latest cited turn
-        iso = stamp.replace(" ", "T") + ":00"
         anchor = f.temporal_anchor
-        day_only = anchor is None or (anchor.endswith("T00:00:00") and anchor[:10] == stamp[:10])
+        day_only = anchor is None or (anchor.endswith("T00:00:00") and anchor[:10] == iso[:10])
         if not day_only:
             out.append(f)
             continue
         valid = f.valid_at
-        valid_day_only = valid is None or (valid.endswith("T00:00:00") and valid[:10] == stamp[:10])
+        valid_day_only = valid is None or (valid.endswith("T00:00:00") and valid[:10] == iso[:10])
         out.append(replace(f, temporal_anchor=iso, valid_at=iso if valid_day_only else valid))
     return out
 

@@ -471,15 +471,14 @@ async def _screen_tool_call(
     target_org = req_org or auth.org
     if not req_ns:
         return None
-    from server.transport.mcp_identity import acting_org, fills_caller_org
+    from server.transport.mcp_identity import acting_org
     from server.transport.mcp_op import TOOLS_BY_NAME
 
     op = TOOLS_BY_NAME.get(str(tool_name or ""))
     acting = acting_org(op, args, auth) if op is not None else req_org
-    # Where no default fills the org (a code or tracker call naming none), the namespace
-    # is read in the org the call acts in, its plane's, as the gate reads it.
-    unfilled = op is not None and not fills_caller_org(op, auth)
-    read_org = (acting if unfilled else None) or target_org
+    # The namespace is read in the org the handler runs in, as the gate reads it: the one
+    # the defaults fill in (an org-wide token's sign-up org), or a plane's.
+    read_org = acting or target_org
     # No default fills an omitted namespace outside the caller's own org.
     away = acting not in (None, caller_org(auth))
 

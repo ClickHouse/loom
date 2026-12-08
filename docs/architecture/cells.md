@@ -1020,8 +1020,8 @@ read-only scope, lists any tenancy row the directory does not place.
   defaults fill it in, is checked before the caller's defaults are read, since they
   live in that org. A code.* call naming no org, or a tracker.* call whose org is
   optional on a deployment that sets a tracker or code org, gets no default org: it acts
-  in its plane's org, as over HTTP, and the screen reads its namespace there (such a
-  tracker.* call takes the default namespace only where that org is the caller's). A
+  in its plane's org, as over HTTP. The screen reads a call's namespace in the org the
+  call acts in, and no code.* or tracker.* call takes the default namespace. A
   `loom_search` naming another org and no namespace is checked before its fan-out
   there, since that org's grants live in its cell. A token whose own org this cell does
   not hold has no default namespace here. A platform admin's or org-wide

@@ -237,9 +237,9 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   org and, on the ops listed under Identity above, its namespace), and a
   namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. A blank or
   `"-"` namespace that nothing fills is left out of the body before validation: an
-  op that requires one answers `422 VALIDATION_FAILED` naming `namespace`; where it
-  is optional, it is omitted: a `code.*` op takes the code namespace, any other runs
-  without one. No op runs on the literal namespace, which the gate never checks. A
+  op that requires one answers `422 VALIDATION_FAILED` naming `namespace`; one where
+  it is optional runs without it, except a `code.*` op, which takes the code
+  namespace. No op runs on the literal namespace, which the gate never checks. A
   padded `org` or `namespace` is stripped. Over MCP, a connection's `X-Loom-Code-Scope`
   names the repository for any `code.*` call that names none, the `code.repo.*` writes
   included.

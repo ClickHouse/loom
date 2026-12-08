@@ -18,7 +18,7 @@ from pydantic import BaseModel, ValidationError
 
 from server.code.api.models_search import CodeSearchInput
 from server.code.api.models_symbol import CodeSymbolInput
-from server.code.app.common import plane_org_for, schedule_code_trace_validation_failure
+from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
 from server.core import llm_free
@@ -60,6 +60,7 @@ from server.transport._common import validation_errors as _validation_errors
 from server.transport.arg_check import (
     IDENTITY_KEYS,
     PRIVATE_ARGUMENT_NAME_ERROR,
+    asks_namespace,
     named_argument_error,
     private_argument_names_fit,
 )
@@ -278,22 +279,18 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     note_default_namespace(True, arguments["namespace"], auth)
 
 
-def _in_home_org(
+def _takes_default_namespace(
     op: Operation, arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any
 ) -> bool:
-    """Whether the call acts in the caller's own org: the org it names, else, where no
-    default fills it (`fills_caller_org`), the op gate's (a plane's own org), is none or
-    the defaults'. The default namespace is one of that org's, so a call acting in
-    another org gets none.
-    With no token (a single-user server) a call is home on every op but a code or tracker
-    one, whose namespace names an index; HTTP's `gates.with_single_user_identity` skips
-    those too."""
-    if auth is None:
-        return not ar.is_plane_op(op.name)
+    """Whether the caller's default memory namespace may fill the call's: the call acts in
+    the caller's own org, whose namespace that is (the org it names is none or the
+    defaults'; any, with no token on a single-user server). That namespace never names a
+    code or tracker index, as over HTTP: a code call's comes from the connection's code
+    scope or the code plane, and a tracker call names its own (`asks_namespace`)."""
+    if asks_namespace(op.name) or op.name.startswith("code."):
+        return False
     org = present(arguments.get("org"))
-    if org is None and not fills_caller_org(op, auth):
-        org = gates.resolve_org(op, None, auth)
-    return org in (None, (defaults or {}).get("org"))
+    return auth is None or org in (None, (defaults or {}).get("org"))
 
 
 def _address_first_claim(arguments: dict[str, Any], readable: list[str]) -> bool:
@@ -789,8 +786,8 @@ async def _bind_caller_identity(
     request_id = str(uuid.uuid4())
     bind_request(op.name, request_id)
 
-    # The caller's identity defaults fill what the call left out; which org and namespace a
-    # code or tracker call takes: `fills_caller_org` and `_in_home_org`.
+    # The caller's identity defaults fill what the call left out: the org `acting_org`
+    # names, and the namespace where `_takes_default_namespace`.
     try:
         defaults = await _caller_defaults(auth, client_name)
     except LoomServerError as e:
@@ -801,14 +798,14 @@ async def _bind_caller_identity(
         raise
     explicit_agent = bool(arguments.get("agent"))
     # A call takes the default namespace when it names none (a blank or "-" names none,
-    # as the gates read it) and acts in the caller's own org.
-    in_home_org = _in_home_org(op, arguments, defaults, auth)
-    unaddressed_away = not in_home_org and not present(arguments.get("namespace"))
+    # as the gates read it) and the default may fill it.
+    default_fits = _takes_default_namespace(op, arguments, defaults, auth)
+    unaddressed_away = not default_fits and not present(arguments.get("namespace"))
     if unaddressed_away:
         # No default fills it there: a required namespace fails validation naming it, an
         # optional one runs org-wide.
         arguments.pop("namespace", None)
-    takes_default_ns = not present(arguments.get("namespace")) and in_home_org
+    takes_default_ns = not present(arguments.get("namespace")) and default_fits
     # An empty default namespace (a delegated token whose claim holds no home)
     # is not filled in: the call then fails validation naming `namespace`.
     filled_ns = (
@@ -866,14 +863,12 @@ def _fill_identity_defaults(
     auth: Any,
 ) -> None:
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
-    place): the org where `fills_caller_org`, the org the cell pre-check checks
-    (`acting_org`); on every op but code.* the namespace, only where the call takes the
-    default one, and the rest (no tracker op takes an agent, user or session). A tracker
-    op's org filled with no token is the tracker plane's where one is set
-    (`plane_org_for`): its sources live there, and its other ops act there."""
+    place): the org `acting_org` names, where `fills_caller_org`; on every op but code.*
+    the default namespace where the call takes it, and the agent, user and session."""
     # A blank or "-" org names none, as the gates read it.
-    if defaults["org"] and fills_caller_org(op, auth) and not present(arguments.get("org")):
-        arguments["org"] = (auth is None and plane_org_for(op.name)) or defaults["org"]
+    if not present(arguments.get("org")) and fills_caller_org(op, auth):
+        if org := acting_org(op, arguments, auth):
+            arguments["org"] = org
     if op.name.startswith("code."):
         return
     field_names = set(op.input_model.model_fields.keys())

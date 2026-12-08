@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import OrderedDict
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -26,7 +28,15 @@ from server.memory.domain.use_guidance import guidance_for_row, with_dispute
 from server.memory.store import MemoryRow
 from server.observability import degradations
 from server.settings import settings
-from tests.unit.test_definition_disputes import NINETY, NOW, THIRTY, _head, _located
+from tests.unit.test_definition_disputes import (
+    HEAD_COLUMNS,
+    NINETY,
+    NOW,
+    THIRTY,
+    _head,
+    _located,
+    named,
+)
 
 _INPUT = MemorySearchInput(org="o", namespace="n", query="active user")
 _DIGEST = "a" * 64
@@ -37,27 +47,41 @@ A, B = "definition/a", "definition/b"
 def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A namespace's namespace-wide heads by key. `order` names each statement the mark
     ran and `limits` the execution limit each ran under; `located` replaces the rows the
-    locate answers and `allowlist` holds the live allowed pairs. A hit's guidance head is
-    the same head."""
+    locate's two statements answer (`located`, the heads on key columns, and `names`,
+    their names), `names` has no row for a key in `unnamed`, and `allowlist` holds the
+    live allowed pairs. `hold` and `hold_names` are events the two wait on. A hit's
+    guidance head is the same head. No names are kept from another test."""
     state: dict[str, Any] = {"heads": {}, "located": None, "order": [], "limits": []}
-    state.update(allowlist=[], asked=[], hold=None)
+    state.update(allowlist=[], asked=[], hold=None, hold_names=None, unnamed=set())
 
     def ran(name: str) -> None:
         state["order"].append(name)
         state["limits"].append(core_ch.statement_timeout_var.get())
 
-    async def locate(
-        org: str, ns: str, *, scope: Any, limit: int, names_max: int
+    def rows() -> list[dict[str, Any]]:
+        found = state["located"]
+        if found is None:
+            found = [_located(h) for h in state["heads"].values() if h.status == "active"]
+        return sorted(found, key=lambda r: r["memory_key"])
+
+    async def located(org: str, ns: str, *, scope: Any, limit: int) -> list[dict[str, Any]]:
+        assert (org, ns, scope) == ("o", "n", WHOLE_NAMESPACE)
+        assert not core_ch.sequential_reads_var.get(), "the mark reads no sequential state"
+        ran("located")
+        if state["hold"] is not None:
+            await state["hold"].wait()
+        return [{k: r[k] for k in HEAD_COLUMNS} for r in rows()[:limit]]
+
+    async def names(
+        org: str, ns: str, *, scope: Any, heads: list[tuple[str, int]], names_max: int
     ) -> list[dict[str, Any]]:
         assert (org, ns, scope) == ("o", "n", WHOLE_NAMESPACE)
         assert not core_ch.sequential_reads_var.get(), "the mark reads no sequential state"
-        ran("locate")
-        if state["hold"] is not None:
-            await state["hold"].wait()
-        rows = state["located"]
-        if rows is None:
-            rows = [_located(h) for h in state["heads"].values() if h.status == "active"]
-        return sorted(rows, key=lambda r: r["memory_key"])[:limit]
+        ran("names")
+        if state["hold_names"] is not None:
+            await state["hold_names"].wait()
+        found = [r for r in rows() if (str(r["memory_id"]), int(r["version"])) in heads]
+        return [named(r) for r in found if r["memory_key"] not in state["unnamed"]]
 
     async def heads(
         identity: Any, keys: list[str], *, scope: Any, strong: bool, exclude_high_sensitivity: bool
@@ -99,7 +123,9 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 }
         return out
 
-    monkeypatch.setattr(disputes, "definition_claims", locate)
+    monkeypatch.setattr(disputes, "definition_heads", located)
+    monkeypatch.setattr(disputes, "definition_claims", names)
+    monkeypatch.setattr(disputes, "_kept", OrderedDict())
     monkeypatch.setattr(disputes, "definition_exceptions", exceptions)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", heads)
     monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
@@ -193,7 +219,7 @@ async def test_a_served_definition_with_a_differing_claim_reads_unresolved_and_c
         "applies_to": {},
         "body": NINETY["body"],
     }
-    assert namespace["order"] == ["locate", "heads", "exceptions"]
+    assert namespace["order"] == ["located", "names", "heads", "exceptions"]
     assert hit.model_dump()["use_guidance"]["definition_dispute"]["others"][0]["memory_key"] == B
 
 
@@ -445,7 +471,7 @@ async def test_a_capped_locate_never_reads_none(
     assert hit.use_guidance.dispute == "unknown" and hit.use_guidance.definition_dispute is None
 
     # A dispute found under a capped locate is served, and says it may be partial.
-    _put(namespace, (B, NINETY))
+    _put(namespace, (B, NINETY), version=2)
     [hit] = await _attach(_hit(A))
     assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
     assert hit.use_guidance.dispute == "unresolved"
@@ -496,7 +522,7 @@ async def test_a_group_past_the_work_bound_reads_unknown(
     [hit] = await _attach(_hit(A))
     assert hit.use_guidance is not None
     assert hit.use_guidance.dispute == "unknown" and hit.use_guidance.definition_dispute is None
-    assert namespace["order"] == ["locate"], "a group is read whole or not at all"
+    assert namespace["order"] == ["located", "names"], "a group is read whole or not at all"
 
 
 # ---- pages, bodies, receipts
@@ -632,9 +658,9 @@ async def test_the_mark_statements_carry_the_deadline_as_their_execution_limit(
 ) -> None:
     _put(namespace, (A, THIRTY), (B, NINETY))
     await _attach(_hit(A), timeout_s=0.2)
-    assert namespace["order"] == ["locate", "heads", "exceptions"]
-    first, second, third = namespace["limits"]
-    assert 0 < third <= second <= first <= 0.2
+    assert namespace["order"] == ["located", "names", "heads", "exceptions"]
+    located, names, heads, exceptions = namespace["limits"]
+    assert 0 < exceptions <= heads <= names <= located <= 0.2
     assert core_ch.statement_timeout_var.get() == 0.0
 
 
@@ -683,28 +709,28 @@ async def test_marks_that_ask_while_a_locate_runs_take_its_answer(
     first = asyncio.create_task(_attach(_hit(A)))
     second = asyncio.create_task(_attach(_hit(B)))
     await _both_wait()
-    assert namespace["order"] == ["locate"]
+    assert namespace["order"] == ["located"]
     namespace["hold"].set()
     [[hit], [other]] = await asyncio.gather(first, second)
-    assert namespace["order"].count("locate") == 1
+    assert namespace["order"].count("located") == 1 and namespace["order"].count("names") == 1
     assert sorted(namespace["asked"]) == [[A, B], [A, B]], "each mark reads its own heads"
     for served, carried in ((hit, B), (other, A)):
         assert served.use_guidance is not None and served.use_guidance.dispute == "unresolved"
         detail = served.use_guidance.definition_dispute
         assert detail is not None and [o.memory_key for o in detail.others] == [carried]
-    assert disputes._locating == {}, "nothing is kept once the locate ends"
+    assert disputes._locating == {}, "no locate is in flight once it ends"
 
 
 async def test_a_mark_after_a_locate_ended_runs_its_own(namespace: dict[str, Any]) -> None:
-    """Fails when a locate's answer outlives it: a definition written since would be
-    missed by every later search."""
+    """Fails when a locate's answer outlives it with no look at the heads: a definition
+    written since would be missed by every later search."""
     _put(namespace, (A, THIRTY))
     [hit] = await _attach(_hit(A))
     assert hit.use_guidance is not None and hit.use_guidance.dispute == "none"
     _put(namespace, (B, NINETY))
     [hit] = await _attach(_hit(A))
     assert hit.use_guidance is not None and hit.use_guidance.dispute == "unresolved"
-    assert namespace["order"].count("locate") == 2
+    assert namespace["order"].count("located") == 2 and namespace["order"].count("names") == 2
 
 
 async def test_a_locate_that_fails_fails_each_mark_that_took_it(
@@ -720,7 +746,7 @@ async def test_a_locate_that_fails_fails_each_mark_that_took_it(
         await hold.wait()
         raise OSError("store unreachable")
 
-    monkeypatch.setattr(disputes, "definition_claims", down)
+    monkeypatch.setattr(disputes, "definition_heads", down)
 
     async def marked(key: str) -> tuple[str, list[str]]:
         degradations.begin()
@@ -753,6 +779,257 @@ async def test_a_locate_ends_at_its_deadline_though_no_mark_waits_for_it(
     namespace["hold"] = None
     [hit] = await _attach(_hit(A))
     assert hit.use_guidance is not None and hit.use_guidance.dispute == "unresolved"
+
+
+# ---- the names kept while the heads have not changed
+
+CHURN = {"term": "Churn", "body": "Left."}
+
+
+async def _dispute_of(key: str, **kwargs: Any) -> str:
+    [hit] = await _attach(_hit(key, **kwargs))
+    assert hit.use_guidance is not None
+    return hit.use_guidance.dispute
+
+
+async def test_a_second_mark_with_unchanged_heads_reads_neither_the_names_nor_the_claims(
+    namespace: dict[str, Any],
+) -> None:
+    """Fails when a mark reads every definition's names again, or the claims the last
+    mark read, though no definition of the namespace changed since. The allowed pairs
+    change with no memory write and are read at every mark."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    assert await _dispute_of(A) == "unresolved"
+    assert await _dispute_of(A) == "unresolved"
+    first = ["located", "names", "heads", "exceptions"]
+    assert namespace["order"] == [*first, "located", "exceptions"]
+    _allow(namespace, THIRTY, NINETY)
+    assert await _dispute_of(A) == "none"
+    assert namespace["order"][-2:] == ["located", "exceptions"]
+
+
+async def test_a_claim_ahead_of_its_located_head_is_read_at_every_mark(
+    namespace: dict[str, Any],
+) -> None:
+    """The memory authority holds a later revision of a definition than the located
+    rows, which trail it. Fails when a claim read at another version than the located
+    one is kept: the next mark would serve it after the authority moved again."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    namespace["located"] = [_located(h) for h in namespace["heads"].values()]
+    for version in (2, 2, 3):
+        _put(namespace, (B, {**NINETY, "body": f"Revision {version}."}), version=version)
+        [hit] = await _attach(_hit(A))
+        assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
+        (other,) = hit.use_guidance.definition_dispute.others
+        assert (other.version, other.body) == (version, f"Revision {version}.")
+    assert namespace["asked"] == [[A, B], [B], [B]], "the claim at its located head is kept"
+    assert namespace["order"].count("names") == 1
+
+
+async def test_under_the_postgres_authority_the_claims_are_read_at_every_mark(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The located rows are ClickHouse's and can trail the heads Postgres holds. Fails
+    when a claim is kept there: a revision ClickHouse does not hold yet would not reach
+    a mark."""
+    monkeypatch.setattr(disputes.pg, "enabled", lambda: True)
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    assert await _dispute_of(A) == "unresolved"
+    assert await _dispute_of(A) == "unresolved"
+    assert namespace["asked"] == [[A, B], [A, B]]
+    assert namespace["order"].count("names") == 1, "the names are kept under either authority"
+
+
+async def test_claims_past_the_work_bound_are_read_at_every_mark(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the process keeps more stored text of a namespace's claims than the
+    locate's work bound: here the bound pays for one dispute's two claims, not both's."""
+    c, d = "definition/c", "definition/d"
+    filler = "x" * 1000
+    _put(
+        namespace,
+        (A, {**THIRTY, "body": f"30 days {filler}"}),
+        (B, {**NINETY, "body": f"90 days {filler}"}),
+        (c, {"term": "Churn", "body": f"Left {filler}"}),
+        (d, {"term": "churn", "body": f"Gone {filler}"}),
+    )
+    rows = [_located(h) for h in namespace["heads"].values()]
+    names = sum(32 + len(r["term"]) + len(r["aliases_raw"]) for r in rows)
+    two = rows[0]["value_len"] + rows[1]["value_len"]
+    # The names, one dispute's text and its pair check; a third claim's text does not fit.
+    monkeypatch.setattr(disputes, "DEFINITION_WORK_CHARS", names + two + 100)
+    for key in (A, c, c, A):
+        assert await _dispute_of(key) == "unresolved"
+    assert namespace["asked"] == [[A, B], [c, d], [c, d]]
+
+
+@pytest.mark.parametrize("change", ["new_version", "new_definition", "deleted", "relabelled"])
+async def test_a_changed_head_is_read_again_and_the_mark_reflects_it(
+    namespace: dict[str, Any], change: str
+) -> None:
+    """Fails when the names kept for a namespace answer a mark after one of its
+    definitions was written: a second claim of a name would read a stale `none`."""
+    _put(namespace, (A, THIRTY))
+    if change in ("deleted", "relabelled"):
+        _put(namespace, (B, NINETY))
+    elif change == "new_version":
+        _put(namespace, (B, CHURN))
+    was = "unresolved" if change in ("deleted", "relabelled") else "none"
+    assert await _dispute_of(A) == was
+
+    if change == "deleted":
+        del namespace["heads"][B]
+    elif change == "relabelled":
+        _put(namespace, (B, NINETY), version=2, sensitivity="high")
+    else:
+        _put(namespace, (B, NINETY), version=2 if change == "new_version" else 1)
+    assert await _dispute_of(A) == ("unresolved" if was == "none" else "none")
+    assert namespace["order"].count("names") == 2
+    # The other definition is read as a claim only while it shares the name.
+    assert namespace["asked"][-1] == ([A, B] if was == "none" else [A])
+
+
+async def test_a_head_redacted_at_its_own_version_is_read_again_and_leaves_the_mark(
+    namespace: dict[str, Any],
+) -> None:
+    """A restore that lands during a redaction is scrubbed where it is, so the head
+    keeps its id and version. Fails when the names and the claim kept for that pair
+    answer a mark after the scrub: the redacted body would be served."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    [hit] = await _attach(_hit(A))
+    assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
+    assert [o.body for o in hit.use_guidance.definition_dispute.others] == [NINETY["body"]]
+
+    _put(namespace, (B, "[REDACTED]"), redacted_at=NOW)
+    [hit] = await _attach(_hit(A))
+    assert hit.use_guidance is not None
+    assert hit.use_guidance.dispute == "none" and hit.use_guidance.definition_dispute is None
+    assert namespace["order"].count("names") == 2
+    assert namespace["asked"] == [[A, B], [A]], "the redacted head is read as no claim"
+
+
+async def test_a_head_located_redacted_holds_no_names_whatever_the_names_read_answers(
+    namespace: dict[str, Any],
+) -> None:
+    """The heads read lands on a replica that ran the scrub and the names and claims
+    reads on one that has not yet. Fails when the names of a head located redacted are
+    kept: every later mark would find the heads unchanged and serve its text."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    unscrubbed = _located(namespace["heads"][B])
+    namespace["located"] = [_located(namespace["heads"][A]), {**unscrubbed, "redacted": True}]
+    for _ in range(2):
+        [hit] = await _attach(_hit(A))
+        assert hit.use_guidance is not None
+        assert hit.use_guidance.dispute == "none" and hit.use_guidance.definition_dispute is None
+    assert namespace["asked"] == [[A]], "a head located redacted is read as no claim"
+
+
+async def test_a_located_head_with_no_names_row_reads_unknown_and_keeps_nothing(
+    namespace: dict[str, Any],
+) -> None:
+    """The locate's two statements can read different replicas, and a merge can drop a
+    superseded row between them, so the names read can miss a head the first located.
+    Fails when the mark reads `none` with a definition not compared, or when the entry
+    is kept without it: the `none` would last until the next definition write."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    namespace["unnamed"] = {B}
+    assert await _dispute_of(A) == "unknown"
+    assert disputes._kept == {}
+    namespace["unnamed"] = set()
+    assert await _dispute_of(A) == "unresolved"
+    assert namespace["order"].count("names") == 2 and len(disputes._kept) == 1
+
+
+async def test_a_definition_that_expires_between_two_marks_leaves_its_group_with_no_names_read(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A definition lapses with no write, so its head does not change. Fails when the
+    kept names still group it once it expired, when its lapse costs a names read, or
+    when a mark at an earlier time finds the kept names changed by the later one."""
+    _put(namespace, (A, THIRTY))
+    _put(namespace, (B, NINETY), expires_at=NOW + timedelta(hours=1))
+    assert await _dispute_of(A) == "unresolved"
+    monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW + timedelta(hours=2))
+    assert await _dispute_of(A) == "none", "the expired definition is no claim of the name"
+    monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
+    assert await _dispute_of(A) == "unresolved"
+    assert namespace["order"].count("names") == 1 and namespace["order"].count("located") == 3
+    assert namespace["asked"] == [[A, B]], "the claims of the first mark answer the others"
+
+
+async def test_two_read_scopes_of_one_namespace_keep_separate_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the names located under one read scope answer a locate under
+    another: here the second scope locates no head."""
+    one_user = ReadFilters(scope="user", user_id="u", session_id=None)
+    rows = [_located(_head(A, THIRTY)), _located(_head(B, NINETY))]
+    ran: list[tuple[str, ReadFilters]] = []
+
+    async def located(org: str, ns: str, *, scope: ReadFilters, limit: int) -> list[dict[str, Any]]:
+        ran.append(("located", scope))
+        return [{k: r[k] for k in HEAD_COLUMNS} for r in rows] if scope == WHOLE_NAMESPACE else []
+
+    async def names(
+        org: str, ns: str, *, scope: ReadFilters, heads: list[tuple[str, int]], **_: Any
+    ) -> list[dict[str, Any]]:
+        ran.append(("names", scope))
+        return [named(r) for r in rows if (str(r["memory_id"]), int(r["version"])) in heads]
+
+    monkeypatch.setattr(disputes, "definition_heads", located)
+    monkeypatch.setattr(disputes, "definition_claims", names)
+    monkeypatch.setattr(disputes, "_kept", OrderedDict())
+    for scope in (WHOLE_NAMESPACE, one_user, WHOLE_NAMESPACE, one_user):
+        monkeypatch.setattr(disputes, "request_scope", lambda scope=scope: scope)
+        found = await disputes._locate_once("o", "n", NOW, 1.0)
+        assert set(found.held) == ({A, B} if scope == WHOLE_NAMESPACE else set())
+    assert [s for name, s in ran if name == "names"] == [WHOLE_NAMESPACE, one_user]
+    assert list(disputes._kept) == [("o", "n", WHOLE_NAMESPACE), ("o", "n", one_user)]
+
+
+async def test_the_kept_names_evict_the_least_recently_used_past_their_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the process keeps the names of more namespaces than its bound, or
+    drops a namespace a mark just read while an older one stays."""
+    read: list[str] = []
+
+    async def located(org: str, ns: str, *, scope: Any, limit: int) -> list[dict[str, Any]]:
+        head = _located(_head(A, THIRTY))
+        return [{k: head[k] for k in HEAD_COLUMNS}]
+
+    async def names(org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
+        read.append(ns)
+        return [named(_located(_head(A, THIRTY)))]
+
+    monkeypatch.setattr(disputes, "definition_heads", located)
+    monkeypatch.setattr(disputes, "definition_claims", names)
+    monkeypatch.setattr(disputes, "_kept", OrderedDict())
+    monkeypatch.setattr(disputes, "_KEPT_NAMESPACES", 2)
+    for ns in ("one", "two", "one", "three", "one", "two"):
+        await disputes._locate_once("o", ns, NOW, 1.0)
+    # `one` was read again before `three` came, so `two` left and is read once more.
+    assert read == ["one", "two", "three", "two"]
+    assert [ns for _, ns, _ in disputes._kept] == ["one", "two"]
+
+
+async def test_a_names_read_past_the_deadline_keeps_nothing_and_the_mark_reads_unknown(
+    namespace: dict[str, Any],
+) -> None:
+    """Fails when a names read the deadline ended leaves names behind for the next
+    mark, or when its mark reads anything but `unknown`."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    namespace["hold_names"] = asyncio.Event()  # never set: the names read does not answer
+    [hit] = await _attach(_hit(A), timeout_s=0.05)
+    assert hit.use_guidance is not None and hit.use_guidance.dispute == "unknown"
+    assert degradations.current() == ["use_guidance: dispute_mark_unread (TimeoutError)"]
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert disputes._kept == {} and disputes._locating == {}
+    namespace["hold_names"] = None
+    assert await _dispute_of(A) == "unresolved"
+    assert namespace["order"].count("names") == 2
 
 
 # ---- the pure rule
