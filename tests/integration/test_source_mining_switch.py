@@ -17,17 +17,31 @@ _CARRIED = (
 )
 
 
-def _rows(ch: Any, org: str, ns: str) -> list[dict[str, Any]]:
-    """Every stored version of the source's row, oldest first."""
-    return _query(
+def _row(ch: Any, org: str, ns: str) -> dict[str, Any]:
+    [row] = _query(
         ch,
-        f"SELECT options_json, {_CARRIED} FROM loom.knowledge_sources "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} "
-        "ORDER BY version",
+        f"SELECT options_json, {_CARRIED} FROM loom.knowledge_sources FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String}",
         org=org,
         ns=ns,
         name=NAME,
     )
+    return row
+
+
+def _writes(ch: Any, request_ids: list[str]) -> dict[str, int]:
+    """Count inserts by request because merges can fold several versions into one row."""
+    ch.command("SYSTEM FLUSH LOGS query_log")
+    rows = _query(
+        ch,
+        "SELECT splitByChar(' ', log_comment)[2] AS request_id, sum(written_rows) AS written "
+        "FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert' "
+        "AND event_date >= yesterday() AND has(tables, 'loom.knowledge_sources') "
+        "AND startsWith(log_comment, 'knowledge.source.update ') "
+        "AND request_id IN {request_ids:Array(String)} GROUP BY request_id",
+        request_ids=request_ids,
+    )
+    return {row["request_id"]: row["written"] for row in rows}
 
 
 def _shown(url: str, named: dict[str, str]) -> tuple[bool, bool]:
@@ -49,7 +63,7 @@ def test_the_switch_is_written_to_the_row_and_read_back(
     org, ns = unique_org("kmine"), "team-kmine"
     seed_source(ch_client, org, ns)
     named = {"org": org, "namespace": ns, "name": NAME}
-    [seeded] = _rows(ch_client, org, ns)
+    seeded = _row(ch_client, org, ns)
     assert seeded["options_json"] == "{}" and _shown(control_plane_url, named) == (True, True)
 
     off = _post(control_plane_url, "knowledge.source.update", {**named, "mine_decisions": False})
@@ -62,7 +76,7 @@ def test_the_switch_is_written_to_the_row_and_read_back(
         [],
     )
     assert _shown(control_plane_url, named) == (False, False)
-    _, stored = _rows(ch_client, org, ns)
+    stored = _row(ch_client, org, ns)
     assert json.loads(stored["options_json"]) == {"mine_decisions": False}
     # The seeded row is in the form that names its items in its config alone; a rewrite
     # names its kind and items in their own columns too, and carries the rest.
@@ -74,13 +88,15 @@ def test_the_switch_is_written_to_the_row_and_read_back(
 
     again = _post(control_plane_url, "knowledge.source.update", {**named, "mine_decisions": False})
     assert again.status_code == 200, again.text
-    assert len(_rows(ch_client, org, ns)) == 2
+    assert _row(ch_client, org, ns) == stored
 
     on = _post(control_plane_url, "knowledge.source.update", {**named, "mine_decisions": True})
     assert on.status_code == 200, on.text
     assert _shown(control_plane_url, named) == (True, True)
     # Only the options differ from the row that was off.
-    assert _rows(ch_client, org, ns)[-1] == {**stored, "options_json": "{}"}
+    assert _row(ch_client, org, ns) == {**stored, "options_json": "{}"}
+    off_id, again_id, on_id = (r.headers["X-Request-Id"] for r in (off, again, on))
+    assert _writes(ch_client, [off_id, again_id, on_id]) == {off_id: 1, on_id: 1}
 
     # An update that names nothing to change is refused as before.
     nothing = _post(control_plane_url, "knowledge.source.update", named)
