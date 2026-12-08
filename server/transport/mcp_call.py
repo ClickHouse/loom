@@ -18,7 +18,7 @@ from pydantic import BaseModel, ValidationError
 
 from server.code.api.models_search import CodeSearchInput
 from server.code.api.models_symbol import CodeSymbolInput
-from server.code.app.common import schedule_code_trace_validation_failure
+from server.code.app.common import plane_org_for, schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
 from server.core import llm_free
@@ -285,10 +285,9 @@ def _in_home_org(
     default fills it (`fills_caller_org`), the op gate's (a plane's own org), is none or
     the defaults'. The default namespace is one of that org's, so a call acting in
     another org gets none.
-    A call with no token (a single-user server) is home on every op but a code or
-    tracker one, as HTTP's `gates.with_single_user_identity` fills the install's
-    namespace: whatever org the call names, since no platform authority reaches another
-    org's namesake, and never on a plane op, whose namespace names an index."""
+    With no token (a single-user server) a call is home on every op but a code or tracker
+    one, whose namespace names an index; HTTP's `gates.with_single_user_identity` skips
+    those too."""
     if auth is None:
         return not ar.is_plane_op(op.name)
     org = present(arguments.get("org"))
@@ -782,16 +781,8 @@ async def _bind_caller_identity(
     request_id = str(uuid.uuid4())
     bind_request(op.name, request_id)
 
-    # Fill in identity-tuple defaults the caller omitted (LLMs call with just
-    # the action args). Existing args win — explicit namespace is honored.
-    # code.* ops are EXEMPT: the gate authorizes them against the code plane's
-    # org and namespace (`with_resolved_org` and `with_target` fill an absent
-    # one, the handler a missing org), whereas the caller's MEMORY namespace
-    # here would point every chat-surface code.search at personal-<user>: an
-    # empty index, so the tool would always abstain. A tracker.* call whose org
-    # is optional gets no org either where the deployment sets a tracker or code
-    # org, or where the call has no token: it acts in the plane's (`fills_caller_org`).
-    # A code.* or tracker.* call with no token takes no default namespace (`_in_home_org`).
+    # The caller's identity defaults fill what the call left out; which org and namespace a
+    # code or tracker call takes: `fills_caller_org` and `_in_home_org`.
     try:
         defaults = await _caller_defaults(auth, client_name)
     except LoomServerError as e:
@@ -869,10 +860,12 @@ def _fill_identity_defaults(
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
     place): the org where `fills_caller_org`, the org the cell pre-check checks
     (`acting_org`); on every op but code.* the namespace, only where the call takes the
-    default one, and the rest (no tracker op takes an agent, user or session)."""
+    default one, and the rest (no tracker op takes an agent, user or session). A tracker
+    op's org filled with no token is the tracker plane's where one is set
+    (`plane_org_for`): its sources live there, and its other ops act there."""
     # A blank or "-" org names none, as the gates read it.
     if defaults["org"] and fills_caller_org(op, auth) and not present(arguments.get("org")):
-        arguments["org"] = defaults["org"]
+        arguments["org"] = (auth is None and plane_org_for(op.name)) or defaults["org"]
     if op.name.startswith("code."):
         return
     field_names = set(op.input_model.model_fields.keys())

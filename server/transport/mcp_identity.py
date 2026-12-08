@@ -123,7 +123,8 @@ def fills_caller_org(op: Operation, auth: Any) -> bool:
     one), and a token's call where the deployment sets no tracker or code org
     (`plane_org_for`): the gate would read only the token's own org, which an org-wide
     token does not have. A call with no token (a single-user server) leaves an optional
-    org to the plane, as HTTP's `gates.with_single_user_identity` does."""
+    org to the plane, as HTTP's `gates.with_single_user_identity` does, and its required
+    org is filled with the tracker plane's where one is set (`mcp_call`'s fill)."""
     org = op.input_model.model_fields.get("org")
     if org is None or op.name.startswith("code."):
         return False
