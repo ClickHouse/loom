@@ -1627,6 +1627,7 @@
             "limit",
             "max_usd",
             "suffix",
+            "prefix",
             "concurrency"
            ]
           }
@@ -1737,6 +1738,21 @@
            "type": null,
            "required": false,
            "help": "only files with this suffix (e.g. .cpp — implementation files move conceptual retrieval; headers dominate PageRank)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--prefix"
+           ],
+           "dest": "prefix",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only files under this path prefix, ranked within it (e.g. src/auth/ with --top-pct 100 describes the whole area)",
            "metavar": null
           },
           {
