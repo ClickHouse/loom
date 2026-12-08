@@ -267,11 +267,11 @@ The command may stand on one line or several. A line that a backslash continues 
 with the next, and the text of a here-document is no part of it. Comment lines are taken
 out before anything reads the command: one is no part of it, names no runner and is not
 listed. A line that starts with `#` after a line that a backslash continues is left: the
-shell reads it as the end of that line. Of one that holds the cut of a command too long to
-be kept whole, the text before the cut is taken out and what follows is left: the kept end
-of the command may be the run. A line of quoted text or of a here-document that starts
-with `#` is read as a comment line. Where no line is the end word of a here-document, the
-lines after its sign are parts of the command too: they may hold a run
+shell reads it as the end of that line. Of a comment line that holds the cut of a command
+too long to be kept whole, the text before the cut is taken out and what follows is left:
+the kept end of the command may be the run. A line of quoted text or of a here-document
+that starts with `#` is read as a comment line. Where no line is the end word of a
+here-document, the lines after its sign are parts of the command too: they may hold a run
 (`grep -c "<<EOF" run.sh` above `./run_tests.sh`).
 
 A part that waits for a background run to end is read like one that shows text: one that
@@ -314,7 +314,9 @@ than show text after the stash is brought back, which may be a run of the change
 names no runner (`git stash; pytest -q; git stash pop; bin/test core`). Such a part before
 the stash is not read: `bin/test core; git stash; pytest -q; git stash pop` is no run. A
 command that names no runner may have run its tests before or after any of its stash
-commands, so it has no verdict where one of them puts the change away.
+commands, so it has no verdict where one of them puts the change away. Nor has a command
+too long to be kept whole that keeps such a stash: it may be the words of a comment whose
+start was cut, or be brought back in the part that was cut.
 
 Where the client reports the changed files, `git stash pop` writes them again: a pass seen
 before that command is then before the last change, and only a run after the pop bears a

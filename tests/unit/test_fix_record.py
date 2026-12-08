@@ -1663,13 +1663,22 @@ def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -
     # Of a comment line that holds the cut, what follows the mark stays in the command:
     # it may be the run, and one that fails is the session's last run. The comment's text
     # before the mark is taken out, so a stash or a runner it names is none.
-    for note in ("run the changed tests", "compare with git stash", "run pytest on the change"):
+    for note in ("run the changed tests", "compare with git stash"):
         noted = f"cd repo && ls\n# {note} …[900 chars elided] && pytest tests/test_z.py -q"
         steps = [_edit(), _run(_PASS), _run(_FAIL, noted)]
         assert fix_record.session_activity(steps) is None, note
     # Nor are the comment's words listed as the run.
     shown = "# run pytest on the change …[900 chars elided] | tail -3"
     assert fix_record.session_activity([_edit(), _run(_PASS, shown)]) is None
+    # A stash kept in a command that holds the cut may be the words of a comment whose
+    # start was cut, or be brought back in the part cut away: the run has no verdict, so
+    # one that fails after a pass leaves no record.
+    for kept in (
+        "# compare the tree …[900 chars elided] baseline from git stash\npytest -q tests",
+        "cd repo && ls sr…[900 chars elided]he baseline from git stash\npytest -q tests",
+        "git stash -q; pytest -q tests/a.py…[900 chars elided] tests/z.py; git stash pop",
+    ):
+        assert fix_record.session_activity([_edit(), _run(_PASS), _run(_FAIL, kept)]) is None, kept
 
 
 _AT = datetime(2024, 1, 1, 10, 0, 5)

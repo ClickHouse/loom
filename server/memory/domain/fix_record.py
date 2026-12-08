@@ -330,7 +330,8 @@ def _stashed(command: str) -> bool | None:
     too. A command that names no runner outside quoted text is read with its quoted text,
     where its run may be (`echo "$(git stash; pytest -q; git stash pop)"`); one that names
     none there either may have run its tests before or after any of its stash commands, so
-    it is None where one of them puts the change away. A run with the change put away says
+    it is None where one of them puts the change away. So is a command that holds a cut
+    (`_CUT`) and a stash that puts the change away. A run with the change put away says
     how the tree was without it."""
     handed = _run_script(command)
     script = _QUOTED.sub("''", handed)
@@ -341,7 +342,9 @@ def _stashed(command: str) -> bool | None:
         if m[1] not in _STASH_IDLE
     ]
     runs = [m.start() for m in _TEST_RUNNER.finditer(script)]
-    if not runs:
+    # In a command that was cut, a stash that is kept may be the words of a comment whose
+    # start was cut, or be brought back in the part cut away.
+    if not runs or _CUT.search(command):
         return None if any(put for _, put in moves) else False
     away = [next((put for at, put in reversed(moves) if at < run), False) for run in runs]
     if not any(away):
