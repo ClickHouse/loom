@@ -16,7 +16,9 @@ lists what the model answered about each pending proposal, read back from the pa
 (`curator_opinions`). The `budget` section gives the namespace's daily cost cap and the
 curator's share of it. The `stewardship` section counts the items under stewardship by
 state, as `stewardship.list` does, and names the inbox of the weekly reminder with the
-newest reminder posted there. No model is called and nothing is written. A process
+newest reminder posted there. The `drafts` section lists the drafted answers that wait
+for review, each with the question it answers and the passage it quotes
+(`curator_draft_status`). No model is called and nothing is written. A process
 computes `CALLS_AT_ONCE` calls at once, so the calls together hold a part of its
 ClickHouse pool and a call past them waits its turn. The transport admits a namespace
 admin with a whole-namespace read scope before any read here
@@ -51,8 +53,8 @@ from server.memory.api.models_curator import (
     CuratorStatusOutput,
     CuratorStewardship,
 )
+from server.memory.app import curator_draft_status, curator_opinions, stewardship
 from server.memory.app import curator_gates as gates
-from server.memory.app import curator_opinions, stewardship
 from server.memory.app.code_link_reads import stale_links
 from server.memory.app.finding_evidence import revisions_for
 from server.memory.domain import curator as codes
@@ -108,8 +110,8 @@ class _Pin:
 
 
 # The calls a process computes at once; a call past them waits its turn. A call that
-# names no section holds 22 ClickHouse connections at its widest: two such calls leave
-# the other operations a third of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`), and
+# names no section holds 23 ClickHouse connections at its widest: two such calls leave
+# the other operations 18 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`), and
 # three ask for more than that pool holds, so a statement past it waits and is refused
 # once it has waited `ch_pool_wait_ms`. The bound is on the calls that are computing: a
 # call that raises gives its turn back while the statements gathered beside the failed
@@ -131,6 +133,7 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
         opinions,
         budget,
         attention,
+        drafts,
     ) = await asyncio.gather(
         asyncio.gather(
             _running(org, ns),
@@ -146,6 +149,9 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
         else _not_asked(),
         _budget(org, ns) if codes.BUDGET in wanted else _not_asked(),
         _stewardship(org, ns) if codes.STEWARDSHIP in wanted else _not_asked(),
+        curator_draft_status.drafts(org, ns, input.candidate_ids)
+        if codes.DRAFTS in wanted
+        else _not_asked(),
     )
     if proposals is not None and opinions is not None:
         proposals = proposals.model_copy(update={"with_opinion": len(opinions.items)})
@@ -170,6 +176,7 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
         opinions=_asked_opinions(opinions, input) if codes.OPINIONS in wanted else None,
         budget=budget,
         stewardship=attention,
+        drafts=drafts,
     )
 
 

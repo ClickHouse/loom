@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
@@ -170,6 +171,15 @@ class CitationAnswer(BaseModel):
     # Not on the wire: the `content_sha256` of the document row a `found` answer was
     # compared with, for a caller inside the server that keeps a reference to it.
     _doc_sha256: str = PrivateAttr(default="")
+    # Not on the wire: who wrote the document row a text was compared with, the class
+    # of its content, when it was written and its revision, set beside every verdict
+    # but `unchecked` for a caller inside the server that shows a reviewer what a quote
+    # rests on. A reference that carries a text hash is compared with any revision that
+    # holds that text, so the revision tells whether the writer is the cited one's.
+    _doc_revision: int = PrivateAttr(default=0)
+    _doc_actor: str = PrivateAttr(default="")
+    _doc_source_class: str = PrivateAttr(default="")
+    _doc_ingested_at: datetime | None = PrivateAttr(default=None)
     # Not on the wire: the text around the quote and the quote's place in it, set on a
     # `found` answer only for a caller inside the server that asked for passages.
     _passage: str = PrivateAttr(default="")

@@ -1134,10 +1134,40 @@ each one left pending, with the reason: its text changed, someone decided it fir
 reviewer proposed it, or an earlier deletion refuses its text. Decided rows leave the
 selection and the rows left pending stay selected.
 
+The **Learnings** tab (`?tab=learnings`) shows a namespace admin each
+[answer the curator drafted](memory/writing.md#a-drafted-answer-to-a-repeated-question)
+with the badge **Curator draft** and, under its key, the question it answers. The key
+opens the review in the row, and `/admin/review_queue?tab=learnings&candidate=<id>`
+opens one draft's review. The review shows the question, the drafted answer, the passage
+of the cited document with each quote marked under **Quote found in the document**, and
+the document, its revision, who wrote it and when. The writer and the time are shown
+only when the check compared the cited revision, not a later one that holds the same
+text. All of it is plain text: nothing in a question, an answer or a passage is drawn as
+markup or as a link. A question the namespace no longer keeps reads "The question is no
+longer kept". The
+[evidence is checked](../architecture/curator.md#drafts) when the review is read:
+
+- A quote that is no longer in the cited document, or a document that is gone, reads
+  **The evidence is gone** and says to reject the draft.
+- A document whose text changed since the draft reads **The document changed since the
+  draft**.
+- Any other check that could not run reads **The evidence could not be checked**, with
+  the server's reason.
+
+**Accept** approves the text shown, by its hash. It is unavailable, with the reason, for
+a caller who is not signed in as a person, and when the draft changed after its evidence
+was read: close the review and open it again. **Reject** needs a reason. A rejection
+cannot be undone, which the review says under the reason, and no second dialog asks. The
+check compares words; whether they support the answer is the reviewer's call. The same
+review can be done
+[without the dashboard](../guides/without-the-dashboard.md#what-a-namespace-needs-from-a-person).
+
 The **Curator** tab (`?tab=curator`) shows a namespace admin the
 [curator's report](../architecture/curator.md#the-dashboard-tab), one card per section:
 **Proposals** (how many wait, how long the oldest has waited, how many were filed and
-decided in the last 7 days, and a link to the Proposals tab), **Stewardship** (how many
+decided in the last 7 days, and a link to the Proposals tab), **Drafted answers** (how
+many of the curator's drafts wait for review against the 20 that may, and a link for each
+that opens its review in the Learnings tab), **Stewardship** (how many
 items are in each review state and how many have nobody to act, the inbox of the
 [weekly reminder](../architecture/stewardship.md#reminders) or that reminders are off or
 not posted, the newest reminder with a link to its task, and a link to the Stewardship

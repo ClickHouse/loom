@@ -3,6 +3,7 @@ the check that says whether a gap may still be drafted from: `knowledge.gaps.dra
 the curator's question walk both decide it through `eligibility`."""
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from fastapi import HTTPException
@@ -62,6 +63,17 @@ async def eligibility(
         else []
     )
     return ("" if queries else INELIGIBLE), queries
+
+
+async def kept_questions(org: str, namespace: str, gap_ids: Sequence[str]) -> dict[str, str]:
+    """The question of each of `gap_ids` that `knowledge.gaps.list` shows this request
+    now: a gap of the namespace's latest finished build, while gaps are on, every
+    replica erases them and the request may keep query text (`gaps.listed`). A gap that
+    left the build is absent, and so is every gap while the list shows none."""
+    wanted = sorted({gap_id for gap_id in gap_ids if gap_id})
+    if not wanted or not gaps.listed():
+        return {}
+    return await repo.gap_heads(org, namespace, wanted)
 
 
 async def most_asked(org: str, namespace: str, limit: int) -> tuple[int, list[BuiltGap]]:
