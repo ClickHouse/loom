@@ -5,8 +5,9 @@ proof has not started, and a proof starts when it takes one of the client's proo
 every statement of the proof that answers a request is sent after that request arrived.
 A request that asks for a `recent` state takes the answer, absent or set, of the proof
 of this process that began last, running or done, when the latest request that proof
-answers arrived less than `STATE_SECONDS` before it. It waits at most `KEPT_WAIT_SECONDS`
-for a proof still running, then runs one of its own. A refusal is never kept.
+answers arrived less than `KEPT_SECONDS` before it. After `KEPT_WAIT_SECONDS` of waiting
+for a proof still running, it also joins a proof of its own and takes the first of the
+two answers that decides. A refusal is never kept.
 
 A proof that reads the latch absent sends five statements in one coordination session:
 the head (both engines, the Keeper client and the latch; it creates the session and names
@@ -77,11 +78,12 @@ _SET = (
 # How long a `recent` request takes the answer of the proof of this process that began
 # last. It is how late a process that read the latch absent may see it set by another
 # process.
-STATE_SECONDS = 5.0  # not a setting: it bounds a privacy window, not a load knob
+KEPT_SECONDS = 5.0  # not a setting: it bounds a privacy window, not a load knob
 
-# How long a `recent` request waits for the kept proof while it still runs. A stalled
-# proof then delays the requests of its window by this much, not by their whole deadline.
-KEPT_WAIT_SECONDS = 1.0  # not a setting: it splits a request's fixed 5-second deadline
+# How long a `recent` request waits for the kept proof while it still runs before it
+# also joins a proof of its own; the first of the two to decide answers it. A stalled
+# proof then delays the requests of its window by this much plus one proof of theirs.
+KEPT_WAIT_SECONDS = 1.0  # not a setting: it only sets when a request's own proof starts
 
 _PROOF_SECONDS_BOUNDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0)
 _PROOF_MEMBERS_BOUNDS = (0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000)
@@ -181,8 +183,8 @@ def _record(proof: str, outcome: str, progress: _ProofProgress, members: int) ->
 
             _PROOF_MEMBERS = _metrics.get_meter("loom.knowledge").create_histogram(
                 name="loom.knowledge.session_proof.members",
-                description="Requests one session-protection proof answered, by outcome "
-                "(absent|set|unreadable|unavailable) and proof (enabled|ensure)",
+                description="Requests waiting when one session-protection proof decided, "
+                "by outcome (absent|set|unreadable|unavailable) and proof (enabled|ensure)",
                 unit="{request}",
                 # The default boundaries start at 0 and 5: a proof for one request and a
                 # proof for four would share a bucket. A bound is inclusive, so 0 has
@@ -308,7 +310,7 @@ class _Group:
 async def enabled(*, ch: CHClient | None = None, recent: bool = False) -> bool:
     """Whether the latch is set, from a proof that starts after this call. With `recent`,
     from the proof this process began last, when the latest request it answers arrived
-    less than `STATE_SECONDS` before this call."""
+    less than `KEPT_SECONDS` before this call."""
     return await _member(ch or get_client(), "enabled", recent=recent) == "set"
 
 
@@ -338,17 +340,15 @@ async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
     try:
         # not a setting: a request's wait and its proof share the fixed security deadline.
         async with asyncio.timeout(5) as deadline:
-            if kept is not None:
-                outcome = await _kept_answer(kept)
-                if outcome == "absent" and proof == "ensure":
-                    # `ensure` needs the latch set: a kept absence still sends the write.
-                    outcome = await _answer(ch, proof, arrived)
-            else:
-                outcome = await _answer(ch, proof, arrived)
-            # A refusal, the kept proof's or this request's own, gets one more proof; so
-            # does a kept proof still running after `KEPT_WAIT_SECONDS`.
+            outcome = await _kept_answer(kept) if kept is not None else None
+            # No kept proof, one still running, or a kept absence, which `ensure` must
+            # still turn into the write: the request's own proof answers, or the kept
+            # proof if it decides first.
+            if outcome is None or (outcome == "absent" and proof == "ensure"):
+                outcome = await _answer(ch, proof, arrived, kept)
+            # A refusal, the kept proof's or this request's own, gets one more proof.
             if outcome in ("unreadable", "unavailable"):
-                outcome = await _answer(ch, proof, arrived)
+                outcome = await _answer(ch, proof, arrived, kept)
     except TimeoutError as error:
         _log_unavailable(waited, error, deadline)
         raise LatchUnreadable() from None
@@ -364,31 +364,42 @@ async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
 
 def _kept(ch: CHClient, arrived: float) -> _Group | None:
     """The proof that began last, when the latest request it answers arrived less than
-    `STATE_SECONDS` before `arrived`."""
+    `KEPT_SECONDS` before `arrived`."""
     kept: _Group | None = ch.latch_proof
-    if kept is not None and arrived - kept.last_arrival < STATE_SECONDS:
+    if kept is not None and arrived - kept.last_arrival < KEPT_SECONDS:
         return kept
     return None
 
 
-async def _kept_answer(kept: _Group) -> str:
-    """The kept proof's answer, or `unreadable` when it is still running after
+async def _kept_answer(kept: _Group) -> str | None:
+    """The kept proof's answer, or None while it is still running after
     `KEPT_WAIT_SECONDS`."""
     try:
         async with asyncio.timeout(KEPT_WAIT_SECONDS):
             # Shielded: the kept proof answers other requests too.
             return await asyncio.shield(kept.answer)
     except TimeoutError:
-        return "unreadable"
+        return None
 
 
-async def _answer(ch: CHClient, proof: str, arrived: float) -> str:
+def _decides(proof: str, outcome: str) -> bool:
+    """Whether `outcome` answers a request of `proof`: `ensure` needs the latch set."""
+    return outcome == "set" or (outcome == "absent" and proof == "enabled")
+
+
+async def _answer(ch: CHClient, proof: str, arrived: float, kept: _Group | None = None) -> str:
     """Join the group whose proof has not started, starting one where none waits, and
-    wait for its outcome. A request that stops waiting leaves the proof to the others."""
+    wait for its outcome, or for the `kept` proof's if that decides first. A request
+    that stops waiting leaves the proof to the others."""
     group = _waiting(ch, proof)
     group.members += 1
     group.last_arrival = max(group.last_arrival, arrived)
     try:
+        if kept is not None:
+            # `asyncio.wait` cancels neither answer when it returns or is cancelled.
+            await asyncio.wait((group.answer, kept.answer), return_when=asyncio.FIRST_COMPLETED)
+            if kept.answer.done() and _decides(proof, kept.answer.result()):
+                return kept.answer.result()
         # Shielded: a request that is cancelled must not cancel the answer of the others.
         return await asyncio.shield(group.answer)
     finally:

@@ -522,15 +522,21 @@ async def test_disconnect_cancels_a_running_proof(client):
     assert not client.proof_tasks and len(client.channels) == 1
 
 
-async def test_disconnect_forgets_the_kept_proof(client):
+async def test_disconnect_forgets_the_kept_proof(client, monkeypatch):
     """Fails when a proof that decided over a connection outlives it: a client that
-    reconnects within `STATE_SECONDS` would answer requests from the old connection."""
-    decided = store._Group()
-    decided.answer.set_result("absent")
-    decided.last_arrival = store.monotonic()
-    client.latch_proof = decided
+    reconnects within `KEPT_SECONDS` would answer requests from the old connection."""
+    world = KeeperWorld()
+    monkeypatch.setattr(client, "query_one", world.query_one)
+    monkeypatch.setattr(client, "execute", world.execute)
+    assert not await store.enabled(ch=client, recent=True)
+    assert not await store.enabled(ch=client, recent=True)
+    assert world.counts["head"] == 1 and len(client.channels) == 1
     await client.disconnect()
-    assert client.latch_proof is None
+    # What `connect` does for this test: a driver, and sessions allowed again.
+    client._client = _Driver()  # type: ignore[assignment]
+    client._disconnecting = False
+    assert not await store.enabled(ch=client, recent=True)
+    assert world.counts["head"] == 2 and len(client.channels) == 2
 
 
 async def test_the_proof_task_carries_no_callers_traffic_class(clock):

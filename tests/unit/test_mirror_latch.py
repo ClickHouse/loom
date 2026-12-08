@@ -531,6 +531,19 @@ async def test_enabled_without_recent_never_reuses_an_absence():
     assert not world.leases and world.counts["barrier"] == 2
 
 
+async def test_ensure_takes_only_a_kept_set():
+    """Fails when `ensure` takes a kept absence as its answer: a process that must write
+    the latch would admit with the latch unwritten."""
+    world = KeeperWorld()
+    assert not await store.enabled(ch=world, recent=True)
+    await store.ensure(ch=world, recent=True)
+    assert world.counts["set"] == 1 and world.enabled
+    # The `set` that write confirmed is kept for both.
+    await store.ensure(ch=world, recent=True)
+    assert await store.enabled(ch=world, recent=True)
+    assert world.counts["set"] == 1 and world.counts["barrier"] == 1 and not world.leases
+
+
 async def test_known_positive_latch_needs_no_barrier_or_cleanup():
     """Fails when a latch read as set costs more than the session's first statement."""
     world = KeeperWorld(enabled=True, visible=True)

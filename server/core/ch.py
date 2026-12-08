@@ -1057,7 +1057,7 @@ class CHClient:
     proof_waiting: dict[str, Any]
     proof_tasks: set[asyncio.Task[None]]
     # The latch proof that began last, running or done: its absent or set answer serves
-    # requests inside `mirror_latch.STATE_SECONDS` of its latest request.
+    # requests inside `mirror_latch.KEPT_SECONDS` of its latest request.
     latch_proof: Any
     _reconnect_lock: asyncio.Lock
     _coordination_idle: list[_CoordinationTransport]

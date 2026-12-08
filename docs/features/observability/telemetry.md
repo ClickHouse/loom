@@ -461,7 +461,7 @@ same 5-second terms; otherwise the request runs `ensure`.
 | Metric                                  | Type      | Meaning                                                                                                   |
 | --------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------- |
 | `loom.knowledge.session_proof.duration` | histogram | seconds one proof spent in each stage it reached, by `stage`, `outcome` and `proof`; one sample per stage |
-| `loom.knowledge.session_proof.members`  | histogram | requests one proof answered, by `outcome` and `proof`; one sample per proof                               |
+| `loom.knowledge.session_proof.members`  | histogram | requests that waited for the proof when it decided, by `outcome` and `proof`; one sample per proof        |
 
 - `stage`: `gate_wait` (the wait for one of the process's four proof slots, which only
   proofs hold), `channel_open` (taking the coordination session's connection: a kept

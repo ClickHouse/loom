@@ -189,11 +189,11 @@ def one_proof_a_request(monkeypatch):
     does then sees one proof's statements, log line and timings."""
     real, refused = mirror_latch._answer, {}
 
-    async def answer(ch, proof, arrived):
+    async def answer(ch, proof, arrived, kept=None):
         request = asyncio.current_task()
         if request in refused:
             return refused.pop(request)
-        outcome = await real(ch, proof, arrived)
+        outcome = await real(ch, proof, arrived, kept)
         if outcome in ("unreadable", "unavailable"):
             refused[request] = outcome
         return outcome

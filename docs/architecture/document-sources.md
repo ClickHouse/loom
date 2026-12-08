@@ -1553,27 +1553,32 @@ waits for one more proof, which also starts after it arrived, and takes that pro
 answer.
 
 The proof a process began last also answers every request that arrives within 5 seconds
-of the latest request that proof was started for: one that arrives after it decided
-takes that answer, absent or set, at once, and one that arrives while it runs waits up
-to 1 second for its answer. A refused proof is not kept: a request that waited for it
-counts that refusal as its first proof and waits for one more of its own, and a later
-request waits for a proof of its own as above. A request that waited its 1 second counts
-the wait the same way, so a stalled proof delays the requests of its window by 1 second,
-not by their whole 5. With this 5-second window, the requests of a process start at most
-one proof in 5 seconds whatever their rate, and more only after a refused proof or one
-that ran past 1 second. A latch another process sets is read by every request that
-arrives 5 seconds or more after the write was acknowledged, and a latch the mirror-erase
-command deletes refuses for up to 5 seconds more. A process with the switch on writes
-the latch for its requests at most once in 5 seconds, a refused write aside, and on
-every heartbeat whatever it read. A proof that reads the latch absent sends five
-statements with two KeeperMap writes; the window bounds them per process. It lets no
-mirrored content reach a client that does not declare protection. The first mirrored
-`add` waits until every live process reports the switch on, so a process with the switch
-off that is live beside mirrored content started after that `add`, and its proofs read
-the row the processes with the switch on wrote. Only a lost row, or a restore of a copy
-without it, lets such a process read an absence beside mirrored content, and there the
-window adds at most 5 seconds to the time before a process with the switch on repairs
-the row at its startup or heartbeat.
+of the latest request that proof was started for. A request that arrives after it
+decided takes that answer, absent or set, at once. One that arrives while it runs waits
+up to 1 second for it, then also joins a proof of its own and takes the first answer of
+the two that decides. `ensure` takes only a kept `set`: a kept absence still sends the
+write. A refused proof is not kept: a request that takes its refusal counts it as its
+first proof and waits for one more of its own, and a later request waits for a proof of
+its own as above.
+
+With this window, the requests of a process start at most one proof in 5 seconds
+whatever their rate, and more only after a refused proof or one that runs past 1 second.
+A request that waits on a running proof is answered by whichever decides first, that
+proof or, from 1 second on, its own: a stalled proof costs it 1 second and a proof of
+its own, and a slow one no more than that proof takes. A process with the switch on
+writes the latch for its requests at most once in 5 seconds, a refused write aside, and
+on every heartbeat whatever it read. A proof that reads the latch absent sends five
+statements with two KeeperMap writes; the window bounds them per process.
+
+A latch another process sets is read by every request that arrives 5 seconds or more
+after the write was acknowledged, and a latch the mirror-erase command deletes refuses
+for up to 5 seconds more. The window lets no mirrored content reach a client that does
+not declare protection. The first mirrored `add` waits until every live process reports
+the switch on, so a process with the switch off that is live beside mirrored content
+started after that `add`, and its proofs read the row the processes with the switch on
+wrote. Only a lost row, or a restore of a copy without it, lets such a process read an
+absence beside mirrored content, and there the window adds at most 5 seconds to the time
+before a process with the switch on repairs the row at its startup or heartbeat.
 
 The proof runs in a task of its own that carries no request's context: no request's
 traffic class, quota key or cancellation reaches it. A request that disconnects leaves
@@ -1583,7 +1588,9 @@ analyst identity, or inside a coordination session, is refused with the 409 befo
 joins a group. A proof task that ends without a decision, as when the process
 disconnects from ClickHouse, answers its requests the 503. Because requests add no
 proofs, a process runs at most four proofs at a time at any request rate, and
-`loom.knowledge.session_proof.members` records how many requests each proof answered.
+`loom.knowledge.session_proof.members` records the requests that waited for each proof
+when it decided ([why it drops while traffic does
+not](../features/observability/telemetry.md#session-protection)).
 
 A proof holds its slot from its coordination session's entry to its exit. A group
 waits for a slot outside its proof's deadline and inside each of its requests' own, so a
