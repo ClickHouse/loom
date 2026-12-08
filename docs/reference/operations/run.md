@@ -174,6 +174,7 @@ What run `run_id` was served, at which revisions, and what its client reported r
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `run_id` | `str` | required | The run whose reads and report are listed. |
+| `namespaces` | `list[str]` | *(computed)* | Also list what the run was served from these namespaces (`@me` is the end user's personal collection). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -205,5 +206,33 @@ Cancel the usage credit of one run, or of the caller's labels over at most 30 da
 | `events_written` | `int` | Compensating events sent (0 under dry_run, and when the credit was already cancelled). |
 | `more` | `bool` | True when more credit is left in scope than one call cancels (or a dry run counts); call again to cancel the rest. |
 | `dry_run` | `bool` | True when the call only reported and wrote nothing. |
+
+## `run.revision_runs`
+
+The revisions of one memory, document or skill that reads were served in a window, with the reads, runs and readers of each.
+
+`POST /v1/run.revision_runs` · MCP `loom_run_revision_runs` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace that holds the item. |
+| `kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `key` names. |
+| `key` | `str` | required | The memory key, the document's source URI or the skill's name. |
+| `since` | `datetime \| None` | `None` | Start of the window; unset = 30 days before `until`. |
+| `until` | `datetime \| None` | `None` | End of the window, exclusive; unset or later than now = now. |
+| `limit` | `int` | `10` | Revisions listed, the most recently served first (1–50). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` | False when the record holds no served read of the item in the window, whether or not the item exists; `revisions` is then empty. |
+| `kind` | `str` |  |
+| `key` | `str` |  |
+| `since` | `str` | The window read, ISO UTC: `until` is exclusive. |
+| `until` | `str` |  |
+| `revisions` | `list[RunRevisionRunsRevision]` | One entry per revision served, the most recently served first, at most `limit`. |
+| `revisions_total` | `int \| None` | The number of entries the window holds; null when the item has more than 512 served (version, content) pairs in the window, so the total is not known. |
+| `truncated` | `bool` | True when the pairs were cut at 512 (the oldest served are left out), or when there are more entries than `limit`. |
+| `statement` | `str` | The same facts in sentences. |
 
 <!-- prettier-ignore-end -->

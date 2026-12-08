@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type RunRelianceItem, type RunRelianceResponse } from "../api";
+import { ApiError, type MyNamespaceEntry, type RunRelianceItem, type RunRelianceResponse } from "../api";
 import { useStore } from "../lib/state";
 import { must } from "../test/must";
 import { opNames } from "../test/opNames";
@@ -36,8 +36,21 @@ const answer = (items: RunRelianceItem[], over: Partial<RunRelianceResponse> = {
   ...over,
 });
 
-const STANDING =
-  "Lists the reads Loom recorded under this run for items of this namespace. A read that is not listed may still have happened: its record can expire, fail to be written, be filed under another run, or name an item of another namespace.";
+const NOT_LISTED =
+  "A read that is not listed may still have happened: its record can expire, fail to be written, be filed under another run, or name an item of a namespace that was not read.";
+const STANDING = `Lists the reads Loom recorded under this run for items of this namespace. ${NOT_LISTED}`;
+const IGNORED_NOTE = "Other namespaces were not read: this server reads the run's namespace alone.";
+
+/** A namespace row of the signed-in person, as the app holds it. */
+const mine = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
+  namespace,
+  role: "viewer",
+  visibility: "private",
+  description: "",
+  joined_at: null,
+  is_new: false,
+  ...over,
+});
 const REPORT_NOTE =
   "A report names no revision, so for a reported memory the revisions shown are what this run was served, not which one the agent relied on.";
 const CUT_NOTE =
@@ -61,11 +74,16 @@ async function rowOf(key: string): Promise<HTMLElement> {
 describe("RunReliance", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    useStore.setState({ authed: true, identity: { ...identity, agent: "loom-ui" }, view: "runs" });
+    useStore.setState({
+      authed: true,
+      identity: { ...identity, agent: "loom-ui" },
+      view: "runs",
+      myNamespaces: null,
+    });
   });
   afterEach(() => {
     cleanup();
-    useStore.setState({ identity: null, inspectedMemoryKey: null, pendingDocSourceUri: null });
+    useStore.setState({ identity: null, inspectedMemoryKey: null, pendingDocSourceUri: null, myNamespaces: null });
   });
 
   it("reads the run once, in the namespace the page reads", async () => {
@@ -73,11 +91,139 @@ describe("RunReliance", () => {
     render(<RunReliance identity={identity} runId="r1" />);
     await table();
     expect(getRunReliance).toHaveBeenCalledTimes(1);
-    expect(getRunReliance).toHaveBeenCalledWith(identity, "r1");
+    expect(getRunReliance).toHaveBeenCalledWith(identity, "r1", []);
     expect(screen.getByRole("heading", { name: "What this run read" })).toBeInTheDocument();
     for (const header of ["Item", "Revision", "Recall and report", "Last read"]) {
       expect(screen.getByRole("columnheader", { name: header })).toBeInTheDocument();
     }
+    // A run that read its own namespace keeps its four columns.
+    expect(screen.queryByRole("columnheader", { name: "Namespace" })).toBeNull();
+  });
+
+  it("shows the namespace of an item read elsewhere", async () => {
+    useStore.setState({
+      myNamespaces: [mine("team"), mine("platform"), mine("personal-ada"), mine("repo", { kind: "code" })],
+    });
+    getRunReliance.mockResolvedValue(
+      answer([
+        item({ key: "own_note", namespace: "team" }),
+        item({ key: "shared_runbook", namespace: "platform" }),
+        item({ kind: "document", key: "file:///guide.md", namespace: "platform", revisions: [] }),
+      ]),
+    );
+    render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    // The person's own place leads; the run's namespace and a repository are never named.
+    expect(getRunReliance).toHaveBeenCalledTimes(1);
+    expect(getRunReliance).toHaveBeenCalledWith(identity, "r1", ["personal-ada", "platform"]);
+    const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
+    expect(headers).toEqual(["Item", "Namespace", "Revision", "Recall and report", "Last read"]);
+    expect(within(await rowOf("shared_runbook")).getByText("platform")).toBeInTheDocument();
+    expect(within(await rowOf("own_note")).getByText("team")).toBeInTheDocument();
+    // An item of another namespace opens nothing: the inspector opens the namespace the page reads.
+    expect(within(await rowOf("shared_runbook")).queryByRole("button")).toBeNull();
+    expect(within(await rowOf("file:///guide.md")).queryByRole("button")).toBeNull();
+    fireEvent.click(within(await rowOf("own_note")).getByRole("button", { name: "own_note" }));
+    expect(useStore.getState().inspectedMemoryKey).toBe("own_note");
+    expect(
+      screen.getByText(
+        `Lists the reads Loom recorded under this run for items of this namespace and of personal-ada, platform. ${NOT_LISTED}`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("two namespaces that hold one key are two rows", async () => {
+    useStore.setState({ myNamespaces: [mine("platform")] });
+    getRunReliance.mockResolvedValue(
+      answer([
+        item({ key: "deploy_window", namespace: "team" }),
+        item({ key: "deploy_window", namespace: "platform" }),
+      ]),
+    );
+    render(<RunReliance identity={identity} runId="r1" />);
+    const rows = within(await table()).getAllByText("deploy_window");
+    expect(rows).toHaveLength(2);
+  });
+
+  it("offers the run's namespace alone after a refusal", async () => {
+    useStore.setState({ myNamespaces: [mine("platform"), mine("research")] });
+    getRunReliance
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 403,
+          code: "AUTH_INSUFFICIENT",
+          message: "this token cannot read namespace 'research'",
+          requestId: "req-3",
+        }),
+      )
+      .mockResolvedValueOnce(answer([item({ namespace: "team" })]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't load what this run read: this token cannot read namespace 'research'");
+    expect(screen.queryByRole("table")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Read this namespace alone" }));
+    await table();
+    expect(getRunReliance).toHaveBeenCalledTimes(2);
+    expect(getRunReliance).toHaveBeenLastCalledWith(identity, "r1", []);
+    expect(screen.getByText(STANDING)).toBeInTheDocument();
+    expect(screen.getByText("2 other namespaces you can read were not read.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Read this namespace alone" })).toBeNull();
+  });
+
+  it("a refusal of a read that named nothing offers no second read", async () => {
+    getRunReliance.mockRejectedValue(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "no" }));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("button", { name: "Read this namespace alone" })).toBeNull();
+  });
+
+  it("sends at most a hundred names and says how many it left out", async () => {
+    const rows = Array.from({ length: 103 }, (_, i) => mine(`ns-${String(i).padStart(3, "0")}`));
+    useStore.setState({ myNamespaces: rows });
+    getRunReliance.mockResolvedValue(answer([item({ namespace: "team" })]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    const sent = must(getRunReliance.mock.calls[0], "the read")[2];
+    expect(sent).toHaveLength(100);
+    expect(sent[0]).toBe("ns-000");
+    expect(sent[99]).toBe("ns-099");
+    expect(
+      screen.getByText("3 other namespaces you can read were not read: one read names at most 100."),
+    ).toBeInTheDocument();
+    // The line names five and counts the rest.
+    expect(
+      screen.getByText(
+        `Lists the reads Loom recorded under this run for items of this namespace and of ns-000, ns-001, ns-002, ns-003, ns-004 and 95 more. ${NOT_LISTED}`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says other namespaces were not read when the server ignored them", async () => {
+    useStore.setState({ myNamespaces: [mine("platform")] });
+    // A server a release behind: no namespace on an item, and the argument named as ignored.
+    getRunReliance.mockResolvedValue(answer([item()], { ignored_args: ["namespaces"] }));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    expect(getRunReliance).toHaveBeenCalledWith(identity, "r1", ["platform"]);
+    expect(screen.getByText(IGNORED_NOTE)).toBeInTheDocument();
+    expect(screen.getByText(STANDING)).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Namespace" })).toBeNull();
+    // The item is the run's own: it opens as before.
+    fireEvent.click(within(await rowOf("deploy_window")).getByRole("button", { name: "deploy_window" }));
+    expect(useStore.getState().inspectedMemoryKey).toBe("deploy_window");
+  });
+
+  it("the same namespace rows read the run once", async () => {
+    useStore.setState({ myNamespaces: [mine("platform")] });
+    getRunReliance.mockResolvedValue(answer([item({ namespace: "team" })]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    // The rows reload with the same names: a new array, the same read.
+    useStore.setState({ myNamespaces: [mine("platform")] });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(getRunReliance).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(IGNORED_NOTE)).toBeNull();
   });
 
   it("words each state in full", async () => {

@@ -407,7 +407,7 @@ describe("Runs page", () => {
     fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByRole("table", { name: "What this run read" })).toBeInTheDocument();
-    expect(getRunReliance).toHaveBeenCalledWith({ org: "dev", namespace: "ns" }, "r-full");
+    expect(getRunReliance).toHaveBeenCalledWith({ org: "dev", namespace: "ns" }, "r-full", []);
     const headings = within(dialog)
       .getAllByRole("heading", { level: 3 })
       .map((h) => h.textContent);

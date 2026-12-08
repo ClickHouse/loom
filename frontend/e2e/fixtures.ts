@@ -1238,7 +1238,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/run.get":
         return json(runGetFixture(runRowsFixture(options.runRows ?? 0, ns), String(body.run_id ?? "")));
       case "/v1/run.reliance":
-        return json(RUN_RELIANCE_FIXTURE);
+        return json(runRelianceFixture(String(body.namespace ?? ns)));
       case "/v1/tracker.source.list":
         calls.trackerSources++;
         if (trackerSources === null) {
@@ -1493,6 +1493,15 @@ function runRowsFixture(n: number, namespace: string): Record<string, unknown>[]
     namespace,
     org: "acme",
   }));
+}
+
+/** `run.reliance` for a run of `namespace` (RunRelianceOutput in
+ *  server/tasks/api/models_run.py): every item is held by the run's own namespace. */
+function runRelianceFixture(namespace: string): Record<string, unknown> {
+  return {
+    ...RUN_RELIANCE_FIXTURE,
+    items: RUN_RELIANCE_FIXTURE.items.map((item) => ({ namespace, ...item })),
+  };
 }
 
 /** What a run read, one row of each state: a memory recalled and reported, a document only

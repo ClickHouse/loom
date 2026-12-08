@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -378,14 +378,50 @@ class RunClient:
             {"org": self._agent.org, "namespace": self._agent.namespace, "run_id": run_id},
         )
 
-    async def reliance(self, run_id: str) -> dict[str, Any]:
+    async def reliance(
+        self, run_id: str, namespaces: Sequence[str] | None = None
+    ) -> dict[str, Any]:
         """What the run was served, at which revisions, and what its client
-        reported relying on: `found`, `items` (each with `kind`, `key`, `state`,
-        `revisions` and `last_served_at`) and `truncated`."""
-        return await self._agent.transport.post(
-            "/v1/run.reliance",
-            {"org": self._agent.org, "namespace": self._agent.namespace, "run_id": run_id},
-        )
+        reported relying on: `found`, `items` (each with `namespace`, `kind`,
+        `key`, `state`, `revisions` and `last_served_at`) and `truncated`.
+        `namespaces` are other namespaces whose receipts of the run are listed
+        too; the caller needs `viewer` on each, else the call is refused."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "run_id": run_id,
+        }
+        if namespaces:
+            payload["namespaces"] = list(namespaces)
+        return await self._agent.transport.post("/v1/run.reliance", payload)
+
+    async def revision_runs(
+        self,
+        key: str,
+        kind: str = "memory",
+        *,
+        since: datetime | str | None = None,
+        until: datetime | str | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        """The revisions of one memory, document or skill of the agent's
+        namespace that reads were served in [`since`, `until`) (30 days up to
+        now by default, at most 190), newest served first: `found`, `revisions`
+        (each with `versions`, `written_at`, `comparable`, `revision_recorded`,
+        the served times, `receipts`, `runs`, `session_runs`, `readers` and a
+        `statement`), `revisions_total`, `truncated` and `statement`. `key` is
+        the memory key, the document's source URI or the skill's name."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "kind": kind,
+            "key": key,
+            "limit": limit,
+        }
+        for name, at in (("since", since), ("until", until)):
+            if at is not None:
+                payload[name] = at.isoformat() if isinstance(at, datetime) else at
+        return await self._agent.transport.post("/v1/run.revision_runs", payload)
 
     async def list(
         self,

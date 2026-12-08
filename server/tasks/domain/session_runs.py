@@ -11,6 +11,8 @@ from collections.abc import Mapping
 from typing import Any
 
 _SESSION_RUN_ID = re.compile(r"mcp-[0-9a-f]{40}")
+# The form `is_session_run_id` takes, for ClickHouse's `match`: a statement binds it.
+SESSION_RUN_ID_SQL = "^mcp-[0-9a-f]{40}$"
 # `cur-` and the pass's start in epoch seconds: one id a second in a namespace, in
 # time order. `[0-9]`, not `\d`, which also takes the digits of other scripts.
 _PASS_RUN_ID = re.compile(r"cur-[0-9]{10}")
@@ -67,7 +69,7 @@ def session_run_of(metadata: Mapping[str, Any]) -> str:
     and drops the server's on a begin sent again. An op that serves a run's receipts by
     this value must therefore scope them to what its caller may read itself: the value
     chooses which receipts, never whose. `run.reliance` serves receipts by it, inside
-    the namespace its caller named and the run's own window."""
+    the namespaces its caller named and may read, and the run's own window."""
     value = metadata.get(SESSION_RUN)
     return value if isinstance(value, str) and is_session_run_id(value) else ""
 

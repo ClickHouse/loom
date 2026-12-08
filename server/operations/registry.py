@@ -67,6 +67,7 @@ from server.memory.api import ops_stewardship as stewardship
 from server.memory.api import ops_webhook as webhook
 from server.memory.api import ops_working_memory as working_memory
 from server.operations.base import Operation
+from server.tasks.api import ops_revision as run_revision
 from server.tasks.api import ops_run as run
 from server.tasks.api import ops_task as task
 from server.tracker.api import ops as tracker
@@ -121,6 +122,7 @@ _OPERATION_MODULES = (
     search,
     observe,
     run,
+    run_revision,
     calibration,
     code,
     code_watch,

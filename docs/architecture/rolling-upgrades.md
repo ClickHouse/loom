@@ -2317,6 +2317,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_corrections.py` checks the plan; the mixed-version gate
      does not check this rule.
 
+131. **The other namespaces of `run.reliance` and `run.revision_runs`** (`namespaces` on
+     `run.reliance`, `namespace` on each of its items, the op `run.revision_runs`; no
+     migration): N-1 has no `namespaces` on `run.reliance`. It serves the call as if
+     the field were not sent: it names `namespaces` in `ignored_args`, checks no named
+     namespace, and answers the run's namespace alone with no `namespace` on an item.
+     So a client that names other namespaces sees their items come and go until every
+     replica runs N, and reads `ignored_args` to tell which build answered; N's
+     dashboard then says under the list that other namespaces were not read, and treats
+     an item with no `namespace` as the run's own. A call that names no other namespace
+     reads the same rows on both builds. N-1 has no `run.revision_runs` and answers 404
+     for it; N's SDKs and command line surface that error, and no dashboard page calls
+     the op. Both ops only read `loom.read_receipts`, whose columns N-1 already writes,
+     so a rollback leaves nothing behind. No gate holds the rollout.
+     `tests/unit/test_run_reliance.py`, `tests/integration/test_run_reliance.py` and
+     `tests/integration/test_run_revision_runs.py` check N's side, the dashboard's
+     `RunReliance.test.tsx` checks the ignored field, and the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
