@@ -416,22 +416,23 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   A longer token is no harder to end: disabling or replacing the bot,
   `loom revoke-token --subject` without `--expires-at`,
   `/v1/admin/revoke_subject` (with or without `issued_before`) and
-  `loom claim-release` refuse its tokens whatever their expiry: at once in the
-  process that made the change, and in every other process at its next
-  revocation refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s by
-  default). A `loom` CLI command is another process, so a server keeps
-  accepting those tokens until its next refresh. `/oauth/revoke` keeps one
-  token's revocation until that token expires. An
-  `--expires-at` earlier than a bot token's own expiry lets that token back in
+  `loom claim-release` refuse its tokens whatever their expiry, while
+  `/oauth/revoke` keeps one token's revocation only until that token expires.
+  Each takes effect at once in the process that writes it, and in every other
+  process at its next revocation refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`,
+  30 s by default). `loom bot disable`, `loom bot create --replace`,
+  `loom revoke-token` and `loom claim-release` write from their own process, so
+  every server waits for that refresh. An `--expires-at` earlier than a bot token's own expiry lets that token back in
   once the revocation lapses. What a token names is read when it is issued: a
   share or grant made later reaches an agent at its next token, up to a day
   later with day-long tokens, while revoking one does not wait for that.
   Deleting a namespace (`namespace.delete`) does not end the bot tokens that
   name it, as `loom claim-release` does: they keep their access until they
   expire, up to a day for a bot that allows it, so replace or disable the bot,
-  or revoke its subject, to end them at once. Nor does rotating the issuer's
-  signing key end the Loom tokens already exchanged for its old tokens: they
-  live until they expire, so replace or disable the trust to end them at once.
+  or revoke its subject, to end them before they expire. Nor does rotating the
+  issuer's signing key end the Loom tokens already exchanged for its old tokens:
+  they live until they expire, so replace or disable the trust to end them
+  sooner.
 
 - `loom bot list` shows them; `loom bot disable --name …` refuses every later
   proof and revokes the tokens the bot holds, and `loom bot create --replace`
@@ -842,7 +843,7 @@ What happens to the old account:
 - A password account: point it at the new address with
   `loom sso link --email <new> --org <org> --namespace <ns> --apply`. The old
   address no longer reaches it, and the next `PUT` or `PATCH` for the new
-  user lets it go (or give it back at once with
+  user lets it go (or give it back sooner with
   `loom revoke-token --subject <it> --issued-before <now> --scim`).
 - An account made at an SSO sign-in has no command to move it: the person's
   first sign-in with the new address makes a new account. Grant it the old
