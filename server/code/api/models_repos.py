@@ -400,7 +400,7 @@ class CodeRepoRemoveAllOutput(BaseModel):
     repo: str
     # One entry per retired branch, as `code.repo.remove` answers it.
     removed: list[CodeRepoRemoveOutput] = Field(default_factory=list)
-    # The branches the caller administers that were not retired, with why; retry them.
+    # The branches the caller administers that were not retired, or not wholly, with why.
     refused: list[CodeRepoRemoveRefused] = Field(default_factory=list)
 
 

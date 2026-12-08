@@ -911,3 +911,44 @@ async def test_a_retired_configured_branch_stays_retired_across_a_restart(plane)
     assert await reg.read_registry(_Store()) is True
     assert repos.repo_for_namespace(ORG, "code-clickhouse") is None
     assert [c.namespace for c in repos.configured_repos()] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", [None, {"kind": "memory", "active": True}])
+async def test_an_operator_entry_on_a_shared_namespace_is_refused(plane, monkeypatch, row) -> None:
+    """A retirement erases its whole namespace: an operator entry listed under a namespace
+    Loom did not register for code (one that held agents' memories first, or none yet) is
+    refused, and nothing is written or erased."""
+    real = plane.query_one
+
+    async def _query_one(sql: str, params: dict[str, Any] | None = None) -> Any:
+        if "loom.namespaces" in sql:
+            return None if row is None else {"org": ORG, "namespace": "code-clickhouse", **row}
+        return await real(sql, params)
+
+    monkeypatch.setattr(plane, "query_one", _query_one)
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_remove(
+            CodeRepoRemoveInput(org=ORG, namespace="code-clickhouse", confirm="code-clickhouse")
+        )
+    assert ei.value.to_detail()["code"] == "REPO_NAMESPACE_SHARED"
+    assert plane.inserted == [] and plane.sagas == [] and plane.states == []
+
+
+def test_the_remove_all_audit_row_names_what_it_retired_and_refused() -> None:
+    subject = admin.repo_remove_all_audit_subject(
+        CodeRepoRemoveAllInput(org=ORG, namespace="code-w", confirm="acme/w"),
+        {
+            "org": ORG,
+            "repo": "acme/w",
+            "removed": [{"namespace": "code-w-1-2"}, {"namespace": "code-w"}],
+            "refused": [{"namespace": "code-w-26-1"}],
+        },
+    )
+    assert subject == {
+        "org": ORG,
+        "namespace": "code-w",
+        "confirm": "acme/w",
+        "removed": ["code-w-1-2", "code-w"],
+        "refused": ["code-w-26-1"],
+    }

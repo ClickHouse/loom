@@ -155,14 +155,18 @@ Rules:
 - A private repository's token is stored encrypted with a key derived from
   `LOOM_JWT_SECRET` and never returned. Rotating that secret makes stored tokens
   unusable until a maintainer enters them again.
-- `code.repo.remove` retires the registry rows and purges every `code_*` row of the
-  namespace through a resumable erasure saga. The mirror is deleted when no other branch
+- `code.repo.remove` retires the registry rows, deletes the namespace and erases
+  everything in it, the `code_*` rows and any memories and documents stored there,
+  through a resumable erasure saga. The mirror is deleted when no other branch
   uses it.
 - An admin of an operator-configured entry (`LOOM_CODE_REPOS_JSON` or `LOOM_CODE_REPO`)
   retires it the same way. The retirement is a removed page row for the namespace in
   `loom.code_repos`, so every replica stops listing, indexing and serving the entry
   while the configuration still lists it, and logs once that it skips the entry. An
-  operator then removes the entry from the configuration. Retiring the entry of
+  operator then removes the entry from the configuration. Only a namespace Loom
+  registered as a code namespace is retired: an entry listed under a namespace that
+  already held other rows is refused with `REPO_NAMESPACE_SHARED`, so a retirement
+  never erases what the index merely shares. Retiring the entry of
   `LOOM_CODE_NAMESPACE` also ends that default: a code call that names no namespace is
   refused with `DEFAULT_NAMESPACE_REFUSED`.
 - `code.repo.remove_all` retires a repository with every branch of it the caller

@@ -861,6 +861,10 @@ Raised in `server/code/app/repo_admin.py`.
 
 Raised in `server/code/app/repo_admin.py`.
 
+#### `REPO_NAMESPACE_SHARED`
+
+Raised in `server/code/app/repo_admin.py`.
+
 #### `REPO_NOT_INDEXED`
 
 Raised in `server/code/app/repo_admin.py`.

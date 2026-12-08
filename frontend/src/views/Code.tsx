@@ -533,22 +533,23 @@ function RepositoriesHome({
     }
   };
   const removeRepository = async (g: CodeFacet) => {
-    const mine = g.branches.filter((b) => b.my_role === "admin");
-    const anchor = mine[0];
+    const anchor = g.branches.find((b) => b.my_role === "admin");
     if (!anchor) return;
+    // The server matches the repository's name as written; the card groups it case-blind.
+    const mine = g.branches.filter((b) => b.my_role === "admin" && b.repo === anchor.repo);
     const ok = await confirmAction({
-      title: `Remove ${g.repo}?`,
-      message: retireAllMessage(g.repo, mine),
+      title: `Remove ${anchor.repo}?`,
+      message: retireAllMessage(anchor.repo, mine),
       confirmLabel: mine.length === 1 ? "Retire index" : `Retire ${mine.length} indexes`,
       danger: true,
     });
     if (!ok) return;
     try {
-      const out = await removeCodeRepoAll(anchor.org, anchor.namespace, g.repo);
+      const out = await removeCodeRepoAll(anchor.org, anchor.namespace, anchor.repo);
       toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
       onChanged();
     } catch (e) {
-      toastError(`Couldn't remove ${g.repo}`, e);
+      toastError(`Couldn't remove ${anchor.repo}`, e);
     }
   };
   /** The links a repository holds now, primary first. */
@@ -3684,9 +3685,9 @@ export function AccessTab({
               <b>
                 {repoRow.repo} @ {repoRow.branch}
               </b>
-              : readers lose access, tokens naming it stop working, every indexed row is purged by an erasure you can
-              follow under Audit log → Erasures, and the mirror is deleted when no other branch uses it. Adding it again
-              re-indexes from scratch.
+              : readers lose access, tokens naming it stop working, everything in its namespace (the index, and any
+              memories and documents there) is erased in the background, which you can follow under Audit log →
+              Erasures, and the mirror is deleted when no other branch uses it. Adding it again re-indexes from scratch.
               {repoRow.source !== "registry" && ` ${CONFIGURED_NOTE}`}
             </p>
           </div>

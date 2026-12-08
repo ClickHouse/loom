@@ -226,7 +226,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.repo.add_branch`](operations/code.md#coderepoadd_branch) | Index another branch of a repository the caller maintains. | admin | write | hidden | yes |
 | [`code.repo.remote_branches`](operations/code.md#codereporemote_branches) | What a Git remote shows before anything is written — every branch with its head, the default branch, the ones that look like release branches, and the ones indexed here already — so the add dialog… | viewer | read | hidden |  |
 | [`code.repo.remove`](operations/code.md#codereporemove) | Retire a repository index. | admin | idempotent | yes | yes |
-| [`code.repo.remove_all`](operations/code.md#codereporemove_all) | Retire a repository: every branch of it the caller administers, in one call. | admin | idempotent | yes | yes |
+| [`code.repo.remove_all`](operations/code.md#codereporemove_all) | Retire a repository: every branch of it the caller administers, in one call. | admin | idempotent | hidden | yes |
 | [`code.repo.set_access`](operations/code.md#codereposet_access) | A maintainer sets a repository's access — its classification (`standard` \| `restricted`) and join policy (`open` \| `approval` \| `closed`). | admin | idempotent | hidden | yes |
 | [`code.repo.set_source`](operations/code.md#codereposet_source) | A maintainer sets the trackers this repository reads (records of issues, PRs, tests and incidents registered with `tracker.source.add`), in order. | admin | idempotent | no | yes |
 | [`code.repos`](operations/code.md#coderepos) | List readable repositories and permitted request-only or adoption metadata. | viewer | read | yes |  |

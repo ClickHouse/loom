@@ -810,6 +810,11 @@ module ClickHouse
       CODE = "REPO_FROM_CONFIG"
     end
 
+    # `REPO_NAMESPACE_SHARED`: Server code
+    class RepoNamespaceShared < Error
+      CODE = "REPO_NAMESPACE_SHARED"
+    end
+
     # `REPO_NOT_INDEXED`: Server code
     class RepoNotIndexed < Error
       CODE = "REPO_NOT_INDEXED"
@@ -1264,6 +1269,7 @@ module ClickHouse
       "REMOTE_REFUSED" => RemoteRefused,
       "REPO_EXISTS" => RepoExists,
       "REPO_FROM_CONFIG" => RepoFromConfig,
+      "REPO_NAMESPACE_SHARED" => RepoNamespaceShared,
       "REPO_NOT_INDEXED" => RepoNotIndexed,
       "REPO_QUOTA" => RepoQuota,
       "REQUEST_INTERRUPTED" => RequestInterrupted,

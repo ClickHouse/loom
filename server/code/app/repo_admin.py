@@ -503,6 +503,15 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     return out
 
 
+def repo_remove_all_audit_subject(input: Any, response: Any) -> dict[str, Any]:
+    """What a repository's retirement records: the request and the namespaces it retired
+    and refused, which the anchor alone does not name."""
+    subject = input.model_dump(mode="json")
+    subject["removed"] = [r["namespace"] for r in response["removed"]]
+    subject["refused"] = [r["namespace"] for r in response["refused"]]
+    return subject
+
+
 def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, Any]:
     """What an add's audit row records: the request without the access token,
     whether one was given (`authenticated`), and what was registered (the branch
@@ -534,7 +543,7 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     cfg = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
-    refusal = _retire_refusal(cfg)
+    refusal = await _retire_refusal(cfg)
     if refusal is not None:
         raise refusal
     return await _retire_branch(cfg)
@@ -548,7 +557,6 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
     missing one, and an unverifiable check refuses the whole call before anything is
     retired. A branch that cannot be retired is reported in `refused`; the others are
     retired all the same. The named branch goes last, so a retry still has its anchor."""
-    from server.auth import authz
     from server.code.domain.index.repos import repo_for_namespace, repo_members
     from server.operations.base import Role
 
@@ -572,8 +580,8 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
     mine.sort(key=lambda b: b.namespace == input.namespace)
     out = CodeRepoRemoveAllOutput(org=input.org, repo=cfg.repo)
     for branch in mine:
-        refusal = _retire_refusal(branch)
         try:
+            refusal = await _retire_refusal(branch)
             if refusal is not None:
                 raise refusal
             out.removed.append(await _retire_branch(branch))
@@ -591,15 +599,30 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
     return out
 
 
-def _retire_refusal(cfg: Any) -> ValidationError | None:
-    """Why `cfg` cannot be retired, or None. An operator entry's retirement is a registry
-    row (`reg.retire_operator_entry`); with self-service off no registry is read, so
-    nothing would keep it retired."""
-    if cfg.source != "registry" and not settings.code_self_service_enabled:
+async def _retire_refusal(cfg: Any) -> ValidationError | None:
+    """Why `cfg` cannot be retired, or None. A retirement erases its whole namespace. A
+    page entry's namespace is the one its add registered; an operator entry's is the one
+    the configuration names, which is retired only when Loom registered it as a code
+    namespace, so memories and documents of a namespace the index merely shares are never
+    erased with it. An operator entry's retirement is a registry row
+    (`reg.retire_operator_entry`): with self-service off no registry is read, so nothing
+    would keep it retired."""
+    from server.core.ch import get_client
+
+    if cfg.source == "registry":
+        return None
+    if not settings.code_self_service_enabled:
         return ValidationError(
             f"{cfg.namespace} comes from the deployment's configuration and self-service "
             "is off, so no retirement would hold; remove the entry from the configuration",
             code="REPO_FROM_CONFIG",
+        )
+    row = await _directory_row(get_client(), cfg.org, cfg.namespace)
+    if row is None or row.get("kind") != "code":
+        return ValidationError(
+            f"{cfg.namespace} is not a namespace of its own for the index: retiring it would "
+            "erase what else it holds; remove the entry from the configuration",
+            code="REPO_NAMESPACE_SHARED",
         )
     return None
 

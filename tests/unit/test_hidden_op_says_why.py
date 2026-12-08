@@ -79,6 +79,7 @@ _REPO_OPS = (
     "code.repo.add",
     "code.repo.add_branch",
     "code.repo.set_access",
+    "code.repo.remove_all",
 )
 
 
@@ -103,7 +104,7 @@ def test_mcp_neither_adds_a_repository_nor_sets_who_reads_it(op: str) -> None:
 
 def test_the_repository_ops_leave_the_all_listing_and_keep_their_http_route(monkeypatch) -> None:
     """Hidden from MCP alone: `tools/list` under `all`, with the code tools listed, names
-    none of the four, and each is still served over HTTP."""
+    none of them, and each is still served over HTTP."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.settings import settings
     from server.transport import mcp, mcp_primer
