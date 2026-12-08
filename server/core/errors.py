@@ -227,7 +227,8 @@ class PreconditionFailedError(LoomServerError):
     and approve that, never resend the returned hash unseen. An allow of two definitions
     (`conflicts.resolve`) returns the second one's live hash as `peer_current_sha256`. A
     copy rule's refusal carries no hash: delete the rule and save another, or delete a
-    rule first. `knowledge.corrections.open` answers it with `reason:
+    rule first. A category register's refusal carries no hash: list the categories again.
+    `knowledge.corrections.open` answers it with `reason:
     "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with
     `reason: "state"` and the `state` of a correction that is closed: only an open

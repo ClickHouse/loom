@@ -20994,6 +20994,7 @@ class NamespaceRegisterCategoryInput(TypedDict, total=False):
     name: Required[str]
     description: NotRequired[str]
     summary: NotRequired[str]
+    if_match_sha256: NotRequired[str]
 
 
 class NamespaceRegisterCategoryBody(TypedDict, total=False):
@@ -21004,11 +21005,13 @@ class NamespaceRegisterCategoryBody(TypedDict, total=False):
     name: Required[str]
     description: NotRequired[str]
     summary: NotRequired[str]
+    if_match_sha256: NotRequired[str]
 
 
 class NamespaceRegisterCategoryOutput(TypedDict, total=False):
     category_id: Required[str]
     embedded: Required[bool]
+    written: NotRequired[Optional[bool]]
 
 
 class NamespaceRegisterOntologyInput(TypedDict, total=False):

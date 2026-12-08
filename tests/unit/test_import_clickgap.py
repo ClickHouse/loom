@@ -321,3 +321,68 @@ def test_first_import_row_is_a_full_version_row(monkeypatch: pytest.MonkeyPatch)
     check_memory_rows([row])
     assert row["duplicate_of"] == "" and row["lock_mode"] == "" and row["valid_to"] is None
     assert row["value"] == json.dumps(_LESSON["text"]) and row["version"] == 2
+
+
+def test_the_imports_categories_take_the_lease_and_a_version_above_the_row_they_replace(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a category row is inserted outside the claim on its name, or with the
+    run's version where a live row of the name is stamped above it."""
+    import asyncio
+    from collections.abc import AsyncIterator
+    from contextlib import asynccontextmanager
+    from datetime import datetime
+    from typing import Any
+
+    from server.cli.import_clickgap import _clickgap_write_categories, _ClickgapWrite
+    from server.identity.app import namespace_catalog as catalog
+
+    heads = {"billing": 5_000, "ops": 0}
+    held: list[str] = []
+    written: list[tuple[str, dict[str, Any]]] = []
+
+    @asynccontextmanager
+    async def _holding(name: str, **k: Any) -> AsyncIterator[bool]:
+        held.append(name)
+        yield True
+        held.remove(name)
+
+    class _CH:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, int]:
+            assert "max(version) + 1" in sql and "FROM loom.categories WHERE" in sql
+            assert (params["k0"], params["k1"]) == ("o", "n")
+            return {"v": max(1_000, heads[params["k2"]] + 1)}
+
+        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+            assert table == "loom.categories"
+            written.extend((",".join(held), r) for r in rows)
+
+    class _Embedder:
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            return [[0.1, 0.2] for _ in texts]
+
+    monkeypatch.setattr(catalog.leases, "holding", _holding)
+    w = _ClickgapWrite(
+        ch=_CH(),
+        org="o",
+        ns="n",
+        agent="clickgap",
+        batch_size=10,
+        embedder=_Embedder(),
+        live_model="fake",
+        now=datetime(2026, 1, 1),
+        run_version=2,
+        actor="process:cli:import-clickgap",
+    )
+    meta = {
+        "c1": {"name": "billing", "description": "invoices", "summary": ""},
+        "c2": {"name": "ops", "description": "runbooks", "summary": ""},
+    }
+    asyncio.run(_clickgap_write_categories(w, meta))
+    capsys.readouterr()
+
+    assert [(lease, r["name"], r["version"]) for lease, r in written] == [
+        ('namespace-category:["o", "n", "billing"]', "billing", 5_001),
+        ('namespace-category:["o", "n", "ops"]', "ops", 1_000),
+    ]
+    assert all(r["embedding"] == [0.1, 0.2] and r["embedding_dim"] == 2 for _, r in written)

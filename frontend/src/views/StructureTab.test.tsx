@@ -14,7 +14,8 @@ vi.mock("../api", async (importOriginal) => ({
 }));
 vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 import { confirmAction } from "../components/ConfirmDialog";
-import { toast } from "../components/Toast";
+import { toast, toastError } from "../components/Toast";
+import { ApiError } from "../lib/errors";
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 vi.mock("../api/structure", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/structure")>();
@@ -219,7 +220,59 @@ describe("StructureTab", () => {
     render(<StructureTab />);
     await userEvent.type(await screen.findByLabelText("Name"), "Legal");
     await userEvent.click(screen.getByRole("button", { name: "Add category" }));
-    await waitFor(() => expect(api.registerCategory).toHaveBeenCalledWith(expect.objectContaining(scope), "Legal", ""));
+    await waitFor(() =>
+      expect(api.registerCategory).toHaveBeenCalledWith(expect.objectContaining(scope), "Legal", "", "absent"),
+    );
+  });
+
+  it("says a category of the name was registered and reads the list again", async () => {
+    signIn("writer");
+    vi.mocked(api.registerCategory).mockRejectedValueOnce(
+      new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "category 'Legal' is already registered" }),
+    );
+    render(<StructureTab />);
+    const name = await screen.findByLabelText("Name", { selector: "#category-name" });
+    await userEvent.type(name, "Legal");
+    await userEvent.type(screen.getByLabelText("Description", { selector: "#category-description" }), "contracts");
+    await waitFor(() => expect(api.listCategories).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole("button", { name: "Add category" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("A category of this name was registered since this list was read.", "info"),
+    );
+    expect(toastError).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.listCategories).toHaveBeenCalledTimes(2));
+    // What was typed is kept.
+    expect(name).toHaveValue("Legal");
+    expect(screen.getByLabelText("Description", { selector: "#category-description" })).toHaveValue("contracts");
+  });
+
+  it("says an older server did not check", async () => {
+    signIn("writer");
+    vi.mocked(api.registerCategory).mockResolvedValueOnce({
+      category_id: "c3",
+      embedded: true,
+      ignored_args: ["if_match_sha256"],
+    });
+    render(<StructureTab />);
+    await userEvent.type(await screen.findByLabelText("Name", { selector: "#category-name" }), "Legal");
+    await userEvent.click(screen.getByRole("button", { name: "Add category" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "Saved. The server that answered is older and did not check for an existing category.",
+        "info",
+      ),
+    );
+  });
+
+  it("says a category already registered with the same description", async () => {
+    signIn("writer");
+    vi.mocked(api.registerCategory).mockResolvedValueOnce({ category_id: "c3", embedded: true, written: false });
+    render(<StructureTab />);
+    await userEvent.type(await screen.findByLabelText("Name", { selector: "#category-name" }), "Legal");
+    await waitFor(() => expect(api.listCategories).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole("button", { name: "Add category" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Already registered with this description: Legal", "info"));
+    await waitFor(() => expect(api.listCategories).toHaveBeenCalledTimes(2));
   });
 
   it("opens the prior record a disagreement superseded", async () => {
