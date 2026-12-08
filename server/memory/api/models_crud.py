@@ -842,10 +842,13 @@ class MemoryTouchOutput(BaseModel):
 class MemoryListInput(_Identity):
     """List memory keys under this identity, optionally filtered.
 
-    No cursor pagination (capped at 1000 entries per call). `sort_by`:
+    Capped at 1000 entries per call and paged by `offset`. `sort_by`:
     "recency" (created_at DESC) or "score" (evidence_count + recall_count*0.5 DESC).
     `quotas` enforces per-memory_type slot counts when sort_by=score, e.g.
     {"observation": 8, "principle": 5} returns at most 13 rows.
+
+    With `known_as_of` or `as_of` the list is read from the version history: the keys
+    held at that time, in key order, paged by `cursor`, with a `coverage` block.
     """
 
     # Only keys that start with this string; None or '' = every key.
@@ -885,10 +888,20 @@ class MemoryListInput(_Identity):
     # `status='proposed'` rows (facts on trial) are skipped
     # unless asked for; `memory.proposals` lists them with their graded counts.
     include_proposed: bool = False
-    # Only rows whose content had started by this time (`coalesce(valid_at, created_at)
-    # <= as_of`), among the rows held now: a filter on today's rows, which does not read
-    # the version history as memory.get's `as_of` does. None = no filter.
+    # World time: for each key, the version whose content held on that date, among those
+    # held at `known_as_of` (now when it is not sent), read from the version history as
+    # memory.get's `as_of` reads it. None = no world-time question.
     as_of: datetime | None = None
+    # Record time: the keys a list with no time field would have returned at that
+    # instant, from the version history, in key order. None = what is held now.
+    known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # With a time field: leave out an entry whose world start was not stated by its
+    # writer (the coverage counts it). Refused without a time field.
+    stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # The `next_cursor` of the previous page of a list at another time. Send it with
+    # the same time fields and filters as the first request: every page then reads the
+    # first page's record time. `limit` may change. None = the first page.
+    cursor: str | None = Field(default=None, max_length=4096, json_schema_extra=MCP_HIDDEN)
     # Only rows carrying any one of these tags, in any case; empty = no tag filter.
     tags: list[str] = Field(default_factory=list, max_length=64)
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
@@ -922,8 +935,19 @@ class MemoryListInput(_Identity):
     known_version: int | str | None = None
 
 
-class _MemoryListEntry(ProjectedRow):
+class _MemoryListEntry(ProjectedRow, PastTimeItem):
     # See MemoryGetOutput._projection; `memory_key` always rides.
+    @model_serializer(mode="wrap")
+    def _omit_past_time_fields_and_project(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        # The verdict, its item fields and the version's provenance only on an entry of
+        # a list at another time: an entry of today's list keeps its shape.
+        data: dict[str, Any] = handler(self)
+        if self.verdict is None:
+            without_past_time_fields(data, "actor", "source_class", "valid_to")
+        return _project_fields(data, self._projection)
+
     memory_key: str
     memory_type: MemoryType
     confidence: float
@@ -966,6 +990,11 @@ class _MemoryListEntry(ProjectedRow):
     char_limit: int | None = None
     # Sensitivity tier ('' | low | medium | high); the server withholds a high row's value.
     sensitivity: str = ""
+    # Who wrote the version served and how its content came to be held, and when its
+    # content stops holding; only on an entry of a list at another time.
+    actor: str = ""
+    source_class: str = ""
+    valid_to: datetime | None = None
 
     @model_validator(mode="after")
     def _version_text(self) -> _MemoryListEntry:
@@ -974,9 +1003,20 @@ class _MemoryListEntry(ProjectedRow):
 
 
 class MemoryListOutput(BaseModel):
+    @model_serializer(mode="wrap")
+    def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # `coverage` and `next_cursor` only on a list at another time.
+        data: dict[str, Any] = handler(self)
+        if self.coverage is None:
+            data.pop("coverage", None)
+            data.pop("next_cursor", None)
+        return data
+
     # The matching rows in the requested order; empty on an `unchanged` poll.
     entries: list[_MemoryListEntry]
-    truncated: bool  # true if more entries exist beyond `limit`
+    # true when more rows matched than `limit`, or, on a list at another time, when the
+    # page ended before the end of the scope
+    truncated: bool
     # Rows this page read from `offset` before the authority dropped any: the next page's
     # offset is `offset + rows_read`, which `len(entries)` understates when rows were dropped.
     rows_read: int = 0
@@ -1002,6 +1042,13 @@ class MemoryListOutput(BaseModel):
     hidden: int = 0
     # A sentence naming those hidden rows and the flag that lists them; '' otherwise.
     hidden_hint: str = ""
+    # What a list at another time covers and what it may leave out; only on an answer
+    # to a request that sent a time field. Such an answer is in key order and carries
+    # no counts: `total`, `today` and `hidden` are 0.
+    coverage: Coverage | None = None
+    # On a list at another time, the position after this page: send it as `cursor` with
+    # the same time fields and filters. Set exactly when `truncated` is true.
+    next_cursor: str | None = None
 
 
 # ============================================================

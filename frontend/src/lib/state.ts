@@ -442,6 +442,9 @@ export interface AppState {
    *  application of the URL's view nor Back/Forward; the shell's scroll reset and its
    *  focus move key on it. */
   navSeq: number;
+  /** Counts the writes of the address's past-time fields, which are no navigation: every
+   *  reader of the two fields is drawn again by one (`usePastTime`). */
+  pastTimeSeq: number;
   /** What the latest navigation's arrival says, when not just the page's title. */
   navNote: string | null;
   /** The element the latest navigation's arrival focuses (`NavOptions.arriveFocus`). */
@@ -559,6 +562,7 @@ export const useStore = create<AppState>((set, get) => ({
   setLinkOpened: (linkOpened) => set({ linkOpened }),
   view: "memories",
   navSeq: 0,
+  pastTimeSeq: 0,
   navNote: null,
   arriveFocus: null,
   inspectedMemoryKey: null,

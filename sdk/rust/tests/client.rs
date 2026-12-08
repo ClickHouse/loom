@@ -913,7 +913,10 @@ async fn op_without_coverage_does_not_raise() {
             "memory.get",
             json!({"memory_key": "key", "known_as_of": null}),
         ),
-        ("memory.list", json!({"as_of": "2030-01-01T00:00:00Z"})),
+        (
+            "memory.search",
+            json!({"query": "q", "as_of": "2030-01-01T00:00:00Z"}),
+        ),
     ] {
         let server = Server::new(vec![response(200, json!({"found": true}), "")]);
         let served = server
