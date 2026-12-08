@@ -94,6 +94,7 @@ export function Spending() {
   useAbortableEffect(
     (signal, live) => {
       setNsRowRead("pending");
+      if (!identity.namespace) return;
       getNamespace({ org: identity.org, namespace: identity.namespace }, { signal })
         .then((n) => {
           if (!live()) return;
@@ -170,14 +171,16 @@ export function Spending() {
     (signal, live) => {
       setBudget(null);
       setOrgBudget(null);
-      // The sidebar's poll and this page share one read.
-      sharedBudgetStatus({ org: identity.org, namespace: identity.namespace })
-        .then((b) => {
-          if (live()) setBudget(b);
-        })
-        .catch(() => {
-          if (live()) setBudget(null);
-        });
+      // The sidebar's poll and this page share one read. With no namespace picked there is no
+      // namespace's cap to show or edit; the org's spend still shows.
+      if (identity.namespace)
+        sharedBudgetStatus({ org: identity.org, namespace: identity.namespace })
+          .then((b) => {
+            if (live()) setBudget(b);
+          })
+          .catch(() => {
+            if (live()) setBudget(null);
+          });
       getOrgBudgetStatus({ org: identity.org }, { signal })
         .then((b) => {
           if (live()) setOrgBudget(b);
