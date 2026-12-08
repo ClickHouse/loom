@@ -960,6 +960,19 @@ async def _conversation_threads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """namespace.register_category with a precondition: the read of the live category,
+    which a register without one never makes."""
+    from server.identity.api.models_namespace_catalog import NamespaceRegisterCategoryInput
+    from server.identity.app.namespace_catalog import handle_namespace_register_category
+
+    await handle_namespace_register_category(
+        NamespaceRegisterCategoryInput(
+            org=ORG, namespace=NS, name="ticket", if_match_sha256="absent"
+        )
+    )
+
+
 async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
     from server.tasks.store import budget_notifications
 
@@ -1563,6 +1576,15 @@ def cases() -> list[Case]:
             "server.knowledge.app.conversations",
             _conversation_threads,
             {"fields": (None, ["msg_count"], ["last_role"]), "agent": ("*", AGENT)},
+            rows=_HANDLER_ROWS,
+        )
+    )
+    out.append(
+        Case(
+            "handlers.category_guard",
+            "server.identity.app.namespace_catalog",
+            _category_guard,
+            {},
             rows=_HANDLER_ROWS,
         )
     )

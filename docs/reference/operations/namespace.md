@@ -406,11 +406,13 @@ Register a category in a namespace.
 | `name` | `str` | required | The category's name; its id derives from it, so registering a name again updates it. |
 | `description` | `str` | `''` | One line on what belongs in the category; embedded with the name and summary. |
 | `summary` | `str` | `''` | Longer text embedded with the name; search hits show its first 280 characters. |
+| `if_match_sha256` | `str` | `''` | Refuse the write (409) unless what the caller read still holds: 'absent' for no live category of this name, or the SHA-256 of the description read; the summary is not compared, and empty checks nothing. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `category_id` | `str` | Stable 32-hex id derived from org, namespace and name. |
+| `category_id` | `str` | Stable 32-hex id derived from org, namespace and name; the live category's when nothing was written. |
 | `embedded` | `bool` | False when the embedder failed: the category is stored but `search_categories` never returns it. |
+| `written` | `bool` | False when the call wrote no row: a guarded call whose description and summary the live category already holds. |
 
 ## `namespace.register_ontology`
 

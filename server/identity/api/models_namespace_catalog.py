@@ -63,7 +63,8 @@ class NamespaceTaxonomyOutput(BaseModel):
 class NamespaceRegisterCategoryInput(BaseModel):
     """Register a category in a namespace. Its description + summary are
     embedded at registration so agents can cosine-search the registry via
-    `namespace.search_categories`. Re-registering by name updates in place."""
+    `namespace.search_categories`. Re-registering by name replaces the category, unless
+    `if_match_sha256` names what the caller read and it no longer holds."""
 
     org: str
     namespace: str
@@ -73,14 +74,22 @@ class NamespaceRegisterCategoryInput(BaseModel):
     description: str = ""
     # Longer text embedded with the name; search hits show its first 280 characters.
     summary: str = ""
+    # Refuse the write (409) unless what the caller read still holds: 'absent' for no live
+    # category of this name, or the SHA-256 of the description read; the summary is not
+    # compared, and empty checks nothing.
+    if_match_sha256: str = Field(default="", pattern=r"^(absent|[0-9a-f]{64})?$")
 
 
 class NamespaceRegisterCategoryOutput(BaseModel):
-    # Stable 32-hex id derived from org, namespace and name.
+    # Stable 32-hex id derived from org, namespace and name; the live category's when
+    # nothing was written.
     category_id: str
     # False when the embedder failed: the category is stored but `search_categories`
     # never returns it.
     embedded: bool
+    # False when the call wrote no row: a guarded call whose description and summary the
+    # live category already holds.
+    written: bool = True
 
 
 class NamespaceListCategoriesInput(BaseModel):
