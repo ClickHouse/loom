@@ -797,14 +797,18 @@ async def _check_restricted(
     repository viewer reads after the kill switch and classification check, within held
     orgs.
     The refusal text is the generic "cannot access" line so a caller learns
-    nothing about whether the namespace exists or why it was refused.
+    nothing about whether the namespace exists or why it was refused. For a token
+    that holds `platform_admin` without wielding it, it adds why the role counts as
+    writer (`with_unwielded_note`), read from the token alone.
     `LOOM_RESTRICTED_SERVE=false` refuses everyone (kill switch: the plane
     keeps ingesting, nobody reads). `grants`: the subject's cached grant map,
     when the caller already holds it, in place of a read of its own.
     """
     from server.settings import settings
 
-    refusal = PermissionError(f"principal {auth.subject!r} cannot access {org}/{namespace}")
+    refusal = PermissionError(
+        with_unwielded_note(f"principal {auth.subject!r} cannot access {org}/{namespace}", auth)
+    )
     if not settings.restricted_serve:
         raise refusal
     try:

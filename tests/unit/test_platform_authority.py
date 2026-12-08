@@ -253,6 +253,20 @@ async def test_a_refusal_says_why_a_held_platform_admin_does_not_count() -> None
         assert str(refused.value).endswith(f". {authz.UNWIELDED_NOTE}")
 
 
+async def test_the_restricted_gate_says_why_a_held_platform_admin_does_not_count(
+    role_readers: None,
+) -> None:
+    """The restricted gate's one refusal names nothing about the namespace or why; the
+    note reads the token alone, so it adds nothing about the namespace either."""
+    grants = GrantMap(ranks={"personal": grant_rank("admin")})  # the grant factor passes
+    refused_on_its_own_role = ("third-party session", "impersonated subject", "delegated token")
+    writer = replace(WIELDS["password sign-in"], roles=(Role.WRITER,))
+    for auth in (*(HOLDS_ONLY[t] for t in refused_on_its_own_role), writer):
+        with pytest.raises(PermissionError) as refused:
+            await authz._check_restricted(auth, Role.ADMIN, HOME, "personal", grants)
+        assert str(refused.value).endswith(f". {authz.UNWIELDED_NOTE}") is (auth is not writer)
+
+
 def _erasure(scope_type: str, scope_value: str) -> Awaitable[Any]:
     asked = ErasureRequestInput(
         org=HOME, scope_type=scope_type, scope_value=scope_value, requester="ops@example.com"

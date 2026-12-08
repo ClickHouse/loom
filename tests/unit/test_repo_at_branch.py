@@ -488,6 +488,8 @@ def test_only_a_code_op_reads_the_form() -> None:
 class _Auth:
     org = ORG
     subject = "sa:agent-x"
+    # What a refusal reads to say whether a role is held without being wielded: none is.
+    roles = wielded_roles = ()
 
     def can_access(self, org: str, ns: str) -> bool:
         return True

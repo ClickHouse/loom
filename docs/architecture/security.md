@@ -302,10 +302,12 @@ read `wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), th
 `/v1/whoami` lists the roles as minted, so these refusals of such a token say the role
 counts as `writer` and why (`authz.with_unwielded_note`): the gate's refusals of another
 org, of a namespace the token's claim and grants do not cover and of a role short of
-the op's; the MCP org check; the MCP refusal on a code or tracker index, which
-replaces the gate's message and adds the note from the token alone, so it reads the
-same whether or not the namespace exists (`access_refusal.refusal`); the `/v1/admin`
-gate; the collection gate; the refusals of an erasure request of a mirror and of a
+the op's; the restricted gate's one refusal (`_check_restricted`); the MCP org check;
+the MCP refusals of a namespace or collection the token may not read
+(`mcp_auth._not_accessible_result`) and on a code or tracker index
+(`access_refusal.refusal`), which take a yes or no from the gate or replace its message,
+so each adds the note from the token alone and reads the same whether or not the
+namespace exists; the `/v1/admin` gate; the collection gate; the refusals of an erasure request of a mirror and of a
 scope the token does not administer, and of an export of a user or a namespace list
 without the org-wide view; a blacklist scope; an assigned source's removal; an
 instance transfer; and the self-service repository rule. Every other refusal gives its

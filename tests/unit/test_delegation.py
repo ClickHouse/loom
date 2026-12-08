@@ -463,6 +463,28 @@ async def test_a_disabled_account_kills_the_child(world) -> None:
     assert await context_namespaces(child) == []
 
 
+@pytest.mark.asyncio
+async def test_a_creator_scim_refuses_refuses_the_child(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate's acted-for check reads SCIM for the creator behind a delegated token, on
+    an op naming a namespace and on one naming none: no later creator check repeats it."""
+    from server.auth import scim
+
+    refused: set[str] = set()
+
+    async def refuses_subject(subject: str, *, org: str, also: tuple[str, ...] = ()) -> bool:
+        return bool(refused & {subject, *also})
+
+    monkeypatch.setattr(scim, "refuses_subject", refuses_subject)
+    child = await _child(_login(), {"a": None})
+    await authz.check_authorized(child, Role.VIEWER, ORG, "a")
+    refused.add(child.creator)
+    for namespace in ("a", None):
+        with pytest.raises(authz.ActedForRefused):
+            await authz.check_authorized(child, Role.VIEWER, ORG, namespace)
+
+
 class _AccountCH:
     def __init__(self, row: dict[str, int] | None, fail: bool = False) -> None:
         self.row, self.fail, self.reads = row, fail, 0

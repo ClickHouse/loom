@@ -253,18 +253,24 @@ def test_a_collection_refusal_names_a_collection_never_a_namespace() -> None:
     assert plain.startswith("namespace 'team-x' is not in your accessible list")
 
 
-def test_an_index_refusal_says_why_a_held_platform_admin_does_not_count() -> None:
-    """The index refusal replaces the gate's message, so it carries the note itself:
-    `/v1/whoami` lists the role as minted. The note reads the token alone, so the gate's
-    refusal and the namespace screen's, which also refuses a name that does not exist,
-    say the same."""
-    session = principal(
+def _third_party_session(**fields: object) -> AuthInfo:
+    """A platform admin's session in a third-party client: the role counts as writer."""
+    return principal(
         Role.PLATFORM_ADMIN,
         org="clickhouse",
         namespaces=("personal",),
         service_account=False,
         session_id="family-1",
+        **fields,
     )
+
+
+def test_an_index_refusal_says_why_a_held_platform_admin_does_not_count() -> None:
+    """The index refusal replaces the gate's message, so it carries the note itself:
+    `/v1/whoami` lists the role as minted. The note reads the token alone, so the gate's
+    refusal and the namespace screen's, which also refuses a name that does not exist,
+    say the same."""
+    session = _third_party_session()
     writer = replace(session, roles=(Role.WRITER,))
     for op, tool, ns in (
         ("code.search", "loom_code_grep", "code-loom"),
@@ -277,3 +283,21 @@ def test_an_index_refusal_says_why_a_held_platform_admin_does_not_count() -> Non
             by_tool = mcp_auth._not_accessible_result(tool, auth, ns)["structuredContent"]["error"]
             assert by_op == by_tool
             assert by_op.endswith(f". {UNWIELDED_NOTE}") is noted, by_op
+
+
+def test_a_namespace_or_collection_refusal_says_why_a_held_platform_admin_does_not_count() -> None:
+    """The namespace screen gets a yes or no from the gate, not its message, so its own
+    refusal carries the note, read from the token alone: the same answer for a namespace or
+    collection that does not exist, whether or not the check ran, on every connection."""
+    session = _third_party_session()
+    # A scoped token's claim caps it on a collection its claim does not name.
+    scoped = _third_party_session(ns_roles=(("personal", "admin"),))
+    for holder in (session, scoped):
+        writer = replace(holder, roles=(Role.WRITER,))
+        for ns in ("team-x", "col-team-docs", "col-me-0123456789abcdef"):
+            for auth, noted in ((holder, True), (writer, False)):
+                for flags in ({}, {"unverified": True}, {"assistant": True}, {"away": True}):
+                    text = mcp_auth._not_accessible_result("loom_memory_get", auth, ns, **flags)[
+                        "structuredContent"
+                    ]["error"]
+                    assert text.endswith(f". {UNWIELDED_NOTE}") is noted, (ns, flags, text)

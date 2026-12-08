@@ -26,10 +26,12 @@ from server.core.errors import (
     register_exception_handler,
 )
 from server.core.principals import personal_name
+from server.operations.base import Role
 from server.transport import mcp
 from server.transport.mcp_refusals import classify_tool_errors
 from tests.unit._mcp_request import handle_request
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, PATH, TOOL, serve_probe
+from tests.unit.principals import principal
 
 
 @pytest.fixture
@@ -380,10 +382,8 @@ def test_a_code_index_refusal_over_mcp_is_the_same_whether_or_not_the_check_ran(
     different answer for an unverified refusal would tell it from a missing one. A
     third-party session's held platform_admin is explained alike on both."""
 
-    from server.operations.base import Role
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import mcp_auth, mcp_call
-    from tests.unit.principals import principal
 
     machine = principal(Role.WRITER, org="acme", subject="sa:agent-x")
     session = principal(
@@ -519,7 +519,6 @@ def test_the_namespace_screen_names_no_step_where_it_would_not_help(
     ns: str, kwargs: dict[str, Any]
 ) -> None:
     from server.auth.jwt import AuthInfo
-    from server.operations.base import Role
     from server.transport import mcp_auth
 
     auth = AuthInfo(
@@ -540,7 +539,7 @@ def test_a_refusal_in_another_org_never_advises_omitting_the_namespace(assistant
     validation, so the refusal there names only the grant."""
     from server.transport import mcp_auth
 
-    auth = SimpleNamespace(subject="viewer@dev", org="dev", creator=None)
+    auth = principal(Role.VIEWER, org="dev", subject="viewer@dev", service_account=False)
     home = mcp_auth._not_accessible_result("loom_memory_get", auth, "x", assistant=assistant)
     away = mcp_auth._not_accessible_result(
         "loom_memory_get", auth, "x", assistant=assistant, away=True
@@ -556,7 +555,7 @@ def test_an_unverified_plain_namespace_refusal_is_answered_as_any_other() -> Non
 
     from server.transport import mcp_auth
 
-    auth = SimpleNamespace(subject="viewer@dev", org="dev", creator=None)
+    auth = principal(Role.VIEWER, org="dev", subject="viewer@dev", service_account=False)
     checked = mcp_auth._not_accessible_result("loom_memory_get", auth, "other")
     unverified = mcp_auth._not_accessible_result("loom_memory_get", auth, "other", unverified=True)
     assert unverified == checked
@@ -654,7 +653,7 @@ def test_an_unverified_role_or_collection_refusal_over_mcp_is_retryable() -> Non
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import mcp_auth, mcp_call
 
-    auth = SimpleNamespace(subject="viewer@dev", org="dev", creator=None)
+    auth = principal(Role.VIEWER, org="dev", subject="viewer@dev", service_account=False)
     failed = PermissionError("grants could not be read")
     failed.unverified = True  # type: ignore[attr-defined]
     role = mcp_call._forbidden_result(OPERATIONS_BY_NAME["memory.set"], failed, auth, "dev", "a")

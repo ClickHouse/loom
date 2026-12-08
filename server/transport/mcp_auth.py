@@ -91,9 +91,11 @@ def _not_accessible_result(
     noun = "collection" if collection else "namespace"
     not_listed = f"{noun} {ns!r} is not in your accessible list."
     if sharing.is_personal(ns):
-        return _refusal_body(not_listed, ns)
+        return _refusal_body(not_listed, ns, auth)
     if unverified and collection:
-        return _refusal_body(not_listed, ns, **unverified_class("NAMESPACE_NOT_ACCESSIBLE", True))
+        return _refusal_body(
+            not_listed, ns, auth, **unverified_class("NAMESPACE_NOT_ACCESSIBLE", True)
+        )
     creator = ""
     if collection:
         # A delegated token's creator needs the role too, as the gate says.
@@ -108,6 +110,7 @@ def _not_accessible_result(
                 f" {getattr(auth, 'subject', '')!r} must hold a grant of at least viewer on it or"
                 f" a collection above it (directly, through a group or to everyone).{creator}",
                 ns,
+                auth,
             )
     msg = f"{noun} {ns!r} is not in your accessible list and you don't have an active grant on it."
     grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
@@ -139,11 +142,18 @@ def _not_accessible_result(
                 else "your namespaces"
             )
             msg += f" {omit} (loom_search reads {reads}), or request {grant}.{creator}"
-        return _refusal_body(msg, ns, next=NAMESPACE_NEXT)
-    return _refusal_body(msg, ns)
+        return _refusal_body(msg, ns, auth, next=NAMESPACE_NEXT)
+    return _refusal_body(msg, ns, auth)
 
 
-def _refusal_body(msg: str, ns: str, **extra: Any) -> dict[str, Any]:
+def _refusal_body(msg: str, ns: str, auth: AuthInfo | None, **extra: Any) -> dict[str, Any]:
+    """The screen's refusal. The screen gets a yes or no from the gate, not its message, so
+    it says itself when the token holds a `platform_admin` it does not wield
+    (`authz.with_unwielded_note`): from the token alone, so the answer is the same whether
+    or not the namespace exists."""
+    from server.auth.authz import with_unwielded_note
+
+    msg = with_unwielded_note(msg, auth)
     body = {"error": msg, "code": "NAMESPACE_NOT_ACCESSIBLE", "namespace": ns, **extra}
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
 

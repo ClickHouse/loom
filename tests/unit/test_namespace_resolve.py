@@ -95,6 +95,8 @@ def test_a_restricted_namespace_is_never_suggested_to_an_outsider(
 class _Auth:
     org = "clickhouse"
     subject = "sa:agent-x"
+    # What a refusal reads to say whether a role is held without being wielded: none is.
+    roles = wielded_roles = ()
 
     def __init__(self, readable: set[str]) -> None:
         self.readable = readable
