@@ -114,9 +114,13 @@ rows.
 | `requires_approval` | `true`, `false`                                 | Read only under `inherit`: every join then waits for an admin (`grants.approve`).                                                         |
 | `classification`    | `standard` (default), `restricted`              | Switches every widening default off (below).                                                                                              |
 
-On an `open` namespace a `viewer` join is active at once and a `writer` or `admin` join
-is pending until an admin approves it; on `approval` every join is pending; `closed`
-refuses joins.
+On an `open` namespace a `viewer` join is active at once and a `writer` or `admin` join is
+pending until an admin approves it; on `approval` every join is pending; `closed` refuses
+joins. A namespace whose directory row is restricted admits nobody at once: unless its
+rule is `closed`, a join for more than a caller holds there is pending, as on `approval`,
+and to a caller with no grant or request there `namespace.join` answers as for an absent
+name, except on a repository whose rule resolves to `approval`, where their join is
+pending too.
 
 A **restricted** namespace (`classification=restricted` on its directory row, or on its
 entry in `LOOM_CODE_REPOS_JSON`) admits a call only when the token belongs to the

@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
@@ -30,6 +31,7 @@ from server.erasure.store.mutations import (
 from server.erasure.store.predicates import (
     COPY_RULE_NS_EQ,
     CORRECTION_DECIDED,
+    CORRECTION_IDS,
     CORRECTION_PEOPLE,
     LABEL_ACTOR,
     MISS_ASKER,
@@ -40,6 +42,7 @@ from server.erasure.store.predicates import (
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
     RECEIPT_READER_UP_TO,
+    REMINDER_ACCOUNTS,
     REPORT_FILED,
     REPORT_MAINTAINED,
     REPORT_REASON_BY,
@@ -600,19 +603,38 @@ _CORRECTION_SCRUB = (
 async def delete_corrections_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every version of the corrections that rest on the user: opened by them, on a report
-    they filed or a row stored for them, or under their user id. On a correction the user
-    only decided, every version loses their name and their words; the rest stays. Runs
-    inside the corrections' write fence, after any write in flight, and counts in
-    sequence: a replica behind an acknowledged correction counts none."""
+    """Every version of the corrections that rest on the user in any version: opened by
+    them, on a report they filed or a row stored for them, or under their user id. A
+    stage adds the people of the records it read, so a version stored before it names
+    none of them: the corrections are read first and deleted by id, never by the names
+    on each version. On a correction the user only decided, every version loses their
+    name and their words; the rest stays. Runs inside the corrections' write fence,
+    after any write in flight, and reads in sequence: a replica behind an acknowledged
+    correction finds none."""
+    client = ch or _default_client()
     params = {"spellings": list(spellings)}
     where = f"org = {{org:String}} AND {CORRECTION_DECIDED}"
     async with lease_writes.fenced(correction_writer_lease_name(org), ch=ch) as uncertain:
         uncertain(True)
         with sequential_reads():
-            n = await delete_scoped(
-                "loom.corrections", org=org, scope_where=CORRECTION_PEOPLE, params=params, ch=ch
+            resting = await client.query_all(
+                "SELECT DISTINCT namespace, correction_id FROM loom.corrections"
+                f" WHERE org = {{org:String}} AND {CORRECTION_PEOPLE}",
+                params={"org": org, **params},
             )
+            # Sorted: the mutation's tag hashes the values bound, so a rerun over the
+            # same corrections matches its own pending mutation.
+            ids = sorted((str(r["namespace"]), str(r["correction_id"])) for r in resting)
+            n = 0
+            for pairs in chunks(ids):
+                # The ids are bound: a mutation takes no subquery.
+                n += await delete_scoped(
+                    "loom.corrections",
+                    org=org,
+                    scope_where=CORRECTION_IDS,
+                    params={"pairs": pairs},
+                    ch=ch,
+                )
             n += await count_then_mutate(
                 "loom.corrections",
                 count_where=where,
@@ -861,7 +883,11 @@ async def delete_memory_webhook_outbox_by_user(
 _TASK_TABLES = ("loom.tasks", "loom.task_events")
 
 
-async def delete_task_events_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+@asynccontextmanager
+async def _tasks_writer_lease(org: str, ch: _CHClient | None) -> AsyncIterator[None]:
+    """The lease the org's budget-warning writer fences its `loom.task_events` rows with,
+    held for one erasure step: a warning in flight would land behind the step's mutation.
+    A caller's task write does not take it. Not held: the step is retried."""
     async with leases.holding(
         writer_lease_name(org),
         ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
@@ -870,6 +896,11 @@ async def delete_task_events_by_user(org: str, user_id: str, *, ch: _CHClient | 
     ) as held:
         if not held:
             raise BackendUnavailableError("budget warning writes have not settled; retry erasure")
+        yield
+
+
+async def delete_task_events_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+    async with _tasks_writer_lease(org, ch):
         return await delete_scoped(
             "loom.task_events", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
         )
@@ -880,15 +911,27 @@ async def delete_tasks_by_namespace(
 ) -> int:
     """Task briefs, notes and outcomes quote code and issue text.
     Both tables key on the inbox's owner namespace."""
-    async with leases.holding(
-        writer_lease_name(org),
-        ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
-        wait_s=30,
-        ch=ch,
-    ) as held:
-        if not held:
-            raise BackendUnavailableError("budget warning writes have not settled; retry erasure")
+    async with _tasks_writer_lease(org, ch):
         return await _delete_many(_TASK_TABLES, org, NS_EQ, {"ns": namespace}, ch)
+
+
+async def delete_reminder_tasks_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row version of every reminder task whose brief names the user under any of
+    their spellings (`REMINDER_ACCOUNTS`), in every namespace of the org: one mutation by
+    predicate, under the lease `delete_tasks_by_namespace` holds. A reminder's events
+    stay: they hold no brief."""
+    async with _tasks_writer_lease(org, ch):
+        return await delete_scoped(
+            "loom.tasks",
+            org=org,
+            scope_where=REMINDER_ACCOUNTS,
+            # Sorted, as the label scrub's: a rerun's tag then matches its own pending
+            # mutation.
+            params={"spellings": sorted(set(spellings))},
+            ch=ch,
+        )
 
 
 _LEARNINGS_TABLES = ("loom.learnings_supporters", "loom.learnings_queue")

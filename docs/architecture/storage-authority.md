@@ -111,6 +111,12 @@ The memory and audit inserts are separate; a process loss between them is not an
 atomic transaction. Postgres commits the revision receipt and delivery debt with the row.
 These follow-up sequences and the high-sensitivity fence finish despite repeated
 request cancellation, and propagate the original cancellation once they finish.
+A fence over many keys takes them in waves: when no key of a wave is held, one holder
+takes the whole wave with one read and one strict insert, which lands every key or none,
+and releases it with one delete. A wave with a key another holder keeps live is refused
+after that read, as that key alone would be, and admission retries it; a wave whose held
+key is stale is taken key by key, which takes that key over. The names are the same
+either way, so an eraser or an older build taking one key sees the wave.
 Holder release uses bounded waves too, so a batch does not exhaust its own connection
 pool during cleanup. Large ClickHouse namespace restores insert bounded batches to
 keep admission inside each batch's lease budget.

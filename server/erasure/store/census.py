@@ -37,6 +37,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     RECEIPT_READER_UP_TO,
+    REMINDER_ACCOUNTS,
     REPORT_PERSON,
     STEWARD_OR_ACTOR,
     UID,
@@ -492,8 +493,11 @@ _CENSUS: tuple[Substrate, ...] = (
     # user's erasure does not reach a draft.
     Substrate("loom.knowledge_suite_drafts", "1", None, "knowledge_suites.delete", None),
     # Task inbox plane: the brief and the notes quote source
-    # and issue text; keyed on the inbox's owner namespace, no user axis.
-    Substrate("loom.tasks", "is_deleted = 0", None, "tasks.delete", None),
+    # and issue text; keyed on the inbox's owner namespace. Its user axis is the
+    # reminder task, whose brief names the accounts that should act.
+    Substrate(
+        "loom.tasks", "is_deleted = 0", REMINDER_ACCOUNTS, "tasks.delete", "tasks.reminder_delete"
+    ),
     Substrate("loom.task_events", "1", UID, "tasks.delete", "tasks.delete", final=False),
     Substrate("loom.agent_runs", "1", UID, "agent_runs.delete", "agent_runs.delete"),
     Substrate("loom.operator_edges", LIVE, None, "curation.tombstone", None),

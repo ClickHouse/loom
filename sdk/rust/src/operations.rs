@@ -2677,6 +2677,84 @@ impl crate::Client {
         self.call("knowledge.corrections.get", &request, options)
             .await
     }
+    /// Call `knowledge.corrections.list`.
+    pub async fn knowledge_corrections_list(
+        &self,
+        request: crate::KnowledgeCorrectionsListInput,
+    ) -> Result<crate::KnowledgeCorrectionsListOutput, crate::Error> {
+        self.knowledge_corrections_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.corrections.list` with per-request options and metadata.
+    pub async fn knowledge_corrections_list_with_options(
+        &self,
+        request: crate::KnowledgeCorrectionsListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCorrectionsListOutput>, crate::CallFailure> {
+        self.call("knowledge.corrections.list", &request, options)
+            .await
+    }
+    /// Call `knowledge.corrections.cancel`.
+    pub async fn knowledge_corrections_cancel(
+        &self,
+        request: crate::KnowledgeCorrectionsCancelInput,
+    ) -> Result<crate::KnowledgeCorrectionsCancelOutput, crate::Error> {
+        self.knowledge_corrections_cancel_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.corrections.cancel` with per-request options and metadata.
+    pub async fn knowledge_corrections_cancel_with_options(
+        &self,
+        request: crate::KnowledgeCorrectionsCancelInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCorrectionsCancelOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.corrections.cancel", &request, options)
+            .await
+    }
+    /// Call `knowledge.corrections.checkpoint`.
+    pub async fn knowledge_corrections_checkpoint(
+        &self,
+        request: crate::KnowledgeCorrectionsCheckpointInput,
+    ) -> Result<crate::KnowledgeCorrectionsCheckpointOutput, crate::Error> {
+        self.knowledge_corrections_checkpoint_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.corrections.checkpoint` with per-request options and metadata.
+    pub async fn knowledge_corrections_checkpoint_with_options(
+        &self,
+        request: crate::KnowledgeCorrectionsCheckpointInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCorrectionsCheckpointOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.corrections.checkpoint", &request, options)
+            .await
+    }
+    /// Call `knowledge.corrections.close`.
+    pub async fn knowledge_corrections_close(
+        &self,
+        request: crate::KnowledgeCorrectionsCloseInput,
+    ) -> Result<crate::KnowledgeCorrectionsCloseOutput, crate::Error> {
+        self.knowledge_corrections_close_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.corrections.close` with per-request options and metadata.
+    pub async fn knowledge_corrections_close_with_options(
+        &self,
+        request: crate::KnowledgeCorrectionsCloseInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCorrectionsCloseOutput>, crate::CallFailure> {
+        self.call("knowledge.corrections.close", &request, options)
+            .await
+    }
     /// Call `knowledge.citations.check`.
     pub async fn knowledge_citations_check(
         &self,

@@ -20,6 +20,16 @@ Then it writes from each build and reads from the other, and checks:
   answered with that document as one unscored hit by a build that knows the
   field and named in `ignored_args` by one that does not, and neither refuses
   the request;
+- the second page of that search, read with the `next_cursor` of a build that
+  knows `cursor`, holds the older of two documents and not the newer from a
+  build that knows the field, and is named in `ignored_args` by one that does
+  not;
+- a lexical `knowledge.search` on N over a namespace whose one document N-1
+  added answers that document as a hit: the chunk length N ranks with is
+  computed by ClickHouse for the insert of a build that does not name it;
+- a row link of a pair of entities that N-1 inserts, and then deletes by
+  making its row `high` over one of them, enters and leaves the `by_fact`
+  projection N's migration put on `loom.entity_edge_rows`;
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -82,6 +92,15 @@ CARRY_ACK_WAIT_S = 120.0
 NEXT_BUNDLE_LINE = '\nconsole.debug("mixed-version gate: the N+1 bundle");\n'
 # How long a published asset or a settled lease may take to show.
 SETTLE_S = 90.0
+# How long a build may take to answer an op.
+CALL_TIMEOUT_S = 60.0
+# The most of a build's log a failed call prints.
+LOGGED_MAX = 20000
+# Where the record after a request's last one starts. uvicorn's `ERROR:` is left out:
+# the traceback under it belongs to the request above.
+_LOG_LINE = re.compile(r"^(?:\[req=|\d{4}-\d\d-\d\d |INFO:)", re.MULTILINE)
+# How long a row link written or deleted beside a response may take to show.
+LINK_WAIT_S = 30.0
 
 
 _PORTS: list[int] = []
@@ -307,13 +326,37 @@ class Server:
     def tail(self, n: int = 6000) -> str:
         return self.log.read_text(errors="replace")[-n:] if self.log.exists() else ""
 
+    def logged(self, request_id: str) -> str:
+        """What this build logged for `request_id`, through the traceback under its
+        last line; the end of the log when it logged nothing for it."""
+        text = self.log.read_text(errors="replace") if self.log.exists() else ""
+        first, last = text.find(request_id), text.rfind(request_id)
+        if first < 0:
+            return self.tail()
+        start = text.rfind("\n", 0, first) + 1
+        end = text.find("\n", last)
+        after = _LOG_LINE.search(text, end + 1) if end >= 0 else None
+        return text[start : after.start() if after else len(text)][-LOGGED_MAX:]
+
     def call(self, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
-        r = httpx.post(
-            f"{self.url}/v1/{op}",
-            json=body,
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=60,
-        )
+        """The op's answer. A build that answers 5xx or not at all fails the call with
+        what it logged for the request: the reply names only the request id."""
+        request_id = uuid.uuid4().hex
+        try:
+            r = httpx.post(
+                f"{self.url}/v1/{op}",
+                json=body,
+                headers={"Authorization": f"Bearer {token}", "X-Request-Id": request_id},
+                timeout=CALL_TIMEOUT_S,
+            )
+        except httpx.TimeoutException as e:
+            raise AssertionError(
+                f"{self.name} {op}: no answer in {CALL_TIMEOUT_S:.0f} s\n{self.logged(request_id)}"
+            ) from e
+        if r.status_code >= 500:
+            raise AssertionError(
+                f"{self.name} {op}: {r.status_code} {r.text[:400]}\n{self.logged(request_id)}"
+            )
         if r.status_code != 200:
             raise AssertionError(f"{self.name} {op}: {r.status_code} {r.text[:400]}")
         return dict(r.json())
@@ -367,8 +410,10 @@ class Scenario:
         if not cond:
             self.failures.append(what)
 
-    def call(self, build: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
-        return self.builds[build].call(self.token, op, body)
+    def call(
+        self, build: str, op: str, body: dict[str, Any], token: str | None = None
+    ) -> dict[str, Any]:
+        return self.builds[build].call(token or self.token, op, body)
 
     def get(self, build: str, key: str) -> dict[str, Any]:
         out = self.call(build, "memory.get", {**self.ident, "memory_key": key})
@@ -385,6 +430,9 @@ class Scenario:
         self.unknown_column_survives(ids)
         self.live_selection_across()
         self.search_by_date_across()
+        self.search_cursor_across()
+        self.stored_length_across()
+        self.links_by_fact_maintained()
         self.newer_ledger_warns()
         self.analysis_across()
         self.sign_in_across()
@@ -482,6 +530,7 @@ class Scenario:
             self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
         except AssertionError as e:
             print(f"  {e}")
+            self.check(False, "N answers knowledge.add")
         for label in self.builds:
             try:
                 out = self.call(label, "knowledge.search", search)
@@ -495,6 +544,110 @@ class Scenario:
                 ordered or ignored,
                 f"{label} orders a search by date or names order in ignored_args",
             )
+
+    def search_cursor_across(self) -> None:
+        """The second page of a lexical `knowledge.search` with `order: "recent"` over
+        two documents N wrote, read with the `next_cursor` N answers for a page of one:
+        a build that knows `cursor` answers the older document and not the newer, a
+        build that does not names `cursor` in `ignored_args`, where the caller stops.
+        Neither refuses, and neither answers the first page again in silence."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        newer, older = "gate://cursor-newer", "gate://cursor-older"
+        search = {
+            **scope,
+            "query": "lighthouse",
+            "search_mode": "lexical",
+            "order": "recent",
+            "namespace_scope": "this",
+            "top_k": 1,
+        }
+        cursor = None
+        try:
+            for uri, at in ((newer, "2024-03-20T09:00:00Z"), (older, "2024-03-10T09:00:00Z")):
+                text = f"The lighthouse keeper logs the tide for {uri}."
+                document = {"source_uri": uri, "content": text, "source_modified_at": at}
+                self.call("N", "knowledge.add", {**scope, **document})
+            cursor = self.call("N", "knowledge.search", search).get("next_cursor")
+        except AssertionError as e:
+            print(f"  {e}")
+        self.check(bool(cursor), "N answers a next_cursor for a page of one of two documents")
+        if not cursor:
+            return
+        for label in self.builds:
+            try:
+                out = self.call(label, "knowledge.search", {**search, "cursor": cursor})
+            except AssertionError as e:
+                print(f"  {e}")
+                out = {}
+            served = [hit.get("source_uri") for hit in out.get("results") or []]
+            continued = served == [older]
+            ignored = "cursor" in (out.get("ignored_args") or [])
+            self.check(
+                continued or ignored,
+                f"{label} continues a search after its cursor or names cursor in ignored_args",
+            )
+
+    def stored_length_across(self) -> None:
+        """A lexical `knowledge.search` on N over a namespace whose one document N-1
+        added: N answers the document as a hit. N ranks with the mean of the stored chunk
+        length, which ClickHouse computes for the insert of a build that does not name
+        the column. A length of 0 gives a mean of 0, and then the search has no hit. The
+        namespace holds no other document, whose length would give a mean above 0."""
+        scope = {"org": self.org, "namespace": "mixed-stats"}
+        token = mint(self.org, scope["namespace"])
+        uri = "gate://stored-length"
+        text = "The tide gauge at the breakwater reports every six minutes."
+        search = {
+            **scope,
+            "query": "breakwater",
+            "search_mode": "lexical",
+            "namespace_scope": "this",
+        }
+        try:
+            document = {**scope, "source_uri": uri, "content": text}
+            self.call("N-1", "knowledge.add", document, token)
+            out = self.call("N", "knowledge.search", search, token)
+        except AssertionError as e:
+            print(f"  {e}")
+            out = {}
+        served = [hit.get("source_uri") for hit in out.get("results") or []]
+        self.check(served == [uri], "N ranks a lexical search over a document N-1 added")
+
+    def links_by_fact_maintained(self) -> None:
+        """N-1 writes a row naming two entities, then makes it `high` naming one of
+        them, which deletes the pair's row link with a lightweight `DELETE`. The link
+        is in the `by_fact` projection N's migration added after the first write and
+        in none of its parts after the second. Both run beside the response and
+        fail open there, so the gate reads the projection and not the reply."""
+        body = {**self.ident, "memory_key": "links/by-fact", "value": "Ana pilots in Porto"}
+        for write, held, what in (
+            ({"entities": ["Ana", "Porto"]}, 1, "insert of a row link enters"),
+            ({"entities": ["Ana"], "sensitivity": "high"}, 0, "delete of a row link leaves"),
+        ):
+            try:
+                self.call("N-1", "memory.set", {**body, **write})
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, "N-1 answers memory.set")
+            self.check(
+                self.links_in_projection(("ana", "porto"), held),
+                f"N-1's {what} the by_fact projection",
+            )
+
+    def links_in_projection(self, pair: tuple[str, str], want: int) -> bool:
+        """Whether the `by_fact` projection of `loom.entity_edge_rows` comes to hold
+        `want` links of `pair` in the gate's org within LINK_WAIT_S."""
+        deadline = time.monotonic() + LINK_WAIT_S
+        while True:
+            held = sql(
+                self.ch_port,
+                "SELECT count() FROM mergeTreeProjection(loom, entity_edge_rows, by_fact) "
+                "WHERE org = {org:String} AND (entity_a, entity_b) = ({a:String}, {b:String})",
+                {"org": self.org, "a": pair[0], "b": pair[1]},
+            )
+            if held == str(want) or time.monotonic() > deadline:
+                return held == str(want)
+            time.sleep(0.5)
 
     def absence_precondition_across(self) -> None:
         for label in ("N", "N-1"):
@@ -511,7 +664,7 @@ class Scenario:
                 f"{srv.url}/v1/memory.set",
                 json=body,
                 headers={"Authorization": f"Bearer {self.token}"},
-                timeout=60,
+                timeout=CALL_TIMEOUT_S,
             )
             self.check(
                 reply.status_code == 200 if label == "N" else reply.status_code in (200, 409),
@@ -531,7 +684,7 @@ class Scenario:
                 f"{srv.url}/v1/memory.set",
                 json={**body, "value": {"clobbered": True}},
                 headers={"Authorization": f"Bearer {self.token}"},
-                timeout=60,
+                timeout=CALL_TIMEOUT_S,
             )
             self.check(changed.status_code == 409, f"{label} refuses absence when a row exists")
             other = "N-1" if label == "N" else "N"
@@ -679,7 +832,7 @@ class Scenario:
                         "sql": f"SELECT count() FROM loom.{table}",
                     },
                     headers={"Authorization": f"Bearer {self.token}"},
-                    timeout=60,
+                    timeout=CALL_TIMEOUT_S,
                 )
                 self.check(response.status_code == 422, f"{label} cannot read physical {table}")
             ledger = self.call(
@@ -706,7 +859,7 @@ class Scenario:
                 f"{self.builds[label].url}/v1/insights.query",
                 json=body,
                 headers={"Authorization": f"Bearer {self.token}"},
-                timeout=60,
+                timeout=CALL_TIMEOUT_S,
             )
             if r.status_code == 200 or time.monotonic() > deadline:
                 return r.status_code == 200
@@ -1021,29 +1174,32 @@ def main(argv: list[str] | None = None) -> int:
     servers: list[Server] = []
     try:
         with clickhouse(args.keep) as ch_port:
-            old = Server("base", base_tree(base, work / "base"), ch_port, work)
-            new = Server("head", ROOT, ch_port, work)
-            nxt = Server("next", worktree_copy(work / "next"), ch_port, work)
-            servers += [old, new, nxt]
-            print(f"next carries {add_noop_migration(nxt.tree)}")
-            if build_frontend(ROOT):
-                print("dashboard bundles: base, head, and head with one line more")
-                build_frontend(old.tree)
-                with (nxt.tree / "frontend" / "src" / "main.tsx").open("a") as f:
-                    f.write(NEXT_BUNDLE_LINE)
-                build_frontend(nxt.tree, node_modules=ROOT / "frontend" / "node_modules")
-            print(f"base {base[:12]} boots on an empty ClickHouse")
-            old.start()
-            print("head boots and applies its migrations")
-            new.start()
-            print("base restarts on head's schema")
-            old.restart()
-            nxt.start()
-            failures = Scenario(old, new, nxt, ch_port).run_all()
-    except Exception:
-        for s in servers:
-            print(f"--- {s.name} log tail ---\n{s.tail()}")
-        raise
+            try:
+                old = Server("base", base_tree(base, work / "base"), ch_port, work)
+                new = Server("head", ROOT, ch_port, work)
+                nxt = Server("next", worktree_copy(work / "next"), ch_port, work)
+                servers += [old, new, nxt]
+                print(f"next carries {add_noop_migration(nxt.tree)}")
+                if build_frontend(ROOT):
+                    print("dashboard bundles: base, head, and head with one line more")
+                    build_frontend(old.tree)
+                    with (nxt.tree / "frontend" / "src" / "main.tsx").open("a") as f:
+                        f.write(NEXT_BUNDLE_LINE)
+                    build_frontend(nxt.tree, node_modules=ROOT / "frontend" / "node_modules")
+                print(f"base {base[:12]} boots on an empty ClickHouse")
+                old.start()
+                print("head boots and applies its migrations")
+                new.start()
+                print("base restarts on head's schema")
+                old.restart()
+                nxt.start()
+                failures = Scenario(old, new, nxt, ch_port).run_all()
+            except Exception:
+                # Read while ClickHouse is up: once it is removed, every log ends in
+                # the build's failed reconnects, not in what failed the gate.
+                for s in servers:
+                    print(f"--- {s.name} log tail ---\n{s.tail()}")
+                raise
     finally:
         for s in servers:
             s.stop()

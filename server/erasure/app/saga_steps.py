@@ -207,6 +207,14 @@ async def _step_scrub_stewardship_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.scrub_stewardship_by_user(org, await folded_spellings(org, user_id))
 
 
+async def _step_delete_reminder_tasks_by_user(org: str, user_id: str) -> int:
+    """The reminder tasks whose brief names the user, under every spelling the directory
+    ties to them."""
+    return await ledger_steps.delete_reminder_tasks_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
     """Every grant naming the user as a principal, `user:<user_id>`, revoked
     (which moves the watermark) and then deleted; then the user's id off the
@@ -446,6 +454,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
+    # The reminder tasks whose brief names the user. A transition a person makes after
+    # the step can write a row version that still holds the brief: the census counts it,
+    # and a resumed saga runs the step again.
+    ("tasks.reminder_delete", _step_delete_reminder_tasks_by_user),
     ("groups.remove_member", _step_remove_from_groups_by_user),
     ("personal.retire", _step_retire_personal_collection_by_user),
     ("collections.forget_owner", _step_forget_collection_owner_by_user),

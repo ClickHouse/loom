@@ -46,7 +46,7 @@ from server.settings import settings
 BUNDLES = ("export", "upload")
 # The migration that adds the transfer tables; an older replica's erasure saga has no step
 # for them, so no bundle is stored while one serves in any deployment kind.
-TRANSFERS_MIGRATION = 151  # tests/unit/test_instance_transfers.py ties it to the file
+TRANSFERS_MIGRATION = 154  # tests/unit/test_instance_transfers.py ties it to the file
 
 
 def lease_name(transfer_id: str) -> str:
@@ -259,7 +259,7 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
     else:
         row = await _get(inp.transfer_id)
         if row["kind"] == "upload" and row["status"] == "failed":
-            raise _upload_failed(row)  # a part, or the last one again, answered as stored
+            raise _upload_failed(row)  # its failure, not the failed row as if stored
         ended = row["kind"] == "upload" and row["status"] != "receiving"
         if ended and inp.last and inp.seq == row["parts"] - 1:
             return transfer(row)  # the last part again, its answer lost

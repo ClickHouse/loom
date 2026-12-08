@@ -317,6 +317,22 @@ def test_a_slow_keeper_refuses_and_recovers(ch_client: Any) -> None:
     assert measured["refused"] >= 1 and measured["admitted_late"] >= 10
 
 
+def test_one_absent_proof_is_five_statements_and_two_keeper_writes(ch_client: Any) -> None:
+    """Fails when a proof sends a statement more than its five (one for a set latch,
+    three for `ensure`), when a real ClickHouse refuses one of its joined reads, when a
+    read lists the keys of a KeeperMap table instead of getting its own, or when anything
+    but the barrier and the release writes to Keeper."""
+    measured = _child(ch_client, "statements")
+    absent = measured["absent"]
+    assert [kind for kind, _, _ in absent] == ["Select", "Insert", "Select", "Alter", "Select"]
+    # The barrier and the release each write to Keeper; no read does, and none lists.
+    assert [wrote > 0 for _, _, wrote in absent] == [False, True, False, True, False]
+    assert [kind for kind, _, _ in measured["set"]] == ["Select"]
+    assert [kind for kind, _, _ in measured["ensure"]] == ["Select", "Insert", "Select"]
+    every = absent + measured["set"] + measured["ensure"]
+    assert not [lists for _, lists, _ in every if lists]
+
+
 # ---- the child ----------------------------------------------------------------------
 
 
@@ -469,8 +485,9 @@ async def _fault(client: CHClient, relay: _Relay, mode: str) -> dict[str, Any]:
     if mode == "black_hole":
         relay.hole = True
     else:
-        # Six KeeperMap statements a proof: none ends inside its deadline.
-        relay.keeper_delay = 1.2
+        # Five KeeperMap statements a proof, 7.5 seconds of delay: none ends inside its
+        # deadline.
+        relay.keeper_delay = 1.5
     await asyncio.sleep(6)
     relay.hole, relay.keeper_delay = False, 0.0
     ended = time.monotonic()
@@ -497,6 +514,50 @@ async def _fault(client: CHClient, relay: _Relay, mode: str) -> dict[str, Any]:
     }
 
 
+_SENT = (
+    "SELECT toString(query_kind) AS kind, ProfileEvents['ZooKeeperList'] AS lists, "
+    "ProfileEvents['ZooKeeperCreate'] + ProfileEvents['ZooKeeperRemove'] "
+    "+ ProfileEvents['ZooKeeperSet'] + ProfileEvents['ZooKeeperMultiWrite'] AS wrote "
+    "FROM system.query_log WHERE type = 'QueryFinish' AND event_date >= yesterday() "
+    "AND current_database = {db:String} "
+    "AND (log_comment = {tag:String} OR startsWith(log_comment, concat({tag:String}, ' '))) "
+    "AND query_start_time_microseconds >= fromUnixTimestamp64Micro({since:Int64}) "
+    "AND query_start_time_microseconds < fromUnixTimestamp64Micro({until:Int64}) "
+    "ORDER BY query_start_time_microseconds"
+)
+
+
+async def _statements(client: CHClient, relay: _Relay) -> dict[str, Any]:
+    """What one absent proof, one `ensure` and one proof of a set latch each sent, from
+    `system.query_log`: the kind of every finished statement in the order it started,
+    its Keeper list requests and its Keeper write requests."""
+
+    async def now() -> int:
+        row = await client.query_one("SELECT toUnixTimestamp64Micro(now64(6)) AS at")
+        assert row is not None
+        return int(row["at"])
+
+    marks = [await now()]
+    assert not await mirror_latch.enabled(ch=client)
+    marks.append(await now())
+    await mirror_latch.ensure(ch=client)
+    marks.append(await now())
+    assert await mirror_latch.enabled(ch=client)
+    marks.append(await now())
+    await client.execute("SYSTEM FLUSH LOGS query_log")
+    sent = {}
+    for name, tag, since, until in (
+        ("absent", "knowledge.mirror.latch", marks[0], marks[1]),
+        ("ensure", "knowledge.mirror.latch_set", marks[1], marks[2]),
+        ("set", "knowledge.mirror.latch", marks[2], marks[3]),
+    ):
+        rows = await client.query_all(
+            _SENT, {"db": database(), "tag": tag, "since": since, "until": until}
+        )
+        sent[name] = [(row["kind"], int(row["lists"]), int(row["wrote"])) for row in rows]
+    return sent
+
+
 async def _main(mode: str) -> None:
     relay = _Relay(str(settings.ch_host), int(settings.ch_port))
     settings.ch_host, settings.ch_port = "127.0.0.1", await relay.start()
@@ -510,6 +571,8 @@ async def _main(mode: str) -> None:
             measured = await _hundred_a_second(client, relay)
         elif mode == "latch_set":
             measured = await _latch_set(client, relay)
+        elif mode == "statements":
+            measured = await _statements(client, relay)
         else:
             measured = await _fault(client, relay, mode)
         print(json.dumps(measured, sort_keys=True))

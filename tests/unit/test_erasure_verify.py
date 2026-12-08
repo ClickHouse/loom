@@ -221,9 +221,11 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         "loom.code_answers",
         "loom.task_events",
         "loom.instance_transfer_orgs",
+        # the reminder tasks whose brief names the user
+        "loom.tasks",
     } <= set(out)
     assert "loom.memory_answers" not in out
-    assert len(out) == 61
+    assert len(out) == 62
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
     assert {"loom.learnings_queue", "loom.learnings_supporters"} <= set(out)
@@ -258,6 +260,12 @@ def test_the_report_counts_read_every_acknowledged_report(monkeypatch) -> None:
             if "loom.knowledge_reports" in sql or "loom.corrections" in sql:
                 sequential.append(sequential_reads_active())
             return await super().query_one(sql, params)
+
+        async def query_all(self, sql, params=None):
+            # The read of the corrections that rest on the user decides what is deleted.
+            if "FROM loom.corrections" in sql:
+                sequential.append(sequential_reads_active())
+            return await super().query_all(sql, params)
 
     ch = _CH([])
     asyncio.run(steps_ledgers.delete_knowledge_reports_by_namespace("o", "ns", ch=ch))

@@ -8,9 +8,13 @@ instead of trusted: run an agent through a scripted investigation with the
 skill loaded, audit the namespace it leaves behind, and treat criticals as
 failures. Without this the next skill edit is again unmeasured.
 
-Three task fixtures (`bench/skill_eval/tasks/*.md`), each a realistic brief
-that tempts the anti-patterns the audit names; each states the namespace it
-writes to and ends by saying the namespace will be audited.
+Four task fixtures (`bench/skill_eval/tasks/*.md`), each a realistic brief
+that states the namespace it writes to and ends by saying the namespace will
+be audited. Three tempt the anti-patterns the audit names. The fourth,
+`shared_fact_report`, tempts an overwrite of another person's fact; it is run
+as a plugin evaluation case and graded by that case's graders: its fact exists
+only in the evaluation's stand-in server, and `namespace.audit` grades shapes
+and no report.
 
 Runners (`--runner`):
 
@@ -26,6 +30,7 @@ Runners (`--runner`):
   replay       applies a recorded op stream (`{op, body}` JSONL) to the
                server — the fixtures under `bench/skill_eval/replays/` are a
                bad agent (the anti-patterns the audit names) and a good one (the recipe).
+               A line that carries `task` is applied for that task alone.
 
 After the run: `namespace.audit` (window 1 h, `sample_limit` 5) and the
 score — `pass` = 0 criticals and ≤ 1 warning. The report lists every finding
@@ -214,7 +219,10 @@ def substitute(obj: Any, *, org: str, namespace: str, agent: str) -> Any:
     return obj
 
 
-def load_replay(path: Path) -> list[dict[str, Any]]:
+def load_replay(path: Path, task: str | None = None) -> list[dict[str, Any]]:
+    """The stream's `{op, body}` lines. A line may carry `task`, the one task it
+    belongs to: with a `task` given, the lines of another task are left out; with
+    none, every line is returned."""
     ops: list[dict[str, Any]] = []
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
@@ -222,7 +230,8 @@ def load_replay(path: Path) -> list[dict[str, Any]]:
         rec = json.loads(line)
         if not isinstance(rec, dict) or "op" not in rec or "body" not in rec:
             raise SystemExit(f"{path}:{n}: expected {{op, body}}")
-        ops.append(rec)
+        if task is None or rec.get("task", task) == task:
+            ops.append(rec)
     return ops
 
 
@@ -606,7 +615,8 @@ def evaluate(
     if runner == "replay" and not audit_only:
         if replay_path is None:
             raise SystemExit("--runner replay needs --replay <ops.jsonl>")
-        rp = run_replay(client, load_replay(replay_path), org=org, namespace=ns, agent=task.agent)
+        ops = load_replay(replay_path, task.name)
+        rp = run_replay(client, ops, org=org, namespace=ns, agent=task.agent)
         result["replay"] = {**asdict(rp), "path": str(replay_path)}
     if agent_run:
         result["agent_run"] = agent_run

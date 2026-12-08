@@ -153,6 +153,10 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),  # revoked rows of the user, deleted
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
+    (
+        "tasks.reminder_delete",
+        (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),
+    ),
     ("groups.remove_member", (("OTHER", "INSERT"),)),
     ("personal.retire", (("OTHER", "INSERT"),)),
     ("collections.forget_owner", (("OTHER", "INSERT"), ("OTHER", "INSERT"))),
@@ -648,6 +652,10 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
+    (
+        "tasks.reminder_delete",
+        (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),
+    ),
     ("groups.remove_member", (("OTHER", "INSERT"),)),
     ("personal.retire", (("OTHER", "INSERT"),)),
     (

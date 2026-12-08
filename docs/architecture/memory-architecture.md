@@ -829,14 +829,31 @@ edges fence on `HOLDS_VALUE_SQL`, which never counts it. A row made `high` (by
 row re-set naming fewer entities, drops its links to any other pair (a write, after its
 response, with one intent for the whole write), and those edges end, when that write
 landed, unless another row names them; a failed drop is left to `projection_repair`. The
-drop, and its replay, reads the row as it is then: a row no longer `high` is skipped (a
-later plain write's links are its own), and one still `high` keeps only the edges of the
-entities on it, whatever later write (a pin, a lock, a relabel) kept it high. A write of
-the row that lands during the drop keeps its links and edges: after its DELETE the drop
-reads the rows again, writes back the links a row still holds and undoes the ends its
-own close stamped on their edges, so a stated end or a weight stays. A failed restore
+drop deletes its links with one statement per parameter batch of rows, not of links: it
+names each row's values and the entities the row keeps (a row with more values than one parameter carries takes one statement per slice of them, each with its entities), because a delete is a mutation
+that rewrites every part holding a matching link together with the part's `by_fact`
+projection. The drop, and its replay, reads the row as it is then: a row no longer
+`high` is skipped (a later plain write's links are its own), and one still `high` keeps
+only the edges of the entities on it, whatever later write (a pin, a lock, a relabel)
+kept it high. A write of the row that lands during the drop keeps its links and edges:
+after its DELETE the drop reads the rows again, writes back the links a row still holds
+and undoes the ends its own close stamped on their edges, so a stated end or a weight
+stays. The DELETE reaches the values the drop read and no later value; of a write of
+one of those values that lands between the drop's last read of the row and the DELETE,
+it also takes a link to a pair the row named at neither of the drop's reads. The
+restore writes those back with the others: a row still `high` that holds one of
+those values gets the link of every pair of the entities on it that is inside neither
+of the DELETE's two entity lists for the row, and such a pair's edge is open through the
+write that named it. A write that lands after the DELETE was sent is not reached by it.
+A write in that window that leaves the row plain with the same value gets back the links
+the drop read, and no other: the entities on a plain row may be the entity worker's tags,
+of which its writer linked no pair, so a link that write made to a pair the row did not
+link when the drop read its links stays deleted until the row's next write. A failed restore
 is recorded as `entity_edges_restore`, which `projection_repair` replays against the rows
-as they are then; a row made `high` again since gets its links back and its drop runs
+as they are then; the record holds the DELETE's two entity lists for each row, so the
+replay writes back the links the restore would have, and a record without them writes
+back only links the drop read; a row
+made `high` again since gets its links back and its drop runs
 again. A close recorded
 for a high row names no value: its repair ends each of the row's values with an open
 edge that the row no longer holds, and keeps the edges between entities the row names.

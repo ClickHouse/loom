@@ -601,7 +601,7 @@
           "maximum": 256,
           "minimum": 1,
           "type": "integer",
-          "description": "Keeper holders a fenced writer acquires or releases at once (1–256), capped by a bounded HTTP connection pool."
+          "description": "Keys a fenced writer takes or releases at once (1–256), capped by a bounded HTTP connection pool; when none is held, they are taken in one insert and released in one delete."
         },
         "clickstack_database": {
           "default": "",
@@ -1079,6 +1079,13 @@
           "type": "integer",
           "description": "A file's chunk descriptions in flight at once; 1 = serial."
         },
+        "code_edit_context_diff_names": {
+          "default": 64,
+          "maximum": 64,
+          "minimum": 8,
+          "type": "integer",
+          "description": "Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a time; the rest are listed in `names_not_read`. 8 to 64: eight is one caller's batch, and 64 is what its `diff_batch` budget prices."
+        },
         "code_egress_connect_timeout_s": {
           "default": 15.0,
           "exclusiveMinimum": 0,
@@ -1162,7 +1169,7 @@
           "default": 0.5,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one enrichment of a code result may take before it is left empty. A code.grep that reads lessons holds it back from its `lead` budget (1 s), so a value near that serves such a call no `lead` block."
+          "description": "Seconds one enrichment of a code result may take before it is left empty. A code.grep that reads lessons holds it back from its `lead` budget (1 s, scaled by LOOM_LATENCY_BUDGET_MULTIPLIER and overrides), so a value near that serves such a call no `lead` block."
         },
         "code_entry_lock_wait_s": {
           "default": 14400.0,
@@ -2345,7 +2352,7 @@
         "code_search_query_max_tokens": {
           "default": 48,
           "type": "integer",
-          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, a test or documentation word asks for tests or docs only among the first 16 lexemes, and the functions_first kind prior ranks functions first). Under the cap nothing changes. 0 = off."
+          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, a test or documentation word asks for tests or docs only among the first 16 lexemes, the functions_first kind prior ranks functions first, and a name that a report with a pasted block writes without an owner places no class, struct or Java record and no member function named after one). Under the cap nothing changes. 0 = off."
         },
         "code_search_report_prose": {
           "default": false,
@@ -3163,6 +3170,12 @@
           "type": "number",
           "description": "Seconds a subject's grant rows are cached for the namespace gate, which caps a token's claim at the grant it holds there. The backstop: a grant change reaches other processes through the per-org grant watermark (acl_watermark_poll_seconds), and this bounds one whose watermark row was never written. SCIM and bot final decisions use this TTL from read start. A complete enforced-cell SCIM check has a separate 30-second ceiling, so its cross-process observation bound is the larger of this TTL and that check's budget; a smaller positive read timeout reduces the latter."
         },
+        "graph_relink_interval_s": {
+          "default": 3600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between sweeps of the graph relink worker, which links each fact a memory holds by its key's link alone to the memory's row (at least 60)."
+        },
         "hsts_max_age_seconds": {
           "default": 31536000,
           "minimum": 0,
@@ -3208,7 +3221,7 @@
           "default": 10.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one call to an identity provider may take: OIDC discovery, the token and revocation endpoints, its signing keys, a machine issuer's discovery, and an end-user issuer's JWKS fetch."
+          "description": "Seconds one call to an identity provider may take: OIDC discovery, the token, revocation and UserInfo endpoints, its signing keys, a machine issuer's discovery, and an end-user issuer's JWKS fetch."
         },
         "inference_customer_format": {
           "default": "{org}",
@@ -4162,7 +4175,7 @@
         "mail_from": {
           "default": "",
           "type": "string",
-          "description": "The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none."
+          "description": "The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none."
         },
         "max_request_bytes": {
           "default": 33554432,
@@ -6213,7 +6226,7 @@
         "oidc_platform_admin_group": {
           "default": "",
           "type": "string",
-          "description": "IdP group (exact `groups` entry, verified ID token) whose members sign in as platform_admin, with the reach `platform_admins` describes; a refresh keeps the role while listed, never adds it. Empty = none."
+          "description": "IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when the token has none) whose members sign in as platform_admin, with the reach `platform_admins` describes; a refresh keeps the role while listed, never adds it. Empty = none."
         },
         "openai_base_url": {
           "default": "https://api.openai.com/v1",
@@ -7008,7 +7021,7 @@
           "exclusiveMinimum": 0,
           "maximum": 30,
           "type": "number",
-          "description": "Seconds one email's whole send may take, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on), inside the dashboard's 60 s request."
+          "description": "Seconds one email's whole send may take, from when it is queued, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on, a join request waits in the dashboard), inside the dashboard's 60 s request."
         },
         "storage_authority": {
           "default": "clickhouse",
@@ -7545,12 +7558,12 @@
         "tracker_live_bisect_budget_ms": {
           "default": 6000,
           "type": "integer",
-          "description": "Budget of the bisect candidate read, which scans a release range's diffs, ms: a triage step, not an interactive one."
+          "description": "Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, ms: triage steps, not interactive ones."
         },
         "tracker_live_budget_ms": {
           "default": 300,
           "type": "integer",
-          "description": "Caller-side budget per read, ms: past it the read is `tracker_unavailable` and counts against the breaker."
+          "description": "Caller-side budget of a tracker read that names none of its own, ms: past it the read is `tracker_unavailable`; a cut does not count against the breaker."
         },
         "tracker_live_cache_ttl_s": {
           "default": 300.0,
@@ -7560,7 +7573,7 @@
         "tracker_live_checks_budget_ms": {
           "default": 8000,
           "type": "integer",
-          "description": "Budget of the per-test history read, ms: play scans the whole window by its time key, far past the 300 ms interactive budget."
+          "description": "Budget of the CI-checks reads behind the test signal (a test's history, the fail-hour baseline, its co-failure hours), ms: far past the 300 ms default."
         },
         "tracker_live_serve": {
           "default": true,
@@ -7570,12 +7583,12 @@
         "tracker_live_text_budget_ms": {
           "default": 900,
           "type": "integer",
-          "description": "Budget of the text-index reads (similar bugs, threads, changelog, PRs by path, area escalations / incidents by term), ms; above the 300 ms interactive budget."
+          "description": "Budget of the tracker reads that ask for it, the text-index and graph reads among them, ms; above the 300 ms default."
         },
         "tracker_live_timeout_s": {
           "default": 1.5,
           "type": "number",
-          "description": "Per-statement `max_execution_time` on the remote, seconds; the client's receive timeout is this plus 5 s."
+          "description": "`max_execution_time` on the remote of a read that sends no budget, seconds; the receive timeout is the larger of this and the largest tracker read budget, plus 5 s."
         },
         "tracker_org": {
           "default": "",

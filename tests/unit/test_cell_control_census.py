@@ -173,8 +173,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/code/store/index/prefix_twin.py": {("fill_sql", "INSERT INTO", "{table}"): 1},
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
     "server/core/leases.py": {
-        ("", "INSERT INTO", "{LOCK_TABLE}"): 1,
-        ("", "ALTER TABLE", "{LOCK_TABLE}"): 4,
+        ("", "INSERT INTO", "{LOCK_TABLE}"): 2,
+        ("", "ALTER TABLE", "{LOCK_TABLE}"): 5,
     },
     "server/core/namespace_write_marks.py": {("", "INSERT INTO", "{KEYS_TABLE}"): 1},
     "server/core/schema/migrate_lease.py": {("", "CREATE TABLE IF NOT EXISTS", "{LOCK_TABLE}"): 1},

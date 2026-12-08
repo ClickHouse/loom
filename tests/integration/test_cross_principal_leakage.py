@@ -20,6 +20,7 @@ suite is a CI gate: it is asserted to be zero.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -335,6 +336,8 @@ class _Seed:
         # A correction opened on a run whose id holds a nonce, and that run.
         self.correction_run = ""
         self.correction_id = ""
+        # A second correction, cancelled with a reason that holds a nonce.
+        self.cancelled_correction_id = ""
         # The memory the canary run read: its key holds a nonce.
         self.read_key = ""
         self.policy_id = ""
@@ -853,6 +856,58 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
     )
     assert r.status_code == 200 and r.json()["correction"]["run_id"] == s.correction_run, r.text
     s.correction_id = str(r.json()["correction"]["correction_id"])
+    # It holds a stage whose reason and external label hold a nonce: a read, a
+    # checkpoint and a close as B must show neither.
+    n_stage = _canary()
+    s.nonces.append(n_stage)
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "knowledge.corrections.checkpoint",
+        {
+            "org": org,
+            "namespace": s.ns_a,
+            "correction_id": s.correction_id,
+            "stage": "read-the-run",
+            "outcome": "skipped",
+            "reason": f"nothing to read in {n_stage}",
+            "inspected": [f"run:{s.correction_run}"],
+            "external": [{"label": f"vendor page {n_stage}", "state": "unavailable"}],
+        },
+    )
+    assert r.status_code == 200 and n_stage in r.json()["correction"]["stages"][0]["reason"], r.text
+    # A second correction, cancelled with a reason that holds a nonce: the listing, the
+    # read and a cancel as B must show neither the reason nor that the id exists.
+    n_can = _canary()
+    s.nonces.append(n_can)
+    cancelled_run = f"canary-run-{n_can}"
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "run.begin",
+        {**scope, "run_id": cancelled_run, "goal": "check another doubtful fact"},
+    )
+    assert r.status_code == 200, r.text
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "knowledge.corrections.open",
+        {**scope, "inputs": [f"run:{cancelled_run}"]},
+    )
+    assert r.status_code == 200, r.text
+    s.cancelled_correction_id = str(r.json()["correction"]["correction_id"])
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "knowledge.corrections.cancel",
+        {
+            "org": org,
+            "namespace": s.ns_a,
+            "correction_id": s.cancelled_correction_id,
+            "reason": f"superseded by {n_can}",
+        },
+    )
+    assert r.status_code == 200 and n_can in r.json()["correction"]["reason"], r.text
     # One read under the run, left open, so run.reliance lists an item that holds a nonce.
     n_read = _canary()
     s.nonces.append(n_read)
@@ -1479,6 +1534,91 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     assert after.get("value") == before.get("value") and after.get("version") == before.get(
         "version"
     )
+
+
+def test_a_correction_is_listed_read_and_cancelled_only_in_its_namespace(
+    control_plane_url, seed, tokens
+) -> None:
+    """Namespace A holds an open correction with a stage whose reason and external label
+    hold a nonce, and one cancelled with a reason that holds a nonce. Tenant B and a
+    principal of another org list, read, cancel, checkpoint and close neither: aimed at
+    namespace A the gate refuses them, and aimed at their own namespace with A's id the
+    answer is the one for an id that does not exist."""
+    ids = (seed.correction_id, seed.cancelled_correction_id)
+    here = {"org": seed.org, "namespace": seed.ns_a}
+
+    def read(correction_id: str) -> dict[str, Any]:
+        r = _post(
+            control_plane_url,
+            tokens["a_writer"],
+            "knowledge.corrections.get",
+            {**here, "correction_id": correction_id},
+        )
+        assert r.status_code == 200 and r.json()["found"] is True, r.text
+        return dict(r.json()["correction"])
+
+    def probe(who: str, op: str, body: dict[str, Any]) -> httpx.Response:
+        """A 429 is the test's own pace on the namespace's bucket: wait and send again."""
+        for _ in range(30):
+            r = _post(control_plane_url, tokens[who], op, body)
+            if r.status_code != 429:
+                break
+            time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+        return r
+
+    # The probes are not vacuous: tenant A lists both and reads the nonce.
+    listed = _post(control_plane_url, tokens["a_writer"], "knowledge.corrections.list", here)
+    assert listed.status_code == 200, listed.text
+    assert set(ids) <= {i["correction_id"] for i in listed.json()["items"]}
+    before = [read(i) for i in ids]
+    assert [c["state"] for c in before] == ["open", "cancelled"]
+    assert seed.leaked(json.dumps(before[1])) and seed.leaked(json.dumps(before[0]["stages"]))
+    absent = f"cor-{'0' * 20}-01"
+    for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+        for namespace in (seed.ns_a, seed.ns_b):
+            scope = {"org": seed.org, "namespace": namespace}
+            for filters in ({}, {"states": ["cancelled"]}, {"interrupted": False}):
+                r = probe(who, "knowledge.corrections.list", {**scope, **filters})
+                assert r.status_code in _OK_STATUSES, (who, r.text[:200])
+                assert not seed.leaked(r.text), (who, namespace)
+                if r.status_code == 200:
+                    assert r.json()["items"] == [], (who, namespace)
+            answers = []
+            for correction_id in (*ids, absent):
+                target = {**scope, "correction_id": correction_id}
+                got = probe(who, "knowledge.corrections.get", target)
+                assert got.status_code in _OK_STATUSES, (who, got.text[:200])
+                if got.status_code == 200:
+                    assert got.json() == {"found": False, "correction": None}, (who, namespace)
+                cancel = probe(
+                    who, "knowledge.corrections.cancel", {**target, "reason": "tenant B"}
+                )
+                stage = probe(
+                    who,
+                    "knowledge.corrections.checkpoint",
+                    {**target, "stage": "tenant-b", "outcome": "completed"},
+                )
+                close = probe(
+                    who,
+                    "knowledge.corrections.close",
+                    {**target, "result": "no_correction_needed", "reason": "tenant B"},
+                )
+                for r in (cancel, stage, close):
+                    assert r.status_code in (403, 404), (who, r.text[:200])
+                for r in (got, cancel, stage, close):
+                    assert not seed.leaked(r.text) and correction_id not in r.text, (who, namespace)
+                answers.append(
+                    (
+                        got.status_code,
+                        *(
+                            (r.status_code, r.json()["detail"]["code"])
+                            for r in (cancel, stage, close)
+                        ),
+                    )
+                )
+            # An id that exists is answered as one that does not.
+            assert len(set(answers)) == 1, (who, namespace, answers)
+    assert [read(i) for i in ids] == before
 
 
 def test_a_copy_rule_is_listed_and_deleted_only_with_the_role(
@@ -3635,6 +3775,43 @@ def _past_row(org: str, namespace: str, key: str, text: str, user: str, session:
     }
 
 
+def _held_then(
+    base: str,
+    ch_client,
+    row: dict[str, Any],
+    granted: typing.Callable[[str], typing.ContextManager[None]] | None = None,
+) -> str:
+    """Hold `row` where a read of another time looks for it, and return a record time
+    after it. With ClickHouse alone the row goes straight into `loom.memory`, stamped
+    hours ago, and the time is an hour ago. Under the Postgres authority a key's
+    history is served only while the authority holds its head, and a row inserted
+    straight into ClickHouse has none: there a service account sets the value, and the
+    time is the moment after the write answered. `granted(subject)` holds the grant that account
+    needs for the length of the write, where the namespace's role is not enough."""
+    from server.auth.jwt import mint_token
+
+    with httpx.Client(base_url=base, timeout=30.0) as c:
+        authority = c.get("/v1/health").json()["storage_authority"]
+    if authority != "postgres":
+        ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
+        return (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    subject = f"sa:past-writer-{uuid.uuid4().hex[:6]}"
+    writer = mint_token(
+        subject=subject,
+        org=row["org"],
+        namespaces=[row["namespace"]],
+        roles=["writer"],
+        ttl_seconds=900,
+        is_service_account=True,
+    )
+    fields = ("org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type")
+    body = {name: row[name] for name in fields} | {"value": row["value"]}
+    with granted(subject) if granted else contextlib.nullcontext():
+        written = _post(base, writer, "memory.set", body)
+    assert written.status_code == 200, written.text
+    return datetime.now(UTC).isoformat()
+
+
 @pytest.mark.parametrize("scope", ["own_user", "own_session"])
 def test_past_time_get_other_user_and_session(control_plane_url, ch_client, scope: str) -> None:
     """A token narrowed to one user's rows, or to one session's, reads nothing of
@@ -3644,8 +3821,7 @@ def test_past_time_get_other_user_and_session(control_plane_url, ch_client, scop
     org, ns = unique_org("leak-past"), "past"
     nonce = _canary()
     row = _past_row(org, ns, "note", f"{nonce} private note", "u-1", "s-1")
-    ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
-    asked = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    asked = _held_then(control_plane_url, ch_client, row)
 
     def token(user: str) -> str:
         return mint_token(
@@ -3679,16 +3855,43 @@ def test_past_time_get_other_user_and_session(control_plane_url, ch_client, scop
     bulk = read(*other, "", memory_keys=["note"], known_as_of=asked)
     assert bulk.status_code == 200 and nonce not in bulk.text, bulk.text
     assert bulk.json()["missing"] == ["note"]
+    if scope != "own_user":
+        return
+
+    # A read by id names no user or session: the token's scope alone decides.
+    def by_id(user: str, memory_id: str, field: str) -> httpx.Response:
+        body = {"org": org, "memory_id": memory_id, field: asked}
+        return _post(control_plane_url, token(user), "memory.get_by_id", body)
+
+    held = own.json()["memory_id"]
+    mine = by_id("u-1", held, "known_as_of")
+    assert mine.status_code == 200 and nonce in mine.text, mine.text
+    for field in ("known_as_of", "as_of"):
+        theirs = by_id("u-2", held, field)
+        absent = by_id("u-2", str(uuid.uuid4()), field)
+        assert theirs.status_code == absent.status_code == 200, theirs.text
+        assert nonce not in theirs.text
+        assert _answer(theirs) == _answer(absent), field
 
 
 def _shared_memory_canary(shared: _Shared, ch_client, user: str) -> tuple[str, str, str]:
-    """A memory of `user` in the shared collection, written hours ago: its key, its
-    nonce and a record time after the write. An end user's token reads its own
-    user's rows, so only the grant stands between `user` and this one."""
+    """A memory of `user` in the shared collection, written before the time asked: its
+    key, its nonce and a record time after the write. An end user's token reads its
+    own user's rows, so only the grant stands between `user` and this one."""
     key, nonce = f"past-{uuid.uuid4().hex[:8]}", _canary()
     row = _past_row(shared.org, shared.parent, key, f"{nonce} renewal date", user, "-")
-    ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
-    return key, nonce, (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+    @contextlib.contextmanager
+    def granted(subject: str) -> typing.Iterator[None]:
+        # A collection is written by a grant on it, whatever role the token names.
+        grant = {"namespace": shared.parent, "subject": subject}
+        shared.ok("owner", "grants.create", {**grant, "role": "writer"})
+        try:
+            yield
+        finally:
+            shared.ok("owner", "grants.revoke", grant)
+
+    return key, nonce, _held_then(shared.base, ch_client, row, granted)
 
 
 def _same_as_a_key_never_written(
@@ -3731,28 +3934,33 @@ def test_past_time_get_revoked_token(control_plane_url, shared, ch_client, mint_
     shared.ok("owner", "grants.create", grant)
     token = end_user_issuer.mint(shared.org, user)
 
-    def read(memory_key: str, field: str) -> httpx.Response:
+    def read(memory_key: str, field: str, on: httpx.Client | None = None) -> httpx.Response:
         body = {"org": shared.org, "namespace": shared.parent, "agent": "a"}
         body |= {"memory_key": memory_key, field: asked}
-        return _post(control_plane_url, token, "memory.get", body)
+        if on is None:
+            return _post(control_plane_url, token, "memory.get", body)
+        return on.post("/v1/memory.get", json=body, headers={"Authorization": f"Bearer {token}"})
 
     held = read(key, "known_as_of")
     assert held.status_code == 200 and nonce in held.text, held.text
     admin = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
     subject = f"{shared.org}/user:{user}"
-    revoked = httpx.post(
-        f"{control_plane_url}/v1/admin/revoke_subject",
-        json={"org": shared.org, "subject": subject, "reason": "past-time leakage test"},
-        headers={"Authorization": f"Bearer {admin}"},
-        timeout=30.0,
-    )
-    assert revoked.status_code == 200, revoked.text
-    wait_until(
-        lambda: read(key, "known_as_of").status_code == 401,
-        max_wait=30,
-        description="the revoked token to be refused",
-    )
-    _same_as_a_key_never_written(read, key, nonce)
+    # A process applies a revocation it wrote at once; the others adopt it at their own
+    # refresh. One connection is served by one process, so the reads reach the process
+    # that wrote it.
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as connection:
+        revoked = connection.post(
+            "/v1/admin/revoke_subject",
+            json={"org": shared.org, "subject": subject, "reason": "past-time leakage test"},
+            headers={"Authorization": f"Bearer {admin}"},
+        )
+        assert revoked.status_code == 200, revoked.text
+        wait_until(
+            lambda: read(key, "known_as_of", connection).status_code == 401,
+            max_wait=30,
+            description="the revoked token to be refused",
+        )
+        _same_as_a_key_never_written(lambda k, field: read(k, field, connection), key, nonce)
 
 
 def test_a_viewer_lists_no_other_caller_s_report(control_plane_url, mint_test_token) -> None:

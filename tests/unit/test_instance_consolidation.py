@@ -2493,6 +2493,7 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
             "classify_endpoint": "http://src/classify",
             "released_aliases": [f"{name}-old"],
             "budget_alert_inbox": "ops",
+            "reminder_inbox": "reviews",
         }
         d = NsDecision("acme", name, "acme", name, "create", account=account, approval=approval)
         await imp._land(run, d, row)
@@ -2504,6 +2505,7 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
             "classify_endpoint": "",
             "released_aliases": [],
             "budget_alert_inbox": "",
+            "reminder_inbox": "",
             "org": "acme",
             "namespace": name,
             "owner_email": owner,

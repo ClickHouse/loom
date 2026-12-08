@@ -41,6 +41,7 @@ UNPROJECTED: dict[str, str] = {
     "KnowledgeGapsListInput": "a short admin list of at most 200 gaps; the tile reads it whole",
     "KnowledgeReportsListInput": "a queue of at most 200 short rows that carry no text",
     "TransferListInput": "a platform admin's at most 200 short rows, without maps or results",
+    "KnowledgeCorrectionsListInput": "a page of at most 100 short records that carry no text",
     "CodeHistoryInput": "a per-file history read whole",
     "CodeSymbolHistoryInput": "a per-symbol history read whole",
     "ConflictsAllowlistListInput": "a short admin list",

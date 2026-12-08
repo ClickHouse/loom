@@ -243,23 +243,39 @@ password server with sign-up off infers it too, and there a grant by email would
 nobody.
 
 The server sends mail when `smtp_url`, `mail_from` and `public_base_url` are set, and
-only to an address an account of the inviter's org signs in with, whatever its domain.
+only to an address an account of the namespace's org signs in with, whatever its domain.
 An invitation goes to a password account's address (its `contact_email`,
 `namespaces.holds_login_email`); a person granted at once by a verified email is sent a
 notice that links to the page that shows the namespace: the Library for a collection,
 Repositories for a code namespace, the bug board for a tracker namespace, Memories for
 any other. Any other address gets no email: Loom knows no one there, and the inviter
-passes the link on. A password account's address is whatever its sign-up typed,
-unchecked: where sign-up is open, anyone can make an outside address count by signing up
-under it, and the limits below, not membership, then bound the mail that address gets.
+passes the link on.
 
-The server's mail is no relay for a namespace admin, whom any sign-up can make: it sends
-at most 100 emails an hour per org, which more sign-ups do not multiply, 20 an hour
-per inviter and 3 a day per mailbox (an address with its `+tag` and the dots of its local
-part dropped and its domain in IDNA's ASCII form, since a provider may ignore them; two
-people whose addresses differ only so share one limit), counted in `loom.auth_attempts`
-across the deployment (`server.auth.attempts`). Past any limit the invitation is still
-made, and its link is the inviter's to pass on; a grant is made without its notice.
+A namespace's admins whose accounts have an email are told of a new `namespace.join`
+request there, or a member's request for a higher role, with a link to the page that
+shows the namespace. The email is sent once the grant's claim is released.
+`namespaces.login_emails` finds the account an admin's grant names, by handle or by a
+verified email, and each mailbox, as the limits below fold an address, gets one email.
+The same request again, or one made with no token, tells no one. At most four mailboxes
+are asked, the first in address order (one past its limit is not replaced by the next),
+one per mail thread, so no send queues behind another of the request and one request
+spends a bounded share of the org's hourly mail; any other admin sees the request in the
+dashboard. A request that reads the mail limits answers once its emails are sent or past
+`smtp_timeout_seconds`, held to a `mail` budget of 3,000 ms.
+
+A password account's address is whatever its sign-up typed, unchecked: where sign-up is
+open, anyone can make an outside address count by signing up under it, and the limits
+below, not membership, then bound the mail that address gets.
+
+The server's mail is no relay for a namespace admin or a requester, whom any sign-up can
+make: it sends at most 100 emails an hour per org, which more sign-ups do not multiply,
+20 an hour per sender (the inviter, or the person behind a join request; a delegated
+token counts as its creator) and 3 a day per mailbox (an address with its `+tag` and the
+dots of its local part dropped and its domain in IDNA's ASCII form, since a provider may
+ignore them; two people whose addresses differ only so share one limit), counted in
+`loom.auth_attempts` across the deployment (`server.auth.attempts`). Past any limit the
+invitation is still made, and its link is the inviter's to pass on; a grant is made
+without its notice, and a join request waits in the dashboard untold.
 
 `grants.accept_invite` gives the invitation's role to the signed-in caller, under the
 handle they sign in with, stamped `granted_by` the invitation's maker. Only a person's

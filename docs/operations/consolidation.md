@@ -23,10 +23,11 @@ move a whole deployment onto new hosts, see
 |                                                                                                                                                                   | Embeddings, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                                                                                                   |
 
 A namespace's settings move except those naming the source's services or rows:
-`rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox` and `released_aliases` are
-cleared for the target's owners to set again. Imported memories and documents carry
-`source_class=imported` and the importing command (`process:cli:instance`), or the
-platform admin who asked the server for the import, as `actor`. A
+`rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox`, `reminder_inbox` and
+`released_aliases` are cleared for the target's owners to set again. Imported memories
+and documents carry `source_class=imported` and the importing command
+(`process:cli:instance`), or the platform admin who asked the server for the import, as
+`actor`. A
 document lands with its text and original, and its `ingested_at` is the import's time;
 the source's record of how it extracted them (`format`, `parser`, `coverage`,
 `artifact_sha256` and its ingestion) stays behind. `memory.bulk_set` embeds a merged
@@ -146,41 +147,42 @@ its retention ends. The SDK and the dashboard resend a part on their own.
 
 A run needs room for the bundle twice, as files and as its tar, in
 `LOOM_INSTANCE_TRANSFER_WORK_DIR` (the system temp directory when unset; the Helm chart
-sets `/app/var/transfer-work` on the cache volume, sized by `cache.sizeLimit`). A refusal
-(an erasure not yet finished, a plan that changed) fails the transfer with what settles
-it; any other error runs it again, and a transfer stopped three times fails, naming the
-error its last run stopped with. A run cut off by
-`LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` counts as a stop; a run a rolling upgrade holds
-back does not.
+sets `/app/var/transfer-work` on the cache volume, sized by `cache.sizeLimit`). A
+refusal (an erasure not yet finished, a plan that changed) fails the transfer with what
+settles it; any other error runs it again, and a transfer stopped three times fails,
+naming the error its last run stopped with. A run cut off by
+`LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` counts as a stop; a run a rolling upgrade
+holds back does not.
 
 `instance.transfer.list` leaves out each transfer's map and result, which
-`instance.transfer.get` has. `instance.transfer.delete` drops the stored bundle, the map,
-the result and every earlier version of the transfer's row, and neither op shows the
-transfer again; it is refused while a run holds the transfer, and a run cut off (its
+`instance.transfer.get` has. `instance.transfer.delete` drops the stored bundle, the
+map, the result and every earlier version of the transfer's row, and neither op shows
+the transfer again; it is refused while a run holds the transfer, and a run cut off (its
 process died) is deleted as a queued transfer is, keeping what an import wrote before
 it. A delete stops only its own transfer: an import that already read the bundle goes on
-to apply it. No answer of these ops is kept in the replay cache. An erasure of any scope in an org deletes, in the same way, every
-transfer whose bundle, map or plan names the org, and the stored bundle of each such
-import that began to apply; a queued transfer ends unrun and leaves the list, a run under
-way ends with no outcome, and what a run cut off since then stored goes at the worker's
-next pass. A bundle an erasure of its orgs was requested for since its transfer began
-is dropped before any part of it is served or imported. An import an erasure in an org
-its bundle or map names was requested for since it was queued ends unapplied, with no
-map or plan. An export or an import waits until every erasure in an org it names has
-completed and is a few minutes old (503, `retry_after_s` 300), and an upload whose
-bundle holds such an org fails: upload it again once each completes and is a few
-minutes old. A failed erasure that has used up its attempts runs again only when an
-operator resumes it: `loom erasure-re-verify` lists the failed ones, `--resume` runs
-each once more, and one waiting for a replay after a restore runs with `loom
-reconcile`. An import already
+to apply it. No answer of these ops is kept in the replay cache.
+
+An erasure of any scope in an org deletes, in the same way, every transfer whose bundle,
+map or plan names the org, and the stored bundle of each such import that began to
+apply; a queued transfer ends unrun and leaves the list, a run under way ends with no
+outcome, and what a run cut off since then stored goes at the worker's next pass. A
+bundle an erasure of its orgs was requested for since its transfer began is dropped
+before any part of it is served or imported. An import an erasure in an org its bundle
+or map names was requested for since it was queued ends unapplied, with no map or plan.
+An export or an import waits until every erasure in an org it names has completed and is
+a few minutes old (503, `retry_after_s` 300), and an upload whose bundle holds such an
+org fails: upload it again once each completes and is a few minutes old. A failed
+erasure that has used up its attempts runs again only when an operator resumes it:
+`loom erasure-re-verify` lists the failed ones, `--resume` runs each once more, and one
+waiting for a replay after a restore runs with `loom reconcile`. An import already
 applying when such an erasure is requested still writes the rest of its bundle, as any
-write after an erasure lands: the worker logs the erasures to request again. During a
-rolling upgrade, `instance.export`, `instance.import` and an upload's first part answer
-503 until every replica serves the transfer tables
-([rolling upgrades](../architecture/rolling-upgrades.md)).
-`instance.export`, `instance.import`, `instance.transfer.delete` and each
-`instance.bundle.put_part` and `instance.bundle.get_part` write an audit row; the map
-file stays out of it.
+write after an erasure lands: the worker logs the erasures to request again.
+
+During a rolling upgrade, `instance.export`, `instance.import` and an upload's first
+part answer 503 until every replica serves the transfer tables
+([rolling upgrades](../architecture/rolling-upgrades.md)). `instance.export`,
+`instance.import`, `instance.transfer.delete` and each `instance.bundle.put_part` and
+`instance.bundle.get_part` write an audit row; the map file stays out of it.
 
 ## The map
 

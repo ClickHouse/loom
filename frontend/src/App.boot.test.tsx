@@ -27,6 +27,7 @@ const NS = "team";
 const GENERIC = {
   rows: [],
   entries: [],
+  messages: [],
   sources: [],
   repos: [],
   results: {},
@@ -719,30 +720,33 @@ describe("a link's namespace", () => {
     window.history.replaceState(null, "", `/conversations?namespace=${NS}`);
     serve(MINE);
     render(<App />);
-    await until(() => useStore.getState().identity !== null && useStore.getState().view === "sessions");
-    const arrive = async (state: Record<string, unknown>, url: string) => {
+    // The page, not only the store's view: the page is what opens the thread.
+    await until(() => screen.queryByRole("heading", { name: "Conversations" }) !== null);
+    const read = (thread: string) =>
+      calls.find((c) => c.path === "conversation.get" && c.body?.thread_id === thread)?.body;
+    const arrive = async (state: Record<string, unknown>, url: string, thread: string) => {
       window.history.pushState(state, "", url);
-      useStore.setState({ pendingConversationThread: null, inspectedMemoryKey: "left-open" });
+      useStore.setState({ inspectedMemoryKey: "left-open" });
       await act(async () => {
         window.dispatchEvent(new PopStateEvent("popstate", { state }));
       });
+      // The dialog reads the thread and draws the answer: the stub's has no `found`, so
+      // "Thread not found".
+      await until(() => read(thread) !== undefined);
+      await until(() => screen.queryByText("Thread not found. It may have been deleted.") !== null);
+      expect(screen.getByText(thread)).toBeTruthy();
     };
     // A thread of the page's own namespace.
-    await arrive({ loomNamespace: NS }, `/conversations?namespace=${NS}&thread=t-1`);
+    await arrive({ loomNamespace: NS }, `/conversations?namespace=${NS}&thread=t-1`, "t-1");
     expect(address()).toBe(`/conversations?namespace=${NS}&thread=t-1`);
-    expect(useStore.getState()).toMatchObject({
-      pendingConversationThread: { threadId: "t-1" },
-      inspectedMemoryKey: null,
-    });
+    expect(read("t-1")?.namespace).toBe(NS);
+    expect(useStore.getState().inspectedMemoryKey).toBeNull();
     // A thread read in another namespace (the source of a memory read there): reopened in
     // that namespace, the page keeping its own.
-    await arrive({ loomNamespace: "other", loomThread: "t-2" }, "/conversations?namespace=other&thread=t-2");
+    await arrive({ loomNamespace: "other", loomThread: "t-2" }, "/conversations?namespace=other&thread=t-2", "t-2");
     expect(address()).toBe("/conversations?namespace=other&thread=t-2");
-    expect(useStore.getState()).toMatchObject({
-      pendingConversationThread: { threadId: "t-2", namespace: "other" },
-      inspectedMemoryKey: null,
-      identity: { namespace: NS },
-    });
+    expect(read("t-2")?.namespace).toBe("other");
+    expect(useStore.getState()).toMatchObject({ inspectedMemoryKey: null, identity: { namespace: NS } });
   });
 
   for (const root of ["/", "/me"]) {
