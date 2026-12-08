@@ -468,10 +468,15 @@ def test_an_allowed_rate_limit_is_written_after_the_cells_check(
     assert [step for step, _ in order].count("put") == 1
 
 
-# Each platform-admin route that acts in the org its body names: its module, input model
-# and body.
+# Each platform-admin route that acts in, or reads, the org its body names: its module,
+# input model and body.
 _ACCOUNTS = "server.identity.app.admin_account_routes"
+_INSIGHTS = "server.insights.app.admin_routes"
 _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
+    "admin_audit_summary": (_INSIGHTS, "AuditSummaryInput", {"org": "beta"}),
+    "admin_budget_violations": (_INSIGHTS, "BudgetViolationsInput", {"org": "beta"}),
+    "admin_consumers": (_INSIGHTS, "ConsumersInput", {"org": "beta"}),
+    "admin_events_tail": (_INSIGHTS, "EventsTailInput", {"org": "beta"}),
     "sso_adopt": (_ACCOUNTS, "AdoptInput", {"domain": "example.com", "org": "beta"}),
     "sso_link": (
         _ACCOUNTS,
@@ -487,7 +492,7 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
         {"org": "beta", "subject": "a@example.com"},
     ),
     "admin_ratelimit_set": (
-        "server.insights.app.admin_routes",
+        _INSIGHTS,
         "RatelimitSetInput",
         {"org": "beta", "op_class": "read", "capacity": 1, "rate": 1},
     ),
@@ -638,6 +643,79 @@ def test_an_sso_adopt_naming_no_org_checks_each_org_of_its_plan(
         assert out["accounts"] == plan
 
 
+@pytest.mark.parametrize("mode", ["enforced", "recording"])
+def test_an_sso_unlink_naming_no_org_checks_each_orgs_cell_as_naming_it_would(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """With no org named, each org of the email's accounts goes through the real cell check
+    with the admin as the principal: an org placed elsewhere answers WRONG_CELL and nothing
+    is unlinked, and on a first cell in `recording` whose directory answers `attaching` a
+    new org is recorded and the unlink runs."""
+    from server.auth import authz, sso_links
+    from server.identity.app import admin_account_routes as routes
+    from server.observability import audit
+
+    cell_pg.mode = mode
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
+    monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
+    other = "placed-elsewhere" if mode == "enforced" else "new"
+    accounts = [("held", "lee"), (other, "lee-b")]
+    monkeypatch.setattr(sso_links, "linked", AsyncMock(return_value=accounts))
+    unlinked = AsyncMock()
+    monkeypatch.setattr(sso_links, "unlink", unlinked)
+    monkeypatch.setattr(audit, "emit", AsyncMock(return_value=""))
+    call = routes.sso_unlink(
+        routes.EmailInput(email="lee@acme.io"), _auth("ops", Role.PLATFORM_ADMIN)
+    )
+    if mode == "enforced":
+        with pytest.raises(errors.WrongCellError):
+            asyncio.run(call)
+        assert unlinked.await_count == 0 and cell_pg.writes == []
+    else:
+        assert asyncio.run(call) == {
+            "unlinked": [{"org": org, "namespace": ns} for org, ns in accounts]
+        }
+        assert unlinked.await_count == 1 and cell_pg.writes == ["new"]
+    assert calls == []
+
+
+@pytest.mark.parametrize("refused", [True, False])
+def test_a_bot_route_checks_the_org_of_the_bot_it_changes(
+    monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    """`bots.disable` and `bots.provision_agent` name a bot, not an org: the org its row
+    names is checked once the bot is read, before it is disabled or an agent's namespace
+    is made there."""
+    from server.auth import agents, machines, revocation
+    from server.identity.app import account_admin
+    from server.identity.app import admin_account_routes as routes
+
+    asked = _acted_for_refused_in(monkeypatch, "beta" if refused else "")
+    bot = {"name": "fleet", "org": "beta", "agent_claim": "sub", "active": 1}
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=bot))
+    saved = AsyncMock()
+    monkeypatch.setattr(machines, "save", saved)
+    made = AsyncMock(return_value="fleet-a1")
+    monkeypatch.setattr(agents, "ensure_namespace", made)
+    monkeypatch.setattr(account_admin, "end_tokens", AsyncMock())
+    monkeypatch.setattr(revocation, "wait_out", AsyncMock())
+    monkeypatch.setattr(account_admin.audit, "emit", AsyncMock(return_value=""))
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    disable = routes.bots_disable(routes.NameInput(name="fleet"), admin)
+    agent = routes.ProvisionAgentInput(name="fleet", agent="a1")
+    out = [_refused_or_run(disable, refused)]
+    out.append(_refused_or_run(routes.bots_provision_agent(agent, admin), refused))
+    assert asked == ["beta", "beta"]
+    assert saved.await_count == made.await_count == (0 if refused else 1)
+    if not refused:
+        subject = agents.subject("fleet", "a1")
+        assert out == [
+            {"disabled": True},
+            {"org": "beta", "namespace": "fleet-a1", "subject": subject},
+        ]
+
+
 @pytest.mark.parametrize("org", ["placed-elsewhere", "held"])
 def test_a_task_watch_for_a_subject_the_gate_refuses_is_refused_before_the_cells_check(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, org: str
@@ -733,11 +811,12 @@ async def test_the_middleware_checks_a_raw_routes_token_org(
 
 # Every route outside the op registry, and how the org it acts in is checked:
 #   "token": it acts only in the verified token's own org, which the middleware checks;
-#   "named": its request names the org, and its module checks that org itself through a
-#            check that runs the gate's order (check_authorized, admit_org or
-#            acted_for_and_held) and calls no cell check of its own, or, on a route with no
-#            verified principal (`_NO_PRINCIPAL`), with the cell check alone (ensure_held
-#            with none, or a fail-closed is_held);
+#   "named": its request names the org, or a row it names does (a bot's, an SSO
+#            account's), and its module checks that org itself through a check that
+#            runs the gate's order (check_authorized, admit_org or acted_for_and_held)
+#            and calls no cell check of its own, or, on a route with no verified
+#            principal (`_NO_PRINCIPAL`), with the cell check alone (ensure_held with
+#            none, or a fail-closed is_held);
 #   anything else: why it acts in no org.
 _ORG_FREE_MODULES = {
     "server.identity.app.dashboard_routes": "the dashboard's pages and assets: no data",
@@ -770,13 +849,13 @@ ROUTES: dict[str, str] = {
     "/scim/v2/Groups/{group_id} PUT": "token",
     "/v1/.well-known/jwks.json GET": "this cell's public keys",
     "/v1/.well-known/openid-configuration GET": "discovery document: no data",
-    "/v1/admin/audit.summary POST": "a platform admin's read: an org the cell does not hold has no rows",
+    "/v1/admin/audit.summary POST": "named",
     "/v1/admin/bots.create POST": "named",
-    "/v1/admin/bots.disable POST": "a bot of this cell, by name",
+    "/v1/admin/bots.disable POST": "named",
     "/v1/admin/bots.list POST": "lists this cell's bots",
-    "/v1/admin/bots.provision_agent POST": "a bot of this cell, by name",
+    "/v1/admin/bots.provision_agent POST": "named",
     "/v1/admin/budget.set POST": "a per-cell budget setting row, not tenant data",
-    "/v1/admin/budget.violations POST": "a platform admin's read: an org the cell does not hold has no rows",
+    "/v1/admin/budget.violations POST": "named",
     "/v1/admin/cell.capabilities POST": "the verified cell's administration contract, not tenant data",
     "/v1/admin/cell.bot_identity POST": "the calling bot's own public identity, not tenant data",
     "/v1/admin/cell.settings_list POST": "the cell's non-secret runtime settings",
@@ -791,8 +870,8 @@ ROUTES: dict[str, str] = {
     "/v1/admin/cell.blacklist_global_add POST": "one global policy row with fixed wildcard scope",
     "/v1/admin/cell.blacklist_global_list POST": "the cell's exact global policy rows",
     "/v1/admin/claim_release POST": "named",
-    "/v1/admin/consumers POST": "a platform admin's read: an org the cell does not hold has no rows",
-    "/v1/admin/events.tail POST": "a platform admin's read: an org the cell does not hold has no rows",
+    "/v1/admin/consumers POST": "named",
+    "/v1/admin/events.tail POST": "named",
     "/v1/admin/fleet.cost POST": "the cell's own fleet cost",
     "/v1/admin/models GET": "the cell's model configuration",
     "/v1/admin/models POST": "the cell's model configuration",
@@ -850,6 +929,14 @@ _NO_PRINCIPAL = {
     "/v1/auth/agent-signup POST": "a sign-up: the account does not exist yet",
     "/v1/auth/self-signup POST": "a sign-up: the account does not exist yet",
     "/v1/connect/{kind}/callback GET": "the provider's redirect, bound by its state and cookie",
+}
+# The "named" platform-admin reads that, with no org named, read every org this cell
+# holds rows of, checking the subject the token acts for in none of them.
+_EVERY_ORG_UNNAMED = {
+    "/v1/admin/audit.summary POST": "every org's audit counts, no subject check per org",
+    "/v1/admin/budget.violations POST": "every org's budget violations, no subject check per org",
+    "/v1/admin/consumers POST": "every org's consumer aggregates, no subject check per org",
+    "/v1/admin/events.tail POST": "every org's recent events, no subject check per org",
 }
 
 
@@ -940,6 +1027,7 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     assert not drift, f"the middleware and the census disagree on: {drift}"
     named = {key for key, how in ROUTES.items() if how == "named"}
     assert not set(_NO_PRINCIPAL) - named, f"not named routes: {set(_NO_PRINCIPAL) - named}"
+    assert not set(_EVERY_ORG_UNNAMED) - named, f"not named: {set(_EVERY_ORG_UNNAMED) - named}"
     endpoints = {key: ep for key, ep in _endpoints(app.routes)}
     gated = sorted(named - set(_NO_PRINCIPAL))
     missing = [key for key in sorted(_NO_PRINCIPAL) if not _checks(endpoints[key], _CELL_CHECKS)]

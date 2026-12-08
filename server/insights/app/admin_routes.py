@@ -217,9 +217,13 @@ def _refuse_reserved(namespace: str | None) -> None:
 
 
 @admin_router.post("/v1/admin/audit.summary")
-async def admin_audit_summary(input: AuditSummaryInput) -> AuditSummaryOutput:
+async def admin_audit_summary(
+    input: AuditSummaryInput, auth: Annotated[Any, Depends(require_admin)] = None
+) -> AuditSummaryOutput:
     """Aggregate audit_log by event_type in a window."""
     _refuse_reserved(input.namespace)
+    if input.org:
+        await admit_org(auth, input.org, "read the audit of")
     rows = await admin_repo.audit_summary(
         input.since_seconds,
         org=input.org,
@@ -249,6 +253,8 @@ async def admin_events_tail(
 ) -> EventsTailOutput:
     """Recent rows from `loom.agent_events` for live debugging."""
     _refuse_reserved(input.namespace)
+    if input.org:
+        await admit_org(auth, input.org, "read the events of")
     filters: dict[str, str | bool] = {}
     for key in ("org", "namespace", "agent", "operation"):
         val = getattr(input, key)
@@ -291,10 +297,12 @@ async def admin_events_tail(
 
 @admin_router.post("/v1/admin/budget.violations")
 async def admin_budget_violations(
-    input: BudgetViolationsInput,
+    input: BudgetViolationsInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> BudgetViolationsOutput:
     """Aggregate recent `budget.violated` events (loom.events)
     for ops alerting."""
+    if input.org:
+        await admit_org(auth, input.org, "read the budget violations of")
     since_seconds = input.since_seconds
     rows = await admin_repo.budget_violations(
         since_seconds,
@@ -350,6 +358,8 @@ async def admin_consumers(
     agent_events and code_search_outcome, joined by consumer name."""
     from server.observability.budgets import get_overrides
 
+    if input.org:
+        await admit_org(auth, input.org, "read the consumers of")
     windows: list[ConsumersWindow] = []
     for since in input.windows_seconds:
         rows, outcomes = await asyncio.gather(
@@ -1015,7 +1025,8 @@ async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
     the token acts for is checked in that org first (`tenancy.acted_for_and_held`), so one
     the gate refuses there learns nothing of where the org is placed, nor records it. A
     route that acts in every org when its body names none (`sso.adopt`, `sso.unlink`,
-    `sso.password_link`) admits each org it finds accounts in too, before it writes."""
+    `sso.password_link`) admits each org it finds accounts in too, and a bot route
+    (`bots.disable`, `bots.provision_agent`) the bot's org, before it writes."""
     from server.auth import tenancy
     from server.core.naming import named
 

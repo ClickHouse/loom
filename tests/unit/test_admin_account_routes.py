@@ -45,7 +45,7 @@ def calls(monkeypatch) -> list[tuple[str, Any]]:
     async def create_bot(bot: machines.Machine, *, by: str, replace: bool) -> None:
         seen.append(("create", bot["name"]))
 
-    async def disable_bot(name: str, *, by: str) -> bool:
+    async def disable_bot(name: str, *, by: str, admit: Any = None) -> bool:
         seen.append(("disable", name))
         return True
 

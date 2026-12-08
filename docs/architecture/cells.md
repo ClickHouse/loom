@@ -1031,15 +1031,18 @@ read-only scope, lists any tenancy row the directory does not place.
   first, with the gate's 403, so it records, places and learns nothing: not whether the
   cell holds the org, nor where it is placed. The other routes outside the registry that
   name an org check it in the gate's order, directly (the task watch) or through
-  `check_authorized` or `admit_org` (the admin routes, `ratelimit.set` among them), so a
-  subject `check_acted_for` refuses there gets a 403 that names no cell; only those with
-  no verified principal (a sign-up, an agent claim, a signed push, a provider's
-  redirect) check the cell alone, and the census lists them. An op whose org field is
-  named otherwise (`from_org`) reaches the same check through
-  `check_authorized`, and a census test lists every such field. A refusal written before
-  the check (malformed JSON, an unknown argument, a validation failure) names no org the
-  cell does not hold in its telemetry or code trace. A unit test lists every route of
-  the app and fails unless it is marked tenancy-checked or org-free.
+  `check_authorized` or `admit_org` (the admin routes, `ratelimit.set` among them; a bot
+  route, and an SSO account route naming no org, admit the org of each row they act on
+  once it is read), so a subject `check_acted_for` refuses there gets a 403 that names
+  no cell; the platform-admin reads that name no org read every org's rows with no
+  subject check per org. Only those with no verified principal (a sign-up, an agent
+  claim, a signed push, a provider's redirect) check the cell alone, and the census
+  lists them. An op whose org field is named otherwise (`from_org`) reaches the same
+  check through `check_authorized`, and a census test lists every such field. A
+  refusal written before the check (malformed JSON, an unknown argument, a validation
+  failure) names no org the cell does not hold in its telemetry or code trace. A unit
+  test lists every route of the app and fails unless it is marked tenancy-checked or
+  org-free.
 - **The CLI declares its orgs.** Every CLI command that connects goes through
   `run_connected`, `connect_checked` or `connect_declared` (`server/cli/_ch.py`), which take
   the orgs the command writes, or why it writes for none. A command that declares an org

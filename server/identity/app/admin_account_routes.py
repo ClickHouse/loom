@@ -32,8 +32,9 @@ def _by(info: AuthInfo | None) -> str:
 
 
 def _admit(info: AuthInfo | None, action: str) -> account_admin.Admit:
-    """`admit_org` for each org an action finds accounts in: with no org named, the
-    action spans every org."""
+    """`admit_org` for each org an action finds its rows in, which its body does not
+    name: an SSO account action naming no org spans every org, and a bot action acts in
+    the bot's org."""
 
     async def admit(org: str) -> None:
         await admit_org(info, org, action)
@@ -270,7 +271,13 @@ class NameInput(_Input):
 @router.post("/v1/admin/bots.disable")
 async def bots_disable(input: NameInput, info: Admin) -> dict[str, Any]:
     """Disable a bot: its proofs are refused and the tokens it holds revoked."""
-    return {"disabled": await account_admin.disable_bot(input.name, by=_by(info))}
+    try:
+        disabled = await account_admin.disable_bot(
+            input.name, by=_by(info), admit=_admit(info, "disable a bot in")
+        )
+    except ValueError as e:
+        raise _invalid(e) from None
+    return {"disabled": disabled}
 
 
 class ProvisionAgentInput(_Input):
@@ -289,7 +296,9 @@ async def bots_provision_agent(input: ProvisionAgentInput, info: Admin) -> dict[
     """
     set_query_tag("admin.bots_provision_agent")  # this route is not under the transports
     try:
-        org, namespace = await account_admin.provision_agent(input.name, input.agent, by=_by(info))
+        org, namespace = await account_admin.provision_agent(
+            input.name, input.agent, by=_by(info), admit=_admit(info, "provision an agent in")
+        )
     except ValueError as e:
         raise _invalid(e) from None
     return {"org": org, "namespace": namespace, "subject": agents.subject(input.name, input.agent)}
