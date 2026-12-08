@@ -85,13 +85,13 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
     )
     # A unified diff (at most 200,000 chars) in place of `names`: each run of changed lines
     # is named `path:line` by the file's old path and line, on the revision the index holds
-    # or at `at_commit` (for a merged PR's diff, its merge base), and read as one batch of
-    # `names`: every run in the first `code_edit_context_diff_reads` (64) definitions the
-    # runs reach, with one name per definition past them listed in `names_not_read`; a run
-    # in no definition is answered as a `names` item is and does not count. A file it adds,
-    # copies or deletes names no line, nor does a file the index reads no definitions from
-    # (docs, plain config) or a path a `path:line` name cannot spell. Not with `name`,
-    # `names` or `clues`.
+    # or at `at_commit` (for a merged PR's diff, its merge base). The first
+    # `code_edit_context_diff_reads` (64) plus 256 runs, in at most that many files, are
+    # read as one batch of `names`: every run in the first that many definitions they reach,
+    # and the first that many runs in no definition, answered as a `names` item is; the rest
+    # are listed in `names_not_read`. A file it adds, copies or deletes names no line, nor
+    # does a file the index reads no definitions from (docs, plain config) or a path a
+    # `path:line` name cannot spell. Not with `name`, `names` or `clues`.
     diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
 
 
@@ -407,14 +407,15 @@ class CodeSymbolOutput(BaseModel):
     # than git's rename limit pairs, a file renamed and edited reads so too. Off the wire
     # otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
-    # code.edit_context with a `diff`: one name for each definition past the ones it read
-    # (`code_edit_context_diff_reads`), the first of its changed lines, standing for all of
-    # them; in the diff's order and at most 256, to send as `names`, eight per call, with
-    # the same `at_commit`. Off the wire otherwise.
+    # code.edit_context with a `diff`: the names of what it did not read
+    # (`code_edit_context_diff_reads`): one for each definition past the ones it read, its
+    # first changed line standing for all of them, each run in no definition past the ones
+    # it answered, and each run past the ones it placed. In the diff's order and at most
+    # 256, to send as `names`, eight per call, with the same `at_commit`. Off the wire
+    # otherwise.
     names_not_read: list[str] = Field(default_factory=list)
-    # code.edit_context with a `diff`: how many of its runs of changed lines past the ones
-    # it read or listed the answer neither reads nor lists; send a smaller diff for them.
-    # Off the wire when 0.
+    # code.edit_context with a `diff`: how many names past `names_not_read` the answer
+    # does not list; send a smaller diff for them. Off the wire when 0.
     names_not_listed: int = 0
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None

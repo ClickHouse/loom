@@ -298,18 +298,41 @@ def test_runs_of_a_few_definitions_are_all_read_past_the_bound(monkeypatch) -> N
     assert not out.names_not_read
 
 
-def test_a_run_in_no_definition_takes_none_of_the_bound(monkeypatch) -> None:
-    """A run outside every definition is read for the definitions near it, as a `names`
-    item is, and leaves the bound to the runs that are in one."""
+def test_runs_in_no_definition_are_answered_from_their_files_read(monkeypatch) -> None:
+    """Runs outside every definition take none of the definitions' bound: the first eight
+    are answered `not_found` with the definitions near their line, from the one read of
+    their file placing the diff made, and each run past them is listed."""
     monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     outside = list(range(100, 140))  # past every definition below
     inside = [10 * n + 1 for n in range(1, 9)]
     repo = EditRepo(_definitions(8))
     out = run_edit_context(repo, diff=_runs(outside + inside))
-    status = {t.name: t.status for t in out.edit_targets}
-    assert [status[f"pkg/a/x.py:{n}"] for n in inside] == ["resolved"] * 8
-    assert [status[f"pkg/a/x.py:{n}"] for n in outside] == ["not_found"] * 40
-    assert not out.names_not_read and len(out.definitions) == 8
+    by_name = {t.name: t for t in out.edit_targets}
+    assert [by_name[f"pkg/a/x.py:{n}"].status for n in inside] == ["resolved"] * 8
+    assert [by_name[f"pkg/a/x.py:{n}"].status for n in outside[:8]] == ["not_found"] * 8
+    assert by_name["pkg/a/x.py:100"].candidates[0]["qualified_name"] == "pkg.a.x::f8"
+    assert out.names_not_read == [f"pkg/a/x.py:{n}" for n in outside[8:]]
+    # one read places every run, and each definition reads its test links once
+    assert repo.file_reads.count("pkg/a/x.py") == 1 + 8 and len(out.definitions) == 8
+
+
+def test_a_diff_reads_at_most_the_bound_of_files_and_of_definitions(monkeypatch) -> None:
+    """The worst case for a bound of eight: forty files, each with a run in no definition
+    and a run in a definition of its own. The call reads the definitions of the first eight
+    files once each and the bodies of their eight definitions; it lists every other run."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    rows = [edit_row(f"f{n}", f"pkg.m{n}::f{n}", f"pkg/m{n}.py") for n in range(40)]
+    diff = "".join(
+        f"--- a/pkg/m{n}.py\n+++ b/pkg/m{n}.py\n@@ -1 +1 @@\n-a\n+b\n@@ -12 +12 @@\n-a\n+b\n"
+        for n in range(40)
+    )
+    repo = EditRepo(rows)
+    out = run_edit_context(repo, diff=diff)
+    # one read of each placed file, and each definition reads its test links once
+    assert sorted(repo.file_reads) == sorted(2 * [f"pkg/m{n}.py" for n in range(8)])
+    assert sorted(repo.bodies) == sorted(f"f{n}" for n in range(8))
+    assert len(out.edit_targets) == 16
+    assert out.names_not_read == [f"pkg/m{n}.py:{line}" for n in range(8, 40) for line in (1, 12)]
 
 
 @pytest.mark.parametrize("other", [{"names": ["a.py:1"]}, {"name": "f"}, {"clues": ["def f"]}])
@@ -478,8 +501,8 @@ def test_a_diffs_read_sources_are_read_per_round_of_eight_targets(monkeypatch) -
 
 
 def test_a_round_is_eight_targets_that_bring_new_definitions(monkeypatch) -> None:
-    """A target whose definitions earlier targets brought counts toward no round, so a
-    diff's rounds are as many as calls of eight names that each read eight new targets."""
+    """A target whose definitions earlier targets brought, or that is not resolved, takes
+    no place in a round; each round holds eight targets that bring new definitions."""
     from server.code.api.models_symbol import CodeEditContextTarget
     from server.code.app.symbol import edit_reads
 

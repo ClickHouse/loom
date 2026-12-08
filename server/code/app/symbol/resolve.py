@@ -116,13 +116,29 @@ async def symbols_at_locations(
 ) -> dict[tuple[str, int], list[dict[str, Any]]]:
     """`_symbols_at_location` for several lines, one read per distinct file, at most
     eight side by side; each file keeps the row bound of a read of it alone."""
+    return (await lines_and_near_misses(repo, org, ns, locations))[0]
+
+
+async def lines_and_near_misses(
+    repo: CodeRepo, org: str, ns: str, locations: list[tuple[str, int]]
+) -> tuple[
+    dict[tuple[str, int], list[dict[str, Any]]], dict[tuple[str, int], list[dict[str, Any]]]
+]:
+    """`symbols_at_locations`, and for each line in no definition the candidates
+    `near_misses` gives its `path:line`, from the same one read per file."""
     paths = list(dict.fromkeys(path for path, _ in locations))
 
     async def read_file(path: str) -> list[dict[str, Any]]:
         return await definitions_at_head(repo, org, ns, [path])
 
     by_path = dict(zip(paths, await gather_edit_reads(paths, read_file), strict=True))
-    return {(path, line): _containing(by_path[path], line)[:2] for path, line in locations}
+    at = {(path, line): _containing(by_path[path], line)[:2] for path, line in locations}
+    near = {
+        (path, line): [_near_miss(row) for row in _nearest(by_path[path], line)]
+        for (path, line), rows in at.items()
+        if not rows
+    }
+    return at, near
 
 
 # Rows of both tiers per read statement; the parser tier sorts first, so a cut drops
@@ -251,7 +267,11 @@ async def _functions_near(
     """Functions in `path` ordered by distance to `line` — the candidates
     for a path:line lookup that landed at file scope, read as the lookup reads the file
     (`definitions_at_head`), so a stale compiler row is not the nearest."""
-    rows = await definitions_at_head(repo, org, ns, [path])
+    return _nearest(await definitions_at_head(repo, org, ns, [path]), line, limit=limit)
+
+
+def _nearest(rows: list[dict[str, Any]], line: int, *, limit: int = 10) -> list[dict[str, Any]]:
+    """`rows` ordered by distance to `line`, the first `limit`."""
 
     def dist(r: dict[str, Any]) -> int:
         lo, hi = int(r.get("start_line") or 0), int(r.get("end_line") or 0)
@@ -293,17 +313,19 @@ async def near_misses(
             fuzzy = _near_outline_names(outline, local, limit=limit)
     else:
         fuzzy = await repo.symbols_fuzzy(org, ns, name.split("::")[-1] or fallback)
-    return [
-        {
-            "qualified_name": str(r["qualified_name"]),
-            "path": str(r["path"]),
-            "kind": str(r.get("kind") or "function"),
-            "tier": str(r["tier"]),
-            "start_line": int(r.get("start_line") or 0),
-            "end_line": int(r.get("end_line") or 0),
-        }
-        for r in fuzzy[:limit]
-    ]
+    return [_near_miss(r) for r in fuzzy[:limit]]
+
+
+def _near_miss(r: dict[str, Any]) -> dict[str, Any]:
+    """A row as a `near_misses` candidate."""
+    return {
+        "qualified_name": str(r["qualified_name"]),
+        "path": str(r["path"]),
+        "kind": str(r.get("kind") or "function"),
+        "tier": str(r["tier"]),
+        "start_line": int(r.get("start_line") or 0),
+        "end_line": int(r.get("end_line") or 0),
+    }
 
 
 async def symbol_body(

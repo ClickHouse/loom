@@ -22,6 +22,7 @@ from server.code.app.symbol import lines_at
 from server.code.app.symbol import symbol as handler
 from server.core.errors import ValidationError
 from server.settings import settings
+from tests.unit.code_edit_fakes import EditRepo, edit_row, run_edit_context
 from tests.unit.code_fixtures import repo_config
 
 
@@ -254,29 +255,61 @@ def test_a_diffs_lines_are_read_at_the_head(mirror, monkeypatch) -> None:
     ]
 
 
-def test_a_diffs_unread_names_are_listed_under_the_diffs_own_names(mirror, monkeypatch) -> None:
-    """A name the batch leaves unread gets no target and is listed as the diff spells it,
-    to send with the same `at_commit`."""
-    limits: list[int | None] = []
+class _HeadRepo(EditRepo):
+    """`EditRepo` over head rows, at the mirror's head."""
 
-    async def batched(input: CodeEditContextInput, **kw: Any) -> CodeSymbolOutput:
-        limits.append(kw.get("read_limit"))
-        targets = [CodeEditContextTarget(name="steady.cc:1", status="not_found")]
-        return CodeSymbolOutput(
-            definitions=[], edit_targets=targets, names_not_read=["app/jobs.cc:5"]
-        )
+    def __init__(self, rows: list[dict[str, Any]], head: str) -> None:
+        super().__init__(rows)
+        self.head = head
 
-    monkeypatch.setattr(handler, "_batched_edit_context", batched)
-    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
-    diff = (
-        "--- a/app/jobs.cc\n+++ b/app/jobs.cc\n@@ -3 +3 @@\n-j3\n+J3\n"
-        "--- a/steady.cc\n+++ b/steady.cc\n@@ -1 +1 @@\n-s\n+S\n"
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return self.head if key == "git_head" else ""
+
+
+def _head_row(n: int, start: int, end: int) -> dict[str, Any]:
+    """A definition `f<n>` of `lib/new.cc` on head lines `start` to `end`."""
+    row = edit_row(f"f{n}", f"lib::f{n}", "lib/new.cc")
+    return {**row, "start_line": start, "end_line": end}
+
+
+def test_a_diffs_unread_definition_is_listed_once_under_the_diffs_own_name(
+    mirror, monkeypatch
+) -> None:
+    """Past a bound of eight, two old-side runs that reach one head definition list it
+    once, by the first run as the diff spells it; the `at_commit` block names only the
+    runs the answer reads or lists."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    # lib/old.cc's line n is the head's lib/new.cc line n + 1 from line 3 on
+    rows = [_head_row(n, n + 1, n + 1) for n in range(3, 11)] + [_head_row(12, 13, 16)]
+    hunks = "".join(f"@@ -{n} +{n} @@\n-o{n}\n+x\n" for n in [*range(3, 11), 12, 14])
+    diff = f"--- a/lib/old.cc\n+++ b/lib/new.cc\n{hunks}"
+    out = run_edit_context(
+        _HeadRepo(rows, mirror["head"]), org="o", namespace="n", diff=diff, at_commit=mirror["old"]
     )
-    query = CodeEditContextInput(org="o", namespace="n", diff=diff, at_commit=mirror["old"])
-    out = asyncio.run(handler.handle_code_edit_context(query))
-    assert limits == [settings.code_edit_context_diff_reads]
-    assert [t.name for t in out.edit_targets] == ["steady.cc:1"]
-    assert out.names_not_read == ["app/jobs.cc:3"]
+    read = [f"lib/old.cc:{n}" for n in range(3, 11)]
+    assert [t.name for t in out.edit_targets] == read
+    assert all(t.status == "resolved" for t in out.edit_targets)
+    assert out.names_not_read == ["lib/old.cc:12"]
+    assert [row["name"] for row in out.at_commit["names"]] == [*read, "lib/old.cc:12"]
+
+
+def test_two_names_that_read_as_one_head_name_are_each_answered(mirror, monkeypatch) -> None:
+    """Targets are paired with the caller's names by the head name each reads as, so two
+    spellings of one line both get the definition."""
+    rows = [{**edit_row("run", "app::run", "app/jobs.cc"), "start_line": 4, "end_line": 8}]
+    names = ["app/jobs.cc:3", "./app/jobs.cc:3"]
+    out = run_edit_context(
+        _HeadRepo(rows, mirror["head"]),
+        org="o",
+        namespace="n",
+        names=names,
+        at_commit=mirror["old"],
+    )
+    assert [(t.name, t.status) for t in out.edit_targets] == [
+        ("app/jobs.cc:3", "resolved"),
+        ("./app/jobs.cc:3", "resolved"),
+    ]
+    assert [d.unit_id for d in out.definitions] == ["run"]
 
 
 def test_one_name_is_read_at_the_head(mirror, monkeypatch) -> None:

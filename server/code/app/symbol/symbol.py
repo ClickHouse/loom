@@ -58,9 +58,9 @@ from server.code.app.symbol.resolve import (
     _parse_location,
     _resolve_symbols,
     _seed_ids_of,
+    lines_and_near_misses,
     near_misses,
     symbol_body,
-    symbols_at_locations,
 )
 from server.code.app.symbol.test_links import LINK_DEPTH, definition_gate, mirror_tests
 from server.code.app.symbol.uses import _mention_leg, _symbol_uses
@@ -802,11 +802,12 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
 
 
 async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutput:
-    """The answer for a diff: its changed lines' names (`changed_line_names`), the first
-    `code_edit_context_diff_reads` plus `DIFF_NAMES_LISTED` of them placed as one batch of
-    `names`, which reads the first `code_edit_context_diff_reads` definitions they reach
-    (`_cut_to_reads`) and lists one name for each definition past them in
-    `names_not_read`; names past the batch are counted in `names_not_listed`."""
+    """The answer for a diff: its changed lines' names (`changed_line_names`), those
+    `_placed_runs` keeps resolved as one batch of `names`, which reads the first
+    `code_edit_context_diff_reads` definitions they reach (`_cut_to_reads`). The names
+    the batch leaves unread and those past the placed ones are listed in
+    `names_not_read`, at most `DIFF_NAMES_LISTED`, and the rest counted in
+    `names_not_listed`."""
     from server.code.app.symbol.diff import changed_line_names
 
     if input.name or input.names or input.clues:
@@ -834,17 +835,33 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
             f"{EDIT_NAME_CHARS} characters a name allows"
         )
     reads = settings.code_edit_context_diff_reads
-    # every unread definition past the first `reads` has a name of its own in the batch, so
-    # at most DIFF_NAMES_LISTED are listed
-    placed = names[: reads + DIFF_NAMES_LISTED]
+    placed = _placed_runs(names, files=reads, runs=reads + DIFF_NAMES_LISTED)
     # model_copy skips validation: a diff's batch may pass the eight names a caller may send
     asked = input.model_copy(update={"diff": "", "names": placed})
     if input.at_commit:
         out = await _edit_context_at_commit(asked, read_limit=reads)
     else:
         out = await _batched_edit_context(asked, read_limit=reads)
-    out.names_not_listed = len(names) - len(placed)
+    # the runs past the placed ones are listed each by its own name, as many as fit
+    listed = out.names_not_read + names[len(placed) :]
+    out.names_not_read = listed[:DIFF_NAMES_LISTED]
+    out.names_not_listed = len(listed) - len(out.names_not_read)
     return out
+
+
+def _placed_runs(names: list[str], *, files: int, runs: int) -> list[str]:
+    """The first `runs` of a diff's names, stopping before the first name of a file past
+    the first `files`: each placed file costs one definitions read (and under
+    `at_commit` one git diff), as each run of a batch of `files` names would."""
+    seen: set[str] = set()
+    placed: list[str] = []
+    for name in names[:runs]:
+        path = name.rsplit(":", 1)[0]
+        if path not in seen and len(seen) == files:
+            break
+        seen.add(path)
+        placed.append(name)
+    return placed
 
 
 async def _source_lines(repo: CodeRepo, org: str, ns: str, names: list[str]) -> list[str]:
@@ -909,14 +926,17 @@ async def _edit_context_at_commit(
         for name, head in zip(asked, at_head, strict=True):
             caller_name.setdefault(head, name)
         answered = {target.name: target for target in out.edit_targets}
-        out.edit_targets = [
-            answered[head].model_copy(update={"name": name})
-            if head in answered
-            else CodeEditContextTarget(name=name, status="not_found")
-            for name, head in zip(asked, at_head, strict=True)
-            if not head or head in answered
-        ]
+        targets: list[CodeEditContextTarget] = []
+        for name, head in zip(asked, at_head, strict=True):
+            if not head:
+                targets.append(CodeEditContextTarget(name=name, status="not_found"))
+            elif head in answered:
+                targets.append(answered[head].model_copy(update={"name": name}))
+        out.edit_targets = targets
         out.names_not_read = [caller_name[head] for head in out.names_not_read]
+        # only the names this answer reads or lists
+        shown = {target.name for target in targets} | set(out.names_not_read)
+        differs = [row for row in differs if row["name"] in shown]
     if differs:
         out.at_commit = {"sha": at.sha, "head": at.head, "names": differs}
     return out
@@ -1023,8 +1043,8 @@ async def _named_edit_targets(
     lines = {name: loc for name in names if (loc := _parse_location(name))}
     named = [name for name in names if name not in lines]
     with code_span("edit_context.resolve", seeds=len(names)):
-        at_lines, found = await asyncio.gather(
-            symbols_at_locations(repo, org, ns, list(lines.values())),
+        (at_lines, near_lines), found = await asyncio.gather(
+            lines_and_near_misses(repo, org, ns, list(lines.values())),
             asyncio.gather(
                 *(_resolve_symbols(repo, org, ns, symbol_id="", name=name) for name in named)
             ),
@@ -1039,6 +1059,8 @@ async def _named_edit_targets(
     targets: dict[str, EditTarget] = {}
     for name, rows in resolved.items():
         target = targets[name] = EditTarget(name=name, rows=rows)
+        if name in lines:
+            target.candidates = near_lines.get(lines[name], [])
         if name in spelled:
             continue
         target.rows, others, target.picked_by = placed_definition(rows, near)
@@ -1061,8 +1083,8 @@ async def _batched_edit_context(
     read_limit: int | None = None,
 ) -> CodeSymbolOutput:
     """The answer for a batch of names, each resolved once before any read. With
-    `read_limit` (a diff's batch), only the names `_cut_to_reads` keeps are read; the rest
-    get no target, and one name per definition they reach is listed in `names_not_read`."""
+    `read_limit` (a diff's batch), only the names `_cut_to_reads` keeps are answered; the
+    rest get no target and are listed in `names_not_read`, one name per read."""
     from server.code.app.enrich import (
         deduplicate_indirect_caller_sources,
         merge_indirect_caller_sources,
@@ -1081,7 +1103,7 @@ async def _batched_edit_context(
     unread: list[str] = []
     if read_limit is not None:
         read, unread = _cut_to_reads(names, lookups, read_limit)
-    by_name = await _read_edit_targets(input, read, lookups)
+    by_name = await _answer_edit_targets(input, read, lookups, located=located is not None)
     definitions: list[CodeUnit] = []
     positions: dict[str, int] = {}
     targets: list[CodeEditContextTarget] = []
@@ -1145,7 +1167,7 @@ async def _batched_edit_context(
         args={
             "names_n": len(names),
             "read_n": len(read),
-            "unread_n": len(unread),
+            "listed_n": len(unread),
             "shape": shape,
             "placed_n": sum(bool(target.picked_by) for target in targets),
         },
@@ -1198,24 +1220,51 @@ def _edit_target_entry(
 def _cut_to_reads(
     names: list[str], lookups: dict[str, EditTarget], limit: int
 ) -> tuple[list[str], list[str]]:
-    """The names a diff's batch reads, and the first name of each definition it leaves
-    unread, both in the diff's order. Names that reach one definition share its read
-    (`_shared_read_key`), so every name of the first `limit` definitions is read, wherever
-    it falls in the diff. A name that resolved nothing is read and not counted: its read
-    looks up the definitions near its line and returns no body."""
+    """The names a diff's batch answers, and the first name of each read it leaves out,
+    both in the diff's order. Names that reach the same definitions share one read
+    (`_shared_read_key`), so every name of the first `limit` reads is answered, wherever it
+    falls in the diff; a run in a nested function (a lambda) reads it with the function
+    around it, a read apart from that function's own. The first `limit` names that resolved
+    nothing are answered too, from their file's read (`lines_and_near_misses`), and each
+    one past them is listed."""
     admitted: set[str] = set()
+    nowhere = 0
     read: list[str] = []
     unread: dict[str, str] = {}
     for name in names:
-        key = _shared_read_key(lookups[name])
-        if not lookups[name].rows:
-            read.append(name)
-        elif key in admitted or len(admitted) < limit:
+        target = lookups[name]
+        if not target.rows:
+            if nowhere < limit:
+                nowhere += 1
+                read.append(name)
+            else:
+                unread[name] = name
+            continue
+        key = _shared_read_key(target)
+        if key in admitted or len(admitted) < limit:
             admitted.add(key)
             read.append(name)
         else:
             unread.setdefault(key, name)
     return read, list(unread.values())
+
+
+async def _answer_edit_targets(
+    input: CodeEditContextInput,
+    names: list[str],
+    lookups: dict[str, EditTarget],
+    *,
+    located: bool,
+) -> dict[str, CodeSymbolOutput]:
+    """Each name's answer: a named `path:line` in no definition from the candidates its
+    file's read gave (`lines_and_near_misses`), any other name by its read."""
+    near = {
+        name: CodeSymbolOutput(definitions=[], candidates=lookups[name].candidates)
+        for name in names
+        if not located and lookups[name].rows == [] and _parse_location(name)
+    }
+    rest = [name for name in names if name not in near]
+    return near | await _read_edit_targets(input, rest, lookups)
 
 
 async def _read_edit_targets(

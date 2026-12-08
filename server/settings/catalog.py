@@ -2108,9 +2108,9 @@ class CodeSettings(BaseModel):
     # Seconds the git diff behind code.conventions may run.
     code_conventions_diff_timeout_s: Annotated[float, LIVE] = Field(default=25.0, gt=0)
     # Definitions a `diff` code.edit_context reads in one call, eight at a time, with every
-    # run of changed lines in them; one name per definition past them is listed in
-    # `names_not_read`. 8 to 64: eight is one caller's batch, and 64 is what its
-    # `diff_batch` budget prices.
+    # run of changed lines in them; also the files whose runs it places and the runs in no
+    # definition it answers. The rest are listed in `names_not_read`. 8 to 64: eight is
+    # one caller's batch, and 64 is what its `diff_batch` budget prices.
     code_edit_context_diff_reads: Annotated[int, LIVE] = Field(default=64, ge=8, le=64)
     # Seconds a repository job's egress tunnel waits to connect to its upstream host.
     code_egress_connect_timeout_s: Annotated[float, LIVE] = Field(default=15.0, gt=0)
@@ -7427,8 +7427,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # 750-925 ms, p99 1,307-1,534 ms. Batches of other names and `at_commit` batches take it
     # unmeasured. "diff_batch": a `diff`'s runs of changed lines, in up to
     # `code_edit_context_diff_reads` (64) definitions, read eight at a time: priced as eight
-    # `named_batch` reads one after another, unmeasured. It prices the 64-definition case,
-    # so a diff of nine runs to a few dozen definitions is priced loose.
+    # `named_batch` reads one after another. Diffs holding one run per definition of 16
+    # merged pull requests (1 to 56 definitions, at their merge base, with
+    # `include_lessons=false`) measured p50 2.9 s, max 10.1 s.
     "code.edit_context": {"diff_batch": 12800, "named_batch": 1600},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in

@@ -324,9 +324,9 @@ def test_changed_lines_of_one_definition_read_it_once():
     repo = EditRepo([GET_IN_X, close])
     names = ["pkg/a/x.py:31", "pkg/a/x.py:35", "pkg/a/x.py:12", "pkg/a/x.py:50"]
     out = run_edit_context(repo, names=names)
-    # one read resolves all four lines, one lists the miss's nearest functions, and each
-    # of the two definitions reads its test links once
-    assert repo.file_reads.count("pkg/a/x.py") == 1 + 1 + 2
+    # one read resolves all four lines and lists the miss's nearest functions, and each of
+    # the two definitions reads its test links once
+    assert repo.file_reads.count("pkg/a/x.py") == 1 + 2
     assert [d.unit_id for d in out.definitions] == ["close", "get-x"]
     assert sorted(repo.bodies) == ["close", "get-x"]
     assert [(t.status, t.definition_indices) for t in out.edit_targets] == [
@@ -433,13 +433,13 @@ def test_a_line_and_a_name_with_the_same_rows_keep_each_its_own_read():
     repo = EditRepo([outer, inner])
 
     async def at_lines(r, org, ns, locations):
-        return {loc: [dict(inner), dict(outer)] for loc in locations}
+        return {loc: [dict(inner), dict(outer)] for loc in locations}, {}
 
     async def resolve(r, org, ns, *, symbol_id, name):
         return [dict(inner), dict(outer)]
 
     with (
-        patch.object(h, "symbols_at_locations", new=at_lines),
+        patch.object(h, "lines_and_near_misses", new=at_lines),
         patch.object(h, "_resolve_symbols", new=resolve),
     ):
         out = run_edit_context(repo, names=["jobs/publish.py:22", "callback"])
