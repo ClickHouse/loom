@@ -1260,7 +1260,8 @@ routes serve the dashboard; they are not an integration surface.
   ([tokens and grants](../guides/tokens-and-grants.md)). A link's namespace is never
   saved. The saved default steers those calls only where the token's claims and the
   person's grants and shares reach it: a pick whose grant was revoked since is passed
-  over, and the call lands where it would with no pick saved. Platform reach decides no
+  over, unless a `*` claim covers it, and the call lands where it would with no pick
+  saved. Platform reach decides no
   step of a platform admin's default, in a namespace or a collection: their calls land
   where a claim of the token or a grant or share of theirs lets them write, else where
   one lets them read. A `*` claim names no namespace, so no grant caps it: a `*` token's

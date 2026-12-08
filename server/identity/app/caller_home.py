@@ -4,8 +4,8 @@ The MCP transport fills it into unaddressed calls (`server/transport/mcp_identit
 and the token mint names it for the token it makes (`me_service_accounts.py`), so both ask this
 module and cannot disagree. The inputs are the token's claims, the home subject's saved
 dashboard pick and live grants (`caller_defaults`), and the namespace kinds. Every
-candidate is checked against what the gate would admit for this token, worked out once
-per call (`_gate_view`).
+candidate, and every claim listed when there is no default, is checked against what the
+gate admits this token without platform reach, worked out once per call (`_gate_view`).
 """
 
 from __future__ import annotations
@@ -110,8 +110,9 @@ async def default_namespace(auth: Any, org: str) -> str:
 
 async def default_and_readable(auth: Any, org: str) -> tuple[str, list[str]]:
     """The namespace a call from `auth` that names none lands in, and, when
-    there is none, the named claims the gate lets it read (the names such a
-    call must pick from; [] once a default is found, as nobody lists them).
+    there is none, the named claims the gate lets it read without platform reach
+    (the names such a call must pick from; [] once a default is found, as nobody
+    lists them).
 
     Single-user mode serves exactly ONE namespace (LOOM_DEFAULT_NAMESPACE): the
     SPA pins its identity to it and the boot-time bootstrap provisions only it,
@@ -142,7 +143,7 @@ async def default_and_readable(auth: Any, org: str) -> tuple[str, list[str]]:
         admits, extra = await _gate_view(auth, org, home, gate)
         named = [] if auth is None else named_claims(auth, org)
         default = await _pick_default(auth, org, home, named, admits, extra)
-        return default, [] if default else await readable_named_claims(auth, org, gate)
+        return default, [] if default else [ns for ns in named if await admits(ns, Role.VIEWER)]
     except BackendUnavailableError:
         raise
     except WrongCellError:

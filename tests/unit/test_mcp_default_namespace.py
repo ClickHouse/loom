@@ -927,6 +927,51 @@ def test_a_service_account_keeps_a_pick_its_creator_holds_a_grant_on(
     assert asked == ["sa:ci"]
 
 
+def test_a_platform_admin_with_no_default_is_told_no_claim_only_platform_reach_opens(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sign-in's claim whose grant was revoked is no default, and no name its calls
+    are sent to or told to name either."""
+    import dataclasses
+
+    _grants(monkeypatch, {"team": 0})
+    _inputs["kinds"].update({"team": "memory"})
+    token = dataclasses.replace(_platform_admin(), namespaces=("team",))
+    assert asyncio.run(home.default_and_readable(token, "o")) == ("", [])
+
+
+def test_a_platform_admins_default_places_no_org_its_cell_does_not_hold(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform admin places no org (`tenancy.scoped_to`). With the org held by no
+    cell, the default is none, as the gate answers the token, and nothing places it."""
+    from server.auth import tenancy
+    from server.core import cell, pg
+    from server.settings import settings
+
+    placed: list[str] = []
+
+    async def _place(org: str) -> tuple[str, str]:
+        placed.append(org)
+        return "eu-2", "dep-eu-2"
+
+    async def _not_held(sql: str, org: str) -> None:
+        return None
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(tenancy, "_held", set())
+    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    monkeypatch.setattr(tenancy, "_place_once", _place)
+    monkeypatch.setattr(cell, "mode", lambda: "enforced")
+    monkeypatch.setattr(cell, "is_first", lambda: False)
+    monkeypatch.setattr(pg, "fetchval", _not_held)
+    _grants(monkeypatch, {"team": 2})
+    _inputs["kinds"].update({"team": "memory"})
+    _inputs["saved"] = "team"
+    assert asyncio.run(home.default_and_readable(_platform_admin(), "o")) == ("", [])
+    assert placed == []
+
+
 @pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])
 def test_a_service_accounts_claim_holds_through_its_creators_grant_once_its_own_is_revoked(
     _inputs, monkeypatch: pytest.MonkeyPatch, role: Role
