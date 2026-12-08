@@ -723,6 +723,7 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(
     from server.memory.app.conflicts import mark_peers_conflicted
     from server.memory.app.conflicts_ops import handle_conflicts_list
     from server.memory.app.provenance import capture_origin_for_write
+    from server.memory.store.conflict_resolver import stamp_judged
     from server.memory.store.conflicts import count_conflict_backlog
     from server.settings import settings
 
@@ -771,7 +772,19 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(
         )
         listed = await handle_conflicts_list(ConflictsListInput(org=org, namespace=NS))
         assert listed.rows and all(row.capture_origin == expected_origin for row in listed.rows)
+        judged = {
+            "org": org,
+            "namespace": NS,
+            "agent": new_row.agent,
+            "user_id": new_row.user_id,
+            "session_id": new_row.session_id,
+            "memory_key": new_row.memory_key,
+            "version": new_row.version,
+            "content_sha256": new_row.content_sha256,
+        }
+        assert await stamp_judged(judged, ch=ch) > 0
         backlog = await count_conflict_backlog(org, NS, scope=WHOLE_NAMESPACE, ch=ch)
+        assert backlog["resolver_judged"]["plugin_captured"] >= 1
         expected_captured = 2 if expected_origin else 0
         assert sum(group["plugin_captured"] for group in backlog.values()) == expected_captured
         mentor_backlog = await ProfileReads(
@@ -790,6 +803,7 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(
             },
             ch=ch,
         ).conflict_backlog()
+        assert mentor_backlog["resolver_judged"]["plugin_captured"] >= 1
         assert (
             sum(group["plugin_captured"] for group in mentor_backlog.values()) == expected_captured
         )

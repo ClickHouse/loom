@@ -227,7 +227,7 @@ async def count_conflict_backlog(
                     'unknown'
                 ) AS provenance
             FROM (
-                SELECT org, namespace, agent, user_id, session_id, memory_key, version,
+                SELECT org, namespace, agent, user_id, session_id, memory_key, content_sha256,
                        created_at, source_class, actor, capture_origin
                 FROM loom.memory FINAL
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -235,15 +235,15 @@ async def count_conflict_backlog(
                   {scope_filters}
             ) AS m
             LEFT JOIN (
-                SELECT org, namespace, agent, user_id, session_id, memory_key, version,
-                       max(conflict_checked_at) AS conflict_checked_at,
-                       any(embedding_model) AS embedding_model
+                SELECT org, namespace, agent, user_id, session_id, memory_key, content_sha256,
+                       argMax(conflict_checked_at, version) AS conflict_checked_at,
+                       argMax(embedding_model, version) AS embedding_model
                 FROM loom.memory_embeddings FINAL
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND scope = 'private' AND status = 'conflicted'
-                GROUP BY org, namespace, agent, user_id, session_id, memory_key, version
+                GROUP BY org, namespace, agent, user_id, session_id, memory_key, content_sha256
             ) AS e
-            USING (org, namespace, agent, user_id, session_id, memory_key, version)
+            USING (org, namespace, agent, user_id, session_id, memory_key, content_sha256)
         )
         GROUP BY judgement, provenance
         """,
