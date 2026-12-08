@@ -12,14 +12,18 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit, unique_org
 
 NS = "docs"
 OTHER = "docs-b"
 
 
 async def _post(c: httpx.AsyncClient, op: str, org: str, **body: Any) -> httpx.Response:
-    return await c.post(f"/v1/{op}", json={"org": org, "namespace": NS, **body})
+    """The answer to `op`, sent again after a rate limit: these tests are about the order
+    of a listing, not the pace of the calls."""
+    return await past_rate_limit(
+        lambda: c.post(f"/v1/{op}", json={"org": org, "namespace": NS, **body})
+    )
 
 
 async def _op(c: httpx.AsyncClient, op: str, org: str, **body: Any) -> dict[str, Any]:

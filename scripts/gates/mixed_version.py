@@ -24,6 +24,9 @@ Then it writes from each build and reads from the other, and checks:
   knows `cursor`, holds the older of two documents and not the newer from a
   build that knows the field, and is named in `ignored_args` by one that does
   not;
+- a lexical `knowledge.search` on N over a namespace whose one document N-1
+  added answers that document as a hit: the chunk length N ranks with is
+  computed by ClickHouse for the insert of a build that does not name it;
 - a row link of a pair of entities that N-1 inserts, and then deletes by
   making its row `high` over one of them, enters and leaves the `by_fact`
   projection N's migration put on `loom.entity_edge_rows`;
@@ -376,8 +379,10 @@ class Scenario:
         if not cond:
             self.failures.append(what)
 
-    def call(self, build: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
-        return self.builds[build].call(self.token, op, body)
+    def call(
+        self, build: str, op: str, body: dict[str, Any], token: str | None = None
+    ) -> dict[str, Any]:
+        return self.builds[build].call(token or self.token, op, body)
 
     def get(self, build: str, key: str) -> dict[str, Any]:
         out = self.call(build, "memory.get", {**self.ident, "memory_key": key})
@@ -396,6 +401,7 @@ class Scenario:
         self.live_selection_across()
         self.search_by_date_across()
         self.search_cursor_across()
+        self.stored_length_across()
         self.links_by_fact_maintained()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -577,6 +583,32 @@ class Scenario:
                 continued or ignored,
                 f"{label} continues a search after its cursor or names cursor in ignored_args",
             )
+
+    def stored_length_across(self) -> None:
+        """A lexical `knowledge.search` on N over a namespace whose one document N-1
+        added: N answers the document as a hit. N ranks with the mean of the stored chunk
+        length, which ClickHouse computes for the insert of a build that does not name
+        the column. A length of 0 gives a mean of 0, and then the search has no hit. The
+        namespace holds no other document, whose length would give a mean above 0."""
+        scope = {"org": self.org, "namespace": "mixed-stats"}
+        token = mint(self.org, scope["namespace"])
+        uri = "gate://stored-length"
+        text = "The tide gauge at the breakwater reports every six minutes."
+        search = {
+            **scope,
+            "query": "breakwater",
+            "search_mode": "lexical",
+            "namespace_scope": "this",
+        }
+        try:
+            document = {**scope, "source_uri": uri, "content": text}
+            self.call("N-1", "knowledge.add", document, token)
+            out = self.call("N", "knowledge.search", search, token)
+        except AssertionError as e:
+            print(f"  {e}")
+            out = {}
+        served = [hit.get("source_uri") for hit in out.get("results") or []]
+        self.check(served == [uri], "N ranks a lexical search over a document N-1 added")
 
     def links_by_fact_maintained(self) -> None:
         """N-1 writes a row naming two entities, then makes it `high` naming one of

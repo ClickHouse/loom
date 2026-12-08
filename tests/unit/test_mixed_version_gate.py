@@ -282,3 +282,51 @@ def test_a_build_that_answers_no_next_cursor_fails_the_gate() -> None:
     scenario.search_cursor_across()
     assert len(scenario.failures) == 1
     assert calls == ["knowledge.add", "knowledge.add", "knowledge.search"]
+
+
+_STORED = {"source_uri": "gate://stored-length", "source": "knowledge", "score": 0.4}
+
+
+@pytest.mark.parametrize(
+    ("answer", "failures"),
+    [
+        pytest.param({"results": [_STORED]}, 0, id="hit"),
+        pytest.param({"results": []}, 1, id="no-hit"),
+        pytest.param({"results": [_STORED, _SCORED]}, 1, id="another-document"),
+        pytest.param(None, 1, id="refused"),
+    ],
+)
+def test_n_ranks_a_lexical_search_over_a_document_the_older_build_added(
+    answer: dict[str, object] | None, failures: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when N answering no lexical hit for the one document N-1 added, or refusing
+    the search, passes the gate, or when the document is added by N or to the namespace
+    the other checks write to."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(("N-1", "N"))  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    monkeypatch.setattr(mixed_version, "mint", lambda org, ns: f"token:{org}:{ns}")
+    calls = []
+
+    def call(build: str, op: str, body: dict[str, object], token: str) -> dict[str, object]:
+        calls.append((build, op, body, token))
+        if op == "knowledge.add":
+            return {"source_uri": body["source_uri"]}
+        if answer is None:
+            raise AssertionError(f"{build} {op}: 422")
+        return dict(answer)
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.stored_length_across()
+    assert len(scenario.failures) == failures
+    assert [(build, op) for build, op, _, _ in calls] == [
+        ("N-1", "knowledge.add"),
+        ("N", "knowledge.search"),
+    ]
+    assert calls[0][2]["source_uri"] == "gate://stored-length"
+    search = calls[1][2]
+    assert (search["search_mode"], search["namespace_scope"]) == ("lexical", "this")
+    assert "order" not in search  # ranked by BM25, which reads the corpus statistics
+    assert {body["namespace"] for _, _, body, _ in calls} == {"mixed-stats"}
+    assert {token for _, _, _, token in calls} == {"token:org:mixed-stats"}
