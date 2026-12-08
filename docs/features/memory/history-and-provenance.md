@@ -87,8 +87,8 @@ async with Agent(org="acme", namespace="support", agent="auditor") as agent:
 Each row also says what the revision meant in time. `valid_from` is when its content
 starts to hold, and `valid_basis` says where that time came from: the stated start, the
 time the text anchors to, or the key's first write. `valid_to` is the stated end.
-`retired_at` is when a judged retirement took effect, and `amend` marks a correction
-bounded to its own span. `held_for` is the record-time period the revision stood for:
+`retired_at` is when the retirement a revision records took effect, null on a later
+write of a retired key, and `amend` marks a correction bounded to its own span. `held_for` is the record-time period the revision stood for:
 `start` is when it was recorded and `end` is when the next listed revision was, null
 for the newest.
 
@@ -108,7 +108,10 @@ the newest revisions; the Python client raises on that answer.
 
 `loom history versions <key> --namespace <ns>` prints one line a revision with the
 period it stood for. `--diff A B` reads the two versions and prints who wrote each and
-a unified diff of their texts, or says which side is redacted or withheld.
+a unified diff of their texts, or says which side is redacted or withheld. In the
+dashboard, tick **Compare** on two versions under a memory's **History**: each is read
+by its version, and the drawer shows who wrote each, when, its source and the period it
+stood for, then the difference of the two texts, or why a side has none.
 
 A tombstone is a version too, so a delete shows in history. `memory.restore` can
 reverse an automatic tombstone within 14 days when no permanent refusal exists.
@@ -221,11 +224,15 @@ count, and a namespace under erasure answers as an empty one.
 change and the coverage sentence; `--all` follows the cursor, and `--fail-incomplete`
 exits 3 when the last page is not complete or a page names a gap other than `cut`. On
 the Memories page, **Changed since** under a record time lists the same changes, and
-the address keeps the time as `?changed_since=`.
+the address keeps the time as `?changed_since=`. The counts are chips: pressing one
+keeps the rows to that kind and leaves the counts as they are. A row opens its memory
+with the change's two versions ticked for a comparison.
 
-A `namespace.rollback` dry run answers a different question: it names the keys a
-rollback to a time would write. `memory.changes` reads any closed window, writes
-nothing and adds the kind, the two versions and the writer of each change.
+For one instant, `memory.changes` with that `since` and a `namespace.rollback` dry run
+to it name the same keys, with one difference: a judged retirement that took effect
+after the instant is listed here as `retired`, and the dry run, which compares version
+stamps, does not name it. `memory.changes` also reads any closed window, writes nothing
+and adds the kind, the two versions and the writer of each change.
 
 The op is experimental and is not in an MCP tool listing; an agent calls it through
 `loom_op`. It reads the version history once a page and adds no work to a write or to

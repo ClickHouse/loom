@@ -2,16 +2,17 @@
 
 One statement over the version history (`server.memory.store.past_time.changed_keys`)
 names the keys whose newest counted version differs between the two times, with the
-kind of each change (`server.memory.domain.past_time.change_kind`, as SQL) and who
-wrote it; a second counts them by kind. No entry carries a value, a hash or a label,
-so the op reads no head and probes no refusal, and a delete stays listed after the
-deleted row itself is gone.
+kind of each change (`server.memory.domain.past_time.change_kind`, as SQL); a second
+reads who wrote the change for the keys of the page alone, and a third counts the keys
+by kind. No entry carries a value, a hash or a label, so the op reads no head and
+probes no refusal, and a delete stays listed after the deleted row itself is gone.
 
 The answer applies the erasure fence read after its content: when the ledger names a
 user, the statements run again without that user's keys and without any key that holds
-a version a consolidation wrote, so no page and no count holds them; when it names
-the namespace, the answer is the one an empty namespace gives. A read whose fence
-changed on each reading is refused with a 503.
+a version a consolidation wrote, so no page and no count holds them, and the history
+is taken to start where it would without that user's versions; when it names the
+namespace, the answer is the one an empty namespace gives. A read whose fence changed
+on each reading is refused with a 503.
 
 A read is paged by a cursor that holds the last key listed, the counts of the first
 page, how many keys the pages before listed and when the first page started, sealed
@@ -31,7 +32,12 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from server.core.ch import caller_shaped, sequential_reads
-from server.core.cursors import decode_bound_cursor, encode_bound_cursor
+from server.core.cursors import (
+    decode_bound_cursor,
+    encode_bound_cursor,
+    not_issued,
+    sent_instant,
+)
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import BackendUnavailableError, KnownAsOfInFutureError, ValidationError
 from server.core.past_time import (
@@ -70,7 +76,6 @@ from server.memory.store.past_time import ChangedKey, ChangeQuery, KeyId
 _NARROW = "an agent, a user, a session or a shorter window"
 # What the position in a cursor is sealed for.
 _POSITION = "memory.changes position"
-_NOT_ISSUED = "cursor is not one this op issued for this request"
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,10 +92,6 @@ class _Position:
     started_s: int
 
 
-def _sent(at: datetime | None) -> str:
-    return "" if at is None else as_aware_utc(at).isoformat()
-
-
 def _axis(value: str | None) -> str | None:
     """One identity axis of the request: `*` names every value, as on the other
     memory reads, so a client that always sends its own agent can ask for all of them."""
@@ -105,8 +106,8 @@ def _cursor_scope(input: MemoryChangesInput) -> list[str]:
         input.org,
         input.namespace,
         json.dumps([input.agent, input.user_id, input.session_id]),
-        _sent(input.since),
-        _sent(input.until),
+        sent_instant(input.since),
+        sent_instant(input.until),
         ",".join(sorted(set(input.kinds))),
     ]
 
@@ -133,7 +134,7 @@ def _opened(extra: str) -> _Position:
             int(started_s),
         )
     except (ValueError, TypeError, AttributeError):
-        raise ValidationError(_NOT_ISSUED) from None
+        raise not_issued() from None
 
 
 def _bounds(
@@ -166,22 +167,31 @@ class _Read:
     # At most one key more than the page holds.
     rows: list[ChangedKey]
     counts: dict[str, int]
-    # An erasure may cover the whole namespace: the answer is an empty namespace's.
-    erased: bool = False
+    # Where the history the fence leaves readable starts, against `since`; that of a
+    # namespace that holds no history when an erasure may cover the whole namespace.
+    history: HistoryStart
 
 
 async def _read(
     input: MemoryChangesInput, query: ChangeQuery, position: _Position | None, started_s: int
 ) -> _Read:
-    """The page's keys and the window's counts, under one erasure fence. The fence is
-    read after the statements; when it holds a user the statements ran with, they run
-    again without that user's keys. The counts are the first page's unless a fence
-    holds a user, when they are counted again without that user's keys."""
+    """The page's keys, the window's counts and where the history starts, under one
+    erasure fence. The fence is read after the statements; when it holds a user the
+    statements ran with, they run again without that user's keys, so the coverage too
+    is that of a namespace that never held them. The counts are the first page's
+    unless a fence holds a user, when they are counted again without that user's keys."""
     scope = request_scope()
     fence = Fence()
     for _ in range(_PAGE_READINGS_MAX):
         fenced = replace(query, fenced_users=tuple(sorted(fence.users)))
         with sequential_reads(), caller_shaped(narrow=_NARROW):
+            history = await _history_start(
+                input.org,
+                input.namespace,
+                query.since_ns,
+                held=False,
+                fenced_users=fenced.fenced_users,
+            )
             rows = await store.changed_keys(
                 fenced,
                 scope=scope,
@@ -195,9 +205,9 @@ async def _read(
                 counts = await store.change_counts(fenced, scope=scope)
         held = await _fence(input.org, input.namespace, started_s)
         if held.whole:
-            return _Read([], {}, erased=True)
+            return _Read([], {}, HistoryStart())
         if held == fence:
-            return _Read(rows, counts)
+            return _Read(rows, counts, history)
         fence = held
     raise BackendUnavailableError(
         f"the erasure ledger changed during each of {_PAGE_READINGS_MAX} readings of the "
@@ -244,6 +254,9 @@ def _coverage(
 def _change(row: ChangedKey) -> MemoryChange:
     agent, user_id, session_id, memory_key = row.key
     recorded_after = bound_time(row.version_after)
+    # A later write of a retired key carries the key's `invalid_at` forward, older than
+    # the write's own stamp: the change is then dated by the write.
+    retired_at = None if row.retired_at is None else as_aware_utc(row.retired_at)
     return MemoryChange(
         agent=agent,
         user_id=user_id,
@@ -254,7 +267,7 @@ def _change(row: ChangedKey) -> MemoryChange:
         recorded_before=None if row.version_before is None else bound_time(row.version_before),
         version_after=row.version_after,
         recorded_after=recorded_after,
-        changed_at=recorded_after if row.retired_at is None else as_aware_utc(row.retired_at),
+        changed_at=recorded_after if retired_at is None else max(recorded_after, retired_at),
         actor=row.actor,
         source_class=row.source_class,
         source_trace=row.source_trace,
@@ -288,7 +301,6 @@ async def handle_memory_changes(input: MemoryChangesInput) -> MemoryChangesOutpu
             input.org, input.namespace, [], instants.record_ns, scope=scope
         )
         window = _window(registration, now)
-        history = await _history_start(input.org, input.namespace, since_ns, held=False)
     query = ChangeQuery(
         org=input.org,
         namespace=input.namespace,
@@ -301,9 +313,6 @@ async def handle_memory_changes(input: MemoryChangesInput) -> MemoryChangesOutpu
         now_s=int(now.timestamp()),
     )
     read = await _read(input, query, position, started_s)
-    if read.erased:
-        # As a namespace that holds no history answers.
-        history = HistoryStart()
     truncated = len(read.rows) > input.limit
     rows = read.rows[: input.limit]
     counts: dict[str, int] = {kind: int(read.counts.get(kind, 0)) for kind in CHANGE_KINDS}
@@ -328,6 +337,6 @@ async def handle_memory_changes(input: MemoryChangesInput) -> MemoryChangesOutpu
         truncated=truncated,
         next_cursor=next_cursor,
         coverage=_coverage(
-            instants, input.namespace, history=history, window=window, remaining=remaining
+            instants, input.namespace, history=read.history, window=window, remaining=remaining
         ),
     )

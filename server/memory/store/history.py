@@ -5,7 +5,7 @@ The in-place redaction of a version lives in `redaction`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -444,17 +444,24 @@ async def earliest_version_in_namespace(
     namespace: str,
     *,
     scope: ReadFilters = WHOLE_NAMESPACE,
+    fenced_users: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> int:
     """Oldest version stamp the history holds for a namespace, inside `scope`; 0 when
     none. A rollback earlier than this would tombstone every key, so the handler
-    refuses it; a read of the past reports it as the start of retained history."""
+    refuses it; a read of the past reports it as the start of retained history, and
+    leaves out the versions of `fenced_users`, the users an erasure's fence holds,
+    lowercased."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
+    where = scope_and(scope, params)
+    if fenced_users:
+        where += " AND lower(user_id) NOT IN {fenced:Array(String)}"
+        params["fenced"] = list(fenced_users)
     row = await ch.query_one(
         f"""
         SELECT min(version) AS v FROM loom.memory_versions
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}{scope_and(scope, params)}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}{where}
         """,
         params=params,
     )

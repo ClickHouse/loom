@@ -406,3 +406,24 @@ def test_change_kind_table() -> None:
         for ad in (False, True)
         for db in (False, True)
     } == set(CHANGE_KINDS)
+
+
+def test_a_version_records_a_retirement_dated_at_or_after_its_stamp() -> None:
+    """A judged retirement is stamped one above the version it retires and dated later;
+    a retirement written with its own stamp is dated in that second. A later write of
+    a retired key carries the key's `invalid_at` forward: it records no retirement, and
+    dating it by that time would put the write before it happened."""
+    from datetime import UTC
+
+    from server.memory.domain.past_time import retirement_time
+
+    written = datetime(2030, 3, 1, 9, 0, 0)
+    stamp = record_bound_ns(written)
+    assert retirement_time(stamp, None) is None
+    judged = written + timedelta(days=2)
+    assert retirement_time(stamp + 1, judged) == judged.replace(tzinfo=UTC)
+    # Stamped inside the second its `invalid_at` names: a whole-second column.
+    assert retirement_time(stamp + 400_000_000, written) == written.replace(tzinfo=UTC)
+    # A delete two days after the retirement carries the retirement's time.
+    assert retirement_time(record_bound_ns(judged + timedelta(days=2)), judged) is None
+    assert retirement_time(record_bound_ns(written + timedelta(seconds=1)), written) is None

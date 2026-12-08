@@ -229,7 +229,8 @@ class _MemoryHistoryRow(BaseModel):
     valid_basis: StartBasis | None = None
     # When the content stops holding, when the revision states it.
     valid_to: datetime | None = None
-    # When a judged retirement took effect; null for any other revision.
+    # When the retirement this revision records took effect; null for a revision that
+    # records none, a later write of a retired key among them.
     retired_at: datetime | None = None
     # The revision is a correction bounded to its own world span.
     amend: bool = False
@@ -269,11 +270,16 @@ class MemoryChangesInput(BaseModel):
     namespace: str
     # Record time, exclusive: the state the changes are measured from.
     since: datetime
-    # Record time, inclusive: the state they are measured to. Default: now.
+    # Record time, inclusive, that the changes are measured to; unset reads at the time
+    # of the first page.
     until: datetime | None = None
-    # Keep to one agent, user or session. Default: every value the caller may read.
+    # Keep to one agent's keys; unset or `*` reads every agent the caller may read.
     agent: str | None = None
+    # Keep to one user's keys, `-` for keys of no user; unset or `*` reads every user
+    # the caller may read.
     user_id: str | None = None
+    # Keep to one session's keys, `-` for keys of no session; unset or `*` reads every
+    # session the caller may read.
     session_id: str | None = None
     # Keep the page to these kinds. Default: every kind. `counts` is not narrowed.
     kinds: list[ChangeKind] = Field(default_factory=list)

@@ -20,9 +20,13 @@ from fastapi import HTTPException
 
 from server.core import namespace_write_marks
 from server.core.ch import CHClient, get_client
-from server.core.cursors import decode_bound_cursor, encode_bound_cursor
+from server.core.cursors import (
+    decode_bound_cursor,
+    encode_bound_cursor,
+    not_issued,
+    sent_instant,
+)
 from server.core.datetimes import as_aware_utc, naive_utc_now
-from server.core.errors import ValidationError
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
@@ -66,7 +70,7 @@ from server.memory.app import webhooks
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.decision_schema import is_decision
-from server.memory.domain.past_time import is_correction, world_start
+from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
@@ -401,10 +405,6 @@ _HISTORY_READ_MAX = 500
 def _history_cursor_scope(input: MemoryHistoryInput) -> list[str]:
     """What a cursor of this request is bound to: the op, the identity, the key and the
     period as sent. A cursor reads back only under them."""
-
-    def sent(at: datetime | None) -> str:
-        return "" if at is None else as_aware_utc(at).isoformat()
-
     return [
         "memory.history",
         input.org,
@@ -413,8 +413,8 @@ def _history_cursor_scope(input: MemoryHistoryInput) -> list[str]:
         input.user_id,
         input.session_id,
         input.memory_key,
-        sent(input.since),
-        sent(input.until),
+        sent_instant(input.since),
+        sent_instant(input.until),
     ]
 
 
@@ -424,7 +424,7 @@ def _history_below(input: MemoryHistoryInput) -> int | None:
         return None
     _, extra = decode_bound_cursor(input.cursor, _history_cursor_scope(input))
     if not extra.isdigit():
-        raise ValidationError("cursor is not one this op issued for this request")
+        raise not_issued()
     return int(extra)
 
 
@@ -464,7 +464,7 @@ def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
         valid_from=valid_from,
         valid_basis=valid_basis,
         valid_to=None if r.valid_to is None else as_aware_utc(r.valid_to),
-        retired_at=None if r.invalid_at is None else as_aware_utc(r.invalid_at),
+        retired_at=retirement_time(r.version, r.invalid_at),
         amend=is_correction(str(r.source_trace or "")),
         held_for=None
         if written_at is None

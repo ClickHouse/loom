@@ -114,6 +114,16 @@ def is_correction(source_trace: str) -> bool:
     return source_trace.startswith(_CORRECTION)
 
 
+def retirement_time(version: int, invalid_at: datetime | None) -> datetime | None:
+    """When the retirement a version records took effect; None when it records none.
+    A retirement is dated at or after its own stamp. A later write of a retired key
+    carries the key's `invalid_at` forward, older than the write's stamp: that write
+    records no retirement."""
+    if invalid_at is None or _second_ns(invalid_at) + _SECOND_NS <= version:
+        return None
+    return as_aware_utc(invalid_at)
+
+
 def _counts(row: HeldVersion, record_ns: int) -> bool:
     """A version counts at K once it is stamped and, for a retirement, once it happened.
     A judged retirement is stamped one above the version it retires, whenever it is

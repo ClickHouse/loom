@@ -418,10 +418,10 @@ List the keys of a namespace that changed between two record times, how each cha
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `since` | `datetime` | required | Record time, exclusive: the state the changes are measured from. |
-| `until` | `datetime \| None` | `None` | Record time, inclusive: the state they are measured to. |
-| `agent` | `str \| None` | `None` | Keep to one agent, user or session. |
-| `user_id` | `str \| None` | `None` | The end user the row belongs to; `'-'` for none. |
-| `session_id` | `str \| None` | `None` | The session or conversation the row belongs to; `'-'` for none. |
+| `until` | `datetime \| None` | `None` | Record time, inclusive, that the changes are measured to; unset reads at the time of the first page. |
+| `agent` | `str \| None` | `None` | Keep to one agent's keys; unset or `*` reads every agent the caller may read. |
+| `user_id` | `str \| None` | `None` | Keep to one user's keys, `-` for keys of no user; unset or `*` reads every user the caller may read. |
+| `session_id` | `str \| None` | `None` | Keep to one session's keys, `-` for keys of no session; unset or `*` reads every session the caller may read. |
 | `kinds` | `list[Literal['added', 'revised', 'retired', 'deleted', 'restored']]` | *(computed)* | Keep the page to these kinds. |
 | `limit` | `int` | `500` | At most this many changes a page, in key order. |
 | `cursor` | `str \| None` | `None` | `next_cursor` of the page before, sent with the same `since`, `until`, `agent`, `user_id`, `session_id` and `kinds`; `limit` may differ. |

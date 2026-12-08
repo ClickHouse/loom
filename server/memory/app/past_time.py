@@ -661,18 +661,26 @@ class HistoryStart:
     oldest: int = 0
 
 
-async def _history_start(org: str, namespace: str, record_ns: int, *, held: bool) -> HistoryStart:
+async def _history_start(
+    org: str, namespace: str, record_ns: int, *, held: bool, fenced_users: Sequence[str] = ()
+) -> HistoryStart:
     """Whether the time asked is before retained history. `held` says the read found a
     version at or below the time asked inside the caller's scope: the answer is then no,
     with no statement. Otherwise one statement asks. With `past_time_retained_from` on,
-    the oldest version too, from an aggregate over the namespace's whole version range."""
+    the oldest version too, from an aggregate over the namespace's whole version range.
+    `fenced_users` are the users an erasure's fence holds, lowercased: the history
+    starts where it would without their versions."""
     scope = request_scope()
     if settings.past_time_retained_from:
-        oldest = await history_store.earliest_version_in_namespace(org, namespace, scope=scope)
+        oldest = await history_store.earliest_version_in_namespace(
+            org, namespace, scope=scope, fenced_users=fenced_users
+        )
         return HistoryStart(after_asked=bool(oldest) and record_ns < oldest, oldest=oldest)
     if held:
         return HistoryStart()
-    before = await store.before_retained_history(org, namespace, record_ns, scope=scope)
+    before = await store.before_retained_history(
+        org, namespace, record_ns, scope=scope, fenced_users=fenced_users
+    )
     return HistoryStart(after_asked=before)
 
 
@@ -1267,10 +1275,12 @@ async def history_guard(
         through = bound.anonymized_through
         if through is None:
             continue
+        # The marker's time is read with the bounds: a page of a period, or one a
+        # cursor continues, may start below the anonymized version.
         at = next((r for r in by_key[key] if r.version == through), None)
         anonymized[key] = (
             through,
-            None if at is None else at.redacted_at,
+            bound.anonymized_at,
             str(at.redaction_reason) if at is not None else "expired:anonymize",
         )
     guard = HistoryGuard(memory_key, hidden, anonymized, frozenset(), aged)

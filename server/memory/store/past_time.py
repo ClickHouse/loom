@@ -108,6 +108,8 @@ _BOUNDS_SQL = """
                max(sensitivity = 'high') AS high,
                maxIf(version, startsWith(redaction_reason, 'expired:anonymize'))
                    AS anonymized_through,
+               argMaxIf(redacted_at, version,
+                        startsWith(redaction_reason, 'expired:anonymize')) AS anonymized_at,
                min(created_at) AS first_write,
                argMax((toStringCutToZero(content_sha256), status), version) AS newest_state,
                NULL AS head_tombstoned_at, NULL AS head_expires_at
@@ -124,7 +126,7 @@ _HEADS_LEG_SQL = """
         UNION ALL
         SELECT 1 AS head, agent, user_id, session_id, memory_key,
                version AS newest, 0 AS last_delete, 0 AS next_above, 0 AS high,
-               0 AS anonymized_through, created_at AS first_write,
+               0 AS anonymized_through, NULL AS anonymized_at, created_at AS first_write,
                ('', '') AS newest_state, tombstoned_at, expires_at
         FROM loom.memory FINAL
         PREWHERE org = {org:String} AND namespace = {ns:String}
@@ -138,7 +140,7 @@ _HEADS_LEG_SQL = """
 _DIRECTORY_LEG_SQL = """
         SELECT 2 AS head, '' AS agent, '' AS user_id, '' AS session_id, '' AS memory_key,
                retention_days AS newest, 0 AS last_delete, 0 AS next_above, 0 AS high,
-               0 AS anonymized_through, created_at AS first_write,
+               0 AS anonymized_through, NULL AS anonymized_at, created_at AS first_write,
                ('', '') AS newest_state, NULL AS head_tombstoned_at, NULL AS head_expires_at
         FROM loom.namespaces FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
@@ -178,6 +180,8 @@ class KeyBounds:
     # The content hash and status of the key's newest version.
     newest_sha256: str
     newest_status: str
+    # When the expiry anonymized `anonymized_through`; None when there is none.
+    anonymized_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,6 +271,7 @@ def _key_bounds(r: Any) -> KeyBounds:
         first_write=r["first_write"],
         newest_sha256=str(sha),
         newest_status=str(status),
+        anonymized_at=r["anonymized_at"],
     )
 
 
@@ -409,6 +414,15 @@ _UNFENCED = f"""
           AND user_id NOT IN (
               SELECT scope_value FROM loom.erasure_requests FINAL
               WHERE org = {{org:String}} AND scope_type = 'user_id' AND {UNFINISHED_SINCE})"""
+
+
+def fenced_and(users: Sequence[str], params: dict[str, Any]) -> str:
+    """The predicate that leaves out the versions of the users an erasure's fence
+    holds, lowercased, with its parameter set in `params`; empty for no user."""
+    if not users:
+        return ""
+    params["fenced"] = list(users)
+    return " AND lower(user_id) NOT IN {fenced:Array(String)}"
 
 
 def _state(tested: Iterable[str]) -> str:
@@ -660,10 +674,12 @@ async def before_retained_history(
     record_ns: int,
     *,
     scope: ReadFilters,
+    fenced_users: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> bool:
     """Whether `record_ns` is before every version the namespace's history holds inside
-    `scope`; False for a history that holds none. The first statement reads in key order
+    `scope`, the versions of `fenced_users` aside (`fenced_and`); False for a history
+    that holds none. The first statement reads in key order
     up to the first key that held a version by the bound: one granule for a recent time,
     and up to the namespace's whole version range for a time near the start of its
     history or before it. One thread and one granule per block, so the statement stops
@@ -675,6 +691,7 @@ async def before_retained_history(
         SELECT 1 AS held
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND namespace = {{ns:String}}{scope_and(scope, params)}"""
+    held += fenced_and(fenced_users, params)
     first = " LIMIT 1 SETTINGS max_threads = 1, max_block_size = 8192"
     if await ch.query_one(held + " AND version <= {k:UInt64}" + first, params=params):
         return False
@@ -763,7 +780,8 @@ class ChangedKey:
     # The key's newest counted version at each bound; None for none at the earlier one.
     version_before: int | None
     version_after: int
-    # The `invalid_at` of the after version: when a judged retirement took effect.
+    # The `invalid_at` of the after version: when a judged retirement took effect, or
+    # the time of an earlier one that a later write of the key carried forward.
     retired_at: datetime | None
     actor: str
     source_class: str
@@ -774,7 +792,7 @@ class ChangedKey:
 
 
 def _changes(
-    query: ChangeQuery, *, scope: ReadFilters, after: KeyId | None, detail: bool = True
+    query: ChangeQuery, *, scope: ReadFilters, after: KeyId | None
 ) -> tuple[str, dict[str, Any]]:
     """The statement that reduces the versions of the keys a window touches to one row
     a changed key, with its kind, and its parameters.
@@ -792,9 +810,12 @@ def _changes(
     the head (`app.past_time.window_due`) is not returned: the row's own expiry or the
     window, and the day the versions of the key's current life leave together.
 
-    Without `detail` the two versions carry only what the kind is decided from: the
-    content hash and who wrote the after version are not read, which the counts do not
-    need (measured at half the bytes read over 1,000,000 version rows)."""
+    The two versions carry only what the kind is decided from. The content hash and
+    who wrote the after version are read apart, for the keys of one page alone
+    (`_change_details`): read here, they are read for every changed key that follows
+    the position, to keep one page of them. Measured on the first page of 100,000
+    changed keys among 2,500,000 version rows: 159 MiB read and 208 MiB of memory with
+    them, 73 MiB and 127 MiB without, in the same time, which is the aggregate's."""
     params: dict[str, Any] = {
         "org": query.org,
         "ns": query.namespace,
@@ -818,8 +839,7 @@ def _changes(
         params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))
     having = ""
     if query.fenced_users:
-        where += " AND lower(user_id) NOT IN {fenced:Array(String)}"
-        params["fenced"] = list(query.fenced_users)
+        where += fenced_and(query.fenced_users, params)
         having += " AND NOT consolidated"
     if query.retention_days is not None:
         due = "newest.2 + toIntervalDay({n:UInt32})"
@@ -832,8 +852,6 @@ def _changes(
     at_until = _COUNTED.replace("{k:UInt64}", "{until:UInt64}")
     before_live = "(NOT before.3 AND has({live:Array(String)}, before.2))"
     after_live = "has({live:Array(String)}, after.2)"
-    sha = ", content_sha256" if detail else ""
-    written = ", invalid_at, actor, toString(source_class), source_trace" if detail else ""
     in_range = f"""org = {{org:String}} AND namespace = {{ns:String}}{where}
           AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')"""
     sql = f"""
@@ -846,10 +864,10 @@ def _changes(
                        'revised') AS kind
         FROM (
         SELECT {_KEY_COLS},
-               argMaxIf((version, toString(status), isNotNull(tombstoned_at){sha}),
+               argMaxIf((version, toString(status), isNotNull(tombstoned_at)),
                         version, {at_since}) AS before,
                countIf({at_since}) AS rows_before,
-               argMaxIf((version, toString(status), isNotNull(tombstoned_at){sha}{written}),
+               argMaxIf((version, toString(status), isNotNull(tombstoned_at)),
                         version, {at_until}) AS after,
                maxIf(version, {at_until} AND tombstoned_at IS NOT NULL) AS last_delete,
                countIf({at_until} AND NOT ({at_since})) AS versions_in_window,
@@ -868,20 +886,29 @@ def _changes(
     return sql, params
 
 
-def _changed_key(r: Any) -> ChangedKey:
-    before, after = r["before"], r["after"]
-    return ChangedKey(
-        key=_key_id(r),
-        kind=str(r["kind"]),
-        version_before=int(before[0]) if int(r["rows_before"]) else None,
-        version_after=int(after[0]),
-        retired_at=after[4],
-        actor=str(after[5]),
-        source_class=str(after[6]),
-        source_trace=str(after[7]),
-        text_changed=before[3] != after[3],
-        versions_in_window=int(r["versions_in_window"]),
-    )
+# What an entry says of its two versions beyond the kind, read by key and version.
+_CHANGE_DETAILS_SQL = f"""
+        SELECT {_KEY_COLS}, version, toStringCutToZero(content_sha256) AS sha256, invalid_at,
+               actor, toString(source_class) AS source_class, source_trace
+        FROM loom.memory_versions FINAL
+        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND ({_KEY_COLS}, version)
+              IN {{ids:Array(Tuple(String, String, String, String, UInt64))}}
+        """
+
+
+async def _change_details(
+    ch: _CHClient, query: ChangeQuery, versions: Sequence[tuple[KeyId, int]]
+) -> dict[tuple[KeyId, int], Any]:
+    """The detail row of each of `versions`, a key and a version of it the change
+    statement returned, so inside the read scope that statement applied."""
+    params = {
+        "org": query.org,
+        "ns": query.namespace,
+        "ids": [(*key, int(version)) for key, version in versions],
+    }
+    rows = await query_all_sliced(ch, _CHANGE_DETAILS_SQL, params, "ids")
+    return {(_key_id(r), int(r["version"])): r for r in rows}
 
 
 async def changed_keys(
@@ -894,7 +921,9 @@ async def changed_keys(
     ch: _CHClient | None = None,
 ) -> list[ChangedKey]:
     """The first `limit` keys that changed in the window of `query`, of `kinds` (every
-    kind when empty), in key order after `after`."""
+    kind when empty), in key order after `after`. One statement names the keys, with
+    their kinds and versions; a second reads what else an entry says, for those keys
+    alone. A key whose versions left between the two is not returned."""
     ch = ch or _default_client()
     sql, params = _changes(query, scope=scope, after=after)
     if kinds:
@@ -902,7 +931,38 @@ async def changed_keys(
         params["kinds"] = list(kinds)
     sql += f"\n        ORDER BY {_KEY_COLS}\n        LIMIT {{page:UInt32}}"
     params["page"] = int(limit)
-    return [_changed_key(r) for r in await ch.query_all(sql, params)]
+    page = await ch.query_all(sql, params)
+    asked: list[tuple[KeyId, int]] = []
+    for r in page:
+        asked.append((_key_id(r), int(r["after"][0])))
+        if int(r["rows_before"]):
+            asked.append((_key_id(r), int(r["before"][0])))
+    details = await _change_details(ch, query, asked)
+    out: list[ChangedKey] = []
+    for r in page:
+        key = _key_id(r)
+        version_before = int(r["before"][0]) if int(r["rows_before"]) else None
+        version_after = int(r["after"][0])
+        written = details.get((key, version_after))
+        before = None if version_before is None else details.get((key, version_before))
+        if written is None or (version_before is not None and before is None):
+            continue
+        out.append(
+            ChangedKey(
+                key=key,
+                kind=str(r["kind"]),
+                version_before=version_before,
+                version_after=version_after,
+                retired_at=written["invalid_at"],
+                actor=str(written["actor"]),
+                source_class=str(written["source_class"]),
+                source_trace=str(written["source_trace"]),
+                # A key with no version at the earlier bound compares with no text.
+                text_changed=("" if before is None else before["sha256"]) != written["sha256"],
+                versions_in_window=int(r["versions_in_window"]),
+            )
+        )
+    return out
 
 
 async def change_counts(
@@ -911,7 +971,7 @@ async def change_counts(
     """How many keys changed in the window of `query`, by kind; a kind with none is
     absent."""
     ch = ch or _default_client()
-    sql, params = _changes(query, scope=scope, after=None, detail=False)
+    sql, params = _changes(query, scope=scope, after=None)
     rows = await ch.query_all(
         f"SELECT kind, count() AS n FROM ({sql}\n        ) GROUP BY kind", params
     )

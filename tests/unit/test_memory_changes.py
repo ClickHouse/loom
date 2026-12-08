@@ -146,6 +146,102 @@ async def test_changes_store_failure_is_503_no_partial(
         await changes.handle_memory_changes(_input())
 
 
+async def test_changes_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under the Postgres authority a write answers at its commit, before ClickHouse's
+    history holds its version. The read waits at the delivery barrier of its own
+    namespace, then reads with sequential consistency; past the wait it answers 503
+    PROJECTION_BEHIND and sends no statement. Fails when the keys are read before the
+    barrier, which lists a window written a moment ago as empty, or when a history
+    that is behind is read."""
+    from server.core.ch import sequential_reads_active
+    from server.memory.app import past_time
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    store = _Store(monkeypatch, _FOUR)
+    monkeypatch.setattr(changes, "_admit", past_time._admit)
+    delivered: list[tuple[str, list[str], int]] = []
+    page_of = store._page
+
+    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+        delivered.append((org, namespaces, owed))
+        return True
+
+    async def _keys(query: ChangeQuery, **asked: Any) -> list[ChangedKey]:
+        # ClickHouse holds the versions once the barrier's wait has ended.
+        if not (delivered and sequential_reads_active()):
+            return []
+        return await page_of(query, **asked)
+
+    monkeypatch.setattr(pg_validation, "admit", _admit)
+    monkeypatch.setattr(changes.store, "changed_keys", _keys)
+    out = await changes.handle_memory_changes(_input())
+    assert [c.memory_key for c in out.changes] == ["k1", "k2", "k3", "k4"]
+    assert delivered == [("o", ["ns"], pg_memory.MEMORY_ROW)]
+
+    async def _behind(org: str, namespaces: list[str], *, owed: int) -> bool:
+        raise ProjectionBehindError("the history is behind")
+
+    store.queries = []
+    store.ledger_since = []
+    monkeypatch.setattr(pg_validation, "admit", _behind)
+    with pytest.raises(ProjectionBehindError) as refused:
+        await changes.handle_memory_changes(_input())
+    assert (refused.value.status_code, refused.value.code) == (503, "PROJECTION_BEHIND")
+    assert store.queries == [] and store.ledger_since == []
+
+
+@pytest.mark.parametrize("retained_from", [False, True])
+async def test_the_history_of_an_erased_user_starts_no_coverage(
+    monkeypatch: pytest.MonkeyPatch, retained_from: bool
+) -> None:
+    """The namespace's only versions are a user's whose erasure is unfinished, all
+    recorded after `since`. The answer is that of a namespace that holds no history: a
+    history start read without the fence adds `before_retained_history`, or the user's
+    oldest stamp as `retained_from`, which says the namespace held something."""
+    from server.core.past_time import record_bound_ns
+    from server.memory.app import past_time
+    from server.memory.app.past_time import _history_start
+
+    oldest = record_bound_ns(SINCE) + 5
+    versions = [("carol", oldest), ("Carol", oldest + 7)]
+
+    def _readable(fenced_users: Any) -> list[int]:
+        return [v for user, v in versions if user.lower() not in fenced_users]
+
+    async def _before(
+        _org: str, _ns: str, record_ns: int, *, scope: Any, fenced_users: Any = (), ch: Any = None
+    ) -> bool:
+        held = _readable(fenced_users)
+        return bool(held) and all(v > record_ns for v in held)
+
+    async def _oldest(
+        _org: str, _ns: str, *, scope: Any, fenced_users: Any = (), ch: Any = None
+    ) -> int:
+        return min(_readable(fenced_users), default=0)
+
+    def _stubbed(held: list[ChangedKey], fence: Fence) -> None:
+        _Store(monkeypatch, held, erasures=[fence])
+        monkeypatch.setattr(changes, "_history_start", _history_start)
+        monkeypatch.setattr(past_time.store, "before_retained_history", _before)
+        monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+        monkeypatch.setattr(past_time.settings, "past_time_retained_from", retained_from)
+
+    _stubbed([_key("carol", "k2")], Fence())
+    unfenced = await changes.handle_memory_changes(_input())
+    assert [g.reason for g in unfenced.coverage.gaps] == ["before_retained_history"]
+
+    _stubbed([_key("carol", "k2")], Fence(users=frozenset({"carol"})))
+    erased = await changes.handle_memory_changes(_input())
+    versions.clear()
+    _stubbed([], Fence())
+    empty = await changes.handle_memory_changes(_input())
+    assert erased == empty
+    assert erased.coverage.complete and erased.coverage.gaps == []
+    assert erased.coverage.kinds[0].retained_from is None
+
+
 async def test_the_page_and_the_counts_of_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """A page of two of four changed keys: the counts are of the whole window, the
     coverage names `cut` with the keys of the asked kinds still to list, and the last
@@ -380,7 +476,9 @@ async def test_an_entry_dates_a_judged_retirement_by_its_own_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`changed_at` is the time a judged retirement names, else when the after version
-    was recorded; the versions also ride as decimal strings."""
+    was recorded, so it is never before `since`; the versions also ride as decimal
+    strings. An `invalid_at` a later write carried forward would date that write's
+    change before the window."""
     from dataclasses import replace
 
     retired_at = datetime(2030, 5, 1, 13, 0)
@@ -388,11 +486,15 @@ async def test_an_entry_dates_a_judged_retirement_by_its_own_time(
         replace(_key("bob", "k1", "retired"), retired_at=retired_at, version_before=_VERSION - 5),
         _key("bob", "k2"),
     ]
-    _Store(monkeypatch, held)
+    # A delete of a key retired before the window: the delete carries the key's
+    # `invalid_at`, older than its own stamp and than `since`.
+    carried = replace(_key("bob", "k3", "deleted"), retired_at=SINCE - timedelta(days=2))
+    _Store(monkeypatch, [*held, carried])
     out = await changes.handle_memory_changes(_input())
-    retired, added = out.changes
+    retired, added, deleted = out.changes
     assert retired.changed_at == retired_at.replace(tzinfo=UTC)
     assert added.changed_at == added.recorded_after
+    assert deleted.changed_at == deleted.recorded_after > SINCE
     assert retired.version_before_text == str(_VERSION - 5)
     assert (added.version_before, added.version_before_text, added.recorded_before) == (
         None,

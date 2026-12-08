@@ -135,7 +135,23 @@ def _seed_each_kind(ch: Any, me: dict[str, str], t0: datetime, tw: datetime) -> 
     _put(ch, me, "restored-inside", "held", t0)
     _delete(ch, me, "restored-inside", tw, created_at=t0)
     _put(ch, me, "restored-inside", "held again", later)
+    # A key retired before the window and deleted inside it: the delete carries the
+    # retirement's `invalid_at` forward, as every later write of a retired key does.
+    retired_at = t0 + timedelta(hours=1)
+    was = _put(ch, me, "deleted-retired", "retired, then deleted", t0)
+    _put(
+        ch,
+        me,
+        "deleted-retired",
+        "retired, then deleted",
+        t0,
+        version=was + 1,
+        status="superseded",
+        invalid_at=retired_at,
+    )
+    _delete(ch, me, "deleted-retired", tw, created_at=t0, invalid_at=retired_at)
     return {
+        "deleted-retired": "deleted",
         "added": "added",
         "added-proposed": "added",
         "revised-text": "revised",
@@ -150,7 +166,8 @@ def _seed_each_kind(ch: Any, me: dict[str, str], t0: datetime, tw: datetime) -> 
 
 async def test_changes_each_kind(client, me, ch_client) -> None:
     """One key for each kind. Fails on a wrong kind, a missing key, a count that is not
-    the page's, a judged retirement dated by its stamp, or any text in the answer."""
+    the page's, a judged retirement dated by its stamp, a delete dated by a retirement
+    it carried forward from before the window, or any text in the answer."""
     from server.memory.api.models_temporal import MemoryChange
 
     now = _now()
@@ -160,7 +177,7 @@ async def test_changes_each_kind(client, me, ch_client) -> None:
     assert r.status_code == 200, r.text
     out = r.json()
     assert _kinds(out) == expected
-    assert out["counts"] == _zero(added=2, revised=2, retired=1, deleted=2, restored=2)
+    assert out["counts"] == _zero(added=2, revised=2, retired=1, deleted=3, restored=2)
     assert [c["memory_key"] for c in out["changes"]] == sorted(expected)
     assert (out["truncated"], out["next_cursor"]) == (False, None)
     assert out["coverage"]["complete"] and out["coverage"]["clock"] == "record"
@@ -181,6 +198,7 @@ async def test_changes_each_kind(client, me, ch_client) -> None:
         "before the delete",
         "written again",
         "held again",
+        "retired, then deleted",
     ):
         assert text not in r.text, text
     for change in out["changes"]:
@@ -201,6 +219,15 @@ async def test_changes_each_kind(client, me, ch_client) -> None:
     added = by_key["added"]
     assert added["changed_at"] == added["recorded_after"]
     assert datetime.fromisoformat(added["recorded_after"]) == tw
+    # The delete of a key retired before the window is dated by the delete, inside the
+    # window, and the history names the retirement on the revision that recorded it.
+    carried = by_key["deleted-retired"]
+    assert carried["changed_at"] == carried["recorded_after"]
+    assert since < datetime.fromisoformat(carried["changed_at"]) <= until
+    delete, retirement, first = (await _history(client, me, "deleted-retired"))["rows"]
+    assert delete["tombstoned_at"] is not None and delete["retired_at"] is None
+    assert datetime.fromisoformat(retirement["retired_at"]) == t0 + timedelta(hours=1)
+    assert first["retired_at"] is None
     # A window that ends before the retirement's own time does not list it.
     earlier = await _changes(client, me, since=since, until=tw - timedelta(seconds=1))
     assert _kinds(earlier) == {}
@@ -634,6 +661,11 @@ async def test_history_period_page_withholds_what_get_by_version_withholds(
         if key == "anon":
             assert all(r["value"] is None for r in rows)
             assert all(r["redaction_reason"] == "expired:anonymize" for r in rows)
+            # Each page holds one revision: the two below the anonymized one are on
+            # continuation pages, and carry the time it was anonymized all the same.
+            assert [r["redacted_at"] for r in rows] == [rows[0]["redacted_at"]] * 3, rows
+            at = datetime.fromisoformat(rows[0]["redacted_at"])
+            assert at.replace(tzinfo=None) == t3.replace(tzinfo=None)
     # A text its writer deleted, held by an older revision of another key: the revision
     # is listed with no text, on the first page of a period and on a continuation.
     secret = f"the vault code is tangerine-{uuid.uuid4().hex[:8]}"
