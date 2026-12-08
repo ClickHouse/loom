@@ -186,12 +186,16 @@ describe("RepairsPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Roll back" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
-      "Not rolled back: a required regression suite holds 51 of these memories. Have the suite's runner record passing results for each content hash with knowledge.suites.submit_results, or turn the requirement off on the suite's page, then roll back again.",
+      "Not rolled back: a required regression suite holds 51 of these memories. Have the suite's runner record passing results for each content hash, or turn the requirement off on the suite's page, then roll back again.",
     );
     expect(alert).toHaveTextContent(
       "metric/net_revenue/definition: suite finance, revision 3, missing, content hash 390a6187",
     );
     expect(alert).toHaveTextContent("metric/net_revenue/scope: suite finance, revision 3and 49 more");
+    expect(within(alert).getByRole("link", { name: /^How a runner records results/ })).toHaveAttribute(
+      "href",
+      expect.stringContaining("regression-suites"),
+    );
     // The preview alone: no confirmation, no apply, no toast.
     expect(api.rollbackNamespace).toHaveBeenCalledTimes(1);
     expect(confirmAction).not.toHaveBeenCalled();
