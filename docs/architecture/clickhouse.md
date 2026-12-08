@@ -923,7 +923,7 @@ and the statement takes the vector as a scalar subquery of `chunk_vectors`, whic
 ClickHouse evaluates before it reads the graph, so no stored vector passes through the
 server. On both releases, over 6,000 vectors in one part, the plan of the candidate
 statement and of the recall check's statement with that reference read the
-`embedding_hnsw` index (154 of 375 granules). The subquery is an aggregate, so on a
+`embedding_hnsw` index (137 of 375 granules). The subquery is an aggregate, so on a
 table that holds no row of the key it gives an empty vector and ClickHouse can analyze
 the statement there. A key that left the index since it was sampled fails the
 statement at the first row it compares, because a stored vector and an empty one differ
