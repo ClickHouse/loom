@@ -214,9 +214,10 @@ def test_a_rewritten_row_says_first_written_on_a_row_read_and_written_on_a_hit(
         head, {"value": json.dumps(said), "version": 2, "updated_at": again}
     )
     assert (row["value"], row["created_at"], row["updated_at"]) == (json.dumps(said), first, again)
-    read = row | {"code_state": "fresh", "code_rev": "ba5e" * 10}
+    read = row | {"code_state": "changed", "code_rev": "ba5e" * 10}
     assert for_file.listing_line(read) == (
-        f"- rules/buckets (code_state=fresh rev=ba5eba5eba5e first_written=2026-03-02): {said}"
+        "- rules/buckets (code_state=changed rev=ba5eba5eba5e first_written=2026-03-02) (its"
+        f" code changed since it was written: check before relying on it): {said}"
     )
     lesson = path_lessons._lesson(read, "src/a.cpp")
     assert lesson is not None and "written" not in lesson

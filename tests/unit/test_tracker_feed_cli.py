@@ -1,7 +1,8 @@
 """Operator errors stay actionable without exposing database credentials."""
 
+import argparse
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -355,6 +356,62 @@ def _parse(*argv):
     return parser.parse_args(["tracker-feed", *argv])
 
 
+@pytest.mark.parametrize(
+    ("flags", "repo", "rebuild"),
+    [(["--repo", "team/project", "--rebuild"], "team/project", True), ([], None, False)],
+)
+def test_documents_passes_its_flags_to_the_feed_and_prints_the_report(
+    monkeypatch, capsys, native_lifetime, flags, repo, rebuild
+):
+    from server.cli import _ch
+    from server.core import ch, pg, pg_profile
+    from server.settings import settings
+    from server.tracker.app import github_feed as feed
+    from server.tracker.store import github_feed as store
+
+    deployment = SimpleNamespace(connected=False, connect=AsyncMock(), disconnect=AsyncMock())
+    record = SimpleNamespace(disconnect=AsyncMock())
+    endpoint = SimpleNamespace(host="record.example", database="record", port=8443, secure=True)
+    allowed = {"team/project", "team/other"}
+    monkeypatch.setattr(settings, "tracker_org", "team")
+    monkeypatch.setattr(ch, "get_client", lambda: deployment)
+    monkeypatch.setattr(pg_profile, "check_configured", AsyncMock())
+    monkeypatch.setattr(_ch, "check_orgs", AsyncMock())
+    monkeypatch.setattr(pg, "close_pool", AsyncMock())
+    monkeypatch.setattr(store, "database_uuid", AsyncMock(return_value="owner"))
+    registered = AsyncMock(return_value=(endpoint, allowed, set(), "reader"))
+    monkeypatch.setattr(cli, "_registered", registered)
+    connection = AsyncMock(return_value=record)
+    monkeypatch.setattr(cli, "_connection", connection)
+    report = {
+        "schema_version": 4,
+        "repositories": {"team/project": {"rebuild_cursor": 500, "documents": 3}},
+    }
+    documents = AsyncMock(return_value=report)
+    monkeypatch.setattr(feed, "documents", documents)
+    # The command takes no application value and reads no key file.
+    application = Mock()
+    monkeypatch.setattr(cli, "_application", application)
+
+    args = _parse(
+        "documents", "--org", "team", "--writer-user", "writer", "--source", "feed", *flags
+    )
+    assert args.func(args) == 0
+
+    registered.assert_awaited_once_with(args)
+    connection.assert_awaited_once_with(args, endpoint, deployment)
+    documents.assert_awaited_once_with(
+        record, org="team", owner_uuid="owner", repo=repo, allowed_repos=allowed, rebuild=rebuild
+    )
+    application.assert_not_called()
+    assert capsys.readouterr().out == (
+        '{"repositories": {"team/project": {"documents": 3, "rebuild_cursor": 500}}, '
+        '"schema_version": 4}\n'
+    )
+    record.disconnect.assert_awaited_once()
+    deployment.disconnect.assert_awaited()
+
+
 def test_configure_provider_selects_the_default_credential_variable():
     base = ["configure", "--org", "acme", "--writer-user", "w", "--source", "s"]
     github = _parse(*base, "--repo", "acme/widgets")
@@ -406,3 +463,23 @@ def test_configure_reads_the_provider_s_credential_variable_unless_one_is_named(
 ):
     args = SimpleNamespace(provider=provider, token_env=named)
     assert cli._token_variable(args) == read
+
+
+def test_tracker_feed_help_describes_every_command_and_argument():
+    root = argparse.ArgumentParser(prog="loom")
+    cli.register_tracker_feed(root.add_subparsers(dest="command"))
+    feed = root._subparsers._group_actions[0].choices["tracker-feed"]
+    feed_commands = next(a for a in feed._actions if isinstance(a, argparse._SubParsersAction))
+
+    assert [c.dest for c in feed_commands._choices_actions if c.help] == [
+        "init",
+        "configure",
+        "sync",
+        "documents",
+        "ignore",
+    ]
+    for name, command in feed_commands.choices.items():
+        for action in command._actions:
+            if isinstance(action, argparse._HelpAction):
+                continue
+            assert action.help, f"tracker-feed {name} {action.option_strings} has no help"

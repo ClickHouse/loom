@@ -10,12 +10,15 @@ per event would block the read path. Events buffer here and flush periodically
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
+import math
 from typing import Any
 
-from server.core.ch_writes import async_insert_settings
+from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
+from server.core.shielded import to_its_end
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 
 log = logging.getLogger(__name__)
@@ -40,44 +43,140 @@ AGENT_LABEL_EVENT_TYPES: tuple[str, ...] = (USED_EVENT, ACTED_EVENT, HARM_EVENT)
 # (back-pressure, not drop). The flush loop drains on cancellation at shutdown.
 _USAGE_BUFFER: list[dict[str, Any]] = []
 _USAGE_BUFFER_LOCK: asyncio.Lock | None = None
+# The flushes between their swap and their inserts' answer, and the condition (on the
+# buffer's lock) each one's end notifies. Flushes run side by side; only `labels_landed`
+# and the shutdown `drain` wait, for those already in flight at their own swap, so a
+# retraction never reads before the labels the flush loop took are in.
+_IN_FLIGHT: set[int] = set()
+_FLUSH_SEQ = itertools.count()
+_FLUSH_ENDED: asyncio.Condition | None = None
+# Label inserts that failed, ever. `labels_landed` compares it with its value at the
+# swap: every flush that requeues or drops a label raises it under the lock, and a label
+# an earlier flush requeued may already be in a later flush, out of _LABEL_RETRY but not
+# landed.
+_LABEL_FAILURES = 0
 _USAGE_BUFFER_MAX = 100
 _USAGE_FLUSH_INTERVAL_S = 0.5
 _USAGE_FLUSH_TASK: asyncio.Task[None] | None = None
+# The run and principal an agent's label carries (`run.retract_credit` finds it by them).
+# A label's insert never projects them away: a process whose cached column list predates
+# them re-reads the table, so a label lands with them or not at all (a compensation with
+# its credit time too, or no later read nets it against its label). The server's own
+# events keep the projection, so a build ahead of its schema still records them.
+LABEL_COLUMNS = frozenset({"run_id", "actor"})
+# Labels whose insert failed. Every flush retries them, `labels_landed`'s included (a
+# retraction needs them landed), but they never count toward the buffer's bound: labels
+# that keep failing (a table without their columns) cannot fill it.
+_LABEL_RETRY: list[dict[str, Any]] = []
 
 
-async def _flush_usage_buffer_now(ch: _CHClient | None = None, *, background: bool) -> None:
-    """Drain the usage-event buffer in one CH insert. No-op when empty.
-    `background=False` for the flush a request waits on (the buffer is full)."""
-    global _USAGE_BUFFER
+async def _flush_once(ch: _CHClient | None = None, *, background: bool) -> tuple[set[int], int]:
+    """Drain the usage-event buffer: one CH insert of the server's events, one of the
+    agents' labels; returns the flushes in flight and the label failures at its swap.
+    No-op when empty. `background=False` for the flush a request waits on (the buffer
+    is full)."""
+    global _USAGE_BUFFER, _LABEL_RETRY
     async with _buffer_lock():
-        if not _USAGE_BUFFER:
-            return
-        batch = _USAGE_BUFFER
-        _USAGE_BUFFER = []
-    ch = ch or _default_client()
+        earlier, failures = set(_IN_FLIGHT), _LABEL_FAILURES
+        if not _USAGE_BUFFER and not _LABEL_RETRY:
+            return earlier, failures
+        batch, _USAGE_BUFFER = _USAGE_BUFFER, []
+        retry, _LABEL_RETRY = _LABEL_RETRY, []
+        me = next(_FLUSH_SEQ)
+        _IN_FLIGHT.add(me)
+    # A cancelled caller (a request whose event filled the buffer) never cuts the flush:
+    # its labels land, or are requeued and counted, before the caller's cancel goes on.
+    await to_its_end(
+        _send(ch or _default_client(), batch, retry, background, me), name="memory_usage.flush"
+    )
+    return earlier, failures
+
+
+async def _send(
+    ch: _CHClient,
+    batch: list[dict[str, Any]],
+    retry: list[dict[str, Any]],
+    background: bool,
+    me: int,
+) -> None:
     try:
-        await ch.insert(
-            "loom.memory_usage_events",
-            batch,
-            # wait=1: a rejected insert raises here and is re-queued, not lost unseen.
-            settings=async_insert_settings(background=background),
-        )
-    except Exception as e:  # noqa: BLE001 — requeue on any flush failure
-        # Re-queue on failure, but bounded: drop rather than OOM if CH stays down.
-        log.warning(
-            "usage-event flush failed (%d events): %s — re-queueing",
-            len(batch),
-            e,
-        )
-        async with _buffer_lock():
-            if len(_USAGE_BUFFER) + len(batch) <= _USAGE_BUFFER_MAX * 10:
-                _USAGE_BUFFER = batch + _USAGE_BUFFER
+        await _insert_batch(ch, batch, retry, background)
+    finally:
+        # Out of the set before any await, so no drain waits on this flush forever.
+        _IN_FLIGHT.discard(me)
+        async with _flush_ended():
+            _flush_ended().notify_all()
 
 
-async def drain() -> None:
-    """Shutdown: the buffered labels land before the ClickHouse client goes
-    (`boot.drain_writes`); the flush loop's own cancel-path flush runs too late."""
-    await _flush_usage_buffer_now(background=True)
+async def _insert_batch(
+    ch: _CHClient, batch: list[dict[str, Any]], retry: list[dict[str, Any]], background: bool
+) -> None:
+    global _USAGE_BUFFER, _LABEL_RETRY, _LABEL_FAILURES
+    labels = retry + [e for e in batch if e["actor"]]
+    events = [e for e in batch if not e["actor"]]
+    for rows, required in ((events, frozenset[str]()), (labels, LABEL_COLUMNS)):
+        if not rows:
+            continue
+        try:
+            await ch.insert(
+                "loom.memory_usage_events",
+                rows,
+                # wait=1: a rejected insert raises here and is re-queued, not lost unseen.
+                settings=async_insert_settings(background=background),
+                required_columns=required,
+            )
+        except Exception as e:  # noqa: BLE001 — requeue on any flush failure
+            # Re-queue on failure, but bounded: drop rather than OOM if CH stays down.
+            log.warning(
+                "usage-event flush failed (%d events): %s — re-queueing",
+                len(rows),
+                e,
+            )
+            async with _buffer_lock():
+                if rows is labels:
+                    _LABEL_FAILURES += 1
+                    if len(_LABEL_RETRY) + len(rows) <= _USAGE_BUFFER_MAX * 10:
+                        _LABEL_RETRY = rows + _LABEL_RETRY
+                elif len(_USAGE_BUFFER) + len(rows) <= _USAGE_BUFFER_MAX * 10:
+                    _USAGE_BUFFER = rows + _USAGE_BUFFER
+
+
+async def _flushes_ended(earlier: set[int], wait_s: float) -> bool:
+    """Whether the flushes in `earlier` answered within `wait_s`."""
+    try:
+        async with asyncio.timeout(wait_s if math.isfinite(wait_s) else None):
+            async with _flush_ended():
+                await _flush_ended().wait_for(lambda: not earlier & _IN_FLIGHT)
+        return True
+    except TimeoutError:
+        return False
+
+
+async def drain(*, wait_s: float = math.inf) -> bool:
+    """Shutdown: the buffered events land before the ClickHouse client goes
+    (`boot.drain_writes`); the flush loop's own cancel-path flush runs too late. It
+    waits, at most `wait_s`, for the flushes in flight when it swapped too, a loop tick
+    still sending among them; False when one is still sending then."""
+    earlier, _ = await _flush_once(background=True)
+    if await _flushes_ended(earlier, wait_s):
+        return True
+    log.warning(
+        "usage-event drain: %d flushes still sending after %.1fs; their events may not land",
+        len(earlier & _IN_FLIGHT),
+        wait_s,
+    )
+    return False
+
+
+async def labels_landed(wait_s: float) -> bool:
+    """Whether every label this process buffered has landed, those of a flush in flight
+    when it swapped among them: a request that reads its own labels next reads them
+    only on True. It flushes in the foreground and waits at most `wait_s`."""
+    earlier, failures = await _flush_once(background=False)
+    # Read with no await after the wait. A label any flush since the swap could not land,
+    # this one's included, raised the count: it is queued again, or already in a later
+    # flush that has not answered, and either way not in.
+    return await _flushes_ended(earlier, wait_s) and _LABEL_FAILURES == failures
 
 
 # The flush loop runs in a detached (empty) context; the tag names its inserts
@@ -93,10 +192,10 @@ async def _usage_flush_loop() -> None:
     while True:
         try:
             await asyncio.sleep(_USAGE_FLUSH_INTERVAL_S)
-            await _flush_usage_buffer_now(background=True)
+            await _flush_once(background=True)
         except asyncio.CancelledError:
             # Drain on shutdown so we don't lose events.
-            await _flush_usage_buffer_now(background=True)
+            await _flush_once(background=True)
             raise
         except Exception:  # noqa: BLE001 — one failure must not kill the loop
             # Don't let one transient failure kill the flush loop.
@@ -109,6 +208,14 @@ def _buffer_lock() -> asyncio.Lock:
     if _USAGE_BUFFER_LOCK is None:
         _USAGE_BUFFER_LOCK = asyncio.Lock()
     return _USAGE_BUFFER_LOCK
+
+
+def _flush_ended() -> asyncio.Condition:
+    """The condition a flush's end notifies, on the buffer's lock, created on first use."""
+    global _FLUSH_ENDED
+    if _FLUSH_ENDED is None:
+        _FLUSH_ENDED = asyncio.Condition(_buffer_lock())
+    return _FLUSH_ENDED
 
 
 def _ensure_usage_flusher_started() -> None:
@@ -134,11 +241,14 @@ def _reset_for_tests() -> None:
     client; the lock and task are dropped so the next recorder starts a
     fresh flusher.
     """
-    global _USAGE_BUFFER, _USAGE_BUFFER_LOCK, _USAGE_FLUSH_TASK
+    global _USAGE_BUFFER, _USAGE_BUFFER_LOCK, _FLUSH_ENDED, _USAGE_FLUSH_TASK, _LABEL_RETRY
     _USAGE_BUFFER = []
+    _LABEL_RETRY = []
+    _IN_FLIGHT.clear()
     task = _USAGE_FLUSH_TASK
     _USAGE_FLUSH_TASK = None
     _USAGE_BUFFER_LOCK = None
+    _FLUSH_ENDED = None
     if task is not None and not task.done():
         task.cancel()
 
@@ -166,12 +276,15 @@ async def record_usage_event(
     event_count: int = 1,
     agent: str = "",
     consumer: str | None = None,
+    run_id: str = "",
+    actor: str = "",
     ch: _CHClient | None = None,
 ) -> None:
-    """Append a usage event for the AggregatingMergeTree totals. Buffered and
+    """Append a usage event for the SummingMergeTree totals. Buffered and
     flushed by the background loop; the call that fills the buffer waits for its
     flush (the short batched window). A failed flush requeues its batch, dropping it
-    when the buffer would pass 10x the bound.
+    when the buffer would pass 10x the bound; failed labels requeue apart, outside the
+    bound a request waits on.
 
     `agent` carries which client triggered the event (for per-agent recall
     breakdown); empty string is valid for paths without a clear agent.
@@ -179,19 +292,26 @@ async def record_usage_event(
     ledger so the credit audit reads (agent, consumer)):
     None takes the request's own,
     '' is a path with no request (a worker, an import).
+    `run_id` and `actor` name the run and principal of an agent's label (the closer
+    ops set them, `run.retract_credit` finds the label by them); '' for the
+    server's own events.
     """
 
     _ensure_usage_flusher_started()
-    event = {
-        "memory_id": memory_id,
-        "org": org,
-        "namespace": namespace,
-        "event_type": event_type,
-        "event_count": int(event_count),
-        "agent": agent,
-        "consumer": _event_consumer(consumer),
-        "ts": naive_utc_now(),
-    }
+    event = encodable_row(
+        {
+            "memory_id": memory_id,
+            "org": org,
+            "namespace": namespace,
+            "event_type": event_type,
+            "event_count": int(event_count),
+            "agent": agent,
+            "consumer": _event_consumer(consumer),
+            "run_id": run_id,
+            "actor": actor,
+            "ts": naive_utc_now(),
+        }
+    )
     should_flush = False
     async with _buffer_lock():
         _USAGE_BUFFER.append(event)
@@ -199,7 +319,7 @@ async def record_usage_event(
             should_flush = True
     if should_flush:
         # Back-pressure: caller waits for the drain so the buffer can't grow unbounded.
-        await _flush_usage_buffer_now(ch=ch, background=False)
+        await _flush_once(ch, background=False)
 
 
 async def record_usage_for_keys(
@@ -276,3 +396,24 @@ async def newest_key_ids(
     )
     # the same key in another namespace is not what was read
     return [r for r in rows if (str(r["namespace"]), str(r["memory_key"])) in pairs]
+
+
+async def used_harm_totals(
+    org: str, namespace: str, memory_ids: list[str], *, ch: _CHClient | None = None
+) -> dict[str, tuple[int, int]]:
+    """(used, harm) per memory id: each row's own all-time totals, for the ids that have
+    any. No id, no statement. A failed read raises: the caller decides what an answer
+    without the counts is worth."""
+    if not memory_ids:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        """
+        SELECT toString(memory_id) AS mid, sum(used_count) AS used, sum(harm_count) AS harm
+        FROM loom.memory_usage_totals
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND memory_id IN {ids:Array(UUID)}
+        GROUP BY memory_id
+        """,
+        params={"org": org, "ns": namespace, "ids": memory_ids},
+    )
+    return {str(r["mid"]): (int(r.get("used") or 0), int(r.get("harm") or 0)) for r in rows}

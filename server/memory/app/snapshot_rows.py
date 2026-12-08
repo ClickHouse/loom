@@ -20,6 +20,7 @@ from server.core import pg, pg_lease
 from server.core.datetimes import fits_datetime_column
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.hashing import hash_text
+from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import pg_memory
 from server.memory.store.rows import identity_key
@@ -139,7 +140,8 @@ def restore_rows(
     (created_at included — a payload without one lands the restore time), with the
     identity a restore owns (target namespace, agent, restoring actor, an `imported`
     source class, a fresh version, no tombstone). Restore is an import by the restorer;
-    the row keeps its attestation and provenance."""
+    the row keeps its attestation and provenance, less a `source_trace` only the server
+    writes: a payload does not say that a copy rule's run wrote a row."""
     rows: list[dict[str, Any]] = []
     for i, m in enumerate(memories):
         agent = rebind_agent or m.agent
@@ -154,6 +156,7 @@ def restore_rows(
                 agent=agent,
                 actor=actor or m.actor,
                 source_class="imported",
+                source_trace=copied_trace(source.source_trace),
                 version=version_base + i,
                 tombstoned_at=None,
                 content_sha256=m.content_sha256 or "0",
@@ -186,14 +189,19 @@ async def insert_version_rows(
     """Commit restored version rows; whether some are not yet published. Under Postgres
     they commit in batches of LOOM_PG_RESTORE_BATCH_ROWS; once one's publication is
     pending, the rest are only committed, and the delivery worker publishes them.
-    ClickHouse batches keep Keeper admission within a holder's work budget."""
+    ClickHouse batches keep Keeper admission within a holder's work budget. A restore
+    writes no vector: each batch that reached ClickHouse is queued for the embedding
+    worker, and the delivery worker queues a batch it publishes
+    (`pg_delivery._rows_to_queue`)."""
     from server.memory.app import blacklist_guard
+    from server.memory.app.embed_queue import queue_written
 
     policy = await blacklist_guard.enforce_rows(rows)
     if not pg.enabled():
         step = settings.ch_restore_batch_rows
         for start in range(0, len(rows), step):
             await store.insert_memory_versions(rows[start : start + step], ch=ch)
+            await queue_written(rows[start : start + step], ch=ch)
         return False
     publish_now = True
     step = settings.pg_restore_batch_rows
@@ -202,6 +210,8 @@ async def insert_version_rows(
             await store.insert_memory_versions(
                 rows[start : start + step], ch=ch, publish_now=publish_now, policy=policy
             )
+            if publish_now:
+                await queue_written(rows[start : start + step], ch=ch)
         except pg_lease.PublicationPending:
             publish_now = False
         except pg_memory.MemoryErased:

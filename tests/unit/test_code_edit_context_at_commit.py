@@ -1,0 +1,634 @@
+"""`at_commit` on code.edit_context: `path:line` and `path:symbol` names read at an older
+commit are answered at the indexed head, on a real bare mirror of a made-up repository."""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.code.api.models_symbol import (
+    EDIT_CONTEXT_MAX_NAMES,
+    CodeEditContextInput,
+    CodeEditContextTarget,
+    CodeSymbolOutput,
+)
+from server.code.app import at_commit
+from server.code.app.index import mirrors
+from server.code.app.symbol import lines_at
+from server.code.app.symbol import symbol as handler
+from server.core.errors import ValidationError
+from tests.unit.code_fixtures import repo_config
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _lines(n: int, tag: str) -> str:
+    return "".join(f"{tag}{i}\n" for i in range(1, n + 1))
+
+
+def _repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty repository at `tmp_path/w`, read without the machine's git config."""
+    empty = tmp_path / "gitconfig"
+    empty.write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    wt = tmp_path / "w"
+    wt.mkdir()
+    _git(wt, "init", "-q", "-b", "main")
+    _git(wt, "config", "user.email", "t@example.invalid")
+    _git(wt, "config", "user.name", "t")
+    return wt
+
+
+@pytest.fixture
+def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """A commit, then a head that adds two lines at the top of `app/jobs.cc` and rewrites
+    its old line 5, renames `lib/old.cc` to `lib/new.cc` with one line added above line 3,
+    deletes `gone.cc` and adds `later.cc`; `steady.cc` is the same at both."""
+    wt = _repo(tmp_path, monkeypatch)
+    (wt / "app").mkdir()
+    (wt / "lib").mkdir()
+    jobs = _lines(10, "j")
+    (wt / "app/jobs.cc").write_text(jobs)
+    (wt / "lib/old.cc").write_text(_lines(20, "o"))
+    (wt / "gone.cc").write_text("g\n")
+    (wt / "steady.cc").write_text("s\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "merge of the reviewed PR")
+    old = _git(wt, "rev-parse", "HEAD")
+    (wt / "app/jobs.cc").write_text("new1\nnew2\n" + jobs.replace("j5\n", "rewritten\n"))
+    _git(wt, "mv", "lib/old.cc", "lib/new.cc")
+    (wt / "lib/new.cc").write_text(_lines(20, "o").replace("o3\n", "added\no3\n"))
+    _git(wt, "rm", "-q", "gone.cc")
+    (wt / "later.cc").write_text("l\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "later work")
+    head = _git(wt, "rev-parse", "HEAD")
+    _git(tmp_path, "clone", "-q", "--bare", str(wt), "mirror.git")
+    git_dir = str(tmp_path / "mirror.git")
+    cfg = repo_config(git_dir=git_dir, git_remote="https://github.com/o/r.git")
+
+    async def served(c: Any, *, op: str = "", head: str = "") -> tuple[str, str]:
+        return git_dir, ""
+
+    monkeypatch.setattr(mirrors, "history_dir", served)
+    monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: cfg)
+    return {"git_dir": git_dir, "old": old, "head": head}
+
+
+def _at(mirror: dict[str, str]) -> at_commit.AtCommit:
+    return at_commit.AtCommit(sha=mirror["old"], head=mirror["head"], git_dir=mirror["git_dir"])
+
+
+def test_each_name_is_read_at_the_head(mirror) -> None:
+    names = [
+        "app/jobs.cc:3",  # moved by the two lines added above it
+        "app/jobs.cc:5",  # rewritten since
+        "lib/old.cc:10",  # renamed, and one line added above it
+        "lib/old.cc:Thing::run",  # renamed
+        "gone.cc:1",  # deleted since
+        "steady.cc:1",  # the same at both
+        "Thing::run",  # a name without a file
+    ]
+    at_head, differs = asyncio.run(lines_at.names_at_head(_at(mirror), names))
+    assert at_head == [
+        "app/jobs.cc:5",
+        "app/jobs.cc:7",
+        "lib/new.cc:11",
+        "./lib/new.cc:Thing::run",  # anchored: not placed by its path's suffix
+        "",
+        "steady.cc:1",
+        "Thing::run",
+    ]
+    assert differs == [
+        {"name": "app/jobs.cc:3", "at_head": "app/jobs.cc:5", "line_changed_since_at": False},
+        {"name": "app/jobs.cc:5", "at_head": "app/jobs.cc:7", "line_changed_since_at": True},
+        {"name": "lib/old.cc:10", "at_head": "lib/new.cc:11", "line_changed_since_at": False},
+        {
+            "name": "lib/old.cc:Thing::run",
+            "at_head": "lib/new.cc:Thing::run",
+            "line_changed_since_at": False,
+        },
+        {"name": "gone.cc:1", "at_head": "", "line_changed_since_at": True},
+    ]
+
+
+def test_at_the_head_the_names_are_unchanged(mirror) -> None:
+    at = at_commit.AtCommit(sha=mirror["head"], head=mirror["head"], git_dir="")
+    names = ["app/jobs.cc:3"]
+    assert asyncio.run(lines_at.names_at_head(at, names)) == (names, [])
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "later.cc:1",  # added since
+        "lib/new.cc:10",  # the renamed file's head path
+        "nowhere.cc:1",  # at neither commit
+    ],
+)
+def test_a_file_the_commit_does_not_hold_is_refused(mirror, name) -> None:
+    path = name.split(":")[0]
+    with pytest.raises(ValidationError, match=f"holds no file at {path} [(]"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), [name]))
+
+
+def test_a_git_read_that_fails_is_a_retry(mirror, monkeypatch) -> None:
+    from server.code.app.index import gitrepo
+    from server.core.errors import BackendUnavailableError
+
+    async def fails(*_a: Any, **_kw: Any) -> Any:
+        raise gitrepo.GitError("timed out")
+
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", fails)
+    with pytest.raises(BackendUnavailableError, match="did not diff app/jobs.cc"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"]))
+    monkeypatch.setattr(gitrepo, "name_status_renamed", fails)
+    with pytest.raises(BackendUnavailableError, match=f"did not diff {mirror['old'][:12]}[.][.]"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"]))
+    monkeypatch.setattr(gitrepo, "blob_ids_at", fails)
+    with pytest.raises(BackendUnavailableError, match="did not read the files"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"]))
+
+
+def test_a_name_spelled_with_a_leading_dot_slash_that_did_not_move_is_not_listed(mirror) -> None:
+    at_head, differs = asyncio.run(
+        lines_at.names_at_head(_at(mirror), ["./steady.cc:1", "./app/jobs.cc:3"])
+    )
+    assert at_head == ["./steady.cc:1", "app/jobs.cc:5"]
+    assert [row["name"] for row in differs] == ["./app/jobs.cc:3"]
+
+
+def test_a_refused_name_runs_no_diff_of_the_range(mirror, monkeypatch) -> None:
+    from server.code.app.index import gitrepo
+
+    async def diffed(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("the range is diffed only once every file is held")
+
+    monkeypatch.setattr(gitrepo, "name_status_renamed", diffed)
+    with pytest.raises(ValidationError, match="holds no file at later.cc"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["later.cc:1"]))
+
+
+def test_a_refusal_names_every_absent_file(mirror) -> None:
+    names = ["nowhere.cc:1", "later.cc:1", "app/jobs.cc:3"]
+    with pytest.raises(ValidationError, match="holds no file at later.cc, nowhere.cc [(]"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), names))
+
+
+def test_a_diff_cut_at_its_bound_is_refused(mirror, monkeypatch) -> None:
+    monkeypatch.setattr(lines_at, "_FILE_HUNKS", 1)
+    with pytest.raises(ValidationError, match="too large to place"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"]))
+
+
+class _State:
+    def __init__(self, head: str) -> None:
+        self.head = head
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return self.head if key == "git_head" else ""
+
+    async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        return {}  # no file held: each reads by its path
+
+
+def test_a_batch_reads_the_heads_names_and_answers_under_the_callers(mirror, monkeypatch) -> None:
+    asked: list[list[str]] = []
+
+    async def batched(input: CodeEditContextInput, **_kw: Any) -> CodeSymbolOutput:
+        asked.append(list(input.names))
+        targets = [CodeEditContextTarget(name=n, status="not_found") for n in input.names]
+        return CodeSymbolOutput(definitions=[], edit_targets=targets)
+
+    monkeypatch.setattr(handler, "_batched_edit_context", batched)
+    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
+    names = ["app/jobs.cc:3", "steady.cc:1"]
+    query = CodeEditContextInput(org="o", namespace="n", names=names, at_commit=mirror["old"][:12])
+    out = asyncio.run(handler._edit_context_at_commit(query))
+    assert asked == [["app/jobs.cc:5", "steady.cc:1"]]
+    assert [t.name for t in out.edit_targets] == names
+    wire = out.model_dump()
+    assert wire["at_commit"] == {
+        "sha": mirror["old"],
+        "head": mirror["head"],
+        "names": [
+            {"name": "app/jobs.cc:3", "at_head": "app/jobs.cc:5", "line_changed_since_at": False}
+        ],
+    }
+    # without `at_commit` the block is off the wire
+    assert "at_commit" not in CodeSymbolOutput(definitions=[]).model_dump()
+
+
+def test_a_diffs_lines_are_read_at_the_head(mirror, monkeypatch) -> None:
+    """A merged pull request's diff, with its merge base as `at_commit`: the old-side names
+    are read at the head and answered under the diff's own names."""
+    asked: list[list[str]] = []
+
+    async def batched(input: CodeEditContextInput, **_kw: Any) -> CodeSymbolOutput:
+        asked.append(list(input.names))
+        targets = [CodeEditContextTarget(name=n, status="not_found") for n in input.names]
+        return CodeSymbolOutput(definitions=[], edit_targets=targets)
+
+    monkeypatch.setattr(handler, "_batched_edit_context", batched)
+    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
+    diff = (
+        "--- a/app/jobs.cc\n+++ b/app/jobs.cc\n@@ -3 +3 @@\n-j3\n+J3\n"
+        "--- a/steady.cc\n+++ b/steady.cc\n@@ -1 +1 @@\n-s\n+S\n"
+    )
+    query = CodeEditContextInput(org="o", namespace="n", diff=diff, at_commit=mirror["old"])
+    out = asyncio.run(handler.handle_code_edit_context(query))
+    assert asked == [["app/jobs.cc:5", "steady.cc:1"]]
+    assert [t.name for t in out.edit_targets] == ["app/jobs.cc:3", "steady.cc:1"]
+    assert out.at_commit["names"] == [
+        {"name": "app/jobs.cc:3", "at_head": "app/jobs.cc:5", "line_changed_since_at": False}
+    ]
+
+
+def test_one_name_is_read_at_the_head(mirror, monkeypatch) -> None:
+    asked: list[str] = []
+
+    async def single(input: CodeEditContextInput) -> CodeSymbolOutput:
+        asked.append(input.name)
+        return CodeSymbolOutput(definitions=[])
+
+    monkeypatch.setattr(handler, "_single_edit_context", single)
+    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
+    query = CodeEditContextInput(
+        org="o", namespace="n", name="lib/old.cc:10", at_commit=mirror["old"]
+    )
+    out = asyncio.run(handler._edit_context_at_commit(query))
+    assert asked == ["lib/new.cc:11"]
+    assert out.at_commit["names"] == [
+        {"name": "lib/old.cc:10", "at_head": "lib/new.cc:11", "line_changed_since_at": False}
+    ]
+
+
+def test_a_line_is_placed_by_the_hunks_above_and_around_it() -> None:
+    from server.code.domain.lines_since import Hunk, Placed, hunks, placed
+
+    diff = "@@ -2,0 +3,2 @@\n+a\n+b\n@@ -5 +7 @@\n-x\n+y\n@@ -8,2 +9,0 @@\n-p\n-q\n"
+    assert hunks(diff) == [Hunk(2, 0, 3, 2), Hunk(5, 1, 7, 1), Hunk(8, 2, 9, 0)]
+    hunks_of_file = hunks(diff)
+    assert placed(hunks_of_file, 1) == Placed(1, False)  # above every hunk
+    assert placed(hunks_of_file, 3) == Placed(5, False)  # below the two lines added
+    assert placed(hunks_of_file, 5) == Placed(7, True)  # rewritten
+    assert placed(hunks_of_file, 9) == Placed(9, True)  # removed: the line kept before the cut
+    assert placed(hunks_of_file, 12) == Placed(12, False)  # +2 and -2 above it
+    # a hunk that shrinks: a line past its new side lands on the new side's last line
+    assert placed(hunks("@@ -4,3 +4 @@\n"), 6) == Placed(4, True)
+    # a removal at the top lands on line 1, one at the end on the last line kept
+    assert placed(hunks("@@ -1,2 +0,0 @@\n"), 1) == Placed(1, True)
+    assert placed(hunks("@@ -9,2 +8,0 @@\n"), 10) == Placed(8, True)
+
+
+def test_every_line_no_hunk_touches_lands_on_its_own_text(tmp_path) -> None:
+    """Random edits of a file, each diffed by git: a line placed unchanged holds the same
+    text in the later file, and a line placed as changed is a line the later file has."""
+    import random
+
+    from server.code.domain.lines_since import hunks, placed
+
+    rng = random.Random(7)
+    for case in range(200):
+        before = [f"l{i}" for i in range(rng.randint(0, 30))]
+        after = list(before)
+        for _ in range(rng.randint(0, 5)):
+            at = rng.randint(0, len(after))
+            roll = rng.random()
+            if roll < 0.4:
+                after[at:at] = [f"n{case}.{rng.random()}" for _ in range(rng.randint(1, 3))]
+            elif roll < 0.7:
+                del after[at : at + rng.randint(1, 3)]
+            elif after:
+                after[at : at + 1] = [f"r{rng.random()}"]
+        (tmp_path / "a").write_text("".join(f"{x}\n" for x in before))
+        (tmp_path / "b").write_text("".join(f"{x}\n" for x in after))
+        diff = subprocess.run(
+            ["git", "diff", "--no-index", "--no-color", "--no-ext-diff", "-U0", "a", "b"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+        ).stdout
+        hunks_of_file = hunks(diff)
+        for line, text in enumerate(before, 1):
+            to, changed = placed(hunks_of_file, line)
+            if not changed:
+                assert after[to - 1] == text, (case, line)
+            elif after:
+                assert 1 <= to <= len(after), (case, line)
+
+
+def test_the_op_refuses_at_commit_with_clues_and_passes_none_to_its_symbol_read(
+    monkeypatch,
+) -> None:
+    from server.code.app.symbol.edit_target import EditTarget
+
+    monkeypatch.setattr(handler, "require_code_intel", lambda: None)
+    with pytest.raises(ValidationError, match="clues are text of the indexed head"):
+        asyncio.run(
+            handler.handle_code_edit_context(
+                CodeEditContextInput(
+                    org="o", namespace="n", name="app/jobs.cc", clues=["x()"], at_commit="abcd"
+                )
+            )
+        )
+    seen: list[Any] = []
+
+    async def symbol(query: Any, **_kw: Any) -> CodeSymbolOutput:
+        seen.append(query)
+        return CodeSymbolOutput(definitions=[])
+
+    monkeypatch.setattr(handler, "handle_code_symbol", symbol)
+    query = CodeEditContextInput(org="o", namespace="n", name="app/jobs.cc:3", at_commit="abcd")
+    asyncio.run(handler._edit_context_for_target(query, EditTarget(name="app/jobs.cc:5")))
+    assert seen[0].at_commit == "" and seen[0].name == "app/jobs.cc:5"
+
+
+def test_the_op_reads_names_at_the_commit(mirror, monkeypatch) -> None:
+    asked: list[list[str]] = []
+
+    async def batched(input: CodeEditContextInput, **_kw: Any) -> CodeSymbolOutput:
+        asked.append(list(input.names))
+        targets = [CodeEditContextTarget(name=n, status="not_found") for n in input.names]
+        return CodeSymbolOutput(definitions=[], edit_targets=targets)
+
+    monkeypatch.setattr(handler, "require_code_intel", lambda: None)
+    monkeypatch.setattr(handler, "_batched_edit_context", batched)
+    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
+    query = CodeEditContextInput(
+        org="o", namespace="n", names=["app/jobs.cc:3"], at_commit=mirror["old"]
+    )
+    out = asyncio.run(handler.handle_code_edit_context(query))
+    assert asked == [["app/jobs.cc:5"]] and out.edit_targets[0].name == "app/jobs.cc:3"
+
+
+def test_a_deleted_files_names_resolve_nothing(mirror, monkeypatch) -> None:
+    """A name of a file the head no longer holds is answered not found without a lookup,
+    which could place a `path:symbol` on another file by its path's suffix."""
+    asked: list[list[str]] = []
+
+    async def batched(input: CodeEditContextInput, **_kw: Any) -> CodeSymbolOutput:
+        asked.append(list(input.names))
+        targets = [CodeEditContextTarget(name=n, status="resolved") for n in input.names]
+        return CodeSymbolOutput(definitions=[], edit_targets=targets)
+
+    async def single(input: CodeEditContextInput) -> CodeSymbolOutput:
+        raise AssertionError("a deleted file's name is not looked up")
+
+    monkeypatch.setattr(handler, "_batched_edit_context", batched)
+    monkeypatch.setattr(handler, "_single_edit_context", single)
+    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
+    names = ["gone.cc:f", "steady.cc:1", "gone.cc:1"]
+    query = CodeEditContextInput(org="o", namespace="n", names=names, at_commit=mirror["old"])
+    out = asyncio.run(handler._edit_context_at_commit(query))
+    assert asked == [["steady.cc:1"]]
+    assert [(t.name, t.status) for t in out.edit_targets] == [
+        ("gone.cc:f", "not_found"),
+        ("steady.cc:1", "resolved"),
+        ("gone.cc:1", "not_found"),
+    ]
+    # a symbol has no line the head rewrote: only the line's name carries the flag
+    assert [(r["name"], r["line_changed_since_at"]) for r in out.at_commit["names"]] == [
+        ("gone.cc:f", False),
+        ("gone.cc:1", True),
+    ]
+    one = query.model_copy(update={"names": [], "name": "gone.cc:f"})
+    out = asyncio.run(handler._edit_context_at_commit(one))
+    assert out.definitions == [] and out.at_commit["names"][0]["at_head"] == ""
+
+
+def test_only_the_hunk_headers_of_a_long_changed_line_are_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A changed line longer than one read of git's output, and one that starts with `@@`,
+    leave the headers whole and add none."""
+    from server.code.app.index import gitrepo
+
+    wt = _repo(tmp_path, monkeypatch)
+    long = "x" * 300_000
+    (wt / "f.txt").write_text(f"a\n{long}\nb\nc\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "one")
+    old = _git(wt, "rev-parse", "HEAD")
+    (wt / "f.txt").write_text(f"a\n{long}y\nb\n@@ -9 +9 @@\n")
+    _git(wt, "commit", "-qam", "two")
+    head = _git(wt, "rev-parse", "HEAD")
+    git_dir = str(wt / ".git")
+    headers, cut = asyncio.run(
+        gitrepo.file_hunk_headers(git_dir, old, "f.txt", head, "f.txt", max_headers=10)
+    )
+    assert (headers, cut) == (["@@ -2 +2 @@", "@@ -4 +4 @@"], False)
+    assert asyncio.run(
+        gitrepo.file_hunk_headers(git_dir, old, "f.txt", head, "f.txt", max_headers=1)
+    ) == (["@@ -2 +2 @@"], True)
+
+
+def test_a_hunk_header_split_across_reads_is_read_whole() -> None:
+    from server.code.app.index.gitrepo import hunk_header_lines
+
+    pieces = [
+        b"diff --git a/f b/f\n@",
+        b"@ -3 +3,2 @@ int f()\n-x\n+y\n+z\n@@ -9,0 +1",
+        b"1 @@\n+@@ -1 +1 @@\n",
+    ]
+    found, open_line = [], b""
+    for piece in pieces:
+        headers, open_line = hunk_header_lines(open_line, piece)
+        found += headers
+    assert (found, open_line) == (["@@ -3 +3,2 @@", "@@ -9,0 +11 @@"], b"")
+
+
+def test_a_file_git_would_call_binary_still_places_its_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A NUL byte in a file, or a `-diff` attribute on it, would make git print `Binary
+    files differ` and no hunks."""
+    from server.code.app.index import gitrepo
+    from server.code.domain.lines_since import Placed, hunks, placed
+
+    wt = _repo(tmp_path, monkeypatch)
+    (wt / ".gitattributes").write_text("gen.txt -diff\n")
+    (wt / "nul.bin").write_bytes(b"a\x00\nb\nc\n")
+    (wt / "gen.txt").write_text("a\nb\nc\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "one")
+    old = _git(wt, "rev-parse", "HEAD")
+    (wt / "nul.bin").write_bytes(b"new\na\x00\nb\nc\n")
+    (wt / "gen.txt").write_text("new\na\nb\nc\n")
+    _git(wt, "commit", "-qam", "two")
+    head = _git(wt, "rev-parse", "HEAD")
+    git_dir = str(wt / ".git")
+    for path in ("nul.bin", "gen.txt"):
+        headers, _ = asyncio.run(
+            gitrepo.file_hunk_headers(git_dir, old, path, head, path, max_headers=10)
+        )
+        assert placed(hunks("\n".join(headers)), 3) == Placed(4, False)
+
+
+def test_a_failed_file_diff_stops_the_others_and_a_refusal_wins(mirror, monkeypatch) -> None:
+    from server.code.app.index import gitrepo
+    from server.core.errors import BackendUnavailableError
+
+    stopped = []
+
+    async def diffed(git_dir, base, path, head, head_path, **_kw):
+        if path == "app/jobs.cc":
+            raise gitrepo.GitError("bad object")
+        try:
+            await asyncio.sleep(30)
+        finally:
+            stopped.append(path)
+        return [], False
+
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", diffed)
+    names = ["app/jobs.cc:3", "lib/old.cc:10"]
+    with pytest.raises(BackendUnavailableError) as raised:
+        asyncio.run(lines_at.names_at_head(_at(mirror), names))
+    assert stopped == ["lib/old.cc"]
+    assert isinstance(raised.value.__cause__, gitrepo.GitError)
+
+    async def cut_or_failed(git_dir, base, path, head, head_path, **_kw):
+        if path == "app/jobs.cc":
+            raise gitrepo.GitError("bad object")
+        return [], True
+
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", cut_or_failed)
+    with pytest.raises(ValidationError, match="too large to place"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), names))
+
+
+def test_a_file_that_became_a_symlink_reads_as_gone_and_symbols_are_anchored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A type change leaves no regular file at the path to diff; an unchanged file's
+    `path:symbol` is looked up at its path too."""
+    wt = _repo(tmp_path, monkeypatch)
+    (wt / "kept.cc").write_text("k\n")
+    (wt / "real.cc").write_text("r\n")
+    (wt / "link.cc").write_text("l\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "one")
+    old = _git(wt, "rev-parse", "HEAD")
+    (wt / "link.cc").unlink()
+    (wt / "link.cc").symlink_to("real.cc")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "two")
+    at = at_commit.AtCommit(sha=old, head=_git(wt, "rev-parse", "HEAD"), git_dir=str(wt / ".git"))
+    out, differs = asyncio.run(lines_at.names_at_head(at, ["link.cc:1", "kept.cc:k"]))
+    assert out == ["", "./kept.cc:k"]
+    assert differs == [{"name": "link.cc:1", "at_head": "", "line_changed_since_at": True}]
+
+
+def _gitlink(wt: Path, path: str) -> None:
+    """Stage `path` as a submodule (a gitlink to the repository's own HEAD)."""
+    head = _git(wt, "rev-parse", "HEAD")
+    _git(wt, "update-index", "--add", "--cacheinfo", f"160000,{head},{path}")
+
+
+def test_a_path_that_is_a_submodule_is_refused_at_the_commit_and_gone_at_the_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wt = _repo(tmp_path, monkeypatch)
+    (wt / "a.cc").write_text("a\n")
+    (wt / "b.cc").write_text("b\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "one")
+    _gitlink(wt, "vendor/lib.cc")
+    _git(wt, "commit", "-q", "-m", "a submodule")
+    old = _git(wt, "rev-parse", "HEAD")
+    _git(wt, "rm", "-q", "--cached", "b.cc")
+    (wt / "b.cc").unlink()
+    _gitlink(wt, "b.cc")
+    _git(wt, "commit", "-q", "-m", "b.cc is a submodule now")
+    at = at_commit.AtCommit(sha=old, head=_git(wt, "rev-parse", "HEAD"), git_dir=str(wt / ".git"))
+    with pytest.raises(ValidationError, match="holds no file at vendor/lib.cc [(]none there, a"):
+        asyncio.run(lines_at.names_at_head(at, ["vendor/lib.cc:1"]))
+    out, differs = asyncio.run(lines_at.names_at_head(at, ["b.cc:1", "a.cc:1"]))
+    assert out == ["", "a.cc:1"]
+    assert differs == [{"name": "b.cc:1", "at_head": "", "line_changed_since_at": True}]
+
+
+def test_a_line_rewritten_where_it_stands_is_listed_by_its_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wt = _repo(tmp_path, monkeypatch)
+    (wt / "a.cc").write_text("x\ny\nz\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "one")
+    old = _git(wt, "rev-parse", "HEAD")
+    (wt / "a.cc").write_text("x\nY\nz\n")
+    _git(wt, "commit", "-qam", "two")
+    at = at_commit.AtCommit(sha=old, head=_git(wt, "rev-parse", "HEAD"), git_dir=str(wt / ".git"))
+    out, differs = asyncio.run(lines_at.names_at_head(at, ["a.cc:2", "a.cc:3"]))
+    assert out == ["a.cc:2", "a.cc:3"]
+    assert differs == [{"name": "a.cc:2", "at_head": "a.cc:2", "line_changed_since_at": True}]
+
+
+def test_at_most_eight_files_are_diffed_at_once(tmp_path, monkeypatch) -> None:
+    """Each named file changed since `at_commit` takes one git diff, eight at a time."""
+    wt = _repo(tmp_path, monkeypatch)
+    for n in range(12):
+        (wt / f"f{n}.cc").write_text(_lines(5, "a"))
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "base")
+    old = _git(wt, "rev-parse", "HEAD")
+    for n in range(12):
+        (wt / f"f{n}.cc").write_text("top\n" + _lines(5, "a"))
+    _git(wt, "commit", "-q", "-am", "later")
+    head = _git(wt, "rev-parse", "HEAD")
+    reading = peak = 0
+    headers = lines_at.gitrepo.file_hunk_headers
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        nonlocal reading, peak
+        reading += 1
+        peak = max(peak, reading)
+        try:
+            await asyncio.sleep(0.01)
+            return await headers(*args, **kwargs)
+        finally:
+            reading -= 1
+
+    monkeypatch.setattr(lines_at.gitrepo, "file_hunk_headers", counted)
+    at = at_commit.AtCommit(sha=old, head=head, git_dir=str(wt / ".git"))
+    names = [f"f{n}.cc:3" for n in range(12)]
+    at_head, _ = asyncio.run(lines_at.names_at_head(at, names))
+    assert at_head == [f"f{n}.cc:4" for n in range(12)] and peak == 8
+
+    # a failed diff cancels the running ones and the ones still waiting for the gate
+    from server.core.errors import BackendUnavailableError
+
+    started: list[str] = []
+
+    async def first_fails(git_dir: str, sha: str, path: str, *args: Any, **kwargs: Any) -> Any:
+        nonlocal reading
+        started.append(path)
+        reading += 1
+        try:
+            if path == "f0.cc":
+                raise lines_at.gitrepo.GitError("timed out")
+            await asyncio.sleep(1)
+            return await headers(git_dir, sha, path, *args, **kwargs)
+        finally:
+            reading -= 1
+
+    monkeypatch.setattr(lines_at.gitrepo, "file_hunk_headers", first_fails)
+
+    async def fails() -> int:
+        with pytest.raises(BackendUnavailableError, match="did not diff f0.cc"):
+            await lines_at.names_at_head(at, names)
+        await asyncio.sleep(0)
+        return reading  # before the loop's shutdown cancels anything left running
+
+    assert asyncio.run(fails()) == 0
+    # the slot f0 frees may start one more before the cancel lands; the rest never start
+    assert len(started) <= EDIT_CONTEXT_MAX_NAMES + 1

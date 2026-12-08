@@ -37,7 +37,7 @@ Pick a past issue whose resolution changed after review. Give the review agent t
 issue and commit, then ask it to recover the final decision, its author and the
 definition it applies to. Check whether it can spot an outdated lesson after the
 definition changes. Repeat the read with a credential from an unrelated project.
-Use the [measured memory comparison](compare-coding-agent-memory.md) to see how these
+Use the [measured memory comparison](self-hosted-memory-setups.md) to see how these
 checks differ across repository files, a file-backed MCP server, and Loom.
 
 ## Run a pilot on one repository

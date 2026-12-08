@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
-from scripts.codegen.common import GeneratedFile, OpFacts, pascal  # noqa: E402
+from scripts.codegen.common import GeneratedFile, OpFacts, pascal, past_time_ops  # noqa: E402
 from scripts.codegen.rust_identity import (  # noqa: E402
     CONVERSATION_TARGETS,
     NAMESPACE_FILTERS,
@@ -94,6 +94,13 @@ KEYWORDS = set(
     "unsafe use where while abstract become box do final macro override priv typeof unsized "
     "virtual yield try gen".split()
 )
+
+
+def snake(name: str) -> str:
+    """`ContextPackOutput` -> `context_pack_output`, `r#type` -> `type`."""
+    value = name.removeprefix("r#")
+    value = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", value)
+    return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
 
 
 def rust_ident(name: str) -> str:
@@ -267,7 +274,7 @@ class Emitter:
     def __init__(self) -> None:
         self.declarations: dict[str, str] = {}
         self.shapes: dict[str, str] = {}
-        self.defaults: list[str] = []
+        self.defaults: dict[str, str] = {}
         self.defs: dict[str, Any] = {}
         self.request = False
         self.active: set[str] = set()
@@ -292,10 +299,17 @@ class Emitter:
             if not ref.startswith("#/$defs/") or ref[8:] not in self.defs:
                 raise ValueError(f"{hint}: unresolved ref {ref}")
             key = ref[8:]
+            definition = self.defs[key]
+            if definition.get("additionalProperties") == {} and not definition.get("required"):
+                # Keep sparse, open sections accessible by key and preserve every wire field.
+                return "std::collections::HashMap<String, Value>"
             name = self.ref_names.get(key, type_name(key))
             if name in self.active:
                 raise ValueError(f"{hint}: recursive ref {ref}")
-            self.model(name, self.defs[key], request=self.request)
+            # A named string alias (`type Mode = Literal[...]`) is an enum, not a model.
+            if "enum" in definition or "const" in definition:
+                return self.enum(definition, name)
+            self.model(name, definition, request=self.request)
             return name
         base, nullable = split_nullable(schema)
         if nullable and base != schema:
@@ -423,7 +437,7 @@ class Emitter:
                 f'deserialize_with = "{"present_nullable" if nullable else "present_value"}"',
             ]
         elif not required:
-            attrs += [self.default_attr(prop, ty)]
+            attrs += [self.default_attr(model, field, prop, ty)]
         if required and nullable:
             attrs += ['deserialize_with = "required_nullable"']
         return WireField(field, raw, ty, nullable, required, attrs)
@@ -442,12 +456,16 @@ class Emitter:
             "} }"
         )
 
-    def default_attr(self, prop: dict[str, Any], ty: str) -> str:
+    def default_attr(self, model: str, field: str, prop: dict[str, Any], ty: str) -> str:
         if "default" not in prop:
             return "default"
-        fn = "default_" + str(len(self.defaults))
         literal = json.dumps(prop["default"], separators=(",", ":"), ensure_ascii=False)
-        self.defaults.append(
+        # The name depends on its owner alone, so no other struct's place in the
+        # emit order can rename it; two owners that flatten alike stop generation.
+        fn = f"default_{snake(model)}_{snake(field)}"
+        if fn in self.defaults:
+            raise ValueError(f"{model}.{field}: default helper {fn} is already named")
+        self.defaults[fn] = (
             f"fn {fn}() -> {ty} {{ serde_json::from_str("
             f'{rust_string(literal)}).expect("schema default") }}'
         )
@@ -761,6 +779,12 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         for request, model in [(False, op.output_model), (True, op.input_model)]:
             schema = schema_for(model, request=request)
             em.defs = schema.get("$defs", {})
+            if not request:
+                for definition in (schema, *em.defs.values()):
+                    lessons = definition.get("properties", {}).get("lessons", {})
+                    if lessons.get("items", {}).get("$ref") == "#/$defs/CodeLesson":
+                        # Preserve existing Rust map access to code lesson fields.
+                        lessons["items"] = {"type": "object", "additionalProperties": True}
             root = operation_type(op, request=request)
             em.ref_names = {}
             for ref, definition in em.defs.items():
@@ -794,12 +818,21 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         + "\npub(crate) const OP_POLICIES: &[OperationPolicy] = &[\n"
         + operation_facts()
         + "\n];\n"
+        + "\n/// Each operation whose answer carries the coverage block: the request fields\n"
+        "/// that ask it for another time, and the answer field that holds the block.\n"
+        "pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[\n"
+        + "\n".join(
+            f"({rust_string(name)}, &[{', '.join(rust_string(f) for f in fields)}], "
+            f"{rust_string(block)}),"
+            for name, (fields, block) in past_time_ops().items()
+        )
+        + "\n];\n"
         + "\npub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[\n"
         + namespace_hint_exclusions()
         + "\n];\n"
         + "\n\n".join(em.declarations.values())
         + "\n"
-        + "\n".join(em.defaults)
+        + "\n".join(em.defaults.values())
         + "\n"
     )
     return rustfmt(text)

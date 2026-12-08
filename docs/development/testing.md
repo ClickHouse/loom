@@ -129,6 +129,7 @@ arguments, locals, environment values and memory bytes are not collected.
 The integration suite runs against a live server, the way CI's `integration` job does:
 
 ```bash
+uv pip install --python .venv/bin/python --no-deps -e ./source_worker   # a test imports it
 bash dev/ci_start_clickhouse.sh                      # or the dev stack's ClickHouse
 make migrate
 LOOM_INSTANCE_LABEL=dev:$USER:tests LOOM_BACKGROUND_WORKERS=off make server &
@@ -158,6 +159,12 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `knowledge.inspect`, that the server has one configured, so give the server the same
   settings. CI starts the reference extractor before each part's server
   (`.github/workflows/ci.yml`; [running it](../../extractor/README.md)).
+- `tests/integration/test_assigned_source_turn.py` imports the source worker package and
+  fails at collection without it, so that a missing install is never a skip; a collection
+  error ends the session before any test runs. The first command above installs the
+  package beside the server, as CI's job does, and editable, so that the test runs the
+  code under `source_worker/` as it is. `uv sync` removes the install: run the command
+  again after one.
 - `tests/integration/test_pg_authority.py` needs a server of the Postgres authority:
   start Postgres with `dev/ci_start_postgres.sh`, run `make migrate`, and set
   `LOOM_STORAGE_AUTHORITY=postgres` and
@@ -165,8 +172,12 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_PG_HOST_PORT` moves the port) for both the server and pytest, since its tests
   also run the authority's code in the test process. A Postgres started with
   `LOOM_PG_STANDBY=0` (no synchronous standby) needs `LOOM_PG_STANDBY=0` in pytest's
-  environment too, so the standby health test skips. Against a ClickHouse-authority server
-  all but the tests that use the API alone skip.
+  environment too, so the standby health test skips. A server given a longer
+  `LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS` or
+  `LOOM_CH_TIMEOUT_WRITE_S` needs it in pytest's environment too: the raw-HTTP `call`
+  fixtures that redact derive their timeout from them (`tests/integration/_publisher_wait.py`);
+  the tests that redact through an SDK keep the SDK's own timeout for the call.
+  Against a ClickHouse-authority server all but the tests that use the API alone skip.
 - `tests/integration/test_pg_clickhouse_live_ch.py` reads the
   [SQL surface](../reference/sql-surface.md) from a Postgres with `pg_clickhouse`: start
   one with `dev/ci_start_pg_clickhouse.sh` (host network, port 5433, so a Linux Docker host:
@@ -175,6 +186,18 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_PGCH_DSN=postgres://app:appdev@127.0.0.1:5433/app` beside the `LOOM_CH_*` of that
   ClickHouse. It skips without them. Remove the container afterwards
   (`docker rm -f loom-pgch`, or your `LOOM_PGCH_CONTAINER`).
+- `tests/integration/test_assistant_history.py` asks the assistant a question, so it runs
+  only with `LOOM_TEST_ASSISTANT_OFFLINE=1` in pytest's environment: the caller's
+  statement that the server answers with its offline provider, which calls no model.
+  Start that server with `LOOM_AUTH_REQUIRED=true`, `LOOM_ASSISTANT_ENABLED=true` and
+  `LOOM_ASSISTANT_PROVIDER=fake`. Without the switch the test skips; with it, a server
+  that answers with another model fails the test. CI's isolation gates part runs it
+  against its auth-on server, which runs the assistant on its offline provider.
+- `tests/integration/test_cross_principal_leakage.py` keeps a core list of reads it must
+  exercise with a well-formed body. Among them are `namespace.inventory`,
+  `namespace.audit`, `mentor.brief`, `curator.status` and `facts.path`, each with a
+  positive control: the seeded namespace's administrator reads the canary through the body
+  the suite sends as another tenant.
 - CI sets `LOOM_LATENCY_BUDGET_MULTIPLIER=10`: shared runners are noisy enough that the
   default per-op budgets fire violations.
 - Tests that depend on self-signup skip in CI, which has no `LOOM_SELF_SIGNUP=open`; prefer
@@ -199,7 +222,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
 - **Cleanup.** `unique_org(label)` (`tests/integration/_resources.py`) mints
   `it-<label>-<8 hex>`. At session end every row of every minted org is deleted from each
   table with an `org` column and the residue is counted; residue fails the run.
-  `LOOM_IT_KEEP_ROWS=1` keeps the rows for debugging.
+  `LOOM_IT_KEEP_ROWS=1` keeps the rows for debugging. A test that writes a source
+  registry row for a source worker names its org to the `worker_source_org` fixture, which
+  deletes those rows when the test ends: `loom reconcile` refuses a deployment that holds
+  one, and the restore drills run before the purge.
 
 ## Concurrent write regressions
 
@@ -329,7 +355,7 @@ Each names what to run when it fails.
 | mypy ratchet                    | `scripts/gates/mypy_gate.py` (`make typecheck`)                                               | any file has more strict-mypy errors than `scripts/gates/mypy_baseline.json`                                                                                                                   |
 | Secrets                         | `scripts/gates/check_no_secrets.py` (lint), `tests/unit/test_no_secrets_guard.py`             | a tracked file carries a credential-shaped value                                                                                                                                               |
 | Dashboard accessibility         | `biome lint frontend/src` (`make lint`, CI job `format`)                                      | a dashboard `.tsx` adds an accessibility violation                                                                                                                                             |
-| Cross-principal leakage         | `tests/integration/test_cross_principal_leakage.py`                                           | any read op, driven as another tenant with canary nonces, returns a nonce or a 500; payloads are synthesised from each op's input model, so a new read op is probed the day it lands           |
+| Cross-principal leakage         | `tests/integration/test_cross_principal_leakage.py`                                           | a read op, driven as another tenant, returns a canary nonce or a 500, or a core read is not exercised; bodies come from each op's input model, so a new read op is probed the day it lands     |
 | Worker registry snapshot        | `tests/unit/test_worker_registry_snapshot.py`, `snapshots/worker_registry.json`               | the enabled worker set, order, cadence or deadline changes under the `defaults`, `all_on` or `production` profile                                                                              |
 | Worker registry parity          | `tests/unit/test_worker_registry_parity.py`                                                   | the workers `/v1/admin/workers.status` lists and the ones the supervisor runs differ                                                                                                           |
 | Migrations additive             | `tests/unit/test_migrations_additive.py`                                                      | a migration drops or renames a table or column, or exchanges tables outside a declared rebuild                                                                                                 |
@@ -379,7 +405,7 @@ repository access (`permissions: contents: read`).
 | `agent-plugins`        | `node --test` for the plugin hooks and the grep shim, the Cursor hook sample (`integrations/cursor/test.sh`), a parse check of every hook, library and `bin/` helper script of both plugins and the shim, and a check that the grep shim's entry points are executable                                                                                                                                                      |
 | `frontend-vitest`      | vitest (unit, component, axe), in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                 |
 | `frontend-e2e`         | Playwright, in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                                    |
-| `integration`          | parts, each with its own ClickHouse, migrations, reference extractor and booted server (fake providers, workers off): the numbered parts split `pytest tests/integration` (`LOOM_TEST_SHARD`), the isolation gates part the provider staging tests, the auth-on gates and `pytest tests/analyzer`                                                                                                                           |
+| `integration`          | parts, each with its own ClickHouse, migrations, reference extractor and booted server (fake providers, workers off): the numbered parts split `pytest tests/integration` (`LOOM_TEST_SHARD`), the isolation gates part the provider staging tests, the auth-on gates (a second server, with the assistant on its offline provider) and `pytest tests/analyzer`                                                             |
 | `integration-postgres` | separate storage and authenticated-isolation profiles on Postgres 16 and 18 with a synchronous standby and `LOOM_STORAGE_AUTHORITY=postgres`. Storage covers memory, knowledge, idempotency, erasure, restored ids and durability, followed by whole-database restore drills. Isolation covers the auth-on gates. Each profile uses its own stores and keeps the one-hour job limit ([Postgres](../operations/postgres.md)) |
 | `mixed-version`        | `scripts/gates/mixed_version.py`: builds N-1 and N side by side on one ClickHouse, N-1 being `HEAD~1`: on a pull request the first parent of its merge commit, the branch it targets as the merge was made, and on a push the previous commit                                                                                                                                                                               |
 | `sdk-typescript`       | `sdk_ts_gen.py --check`, `npm run check` (lint, types, version, README examples, tests), `npm run check:dist`                                                                                                                                                                                                                                                                                                               |
@@ -408,12 +434,9 @@ paths it leaves out, and why, are in the workflow's header.
 weekly and on demand. It publishes the score the README badge shows and adds the findings
 to code scanning; it does not run on pull requests and blocks no merge.
 
-`.github/workflows/docs-site.yml` builds the documentation site with `mkdocs build --strict`
-on pull requests into `main` that touch `docs/`, `mkdocs.yml`, `llms.txt`,
-`llms-install.md`, `scripts/docs_site/`, `scripts/codegen/page_summary.py` or the workflow
-itself, and on every push to `main`, so a broken link or anchor fails the
-`docs site / build` check. It publishes the site to GitHub Pages from `main` only while the
-repository variable `DOCS_SITE_ENABLED` is `true`.
+`npm --prefix docs run build` builds the documentation site from the
+`docs/` package. The deployment configuration publishes the result at
+`https://loom.clickhouse.com/docs/`.
 
 Retarget a stacked pull request to `main` or a `release/X.Y` line before pushing its next
 real change or required rebase. Editing the base alone does not trigger the default

@@ -44,13 +44,16 @@ async def run_pass() -> EntityCommunitiesResult:
             "truncated": len(result.truncated),
             "hub_escalated": len(result.hub_fraction_used),
             "giant": len(result.giant),
+            "failed": len(result.failed),
         }
     log.info(
-        "entity communities pass: namespaces=%d rows=%d truncated=%d escalated=%d giant=%d",
+        "entity communities pass: namespaces=%d rows=%d truncated=%d escalated=%d giant=%d "
+        "failed=%d",
         result.namespaces,
         result.rows_written,
         len(result.truncated),
         len(result.hub_fraction_used),
         len(result.giant),
+        len(result.failed),
     )
     return result

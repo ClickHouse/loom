@@ -5,9 +5,9 @@ a fact and use the code index instead of grepping or reading files. This page gi
 block once and the file each client reads it from; paste it, fill in its two namespaces
 from `code.repos` (below), and commit it with the repository.
 
-The Claude Code and Codex plugins load memory through their hooks and write their own
-shorter block, for the code index, with the `loom-setup` skill
-([the instruction block](claude-code.md#the-instruction-block)); the block on this page is
+The Claude Code and Codex plugins load memory through their hooks and, where prompts get
+no code pointers, write their own shorter block, for the code index, with the `loom-setup`
+skill ([the instruction block](claude-code.md#the-instruction-block)); the block on this page is
 for every other client, and for Claude Code or Codex connected without the plugin. It names the
 tools the `coding` toolset lists, so connect the client on `?toolset=coding`:
 `loom install --client <name> --toolset coding` for the clients it covers, else
@@ -112,16 +112,19 @@ has none.
 
 Claude Code reads `AGENTS.md` only where it finds no `CLAUDE.md` with text, in the
 repository or in a folder above it (checked on Claude Code 2.1.333; `/context` lists the
-files a session loaded). In a repository with `AGENTS.md` and no `CLAUDE.md`, put the
-block in `AGENTS.md` and add no `CLAUDE.md`: one holding only the block would replace the
-repository's own instructions. In a repository with both, the block goes in `CLAUDE.md`,
-or in `AGENTS.md` where `CLAUDE.md` imports it with the line `@AGENTS.md`. Where a
-`CLAUDE.md` of your own in a folder above the repository (not `~/.claude/CLAUDE.md`, which
-Claude Code reads beside `AGENTS.md`) or a `CLAUDE.local.md` holds text and does not
-import `AGENTS.md`, that file is unread: add a `CLAUDE.md` that imports it. Claude Code
-has the rule from 2.1.277 (2.1.281 on every model provider), as the default of its
-**Project instructions** setting in `/config`: on an older client, or where that setting
-reads `CLAUDE.md` alone, `AGENTS.md` is read only through a `CLAUDE.md` holding the line
+files a session loaded). In a repository with `AGENTS.md` and no `CLAUDE.md`, put the block
+in `AGENTS.md` and add no `CLAUDE.md`: one holding only the block would replace the
+repository's own instructions. In a repository with both, the block goes in `CLAUDE.md`, or
+in `AGENTS.md` where `CLAUDE.md` imports it with the line `@AGENTS.md`. Where a `CLAUDE.md`
+of your own in a folder above the repository or a `CLAUDE.local.md` holds text and does not
+import `AGENTS.md`, that file is unread: add a `CLAUDE.md` that imports it. The `CLAUDE.md`
+of Claude Code's configuration folder (the one `CLAUDE_CONFIG_DIR` names, or else
+`~/.claude`) is not such a file where Claude Code takes it for its own, which depends on how
+`HOME` or that variable spells the folder (checked on Claude Code 2.1.335 on macOS; see
+[the instruction block](claude-code.md#the-instruction-block)). Claude Code has the rule
+from 2.1.277 (2.1.281 on every model provider), as the default of its **Project
+instructions** setting in `/config`: on an older client, or where that setting reads
+`CLAUDE.md` alone, `AGENTS.md` is read only through a `CLAUDE.md` holding the line
 `@AGENTS.md`.
 
 Kiro includes a steering file with no front matter in every interaction, and a custom
@@ -174,12 +177,69 @@ Each line is the short form of what the plugins teach, or of what Loom's answers
 
 The block's last memory line stands for the end-of-task review; to spell it out, copy
 its questions from the [agent-integration
-guide](../../guides/agent-integration.md#7-follow-the-memory-skills-review) under the
+guide](../../guides/agent-integration.md) under the
 block. The skills carry the detail the block leaves out: the receipt fields, documents
 versus memories, the stop rules. The `loom-memory` and `loom-code` skills can be installed
 beside the block for that detail ([skills without the plugin](standalone-skills.md)):
 `loom-memory` covers the write shapes, the receipts and the end-of-task review. They
 have no hooks, so they do not replace the block's two calls.
+
+## Reporting a problem with knowledge that is not yours to change
+
+An agent that finds a document passage, a fact another person wrote, or a shared or
+governed fact wrong or out of date reports it and never rewrites it; its own fact it
+updates under the same key. The report is one call, `knowledge.reports.submit`
+([knowledge reports](../knowledge.md#knowledge-reports)). No toolset lists it, so the
+agent runs it through `loom_op`, in the namespace that holds the item.
+
+A token with `writer` on that namespace can file, on a connection that routes writes. A
+read-only connection, a token bounded below the namespace and a repository member
+without `writer` there are refused. The agent then tells the person what it would have
+reported. A person whose own token holds `writer` there files it; a member without
+`writer` tells the fact's author or a maintainer of the namespace. A refused report is
+not filed in another namespace.
+
+The call for a memory, after a `memory.get` of its key (a key the read does not find is
+told to the person and not reported):
+
+```json
+{
+  "op": "knowledge.reports.submit",
+  "arguments": {
+    "namespace": "team-notes",
+    "kind": "outdated",
+    "target_kind": "memory",
+    "target_key": "release/freeze-window",
+    "target_version": "1789805850000000000",
+    "target_sha256": "9f2c6f0b6b0a4c1e8d7a3f5e2b1c4d6e8f0a2b4c6d8e0f1a3b5c7d9e1f2a4b6c",
+    "problem": "The freeze starts on Thursday, not on Friday.",
+    "suggested_correction": "Production deploys are frozen from Thursday 16:00 UTC to Monday 08:00 UTC."
+  }
+}
+```
+
+- `kind`: `incorrect` or `outdated` names the item. `missing` names none and goes to the
+  namespace that should hold the knowledge, the one the agent's search read.
+- A memory: `target_kind: "memory"`, `target_key`, `target_version` (the read's
+  `version_text`) and `target_sha256` (its `content_sha256`), with the `namespace` and
+  any `agent`, `user_id` or `session_id` the read was given. The server reads the key as
+  `memory.get` does under that identity.
+- A document: `target_kind: "document"`, `target_key` (the hit's `source_uri`) and, from
+  `knowledge.get` of it, `target_doc_id` (`doc_id`) and `target_version` (`revision`).
+- `problem` says what is wrong, in the person's words. `suggested_correction` is
+  optional.
+- `run_id` names a run only when that run is filed in the report's namespace.
+
+A report changes nothing: the namespace's admins review it. The agent still saves what
+the person stated as their own fact with `loom_memory_set`, and a personal preference
+files no report. The answer carries `report_id`, which the agent tells the person, who
+reads the report with `knowledge.reports.get`.
+
+The plugins' `loom-memory` skill, the [standalone skill](standalone-skills.md) and the
+skill the [MCP transport serves](../../reference/mcp.md#skills) carry the same rule.
+The block has no line for it: every session would pay for an act few sessions make.
+What a report checks, its states and who reads it are in
+[knowledge reports](../../architecture/knowledge-reports.md).
 
 ## Related
 

@@ -27,7 +27,10 @@ the deployment's default scope is `all_mine`
 read as well, by those tags; they follow the others in the places `top_k` and
 `token_budget` leave, each on one capped line that names its namespace. Each
 hit carries its `source_resource_id` and its `verification` state; a
-decision's rendered line carries the source after its value.
+decision's rendered line carries the source after its value. `printed` names
+the rows `rendered` prints, each with its line there, so a reader that was
+already given a line can leave it out; a team row, a decision and a constraint
+are marked `binding`, to be left in.
 """
 
 from __future__ import annotations
@@ -35,11 +38,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field
 
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState
 from server.memory.domain.trust import VerificationState
+from server.memory.domain.use_guidance import UseGuidance
 
 
 class MemoryForFileInput(BaseModel):
@@ -113,10 +117,23 @@ class _MemoryForFileHit(BaseModel):
     # (gone). '' when it holds no such link; `rendered` marks its line `unlinked` when
     # its text names a file by its path.
     code_state: CodeState | Literal[""] = ""
+    use_guidance: UseGuidance | None = None
     # The row's links to code in the file that are now at another path or symbol than it
     # was written against, each with where the code is and what the row's text still calls
     # it (`was_path`, `was_symbol`); `rendered` names them on the row's line.
     code_moved: list[CodeLink] = Field(default_factory=list)
+
+
+class _MemoryForFilePrintedRow(BaseModel):
+    # Where the row lives, as on its hit.
+    namespace: str
+    memory_key: str
+    # The row's line in `rendered`, as printed there: the row for this file, with its
+    # code state there.
+    line: str
+    # True for a team row, a decision or a constraint: it states what holds for the
+    # file, so a reader leaves its line in under every file that names it.
+    binding: bool = False
 
 
 class MemoryForFileOutput(BaseModel):
@@ -143,6 +160,8 @@ class MemoryForFileOutput(BaseModel):
     # True when `token_budget` or the decision ceiling left rows out of `rendered`; `hits`
     # still lists them.
     truncated: bool = False
-    # The (namespace, memory_key) of each row `rendered` prints, which the op records as
-    # served to the agent. Private, never on the wire.
-    _served_rows: list[tuple[str, str]] = PrivateAttr(default_factory=list)
+    # The rows `rendered` prints, in its order, each with its line there: a reader that
+    # was already given that line removes it, unless the row is `binding`. These are the
+    # rows the op records as served to the agent. Not in the MCP result, which would
+    # repeat `rendered`.
+    printed: list[_MemoryForFilePrintedRow] = Field(default_factory=list)

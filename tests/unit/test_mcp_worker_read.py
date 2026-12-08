@@ -1,0 +1,647 @@
+import asyncio
+import hashlib
+import json
+import ssl
+import unittest
+from dataclasses import replace
+from functools import partial
+from unittest.mock import AsyncMock, Mock, patch
+from uuid import uuid4
+
+import httpx
+import jwt
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from server.knowledge.app import mcp_worker_protected
+from server.knowledge.app.mcp_worker_authority import RequestedResource
+from server.knowledge.app.mcp_worker_live import read_selected_live
+from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory, protected_live_read
+from server.knowledge.app.mcp_worker_read import (
+    _CLOCK_SKEW_S,
+    WorkerReadChannel,
+    WorkerReadRefused,
+    WorkerReadScope,
+    live_grant_seconds,
+)
+from server.knowledge.domain.mcp_worker_source import ReaderConnection
+from server.knowledge.domain.source_fields import display_link
+
+
+def _json_response(body: dict) -> httpx.Response:
+    stream = httpx.ByteStream(json.dumps(body).encode())
+    return httpx.Response(200, headers={"Content-Type": "application/json"}, stream=stream)
+
+
+class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.key = Ed25519PrivateKey.generate()
+        worker_id, connection_id = uuid4(), uuid4()
+        self.scope = WorkerReadScope(
+            worker_id=worker_id,
+            org="org",
+            namespace="team",
+            source_id=uuid4(),
+            selection_generation=3,
+            requester="alice",
+            connection_id=connection_id,
+            connection_generation=2,
+            profile_digest="e" * 64,
+            approval_generation=4,
+            resource_id="urn:source:Résumé",
+            source_owner=ReaderConnection("alice", worker_id, connection_id, 2, "e" * 64),
+        )
+
+    async def _wire_fixture(
+        self,
+        request: httpx.Request,
+        *,
+        text: str = "alpha",
+        digest: str | None = None,
+    ) -> httpx.Response:
+        grant = jwt.decode(
+            request.headers["authorization"].removeprefix("Bearer "),
+            self.key.public_key(),
+            algorithms=["EdDSA"],
+            audience=f"urn:loom:source-worker:{self.scope.worker_id}",
+            issuer="loom",
+        )
+        claims = grant["grant"]
+        binding = claims["binding"]
+        self.assertEqual(claims["version"], 1)
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(binding["org"], "org")
+        self.assertEqual(binding["namespace"], "team")
+        self.assertEqual(binding["connection_id"], str(self.scope.connection_id))
+        if binding["requester"] != "alice":
+            return httpx.Response(403)
+        if request.url.path == "/v1/live":
+            self.assertEqual(claims["operation"], "live")
+            document = {
+                "resource_id": binding["resource_id"],
+                "title": "Unpublished",
+                "text": text,
+                "revision": None,
+                "source_link": None,
+                "mime_type": "text/plain",
+            }
+        else:
+            self.assertEqual(
+                (request.url.path, claims["operation"]), ("/v1/check-access", "check_access")
+            )
+            document = None
+
+        async def wire():
+            yield json.dumps(
+                {
+                    "status": "ok",
+                    "request_id": claims["request_id"],
+                    "fetched_at": grant["iat"],
+                    "content_sha256": digest or hashlib.sha256(text.encode()).hexdigest(),
+                    "document": document,
+                }
+            ).encode()
+
+        return httpx.Response(200, headers={"Content-Type": "application/json"}, content=wire())
+
+    def _channel(
+        self,
+        transport: httpx.AsyncBaseTransport | None = None,
+        *,
+        max_inflight: int = 8,
+        max_response_bytes: int = 8192,
+        copy_slots: int = 1,
+        tls: ssl.SSLContext | None = None,
+    ) -> WorkerReadChannel:
+        if transport is None:
+            transport = httpx.MockTransport(self._wire_fixture)
+        channel = WorkerReadChannel(
+            worker_id=self.scope.worker_id,
+            origin="https://source-worker.example.test",
+            issuer="loom",
+            signing_key=self.key,
+            grant_seconds=5,
+            max_response_bytes=max_response_bytes,
+            max_inflight=max_inflight,
+            copy_slots=copy_slots,
+            tls=tls,
+            _transport=transport,
+        )
+        self.addAsyncCleanup(channel.close)
+        return channel
+
+    async def _authorized(self) -> WorkerReadScope:
+        return self.scope
+
+    async def test_channel_accepts_checked_live_wire(self) -> None:
+        result = await self._channel().run(self.scope, require_current=self._authorized)
+        self.assertEqual(result.document.resource_id, self.scope.resource_id)
+        self.assertEqual(result.document.text, "alpha")
+        self.assertEqual(result.content_sha256, hashlib.sha256(b"alpha").hexdigest())
+
+    async def test_access_check_returns_the_digest_without_the_document(self) -> None:
+        proof = await self._channel().check_access(self.scope, require_current=self._authorized)
+        self.assertEqual(proof.content_sha256, hashlib.sha256(b"alpha").hexdigest())
+        self.assertIsNone(proof.document)
+
+    async def test_access_check_rechecks_authority_before_sending(self) -> None:
+        sent = Mock(side_effect=self._wire_fixture)
+
+        async def revoked() -> WorkerReadScope:
+            return replace(self.scope, approval_generation=5)
+
+        channel = self._channel(httpx.MockTransport(sent))
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await channel.check_access(self.scope, require_current=revoked)
+        sent.assert_not_called()
+
+    async def test_access_check_refuses_an_answer_that_carries_content(self) -> None:
+        async def with_document(request: httpx.Request) -> httpx.Response:
+            claims = jwt.decode(
+                request.headers["authorization"].removeprefix("Bearer "),
+                options={"verify_signature": False},
+            )
+            body = {
+                "status": "ok",
+                "request_id": claims["grant"]["request_id"],
+                "fetched_at": claims["iat"],
+                "content_sha256": "a" * 64,
+                "document": {"resource_id": self.scope.resource_id},
+            }
+            return _json_response(body)
+
+        channel = self._channel(httpx.MockTransport(with_document))
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await channel.check_access(self.scope, require_current=self._authorized)
+
+    async def test_an_oversized_access_answer_is_unsupported(self) -> None:
+        async def padded(request: httpx.Request) -> httpx.Response:
+            return _json_response({"status": "ok", "padding": "x" * 2048})
+
+        channel = self._channel(httpx.MockTransport(padded), max_response_bytes=25_000_000)
+        with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+            await channel.check_access(self.scope, require_current=self._authorized)
+
+    async def test_enrollment_posts_the_grant_to_its_own_path_within_its_capacity(self) -> None:
+        seen: list[tuple[str, bytes, str]] = []
+
+        async def enroll(request: httpx.Request) -> httpx.Response:
+            seen.append((request.url.path, request.content, request.headers["authorization"]))
+            return _json_response({"statement": "signed"})
+
+        channel = self._channel(httpx.MockTransport(enroll))
+        body = await channel.request_enrollment(self.scope.worker_id, "grant")
+        self.assertEqual(json.loads(body), {"statement": "signed"})
+        self.assertEqual(seen, [("/v1/enroll", b"{}", "Bearer grant")])
+        for worker, token in ((uuid4(), "grant"), (self.scope.worker_id, "é")):
+            with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+                await channel.request_enrollment(worker, token)
+        self.assertEqual(len(seen), 1)
+
+    async def test_channel_refuses_empty_or_oversize_text_after_the_digest(self) -> None:
+        cases = (
+            ("é" * 2_000_001, None, "unsupported"),
+            ("a" * 4_000_001, None, "unsupported"),
+            ("é" * 2_000_001, "0" * 64, "denied"),
+            # The worker answers an empty document as unsupported; Loom does too.
+            ("", None, "unsupported"),
+            ("", "0" * 64, "denied"),
+        )
+        for text, digest, reason in cases:
+            with self.subTest(chars=len(text), reason=reason):
+                transport = httpx.MockTransport(
+                    partial(self._wire_fixture, text=text, digest=digest)
+                )
+                channel = self._channel(transport, max_response_bytes=13_000_000)
+                with self.assertRaisesRegex(WorkerReadRefused, f"^{reason}$"):
+                    await channel.run(self.scope, require_current=self._authorized)
+
+    async def test_each_worker_status_keeps_its_own_outcome(self) -> None:
+        # A server error the table does not name reads as unavailable; any other as denied.
+        cases = (
+            (401, "denied"),
+            (403, "denied"),
+            (409, "reconnect"),
+            (422, "unsupported"),
+            (429, "overloaded"),
+            (503, "unavailable"),
+            (504, "timeout"),
+            (500, "unavailable"),
+            (502, "unavailable"),
+            (400, "denied"),
+        )
+        for status, reason in cases:
+            with self.subTest(status=status):
+                transport = httpx.MockTransport(lambda request, s=status: httpx.Response(s))
+                with self.assertRaisesRegex(WorkerReadRefused, f"^{reason}$"):
+                    await self._channel(transport).run(self.scope, require_current=self._authorized)
+
+    async def test_revoked_core_scope_blocks_a_successful_worker_reply(self) -> None:
+        validations = 0
+
+        async def revoked() -> WorkerReadScope:
+            nonlocal validations
+            validations += 1
+            return replace(self.scope, selection_generation=4)
+
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await self._channel().run(self.scope, require_current=revoked)
+        self.assertEqual(validations, 1)
+
+    async def test_a_scope_the_caller_just_resolved_is_checked_once_after_the_reply(self) -> None:
+        validations = 0
+
+        async def current() -> WorkerReadScope:
+            nonlocal validations
+            validations += 1
+            return self.scope
+
+        await self._channel().run(self.scope, require_current=current)
+        self.assertEqual(validations, 1)
+
+    async def test_different_requester_cannot_use_alices_connection(self) -> None:
+        self.scope = replace(self.scope, requester="bob")
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await self._channel().run(self.scope, require_current=self._authorized)
+
+    async def test_live_publication_rechecks_selection_after_fetch(self) -> None:
+        channel = self._channel()
+        tail = []
+
+        async def retain(scope, validate, deadline) -> None:
+            await validate()
+            tail.append(validate)
+
+        result = await read_selected_live(
+            resolve=self._authorized,
+            worker=lambda worker_id: channel if worker_id == self.scope.worker_id else None,
+            retain=retain,
+            deadline=asyncio.get_running_loop().time() + 2,
+        )
+        self.assertEqual(result.text, "alpha")
+        self.assertEqual(result.resource_id, self.scope.resource_id)
+        self.assertTrue(result.uri.endswith("#" + str(self.scope.source_id)))
+        self.assertGreater(result.fetched_at, 0)
+        self.assertEqual(len(tail), 1)
+        self.scope = replace(self.scope, selection_generation=4)
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await tail[0]()
+
+    async def _encode_live(self, text: str, *, request_id: int | str = 1, extra: str = ""):
+        from types import SimpleNamespace
+
+        from starlette.responses import JSONResponse
+
+        from server.knowledge.api.models_source_live import KnowledgeSourceLiveInput
+        from server.knowledge.api.ops_source_live import knowledge_source_live
+        from server.knowledge.app.mcp_worker_live_op import read_source_live
+        from server.transport.arg_check import response_body
+        from server.transport.mcp_outcome import _success_response
+
+        channel = self._channel(
+            httpx.MockTransport(partial(self._wire_fixture, text=text)),
+            max_response_bytes=25_000_000,
+        )
+        result = await channel.run(self.scope, require_current=self._authorized)
+        self.assertEqual(result.document.text, text)
+        retain = AsyncMock()
+        request = KnowledgeSourceLiveInput(
+            org=self.scope.org,
+            namespace=self.scope.namespace,
+            name="documents",
+            resource_id=self.scope.resource_id,
+        )
+
+        async def read(_target, _directory, *, deadline):
+            return await read_selected_live(
+                resolve=self._authorized, worker=lambda _: channel, retain=retain, deadline=deadline
+            )
+
+        arguments = request.model_dump()
+        if extra:
+            arguments[extra] = True
+        call = SimpleNamespace(
+            req_id=request_id,
+            op=knowledge_source_live,
+            input_obj=request,
+            arguments=arguments,
+            auth=None,
+            request_id="request",
+            rl_ns=request.namespace,
+            rl_org=request.org,
+        )
+        with (
+            patch("server.knowledge.app.mcp_worker_live_op.protected_live_read", read),
+            patch("server.transport.post_rows.post_handler_rows", AsyncMock()),
+        ):
+            output = await read_source_live(request, Mock(spec=LiveSourceDirectory))
+            mcp = await _success_response(call, output, 0, (None, None), None)
+        http = response_body(knowledge_source_live, arguments, output)
+        return retain, JSONResponse(http).body, JSONResponse(mcp).body
+
+    async def test_live_refuses_unpublishable_worker_content_before_retaining_it(self) -> None:
+        for size in (1_400_000, 4_000_000):
+            with self.subTest(size=size):
+                retain, http, mcp = await self._encode_live("\x01" * size)
+                retain.assert_not_awaited()
+                self.assertLess(len(http), 1_024)
+                self.assertLess(len(mcp), 1_024)
+                result = json.loads(mcp)["result"]
+                for payload in (
+                    json.loads(http),
+                    result["structuredContent"],
+                    json.loads(result["content"][0]["text"]),
+                ):
+                    self.assertEqual(payload["status"], "unsupported")
+                    self.assertIsNone(payload.get("document"))
+
+    async def test_live_preserves_content_fitting_both_encodings(self) -> None:
+        text = "\x01" * 1_200_000
+        request_id = "x" * 4094
+        extra = "unknown-" + "y" * 1000
+        retain, http, mcp = await self._encode_live(text, request_id=request_id, extra=extra)
+        retain.assert_awaited_once()
+        self.assertLess(len(mcp), 16 * 1024 * 1024)
+        envelope = json.loads(mcp)
+        self.assertEqual(envelope["id"], request_id)
+        result = envelope["result"]
+        for payload in (
+            json.loads(http),
+            result["structuredContent"],
+            json.loads(result["content"][0]["text"]),
+        ):
+            self.assertEqual(payload["status"], "ok")
+            self.assertEqual(payload["document"]["text"], text)
+            self.assertEqual(payload["ignored_args"], [extra])
+
+    async def test_expired_publication_is_never_retained(self) -> None:
+        deadline = asyncio.get_running_loop().time() - 1
+        with (
+            patch.object(mcp_worker_protected, "_require_context"),
+            patch.object(mcp_worker_protected.session_admission, "require", AsyncMock()),
+            patch.object(mcp_worker_protected.request_tail, "retain_publication") as retain,
+        ):
+            with self.assertRaisesRegex(WorkerReadRefused, "^timeout$"):
+                await mcp_worker_protected._retain(Mock(org="org"), AsyncMock(), deadline)
+        retain.assert_not_called()
+
+    async def test_unprotected_request_cannot_look_up_any_worker_or_source(self) -> None:
+        def refuse(*args):
+            self.fail("directory was used by an unprotected request")
+
+        directory = LiveSourceDirectory(refuse, refuse, refuse, refuse, refuse, refuse, refuse)
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await protected_live_read(
+                RequestedResource("org", "team", "source", self.scope.resource_id),
+                directory,
+                deadline=asyncio.get_running_loop().time() + 2,
+            )
+
+    def test_only_https_document_links_are_rendered_as_links(self) -> None:
+        url = "https://source.example.test/document#section"
+        self.assertEqual(display_link(url), url)
+        for untrusted in ("urn:ref", "https://name@source.example.test/doc", "https://[invalid"):
+            self.assertIsNone(display_link(untrusted))
+
+    async def test_refuses_worker_redirect_without_forwarding_grant(self) -> None:
+        seen = []
+
+        async def redirect(request: httpx.Request) -> httpx.Response:
+            seen.append(request.url.host)
+            return httpx.Response(307, headers={"Location": "https://upstream.example.test/mcp"})
+
+        channel = self._channel(httpx.MockTransport(redirect))
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await channel.run(self.scope, require_current=self._authorized)
+        self.assertEqual(seen, ["source-worker.example.test"])
+
+    async def test_live_capacity_refuses_without_opening_another_request(self) -> None:
+        started = asyncio.Event()
+
+        async def wait_for_cancel(request: httpx.Request) -> httpx.Response:
+            started.set()
+            await asyncio.Future[None]()
+            raise AssertionError("waiting request was not cancelled")
+
+        channel = self._channel(httpx.MockTransport(wait_for_cancel), max_inflight=1)
+        blocked = asyncio.create_task(channel.run(self.scope, require_current=self._authorized))
+        await started.wait()
+        try:
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await channel.run(self.scope, require_current=self._authorized)
+        finally:
+            blocked.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await blocked
+
+    def _blocking(self) -> tuple[httpx.MockTransport, asyncio.Condition, list[str]]:
+        """A worker whose requests block until cancelled; `arrived` signals each one."""
+        arrived = asyncio.Condition()
+        paths: list[str] = []
+
+        async def wait_for_cancel(request: httpx.Request) -> httpx.Response:
+            async with arrived:
+                paths.append(request.url.path)
+                arrived.notify_all()
+            await asyncio.Future[None]()
+            raise AssertionError("waiting request was not cancelled")
+
+        return httpx.MockTransport(wait_for_cancel), arrived, paths
+
+    @staticmethod
+    async def _until(arrived: asyncio.Condition, paths: list[str], count: int) -> None:
+        # Bounded, so a request that never arrives fails the test instead of hanging it.
+        async with asyncio.timeout(5), arrived:
+            await arrived.wait_for(lambda: len(paths) >= count)
+
+    async def test_each_check_share_refuses_past_its_slots_and_frees_them_on_cancel(self):
+        transport, arrived, paths = self._blocking()
+        # The sync share holds as many slots as a sync turn sends requests at once.
+        slots = 3
+        channel = self._channel(transport, max_inflight=1, copy_slots=slots)
+
+        def stored():
+            return channel.check_access(self.scope, require_current=self._authorized)
+
+        held = [asyncio.create_task(stored()) for _ in range(slots)]
+        await self._until(arrived, paths, slots)
+        try:
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await stored()
+            # Copies take the same share: a turn's checks and copies are counted together.
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await channel.copy(self.scope, require_current=self._authorized)
+            # Proofs keep their own slots while stored checks are full.
+            async with channel.selection_proof() as check:
+                proof = asyncio.create_task(check(self.scope, require_current=self._authorized))
+                await self._until(arrived, paths, slots + 1)
+                proof.cancel()
+                await asyncio.gather(proof, return_exceptions=True)
+        finally:
+            for task in held:
+                task.cancel()
+            await asyncio.gather(*held, return_exceptions=True)
+        # The held stored checks and the proof's check reached the worker; the refused one
+        # sent nothing.
+        self.assertEqual(len(paths), slots + 1)
+        # Cancelling freed every slot: a full share of each kind reaches the worker again.
+        async with channel.selection_proof() as check:
+            again = [asyncio.create_task(stored()) for _ in range(slots)]
+            again.append(asyncio.create_task(check(self.scope, require_current=self._authorized)))
+            try:
+                await self._until(arrived, paths, 2 * (slots + 1))
+            finally:
+                for task in again:
+                    task.cancel()
+                await asyncio.gather(*again, return_exceptions=True)
+
+    async def test_a_copy_reads_live_content_in_the_sync_share(self) -> None:
+        reading = await self._channel().copy(self.scope, require_current=self._authorized)
+        self.assertEqual(reading.document.text, "alpha")
+        transport, arrived, paths = self._blocking()
+        slots = 2
+        channel = self._channel(transport, max_inflight=1, copy_slots=slots)
+
+        def copy():
+            return channel.copy(self.scope, require_current=self._authorized)
+
+        # As many copies in flight as a sync turn sends at once fill the share.
+        held = [asyncio.create_task(copy()) for _ in range(slots)]
+        await self._until(arrived, paths, slots)
+        try:
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await copy()
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await channel.check_access(self.scope, require_current=self._authorized)
+            # Copies never take a live read's slot.
+            live = asyncio.create_task(channel.run(self.scope, require_current=self._authorized))
+            await self._until(arrived, paths, slots + 1)
+            live.cancel()
+            await asyncio.gather(live, return_exceptions=True)
+        finally:
+            for task in held:
+                task.cancel()
+            await asyncio.gather(*held, return_exceptions=True)
+        self.assertEqual(paths, ["/v1/live"] * (slots + 1))
+
+    async def test_a_copy_checks_its_scope_once_after_the_reply(self) -> None:
+        # The caller resolved the scope just before; the channel checks it again only
+        # after the worker's reply.
+        checks = 0
+
+        async def changed() -> WorkerReadScope:
+            nonlocal checks
+            checks += 1
+            return replace(self.scope, approval_generation=5)
+
+        sent = Mock(side_effect=self._wire_fixture)
+        channel = self._channel(httpx.MockTransport(sent))
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await channel.copy(self.scope, require_current=changed)
+        sent.assert_called_once()
+        self.assertEqual(checks, 1)
+
+    async def test_only_the_workers_named_upstream_denial_is_marked(self) -> None:
+        marker = {"status": "denied", "reason": "upstream_access"}
+        as_json = {"Content-Type": "application/json"}
+        cases = [
+            (403, as_json, marker, True),
+            (403, as_json, {"status": "denied"}, False),
+            (403, {}, None, False),
+            (403, as_json, marker | {"extra": 1}, False),
+            (403, as_json, marker | {"reason": "x" * 300}, False),
+            (403, {"Content-Type": "text/plain"}, marker, False),
+            (200, {"Content-Type": "text/html"}, {}, False),
+        ]
+        for status, headers, body, named in cases:
+            with self.subTest(status=status, body=body, named=named):
+
+                def answer(
+                    request: httpx.Request, status=status, headers=headers, body=body
+                ) -> httpx.Response:
+                    content = b"" if body is None else json.dumps(body).encode()
+                    return httpx.Response(status, headers=headers, stream=httpx.ByteStream(content))
+
+                channel = self._channel(httpx.MockTransport(answer))
+                with self.assertRaises(WorkerReadRefused) as refused:
+                    await channel.copy(self.scope, require_current=self._authorized)
+                self.assertEqual(refused.exception.reason, "denied")
+                self.assertIs(refused.exception.upstream_access, named)
+
+    async def test_a_failed_check_frees_its_slot(self) -> None:
+        for status, reason in ((503, "unavailable"), (403, "denied")):
+            with self.subTest(reason=reason):
+                sent: list[str] = []
+
+                def answer(
+                    request: httpx.Request, status: int = status, sent: list[str] = sent
+                ) -> httpx.Response:
+                    sent.append(request.url.path)
+                    return httpx.Response(status)
+
+                channel = self._channel(httpx.MockTransport(answer))
+                # More attempts than the share holds; each reaching the worker shows the one
+                # before freed its slot.
+                for _ in range(3):
+                    with self.assertRaisesRegex(WorkerReadRefused, f"^{reason}$"):
+                        await channel.check_access(self.scope, require_current=self._authorized)
+                self.assertEqual(len(sent), 3)
+
+    async def test_enrollment_refuses_past_its_share(self) -> None:
+        transport, arrived, paths = self._blocking()
+        channel = self._channel(transport)
+
+        def enroll():
+            return channel.request_enrollment(self.scope.worker_id, "grant")
+
+        for reached in (2, 4):  # the second pair reaches the worker once the first is cancelled
+            held = [asyncio.create_task(enroll()) for _ in range(2)]
+            try:
+                await self._until(arrived, paths, reached)
+                with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                    await enroll()
+                self.assertEqual(len(paths), reached)
+            finally:
+                for task in held:
+                    task.cancel()
+                await asyncio.gather(*held, return_exceptions=True)
+
+    async def test_one_proof_reservation_at_a_time_released_however_it_ends(self) -> None:
+        channel = self._channel()
+        async with channel.selection_proof():
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                async with channel.selection_proof():
+                    self.fail("a second proof reserved the share")
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            async with channel.selection_proof():
+                raise WorkerReadRefused("denied")
+        entered = asyncio.Event()
+
+        async def hold() -> None:
+            async with channel.selection_proof():
+                entered.set()
+                await asyncio.Future[None]()
+
+        task = asyncio.create_task(hold())
+        async with asyncio.timeout(5):
+            await entered.wait()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        async with channel.selection_proof() as check:
+            proof = await check(self.scope, require_current=self._authorized)
+        self.assertIsNone(proof.document)
+
+    def test_cannot_disable_tls_peer_verification(self) -> None:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        tls.check_hostname = False
+        with self.assertRaisesRegex(ValueError, "TLS verification is required"):
+            self._channel(tls=tls)
+
+
+class TestLiveGrantLifetime(unittest.TestCase):
+    def test_a_live_grant_outlasts_the_read_across_a_second_boundary(self) -> None:
+        # A grant issued at 10.9 s is stamped 10; the read may run until 10.9 + timeout and
+        # the worker may stamp its fetch a second ahead of Loom's clock.
+        for timeout in (1.0, 2.5, 8.0):
+            with self.subTest(timeout=timeout):
+                expires_at = 10 + live_grant_seconds(timeout)
+                self.assertLess(10.9 + timeout + _CLOCK_SKEW_S, expires_at)

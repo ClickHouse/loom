@@ -22,6 +22,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import eventually
+from tests.integration._publisher_wait import publisher_wait_s
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -190,8 +191,12 @@ def call(control_plane_url: str, mint_test_token: Any, org: str) -> Any:
     token = mint_test_token(org=org, namespaces=["*"], roles=["writer", "admin", "org_admin"])
 
     async def _call(op: str, body: dict[str, Any], **headers: str) -> httpx.Response:
-        # Erasure waits out publishers before waiting for ClickHouse mutations.
-        timeout = httpx.Timeout(120, read=600 if op == "erasure.request" else 120)
+        # Erasure waits out publishers before waiting for ClickHouse mutations; a
+        # redaction waits them out before it scrubs ClickHouse.
+        read_s = {"erasure.request": 600.0, "memory.redact": 120 + publisher_wait_s()}.get(
+            op, 120.0
+        )
+        timeout = httpx.Timeout(120, read=read_s)
         async with httpx.AsyncClient(base_url=control_plane_url, timeout=timeout) as c:
             return await c.post(
                 f"/v1/{op}",
@@ -1641,6 +1646,32 @@ async def test_a_search_sees_through_its_barrier(call: Any, pg_conn: Any, org: s
     hits = {h["memory_key"]: h["version"] for h in out["results"]}
     assert hits.get("deploy") == first["version"] + 1, out
     assert out["stale_dropped"] == 0
+
+
+async def test_list_postgres_barrier_then_read(call: Any, pg_conn: Any, org: str) -> None:
+    """A list at another time reads ClickHouse's history, where today's list reads the
+    authority's heads, so it first clears the namespace's delivery barrier: a key
+    written just before the list is in it, at the version its write answered and
+    the authority holds, with what the answer covers."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    wrote = await call("memory.set", _set(ns, "deploy", "deploys run on tuesday"))
+    assert wrote.status_code == 200, wrote.text
+    version = wrote.json()["version"]
+    as_of = datetime.now(UTC).isoformat()
+    r = await call("memory.list", {"namespace": ns, "agent": "a", "as_of": as_of})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert [(e["memory_key"], e["version"], e["verdict"]) for e in out["entries"]] == [
+        ("deploy", version, "value")
+    ], out
+    assert out["coverage"]["clock"] == "world" and out["coverage"]["namespace"] == ns, out
+    held = await pg_conn.fetchval(
+        "SELECT version FROM loom.memory_current "
+        "WHERE org = $1 AND namespace = $2 AND memory_key = 'deploy'",
+        org,
+        ns,
+    )
+    assert held == version
 
 
 async def test_a_read_of_a_key_holding_a_nul_finds_nothing(pg_conn: Any, org: str) -> None:
@@ -3775,6 +3806,164 @@ async def test_a_restores_failed_search_document_is_left_to_the_worker(
     finally:
         await ch.disconnect()
         await pg.close_pool()
+
+
+async def _late_revision(call: Any, pg_conn: Any, org: str, ns: str) -> dict[str, Any]:
+    """A first write of key `k` under agent `b`, committed with no publisher: its delivery
+    owes the memory row, the search document and the audit row, and the delivery worker
+    may claim it at once. Its row, with the content of a write the server published."""
+    from server.memory.store import pg_memory, rows
+    from server.memory.store.pg_publish import audit_row_for
+
+    assert (await call("memory.set", _set(ns, "k", "the pump runs at nine"))).status_code == 200
+    await _published(pg_conn, org)
+    head = await _head_row(pg_conn, org, ns)
+    late = {**head, "agent": "b", "memory_id": str(uuid.uuid4()), "version": rows.next_version()}
+    await pg_memory.commit_versions(
+        [late],
+        [audit_row_for(late, request_id="", writer="")],
+        targets=pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW,
+        publisher_lease=False,
+    )
+    return late
+
+
+def _served_documents(ch_client: Any, org: str, ns: str) -> list[tuple[int, int, datetime | None]]:
+    """The live search documents of agent `b`'s key `k`: version, dimension, conflict mark."""
+    return [
+        (int(version), int(dim), mark)
+        for version, dim, mark in ch_client.query(
+            "SELECT version, embedding_dim, conflict_checked_at FROM loom.memory_embeddings FINAL "
+            "WHERE org = {o:String} AND namespace = {n:String} AND agent = 'b' "
+            "AND memory_key = 'k' AND tombstoned_at IS NULL",
+            settings=_SEQUENTIAL,
+            parameters={"o": org, "n": ns},
+        ).result_rows
+    ]
+
+
+def _scan_everything_at_any_age(monkeypatch: Any) -> None:
+    """This process's embedding worker judges a head of any age, on a full scan: the
+    late revision reads as one whose writer drew its version longer ago than the grace."""
+    from server.memory.workers import embedding
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "orphan_vector_reconcile_grace_seconds", 0)
+    monkeypatch.setattr(embedding, "_last_full_orphan_scan", 0.0)
+
+
+@pytest.mark.parametrize("head", ["the revision", "a pin of it"])
+async def test_the_orphan_scan_leaves_a_late_revision_to_the_delivery_that_owes_its_document(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, monkeypatch: Any, head: str
+) -> None:
+    """A revision published longer after its version was drawn than the grace, with an
+    embedding worker pass between the delivery's memory insert and its document insert:
+    the pass queues nothing, and the delivery's document is the key's, with the mark the
+    conflict resolver judges it by. A pass that stubs the key fills it one version above
+    that document, with no mark. The same when the key's head is a pin of the revision,
+    which owes no document of its own: the revision's is built onto it."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.memory.app import pg_delivery
+    from server.memory.store import pg_memory, rows
+    from server.memory.store.conflict_resolver import OWED_MARK
+    from server.memory.store.pg_publish import audit_row_for
+    from server.memory.workers.embedding import EmbeddingWorkerConfig, run_pass
+    from server.settings import settings
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    _scan_everything_at_any_age(monkeypatch)
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    build = pg_delivery._search_documents
+    passes: list[Any] = []
+
+    async def scanned_first(claims: Any, **kw: Any) -> Any:
+        # The memory row is in ClickHouse and the document is not.
+        passes.append(await run_pass(EmbeddingWorkerConfig(org_filter=org, namespace_filter=ns)))
+        return await build(claims, **kw)
+
+    monkeypatch.setattr(pg_delivery, "_search_documents", scanned_first)
+    ch = get_client()
+    await ch.connect()
+    try:
+        served = await _late_revision(call, pg_conn, org, ns)
+        owes = [pg_memory.SEARCH_DOC]
+        if head == "a pin of it":
+            pin = rows.version_over(int(served["version"]))
+            served = {**served, "pinned": 1, "version": pin}
+            await pg_memory.commit_versions(
+                [served], [audit_row_for(served, request_id="", writer="")], publisher_lease=False
+            )
+            owes.append(0)
+        claims = await pg_memory.claim_due(10, scope=(org, ns))
+        assert [c.targets & pg_memory.SEARCH_DOC for c in claims] == owes
+        assert await pg_delivery._publish(claims) == len(claims)
+    finally:
+        await ch.disconnect()
+        await pg.close_pool()
+    (document,) = _served_documents(ch_client, org, ns)
+    version, dim, mark = document
+    assert (version, dim > 0) == (int(served["version"]), True)
+    assert mark is not None and mark.replace(tzinfo=UTC) == OWED_MARK
+    (scan,) = passes
+    assert (scan.reconciled, scan.embedded) == ([], [])
+    owed = await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 "
+        "AND NOT settled",
+        org,
+        ns,
+    )
+    assert owed == 0
+
+
+@pytest.mark.parametrize("delivery", ["settled", "parked"])
+async def test_the_orphan_scan_queues_a_memory_no_delivery_will_send_a_document_for(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, monkeypatch: Any, delivery: str
+) -> None:
+    """A memory row in ClickHouse with no search document, older than the grace, whose
+    delivery owes none (settled) or is parked owing it, which no publisher sends: the
+    pass queues it and embeds it. A scan that left either alone would leave the memory
+    unfindable."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.memory.app import pg_delivery
+    from server.memory.store import pg_memory
+    from server.memory.workers.embedding import EmbeddingWorkerConfig, run_pass
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    _scan_everything_at_any_age(monkeypatch)
+
+    async def no_document(claims: Any, **kw: Any) -> Any:
+        raise RuntimeError("the embedding provider is unavailable")
+
+    monkeypatch.setattr(pg_delivery, "_search_documents", no_document)
+    ch = get_client()
+    await ch.connect()
+    try:
+        late = await _late_revision(call, pg_conn, org, ns)
+        with pytest.raises(RuntimeError, match="provider is unavailable"):
+            await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns)))
+        left = {
+            "settled": "targets = 0",
+            "parked": "lease_until = 'infinity', fenced_until = now()",
+        }[delivery]
+        owed = await pg_conn.fetchval(
+            f"UPDATE loom.memory_deliveries SET {left} WHERE org = $1 AND namespace = $2 "
+            "RETURNING targets",
+            org,
+            ns,
+        )
+        assert owed == {"settled": 0, "parked": pg_memory.SEARCH_DOC}[delivery]
+        assert _served_documents(ch_client, org, ns) == []
+        scan = await run_pass(EmbeddingWorkerConfig(org_filter=org, namespace_filter=ns))
+    finally:
+        await ch.disconnect()
+        await pg.close_pool()
+    queued = [{"namespace": ns, "memory_key": "k"}]
+    assert (scan.reconciled, scan.embedded) == (queued, queued)
+    (document,) = _served_documents(ch_client, org, ns)
+    version, dim, _ = document
+    assert (version, dim > 0) == (int(late["version"]) + 1, True)
 
 
 async def test_a_summary_over_a_merged_key_commits_over_its_own_source(

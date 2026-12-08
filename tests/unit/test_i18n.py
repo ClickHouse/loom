@@ -471,10 +471,10 @@ def test_a_new_language_is_linked_from_every_readme_without_translating(
 
 
 def test_translated_readme_links_to_its_existing_site_landing(tmp_path, monkeypatch) -> None:
-    from scripts.docs_site import indexnow
+    from scripts.i18n import site
 
     monkeypatch.setattr(t, "ROOT", tmp_path)
-    monkeypatch.setattr(indexnow, "SITE", "https://example.com/docs/")
+    monkeypatch.setattr(site, "SITE", "https://example.com/docs/")
     for source in ("README.md", "docs/index.md", "docs/use-cases/index.md"):
         path = tmp_path / source
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -501,15 +501,13 @@ def test_translated_readme_links_to_its_existing_site_landing(tmp_path, monkeypa
     assert "https://example.com" not in t.language_line("i18n/es/README.md")
 
 
-def test_generated_readme_uses_the_mkdocs_default_site_base() -> None:
-    import yaml
+def test_generated_readme_uses_the_documentation_site_base() -> None:
+    from scripts.i18n import site
 
-    from scripts.docs_site import indexnow
-
-    config = yaml.compose((ROOT / "mkdocs.yml").read_text())
-    site_url = next(value for key, value in config.value if key.value == "site_url")
-    assert site_url.tag == "!ENV"
-    assert [item.value for item in site_url.value] == ["LOOM_LEGACY_DOCS_URL", indexnow.SITE]
+    config = (ROOT / "docs/blume.config.ts").read_text()
+    assert "site: new URL(siteUrl).origin" in config
+    assert 'base: "/docs"' in config
+    assert site.SITE == "https://loom.clickhouse.com/docs/"
 
 
 @pytest.mark.parametrize(
@@ -530,11 +528,11 @@ def test_readme_keeps_a_native_site_link_without_a_translated_index(
 ) -> None:
     from html.parser import HTMLParser
 
-    from scripts.docs_site import indexnow, locales
+    from scripts.i18n import site
 
     class Links(HTMLParser):
         def handle_starttag(self, tag, attrs):
-            if tag == "a" and dict(attrs).get("href", "").startswith(indexnow.SITE):
+            if tag == "a" and dict(attrs).get("href", "").startswith(site.SITE):
                 links.append(dict(attrs))
 
     monkeypatch.setattr(t, "ROOT", tmp_path)
@@ -546,11 +544,10 @@ def test_readme_keeps_a_native_site_link_without_a_translated_index(
         target = tmp_path / t.target_path(language.code, source)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(t.header(source, language, t.DEFAULT_MODEL, t.blob(source)) + "# Loom\n")
-    uri = locales.landing_uri(language.code, locales.translations(tmp_path))
-    assert uri == language.code + "/" + expected
+    assert site.landing_sources(sources)[0] == expected
     links = []
     Links().feed(t.language_line("i18n/ja/README.md"))
-    assert links == [{"href": indexnow.SITE + "ja/" + route}]
+    assert links == [{"href": site.SITE + "ja/" + route}]
 
 
 def _translations() -> list[tuple[str, t.Language]]:
@@ -601,8 +598,55 @@ def test_async_check_still_rejects_a_missing_anchor(
     assert "which has no such anchor" in capsys.readouterr().out
 
 
+@pytest.fixture
+def stale_page(update_repository: None, capsys: pytest.CaptureFixture[str]) -> pathlib.Path:
+    """The Japanese `docs/a.md`, translated before its English page gained a link to
+    `docs/b.md` ahead of the two links whose text is that file's name."""
+    ja = t.LANGUAGES[1]
+    (t.ROOT / "README.md").unlink()  # it has no language line for `check` to compare
+    english = t.ROOT / "docs/a.md"
+    english.write_text("# Start\n\nSee [b.md](b.md) and [b.md](b.md).\n")
+    text, line = t.prepare("docs/a.md", ja)
+    body = "\n".join(t.english_requests(text)).replace("# Start", "# 開始")
+    page = t.ROOT / t.target_path(ja.code, "docs/a.md")
+    page.parent.mkdir(parents=True)
+    page.write_text(t.render("docs/a.md", ja, body, line, t.DEFAULT_MODEL))
+    assert t.check(skip_stale=True) == 0, capsys.readouterr().out
+    english.write_text(
+        "# Start\n\nRead [the other page](b.md).\n\nSee [b.md](b.md) and [b.md](b.md).\n"
+    )
+    return page
+
+
+def test_a_stale_page_passes_check_after_its_english_page_gains_a_link_to_a_file_it_names(
+    stale_page: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert t.check(skip_stale=True) == 0, capsys.readouterr().out
+
+
+def test_the_same_page_stamped_with_the_current_english_page_fails_check(
+    stale_page: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = stale_page.read_text()
+    stamp = t.STAMP.match(text)
+    assert stamp
+    stale_page.write_text(text.replace(stamp[2], t.blob("docs/a.md"), 1))
+    assert t.check(skip_stale=True) == 1
+    assert "protected source strings ('link'," in capsys.readouterr().out
+
+
+def test_a_stale_page_still_fails_check_on_a_link_to_a_file_that_does_not_exist(
+    stale_page: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with stale_page.open("a") as stream:
+        stream.write("[c](c.md)\n")
+    assert t.check(skip_stale=True) == 1
+    assert "links to c.md, which does not exist" in capsys.readouterr().out
+
+
 def test_the_committed_translations_pass_check() -> None:
-    """Fresh or not, every committed page keeps its links, anchors and translated labels."""
+    """Every committed page keeps its stamp, banner, links and anchors; a page stamped with
+    the current English page keeps its translated labels too."""
     assert t.check(skip_stale=True) == 0
 
 

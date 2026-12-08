@@ -872,7 +872,11 @@ def _add_recall_import_parser(sub: Any) -> None:
         "Idempotent via deterministic keys.",
     )
     p_recall.add_argument("--sqlite", required=True, help="Path to the source SQLite export")
-    p_recall.add_argument("--org", required=True)
+    p_recall.add_argument(
+        "--org",
+        required=True,
+        help="Org of the destination namespace.",
+    )
     p_recall.add_argument(
         "--namespace",
         required=True,

@@ -79,6 +79,8 @@ class _Replica:
         return self._read(sql, dict(params or {}))
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        if "max(version) + 1" in sql:  # `set_state` reads its version first
+            return {"v": 1}
         rows = self._read(sql, dict(params or {}))
         return rows[0] if rows else None
 
@@ -458,3 +460,34 @@ def test_a_hold_a_repair_and_a_twin_publish_at_the_unchanged_watermark(
     repo.replica.inserted.clear()
     assert _embed(repo) == 0
     assert declared == ["acme"] and repo.replica.inserted == []
+
+
+@pytest.mark.parametrize(
+    ("held", "paths_file", "suffix", "rc", "recorded"),
+    [
+        ("", "/paths.txt", "", 0, True),
+        ("held: switched off", "/paths.txt", "", 1, True),
+        ("", "", "", 0, False),
+        ("", "", "-twin", 0, False),
+    ],
+    ids=["repair", "held-repair", "backfill", "twin"],
+)
+def test_a_repair_records_the_name_table_it_rewrote(
+    declared: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    held: str,
+    paths_file: str,
+    suffix: str,
+    rc: int,
+    recorded: bool,
+) -> None:
+    # A `--paths-file` repair rewrites names at a fixed commit and moves no watermark:
+    # its own `name_table` row is what moves the state generation. A backfill moves
+    # `git_head` and its cursor instead.
+    repo = _Namespace(_Replica({"git_head": "old", "backfill_cursor:index": ""}, chunks=2))
+    assert _index(monkeypatch, repo, held=held, paths_file=paths_file, suffix=suffix) == rc
+    state = _read_back(repo)
+    assert ("name_table" in state) is recorded
+    if recorded:
+        assert state["name_table"]["value"] == "new"
+        assert json.loads(state["name_table"]["detail"])["by"] == "repair"

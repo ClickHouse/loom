@@ -1,6 +1,6 @@
 # Adoption telemetry collector
 
-Self-hosted servers send a snapshot of each day's domain activity every five minutes
+Self-hosted servers send a snapshot of each day's domain activity every 30 minutes
 and an installation report per completed 12-hour UTC window. Both use
 `POST https://loom.clickhouse.com/api/v1/adoption`. The collector validates the payload
 and acknowledges the installation UUID and snapshot timestamp or window start after
@@ -113,7 +113,7 @@ version in either software field.
 The directory groups installations with successful requests by their sole
 reported email domain, including personal providers. When several domains are
 reported, it uses the sole company domain if present. Installations with
-authentication off or without an unambiguous domain contribute to `—`. A report
+authentication off or without an unambiguous domain contribute to **No domain assigned**. A report
 or snapshot that does not say whether authentication is required is assigned by
 its domain. The overview adds the directory's request, installation, and user
 counts and counts only named domains. The overview and directory share the
@@ -133,14 +133,17 @@ of `user_count` over that day's `user_domains`). Signed-up users count each
 owner once per organization, restricted namespaces included; contacts count each
 address once, standard namespaces only. An installation with neither
 contributes none. A row adds these counts in its `active_accounts` column and
-reports how many installations contributed (`account_reporting_installations`). Software versions and database
-hosting labels use the row's latest active day in the window. The warehouse
+reports how many installations contributed (`account_reporting_installations`).
+The `domain_accounts` result includes an `installations` array with per-installation
+totals, dates, and software versions for each named domain. The versions and
+database hosting labels come from each installation's latest active day in the
+window. The unassigned row publishes domain totals only. The warehouse
 retains the installation identifier and date of an unassigned snapshot for 410
 days so a later snapshot cannot relabel that day's activity. Account identifiers
 and serving process names stay on the installation.
 
-Deploy the site reader, apply the warehouse SQL, then update the saved Query API
-query to return versions for every window. Deploy the collector before upgrading
+Apply the warehouse SQL and save the Query API query to publish the installation
+rows. The site reads domain totals while the installation array is unavailable. Deploy the collector before upgrading
 reporting workers. Before rolling the collector back, downgrade reporting workers
 so they stop sending signed-up user counts.
 
@@ -148,6 +151,18 @@ Grant the restricted `loom_adoption_top_domains_30d` view only to authorized
 analytics staff. Its rows contain reported contact domains and attributed counts.
 The `loom_adoption_disclosed_domains` view also contains attributed counts and
 requires restricted access.
+
+The restricted `loom_adoption_unassigned_reasons` view breaks down the **No domain
+assigned** row by reporting window and reason. It counts distinct installations
+and sums successful requests. Each installation has one reason per window.
+
+| Reason                | Meaning                                                                                                                                           |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ineligible_activity` | Authentication is off or the window includes activity ineligible for public attribution, including reports from before the domain-sharing notice. |
+| `ambiguous_domain`    | The eligible reports name several domains and no single domain qualifies.                                                                         |
+| `no_reported_domain`  | The window contains no eligible reported contact domain with successful requests.                                                                 |
+
+Grant this view only to authorized analytics staff.
 
 ## Edit the public site
 

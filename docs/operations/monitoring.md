@@ -27,8 +27,9 @@ environment and `.env`. `loom <command> --help` documents every flag, and the
 [CLI reference](../reference/cli.md) lists them all.
 
 Org-wide views (cost across namespaces, `ops.health`) need `ORG_ADMIN` or
-`PLATFORM_ADMIN`, which only `LOOM_PLATFORM_ADMINS` grants
-([deployment](./deployment.md#required-environment)). The deployment-wide `/v1/admin/*`
+`PLATFORM_ADMIN`, which `LOOM_PLATFORM_ADMINS`, `LOOM_OIDC_PLATFORM_ADMIN_GROUP`, a bot
+registered `--platform-admin` and `loom mint-token --platform-admin` confer
+([roles](../concepts/identities-and-namespaces.md#roles)). The deployment-wide `/v1/admin/*`
 routes need `PLATFORM_ADMIN`; `token.mint`, `namespace.adopt` and `claim_release` need
 `ORG_ADMIN` in the org they act on. A namespace `admin` reaches none of them.
 
@@ -137,6 +138,70 @@ and flags only.
 | `op_mix`                 | the recent operation mix in `loom.agent_events`                       |
 | `procedure_plane`        | `loom.procedure_runs` and the procedure keys recorded on the ledger   |
 
+### ops.incidents
+
+`POST /v1/ops.incidents` (any `viewer`; over MCP through `loom_op`) answers whether Loom
+is degraded now, for a client that polls it rather than reading one answer's
+[`degraded`](../reference/http-api.md#degraded-answers). `status` is `degraded` when it
+lists an incident. Each incident is `{kind, subject, severity, detail, age_s}`, errors
+first, at most 20:
+
+| `kind`      | Listed when                                                                                                                                                                                                                                                        | Severity                       |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------ |
+| `readiness` | a readiness check of this process fails, except `draining`: a process shutting down still answers what it started, and every deploy drains one                                                                                                                     | error when required, else warn |
+| `provider`  | a provider's last call failed within `LOOM_OPS_INCIDENTS_WINDOW_MINUTES` (15); a later success clears it                                                                                                                                                           | warn                           |
+| `worker`    | an enabled worker's last 3 or more passes failed in a row, the last within 6 hours, in this deployment's processes (`loom.worker_status` rows unlabelled or whose label's first `:` segment is `deploy`; an isolated or a bench server reads only its own label's) | warn                           |
+| `requests`  | at least `LOOM_OPS_INCIDENTS_ERROR_SHARE` (0.1) of one SLO class's calls, other than `ops.incidents`' own, in the org the call acts in failed on the server over the window, counted once the class has `LOOM_OPS_INCIDENTS_MIN_REQUESTS` (20)                     | error                          |
+
+Request counts come from `loom_telemetry.sli_minute`, which trails the calls by about two
+minutes and keeps no namespace or user. They leave out `ops.incidents`' own calls, so a
+client polling it through an outage does not dilute the failures it asks about. They are
+read for the org the call acts in, and only by a caller that reads that org whole, as the
+org-wide rollups have it: a platform admin, or an org admin of the org whose claim is
+`*`, reading whole namespaces, with no restricted namespace of the org hidden from it. The
+counts include calls to collections the caller cannot read: they name no collection. A
+member's token, an admin narrowed to some namespaces or pinned to one user, a delegated
+token (never an org admin) and a `*` token that names no org read none. The other kinds
+are deployment state, the same for every org: a readiness or provider incident names the
+check or provider and an error's kind, as `/v1/health` does, and a worker incident names
+a worker of any of the deployment's processes with its streak and error kind, where
+`/v1/health?include=workers` shows only the answering process's workers. In each
+process, each of its ClickHouse reads runs at most once every 5 seconds (the worker
+streaks, and the request counts per org), and the failing sources once a minute per org
+and collection reach, since a source's sync state changes once a pass and each read
+parses every one of the org's. A person's own collection holds no source and is left out
+of the reach, so org admins with the same grants share a read. That holds however many
+clients poll during an outage, and each read is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`.
+A read that failed is named in the response's `degraded` while its failure is cached, as
+long as an answer would be, and the other reads still answer.
+The caller's collection reach, which the failing sources need, comes from the grant
+cache every call uses and is cut at the same bound. It is resolved before the sources'
+statement starts, so while both are slow an answer can wait for two bounds.
+
+Every answer says in `requests` whether the org's call counts were read, since `ok`
+covers the org's calls only when they were: `read`; `not_permitted` when the call names
+no single org or the caller does not read the org whole; `unread` when the counts, the
+restricted set or a restricted namespace's grant could not be read.
+
+`sources` lists the org's own
+[document sources](../features/knowledge.md#syncing-a-source) whose last sync turn
+failed: `failing`, how many, and `sample`, at most 5 of them (`{namespace, name,
+status}`), the latest failure first, with `status` `failed`, `rate_limited` or
+`credential_invalid`. It counts only the sources every reader of their namespace sees,
+never a mirrored or a person's connected one. It is read under the same rule as the
+request counts, and `sources.read` answers in the same words; it is also `unread` when
+the caller's collection grants could not be read within
+`LOOM_READINESS_CHECK_TIMEOUT_S`. It leaves out the collections the caller holds no
+grant for, since an org admin reaches a collection only through a grant (a platform
+admin reads every one). A failing document source is never
+an incident and never by itself makes `status` `degraded`: a revoked credential is its
+org's to rotate, and `status` stays Loom's own health. The `knowledge_source_sync`
+worker becomes a `worker` incident after 3 failed passes in a row, like any worker. A
+pass fails when it fails outright (its source list or registry unread, or past its
+deadline), or when a leg of it fails for most of the orgs it serves, as
+[source failures and the worker's health](../features/knowledge.md#source-failures-and-the-workers-health)
+describes.
+
 ### Smoke test
 
 After a deploy, write and read one memory end to end:
@@ -197,7 +262,7 @@ deployment, since it depends on the embedder.
 | `/v1/health` `status`                                         | `degraded` for 5 minutes                                          | an `error` problem other than `code_tier_failing`                                                         | read `problems[].fix`                                                                                                                                                                                                                                                             |
 | `loom.search.top_similarity` mean                             | below your baseline for 30 minutes                                | retrieval got worse without failing (embedder change, fake fallback)                                      | [troubleshooting](./troubleshooting.md#search-returns-arbitrary-results-or-extraction-writes-nothing)                                                                                                                                                                             |
 | `loom.embed.pending`                                          | above 100 for 15 minutes                                          | memories not yet searchable; embedder throughput or quota                                                 | provider state in `/v1/health` → `providers`                                                                                                                                                                                                                                      |
-| any `loom.integrity.*`                                        | above 0                                                           | a defect that already happened and will not drain ([below](#integrity-invariants))                        | the repair column                                                                                                                                                                                                                                                                 |
+| any `loom.integrity.*` but `graph_facts_unlinked`             | above 0                                                           | a defect that already happened and will not drain ([below](#integrity-invariants))                        | the repair column                                                                                                                                                                                                                                                                 |
 | `loom.worker.consecutive_failures`                            | ≥ 3                                                               | a worker failing in a loop                                                                                | [troubleshooting](./troubleshooting.md#a-worker-fails-every-pass)                                                                                                                                                                                                                 |
 | `loom.process.open_fds / loom.process.fd_limit`               | above 0.5                                                         | a descriptor leak or too many connections                                                                 | per-process series (`loom.pid`)                                                                                                                                                                                                                                                   |
 | `loom.host.disk.free_bytes / loom.host.disk.total_bytes`      | below 0.10                                                        | the disk under `var/` filling (repository repacks, logs, blobs); at zero every write on the host fails    | one series per process (`loom.disk.path`)                                                                                                                                                                                                                                         |
@@ -254,20 +319,22 @@ Alerts:
 
 ### Integrity invariants
 
-Each of these gauges should read 0 forever. They are computed by the process holding
-the workers lease every 15 minutes and cached.
+Each of these gauges should read 0 forever, except `loom.integrity.graph_facts_unlinked`,
+which is what the last `graph_relink` pass linked and reads 0 on the pass after. They are
+computed by the process holding the workers lease every 15 minutes and cached.
 
-| Metric                                                          | A non-zero value means                                                          | Repair                                             |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `loom.integrity.divergent_entities`                             | entities differ between `loom.memory` and `loom.memory_embeddings` for a memory | investigate the write path                         |
-| `loom.integrity.orphan_vectors`                                 | embedded vectors whose memory row is gone                                       | `orphan_vector_reconcile` worker                   |
-| `loom.integrity.orphan_entity_vectors`                          | entity vectors whose memory row is gone                                         | `orphan_vector_reconcile` worker                   |
-| `loom.integrity.orphan_graph_namespaces`                        | namespaces with entity edges but no live memory or knowledge                    | `loom erasure-re-verify --orphan-graph --erase`    |
-| `loom.integrity.live_ns_unregistered`, `live_rows_unregistered` | live memory in namespaces with no `loom.namespaces` row                         | register the namespace, or `loom namespaces-adopt` |
-| `loom.integrity.dim0_with_vector`                               | rows with a vector but `embedding_dim = 0`, invisible to search                 | `loom integrity-repair --apply`                    |
-| `loom.integrity.tombstone_status_drift`                         | rows with `tombstoned_at` set and another status                                | listed by `loom integrity-repair`                  |
-| `loom.integrity.active_past_valid_to`                           | active rows past their own `valid_to`                                           | listed by `loom integrity-repair`                  |
-| `loom.integrity.high_with_embedding`                            | high-sensitivity rows that still have a live embedding row                      | `loom sensitivity-sweep --apply`                   |
+| Metric                                                          | A non-zero value means                                                                                      | Repair                                             |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `loom.integrity.divergent_entities`                             | entities differ between `loom.memory` and `loom.memory_embeddings` for a memory                             | investigate the write path                         |
+| `loom.integrity.orphan_vectors`                                 | embedded vectors whose memory row is gone                                                                   | `orphan_vector_reconcile` worker                   |
+| `loom.integrity.orphan_entity_vectors`                          | entity vectors whose memory row is gone                                                                     | `orphan_vector_reconcile` worker                   |
+| `loom.integrity.orphan_graph_namespaces`                        | namespaces with entity edges but no live memory or knowledge                                                | `loom erasure-re-verify --orphan-graph --erase`    |
+| `loom.integrity.live_ns_unregistered`, `live_rows_unregistered` | live memory in namespaces with no `loom.namespaces` row                                                     | register the namespace, or `loom namespaces-adopt` |
+| `loom.integrity.dim0_with_vector`                               | rows with a vector but `embedding_dim = 0`, invisible to search                                             | `loom integrity-repair --apply`                    |
+| `loom.integrity.tombstone_status_drift`                         | rows with `tombstoned_at` set and another status                                                            | listed by `loom integrity-repair`                  |
+| `loom.integrity.active_past_valid_to`                           | active rows past their own `valid_to`                                                                       | listed by `loom integrity-repair`                  |
+| `loom.integrity.high_with_embedding`                            | high-sensitivity rows that still have a live embedding row                                                  | `loom sensitivity-sweep --apply`                   |
+| `loom.integrity.graph_facts_unlinked`                           | graph facts the last `graph_relink` pass found with no row link at their memory's current value, and linked | none: the next pass reads 0                        |
 
 The repair commands are described in [maintenance](./maintenance.md#backfills-and-repairs).
 
@@ -392,19 +459,21 @@ Every request draws from two token buckets, one per namespace and one per org (t
 times the namespace size), keyed by operation class. Over the limit, the response is 429
 `RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers.
 
-| Class              | Operations                                                                                                    | Per-namespace burst / sustained |
-| ------------------ | ------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| `memory`           | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                 | 100 / 17 per second             |
-| `memory.read`      | exact-key reads: `memory.get`, `memory.bulk_get`, `memory.history`, `working_memory.get`, …                   | 300 / 50 per second             |
-| `memory.import`    | `memory.import`                                                                                               | 10 / 2 per second               |
-| `knowledge.search` | `knowledge.search`                                                                                            | 20 / 3 per second               |
-| `knowledge.query`  | `knowledge.query`                                                                                             | 20 / 3 per second               |
-| `knowledge.read`   | the other `read_only` `knowledge.*` ops, `knowledge.inspect` aside: `knowledge.get`, `knowledge.list`, …      | 50 / 10 per second              |
-| `knowledge.add`    | every other `knowledge.*` op, `knowledge.inspect`, `knowledge.synthesize` and `knowledge.dedup_list` included | 10 / 2 per second               |
-| `code`             | `code.*` (except `code.outcome`, which draws from `memory`)                                                   | 60 / 10 per second              |
-| `insights.query`   | `insights.query`                                                                                              | 20 / 3 per second               |
-| `assistant.ask`    | `assistant.ask` and the assistant's chat route                                                                | 10 / 1 per second               |
-| `default`          | everything else                                                                                               | 50 / 10 per second              |
+| Class                       | Operations                                                                                                                                                                                                                                                                                                                   | Per-namespace burst / sustained |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                                                                                                | 100 / 17 per second             |
+| `memory.read`               | exact-key reads: `memory.get`, `memory.bulk_get`, `memory.history`, `working_memory.get`, …                                                                                                                                                                                                                                  | 300 / 50 per second             |
+| `memory.import`             | `memory.import`                                                                                                                                                                                                                                                                                                              | 10 / 2 per second               |
+| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                                                                                                           | 20 / 3 per second               |
+| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                                                                                                            | 20 / 3 per second               |
+| `knowledge.read`            | the other `read_only` `knowledge.*` ops, `knowledge.inspect` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), the admin reads `knowledge.suites.get`, `knowledge.suites.list` and `knowledge.suites.results`, and the writer reads `knowledge.corrections.get` and `knowledge.corrections.list` | 50 / 10 per second              |
+| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                                                                                                  | 10 / 1 per second               |
+| `knowledge.add`             | every other `knowledge.*` op, `knowledge.inspect`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                                                                                                | 10 / 2 per second               |
+| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                                                                                                  | 60 / 10 per second              |
+| `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                             | 20 / 3 per second               |
+| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                               | 10 / 1 per second               |
+| `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                               | 10 / 1 per minute               |
+| `default`                   | everything else                                                                                                                                                                                                                                                                                                              | 50 / 10 per second              |
 
 Requests are classed as `production`, `interactive` or `bench` (token claim from
 `loom mint-token --traffic-class`, else the namespace's registration, else the request's

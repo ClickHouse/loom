@@ -16,6 +16,7 @@ from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import bulk_set, set_commit, update
 from server.memory.store.rows import identity_key
 from server.memory.store.write_fence import lease_name
+from tests.unit.claims_fake import keys_one_by_one
 from tests.unit.test_memory_verify import _row
 
 
@@ -105,6 +106,7 @@ async def test_cancelled_admission_leaves_search_data_live(monkeypatch):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(leases, "take", taking)
+    keys_one_by_one(monkeypatch)  # a wave goes to the stubbed take
     source = _row()
     task = asyncio.create_task(
         update._land_inserted(
@@ -135,7 +137,7 @@ async def test_unanswered_high_memory_send_still_fences_search(monkeypatch):
         async def query_all(self, *args, **kwargs):
             if "FROM loom.memory_refusals" in args[0]:
                 return []
-            return []
+            return [source.model_dump()]  # the head the revision was built from
 
         async def insert(self, *args, **kw):
             raise TimeoutError("the memory insert may have committed")

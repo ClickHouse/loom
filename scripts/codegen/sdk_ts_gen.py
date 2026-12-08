@@ -48,6 +48,7 @@ from scripts.codegen.common import (  # noqa: E402
     generator_main,
     ident,
     pascal,
+    past_time_ops,
 )
 
 COMMAND = "python scripts/codegen/sdk_ts_gen.py"
@@ -226,6 +227,12 @@ def build() -> str:
         "  readonly budgetP99Ms: number;",
         "  readonly audit: boolean;",
         "  readonly readOnly: boolean;",
+        "  /** The attempt timeout while the caller set none (`Operation.client_timeout_s`). */",
+        "  readonly clientTimeoutMs?: number;",
+        "  /** The request fields that ask the op for another time; set where the answer carries `coverageField`. */",  # noqa: E501
+        "  readonly timeFields?: readonly string[];",
+        "  /** The answer field that holds the coverage block of an answer for another time. */",
+        "  readonly coverageField?: string;",
         "}",
         "",
         "export type OpName =",
@@ -242,6 +249,7 @@ def build() -> str:
         for f, in_name, out_name in rows
     ]
     lines += ["}", "", "export const OPS: readonly OpSpec[] = ["]
+    past_time = past_time_ops()
     for f, _, _ in rows:
         group, _, method = f.name.partition(".")
         fields = ", ".join(
@@ -255,6 +263,15 @@ def build() -> str:
                 f"budgetP99Ms: {f.budget_p99_ms}",
                 f"audit: {_ts_bool(f.audit)}",
                 f"readOnly: {_ts_bool(f.read_only)}",
+                *([f"clientTimeoutMs: {f.client_timeout_s * 1000}"] if f.client_timeout_s else []),
+                *(
+                    [
+                        f"timeFields: {json.dumps(list(past_time[f.name][0]))}",
+                        f"coverageField: {json.dumps(past_time[f.name][1])}",
+                    ]
+                    if f.name in past_time
+                    else []
+                ),
             ]
         )
         lines.append(f"  {{ {fields} }},")

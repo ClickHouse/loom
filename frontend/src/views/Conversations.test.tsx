@@ -247,6 +247,32 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     expect(await screen.findByRole("dialog")).toHaveTextContent("ns-z");
   });
 
+  // Fails when the hit's entry names the page's namespace beside the thread: a reload, Back
+  // or Forward would then read the thread's id in the page's namespace.
+  it("addresses a hit from another namespace in that namespace, and the page's again once closed", async () => {
+    history.replaceState({ loomNamespace: "ns-a" }, "", "/conversations?namespace=ns-a");
+    listConversationThreads.mockResolvedValue({ threads: [] });
+    getNamespace.mockResolvedValue({ conversation_logging_enabled: true });
+    searchConversations.mockResolvedValueOnce({ hits: [{ ...hit("thread-z", "said in Z"), namespace: "ns-z" }] });
+    getConversationThread.mockResolvedValue(detail("thread-z", "Title Z"));
+    listMemories.mockResolvedValue(noMemories);
+
+    render(<Conversations />);
+    const box = screen.getByLabelText("Search conversation transcripts");
+    fireEvent.change(box, { target: { value: "said" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.click(await screen.findByText("said in Z"));
+    const dialog = await screen.findByRole("dialog");
+    expect(location.pathname + location.search).toBe("/conversations?namespace=ns-z&thread=thread-z");
+    expect(history.state).toMatchObject({ loomNamespace: "ns-z", loomThread: "thread-z" });
+    expect(useStore.getState().identity?.namespace).toBe("ns-a");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /close/i }));
+    await waitFor(() => expect(location.search).toBe("?namespace=ns-a"));
+    expect(history.state).toMatchObject({ loomNamespace: "ns-a", loomThread: null });
+    history.replaceState(null, "", "/conversations");
+  });
+
   it("opens a listed thread with every agent's turns, and pages it the same way", async () => {
     listConversationThreads.mockResolvedValue({ threads: [summary("thread-y", "Title Y")] });
     getNamespace.mockResolvedValue({ conversation_logging_enabled: true });

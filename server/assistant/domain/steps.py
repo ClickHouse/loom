@@ -13,6 +13,7 @@ STEP_TEXT: dict[str, str] = {
     "namespace.get": "Read the namespace",
     "namespace.summary": "Read the namespace summary",
     "namespace.inventory": "Read the inventory",
+    "namespace.worklist": "Read the worklist",
     "memory.inspect": "Read a subject's memories",
     "knowledge.inspect": "Read the documents",
     "namespace.tune": "Drafted improvements",

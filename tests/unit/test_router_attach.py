@@ -327,6 +327,8 @@ def test_the_operator_reads_the_cells_row(client: TestClient, store: _Store) -> 
         "current_fp": None,
         "next_fp": None,
         "other": None,
+        "closed": False,
+        "placements_max": None,
         "mutation_generation": str(UUID(int=1)),
         **{name: store.cells["eu-1"][name] for name in directory._REGISTERED},
     }

@@ -1,16 +1,23 @@
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
+import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import {
+  accessRuleWords,
   credentialLabel,
   INCLUDE_OPTIONS,
   KIND_OPTIONS,
   MAX_GDRIVE_ITEMS,
+  MINE_DECISIONS_HELP,
+  MINE_DECISIONS_LABEL,
   toggleInclude,
+  type PlaceNoun,
   type SourceForm,
 } from "../lib/knowledgeSources";
+import { needsRole } from "../lib/namespaceRole";
+import type { SourceDestination } from "./KnowledgeSourceDialog";
 import { SourceAccountField, type useSourceAccount } from "./SourceAccountField";
 
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
@@ -100,28 +107,43 @@ export function SourceRegistrationFields({
   form,
   set,
   label,
+  noun,
   account,
   busy,
   allowShared,
+  destination,
 }: {
   form: SourceForm;
   set: SetField;
   label: string;
+  /** What the copy calls the place the source is added to. */
+  noun: PlaceNoun;
   account: ReturnType<typeof useSourceAccount>;
   busy: boolean;
   allowShared: boolean;
+  /** The person picks the place: its field stands where the fixed lines do. */
+  destination?: SourceDestination;
 }) {
   const connected = form.credentialMode === "connected";
+  // Where the place is picked, what its admins alone add stays listed, unavailable, with the
+  // role it needs on the pick. With no pick there is no place to name, so no reason is given.
+  const unavailable = !!destination && !allowShared;
+  const adminOnly = unavailable && destination.namespace !== null ? needsRole("admin", destination.title) : undefined;
   return (
     <>
-      <p className="text-sm">
-        Destination: <strong>{label}</strong>
-      </p>
-      <p className="text-xs text-text-muted">
-        The source is added here. To add it somewhere else, close this dialog and open Add a source from that place.
-      </p>
+      {!destination && (
+        <>
+          <p className="text-sm">
+            Destination: <strong>{label}</strong>
+          </p>
+          <p className="text-xs text-text-muted">
+            The source is added here. To add it somewhere else, close this dialog and open Add a source from that place.
+          </p>
+        </>
+      )}
       {/* Locked while a call runs, so its answer lands on the form it was sent for. */}
       <fieldset disabled={busy} aria-label="Source details" className="space-y-4">
+        {destination?.field}
         <TextField
           label="Name (2-32 lower-case letters, digits, - or _, starting with a letter)"
           value={form.name}
@@ -135,7 +157,13 @@ export function SourceRegistrationFields({
           inline
           value={form.kind}
           onChange={(v) => set("kind", v)}
-          options={KIND_OPTIONS.filter((option) => allowShared || option.value !== "recording")}
+          options={
+            destination
+              ? KIND_OPTIONS.map((option) =>
+                  option.value === "recording" && unavailable ? { ...option, disabled: true, hint: adminOnly } : option,
+                )
+              : KIND_OPTIONS.filter((option) => allowShared || option.value !== "recording")
+          }
         />
         {form.kind !== "recording" && (
           <ChoiceGroup
@@ -144,12 +172,17 @@ export function SourceRegistrationFields({
             onChange={(value) => set("credentialMode", value)}
             options={[
               { value: "connected", label: "My connected account" },
-              ...(allowShared ? [{ value: "shared" as const, label: "Shared credential" }] : []),
+              ...(allowShared || destination
+                ? [{ value: "shared" as const, label: "Shared credential", disabled: !allowShared, hint: adminOnly }]
+                : []),
             ]}
           />
         )}
         {connected && form.kind !== "recording" ? (
-          <SourceAccountField kind={form.kind} account={account} />
+          <>
+            <SourceAccountField kind={form.kind} account={account} />
+            {destination?.hint && <p className="text-xs text-text-muted">{destination.hint}</p>}
+          </>
         ) : (
           <PasswordField
             label={credentialLabel(form.kind)}
@@ -158,10 +191,12 @@ export function SourceRegistrationFields({
             onChange={(v) => set("credential", v)}
           />
         )}
+        {/* A shared credential has one rule, whatever is added; a connected account's rule
+            follows the provider and the account, so only Check's answer states it. */}
         <p className="text-xs text-text-muted">
           {connected
-            ? "Only readers whose access Loom can verify with the provider can read connected content. If access cannot be verified, it stays hidden."
-            : "Everyone who can read this destination can read content imported with this shared credential. Provider permissions are not mirrored."}
+            ? "Who can read the copies depends on the provider and on this account. Check states it."
+            : accessRuleWords({ reader_policy: "collection_wide" }, noun).policy}
         </p>
         {form.kind !== "recording" && (
           <ChoiceGroup
@@ -195,6 +230,20 @@ export function SourceRegistrationFields({
           </>
         ) : (
           <SourceFields form={form} set={set} />
+        )}
+        {/* A connected account's copies are mirrored, which are never mined: no switch. */}
+        {form.credentialMode === "shared" && (
+          <div>
+            <Switch
+              label={MINE_DECISIONS_LABEL}
+              checked={form.mineDecisions}
+              onCheckedChange={(on) => set("mineDecisions", on === true)}
+              aria-describedby="ksrc-mining-help"
+            />
+            <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
+              {MINE_DECISIONS_HELP}
+            </p>
+          </div>
         )}
       </fieldset>
     </>

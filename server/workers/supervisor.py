@@ -34,6 +34,7 @@ from server.core.retirement import ProcessStopping, get_gate
 from server.observability.traffic_class import bind_background
 from server.settings import settings
 from server.workers import leader, pass_context, status_store
+from server.workers.pass_waits import pass_waits
 from server.workers.registry import (
     FIRST_PASS_DUE_TIMEOUT_SECONDS,
     WorkerSpec,
@@ -44,7 +45,9 @@ from server.workers.status import get_registry, set_worker_identity
 log = logging.getLogger(__name__)
 
 
-_ALERT_THRESHOLD = 3
+# Failed passes in a row at which a worker is alerting (logged at ERROR, listed by
+# ops.incidents).
+ALERT_THRESHOLD = 3
 
 
 @dataclass
@@ -65,6 +68,41 @@ class _FailureStreaks:
         self.private = 0
         self.ordinary += 1
         return self.ordinary
+
+
+# How long before its deadline a pass logs where it waits (`_bounded_pass`).
+# not a setting: close enough to the cut that the chains are the ones it is cancelled in
+_WAITS_LEAD_S = 1.0
+
+
+def _log_waits(ctx: pass_context.PassContext, supervisor_task: asyncio.Task[Any] | None) -> None:
+    """Log where the tasks still running for the pass `ctx` wait, one line per distinct
+    await chain, at WARNING: the pass may still finish in time, and the deadline's own
+    line is the ERROR. A private pass logs nothing: its work stays out of shared
+    diagnostics."""
+    if ctx.private_work:
+        return
+    lines, more = pass_waits(ctx, supervisor_task)
+    for line in lines:
+        log.warning("%s: pass near its deadline waits in %s", ctx.worker, line)
+    if more:
+        log.warning("%s: pass near its deadline waits in %d more chains", ctx.worker, more)
+
+
+async def _bounded_pass(spec: WorkerSpec, ctx: pass_context.PassContext, deadline: float) -> None:
+    """Run the pass under `deadline` (TimeoutError past it). A pass still running a second
+    before the deadline logs where each of its tasks waits."""
+    waits = None
+    if deadline > _WAITS_LEAD_S:
+        waits = asyncio.get_running_loop().call_later(
+            deadline - _WAITS_LEAD_S, _log_waits, ctx, asyncio.current_task()
+        )
+    try:
+        async with asyncio.timeout(deadline):
+            await spec.pass_callable()
+    finally:
+        if waits is not None:
+            waits.cancel()
 
 
 def _record_cancelled(spec: WorkerSpec, started: float, ctx: Any, state: Any, streak: int) -> None:
@@ -109,7 +147,7 @@ def _report_failure(
             streak,
             duration_ms,
         )
-    if streak >= _ALERT_THRESHOLD:
+    if streak >= ALERT_THRESHOLD:
         log.error(
             "%s: DEGRADED — %d consecutive failures. Check upstream "
             "(ClickHouse, Langfuse, external API) and operator dashboard.",
@@ -253,7 +291,7 @@ class WorkerSupervisor:
         # scoped to the worker: every llm.*/embed.* span the pass creates
         # carries loom.operation=worker.<name> (per-repo code adds org/ns).
         set_worker_identity(spec.name)
-        deadline = spec.deadline_seconds()
+        deadline = spec.deadline_seconds()  # refreshed at each pass's admission
         stagger, state = await _begin_loop(spec)
         if stagger > 0:
             try:
@@ -288,8 +326,13 @@ class WorkerSupervisor:
                     # normally; changing models never cancels it mid-write.
                     started = time.monotonic()
                     in_pass = True
-                    async with asyncio.timeout(deadline):
-                        await spec.pass_callable()
+                    # The deadline is read here, from the live settings: a
+                    # runtime update reaches the next pass, not this one. The
+                    # git timeout it is priced at is the one the pass's checkout
+                    # steps run under (`pass_context.git_fetch_timeout_s`).
+                    ctx.git_fetch_timeout_s = float(settings.code_git_fetch_timeout_s)
+                    deadline = spec.deadline_seconds(ctx.git_fetch_timeout_s)
+                    await _bounded_pass(spec, ctx, deadline)
                 in_pass = False
                 failures.ordinary = _after_pass(
                     spec, acc, ctx, state, started=started, streak=failures.ordinary
@@ -412,7 +455,7 @@ def next_interval_seconds(
     no unentitied row) on a spec with an `idle_interval_seconds` waits that
     long. A pass with a noted failed leg on a worker whose interval is longer
     than `worker_partial_retry_s` retries after that long, doubled for each
-    further such pass in a row (`streak`), never past the interval. Every other
+    further failing pass in a row (`streak`), never past the interval. Every other
     pass waits the interval, so the poll follows the work instead of running
     hundreds of empty passes an hour."""
     idle = spec.idle_interval_seconds
@@ -524,13 +567,15 @@ def first_pass_delay(spec: WorkerSpec) -> float:
 
 
 def _begin_pass_accounting() -> Any:
-    """Bind a fresh cost accumulator to this worker task (fail-quiet), and
-    the ClickHouse work bag (statements, read bytes, elapsed)
-    the pass's store row reads."""
+    """Bind a fresh cost accumulator to this worker task (fail-quiet), the
+    ClickHouse work bag (statements, read bytes, elapsed) the pass's store row
+    reads, and an empty list of degradation notes: no pass reads the last one's."""
     try:
         from server.core import request_work
+        from server.observability import degradations
 
         request_work.begin()
+        degradations.begin()
     except Exception:  # noqa: BLE001 — accounting never breaks the loop
         pass
     try:
@@ -551,9 +596,10 @@ def _after_pass(
     streak: int,
 ) -> int:
     """Record a pass that returned and give the new failure streak. A pass
-    with a failed leg finished, but counts toward the streak (DEGRADED after
-    three such passes) while the loop keeps its normal interval: the work
-    the pass did complete is still wanted on time. A clean pass resets it."""
+    with a failed leg finished, but adds one to the streak (DEGRADED from
+    three failing passes in a row); `next_interval_seconds` gives its wait.
+    A clean pass resets the streak; a pass that did private source work
+    leaves it as it was."""
     partial = ctx.count
     if ctx.private_work:
         _finish_pass(
@@ -589,7 +635,7 @@ def _after_pass(
             new_streak,
             (f"{first[0]} {first[1]}: {first[2]}" if first else ""),
         )
-        if new_streak >= _ALERT_THRESHOLD:
+        if new_streak >= ALERT_THRESHOLD:
             log.error(
                 "%s: DEGRADED — %d consecutive passes with a failed leg. "
                 "Check the leg named above.",
@@ -692,7 +738,7 @@ def _record_status_row(
             if status == "timeout"
             else ""
         )
-        degraded = streak if streak >= _ALERT_THRESHOLD else 0
+        degraded = streak if streak >= ALERT_THRESHOLD else 0
         error_class, error_text = status_store.error_fields(
             error,
             reason=reason,

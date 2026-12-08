@@ -16,10 +16,14 @@ from contextlib import contextmanager
 from typing import Any, get_args
 
 from server.code.domain.scope import current_code_scope
-from server.memory.api.models_loom_search import SearchInput
+from server.core.datetimes import utc_now as _now
+from server.knowledge.domain.synced_from import document_part, imported_line
+from server.memory.api.models_loom_search import SearchInput, SearchOutput
+from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import withheld_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
 from server.memory.domain import code_change
+from server.memory.domain.cut_mark import rest_mark
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import (
@@ -28,10 +32,12 @@ from server.operations.toolsets import (
     ASSISTANT_NAMED_AGENT_OPS,
     SYNTHETIC_TOOL_OPS,
     assistant_ops,
+    capped_list_properties,
     curated_roster,
     hidden_from_mcp,
     is_assistant,
     is_curated,
+    plugin_hook_ops,
     resolve_toolset,
     toolset_parts,
 )
@@ -64,7 +70,6 @@ from server.transport.mcp_op import (
     routes_writes,
 )
 from server.transport.mcp_schemas import (
-    PLUGIN_SCHEMA_PROFILES,
     _shape_schema,
     _strip_blob_fields_from_knowledge,
     _strip_org_from_input_schema,
@@ -72,6 +77,7 @@ from server.transport.mcp_schemas import (
     compact_shapes,
     loads_on_demand,
     model_schema,
+    names_plugin_profile,
     plugin_plane,
     resolve_schema_profile,
     strip_model_docstring,
@@ -102,7 +108,7 @@ def _name_ops_in_fields(schema: Any, listed: Set[str], *, writes: bool) -> Any:
 
 # The hand-written tools of every listing but `assistant` and the listing of
 # code tools alone (which leaves them callable by name); the builder below makes
-# one descriptor for each.
+# one descriptor for each. A plugin connection lists no `loom_activate` (`_listing`).
 SYNTHETIC_TOOL_NAMES = frozenset(
     {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME, _LOOM_ACTIVATE_TOOL_NAME}
 )
@@ -115,7 +121,7 @@ def _synthetic_tool_descriptors(
     names and ``writes`` its `routes_writes`."""
     from server.transport.mcp_schemas import collapse_nullable
 
-    out = _synthetic_tool_descriptors_core()
+    out = [d for d in _synthetic_tool_descriptors_core() if d["name"] in listed]
     for d in out:
         # The schema-shape rule (inert defaults go) applies to the hand-written
         # synthetic schemas as it does to the registry's.
@@ -138,7 +144,14 @@ def _synthetic_tool_descriptors(
     return out
 
 
+# search.query names no body budget: its memory leg spends memory.search's default.
+_UNIT_BUDGET_TOKENS = MemorySearchInput.model_fields["body_budget_tokens"].default
+
+
 def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
+    search_schema = _shape_schema(model_schema(SearchOutput))
+    # MCP omits the optional live section until connected sources answer.
+    search_schema["properties"]["live"] = {"type": "object"}
     return [
         dict(LOOM_OP_DESCRIPTOR),
         {
@@ -156,7 +169,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "**One call per question.** If the answer is in the response, "
                 "use it; if it is empty, fall through to native memory rather "
                 "than declaring 'nothing in Loom'. Re-call on a NEW question, "
-                "never on the same question in the same turn.\n\n"
+                "never on the same question in the same turn. Cite a knowledge "
+                "hit by its link when it has one, else by its `source_uri`.\n\n"
                 "**Paging.** `memory.candidates_total` is how many memories "
                 "matched; `memory.results` is the top of that list. When "
                 "`memory.next_page` is set AND the answer is not in hand (a "
@@ -234,27 +248,16 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "enum": ["full", "excerpt", "none", "unit"],
                         "default": "excerpt",
                         "description": (
-                            "Memory: excerpt (default, 200 chars), full (stored "
-                            "1,200-char clip), unit (whole values ranked within "
-                            "body_budget_tokens), or none (keys and scores). More via "
-                            "memory.get."
+                            "Memory: excerpt (default, 200 chars), full (1,200 chars; a "
+                            "summary its head), unit (whole values within "
+                            f"{_UNIT_BUDGET_TOKENS:,} tokens), "
+                            "or none (keys, scores). More via memory.get."
                         ),
                     },
                 },
                 "required": ["query"],
             },
-            # Must declare every section structuredContent returns — strict
-            # client validators reject keys absent from the declared schema.
-            "outputSchema": {
-                "type": "object",
-                "properties": {
-                    "memory": {"type": "object"},
-                    "knowledge": {"type": "object"},
-                    "profile": {"type": "object"},
-                    "conversations": {"type": "object"},
-                    "live": {"type": "object"},
-                },
-            },
+            "outputSchema": search_schema,
             "annotations": {
                 "readOnlyHint": True,
                 "destructiveHint": False,
@@ -317,20 +320,20 @@ def _tool_annotations(op: Operation) -> dict[str, bool]:
       the VIEWER floor, not audited, not marked ``writes``. An audited or
       ``writes`` op a viewer may call (namespace.join, namespace.leave,
       code.outcome) changes state and is never advertised as read-only.
-    - ``destructiveHint``: the op name carries a delete/erase/clear-shaped
-      token and the verb isn't itself a read. Per spec it's only
-      meaningful when readOnlyHint is false, so read-only ops always
-      report False.
+    - ``destructiveHint``: the op is marked ``destructive``, or its name
+      carries a delete/erase/clear-shaped token and the verb isn't itself a
+      read. Per spec it's only meaningful when readOnlyHint is false, so
+      read-only ops always report False.
     - ``idempotentHint``: straight from ``op.idempotent``.
     """
     read_only = op.read_only
     group, _, verb = op.name.partition(".")
     name_tokens = set(group.split("_")) | set(verb.replace(".", "_").split("_"))
-    destructive = (
-        not read_only
-        and bool(name_tokens & _DESTRUCTIVE_NAME_TOKENS)
+    named = (
+        bool(name_tokens & _DESTRUCTIVE_NAME_TOKENS)
         and verb.replace(".", "_").split("_")[0] not in _READ_SHAPED_VERBS
     )
+    destructive = not read_only and (op.destructive or named)
     return {
         "readOnlyHint": read_only,
         "destructiveHint": destructive,
@@ -338,27 +341,46 @@ def _tool_annotations(op: Operation) -> dict[str, bool]:
     }
 
 
-# The identity arguments an assistant read lists: the other toolsets hide them, since the
-# caller's own identity fills in, but the assistant writes nothing and reads other writers'
-# rows, so it names the row a search hit showed it.
+# The identity arguments an assistant read lists: the other toolsets list them only on
+# `memory.get`, to follow a hit's `next`, and fill them elsewhere with the caller's own
+# identity. The assistant writes nothing and reads other writers' rows, so it names the
+# row a search hit showed it. Its results are not lean, so a hit on
+# a row of loom.memory carries its writer's `agent` and its `session_id`, also when it is
+# served whole. Its `user_id` is empty unless the pool's point read fills it, and a hit
+# served short names it in `next`. A shared hit's `agent` is `_shared`: memory.get reads
+# no shared copy, so a read named by it misses, then falls back to the key's row under any
+# agent of the caller's user.
 _ASSISTANT_IDENTITY_ARGS: dict[str, str] = {
     "agent": "The agent the read is about: a search hit's `agent` names its row's writer.",
     "user_id": "The user the row belongs to: a search hit's `user_id`.",
     "session_id": "The session the row belongs to: a search hit's `session_id`.",
 }
 
+# The identity arguments `memory.get` lists on every other toolset, for the call a search
+# hit's `next` names. Each names only what `next` carries: a lean result drops a hit's
+# `session_id`, a hit's `user_id` is empty unless the pool's point read fills it, and a
+# shared hit's `agent` is `_shared`, which memory.get does not read.
+_NEXT_IDENTITY_ARGS: dict[str, str] = {
+    "agent": "The agent the read is about, as a search hit's `next` names it.",
+    "user_id": "The row's user, as a search hit's `next` names it.",
+    "session_id": "The row's session, as a search hit's `next` names it.",
+}
 
-def _with_identity(schema: dict[str, Any], op: Operation) -> dict[str, Any]:
-    """`schema` with the op's identity arguments listed again, for a memory or mentor read.
-    A code read's identity is the code plane's, and a namespace read's user narrows only
-    under its own `read_scope`, so neither lists them."""
+
+def _with_identity(
+    schema: dict[str, Any], op: Operation, descriptions: dict[str, str]
+) -> dict[str, Any]:
+    """`schema` with the op's identity arguments listed again, each with its text in
+    `descriptions`, for a memory or mentor read. A code read's identity is the code plane's,
+    and a namespace read's user narrows only under its own `read_scope`, so neither lists
+    them."""
     props = schema.get("properties")
     if not isinstance(props, dict) or not op.name.startswith(("memory.", "mentor.")):
         return schema
     fields = op.input_model.model_fields
     named = {
         arg: {"type": "string", "description": text}
-        for arg, text in _ASSISTANT_IDENTITY_ARGS.items()
+        for arg, text in descriptions.items()
         if arg in fields
     }
     if not named:
@@ -412,7 +434,8 @@ def listed_tool_names(toolset: str | None, schema_profile: str | None = None) ->
     from server.settings import settings
 
     resolved = resolve_toolset(toolset, settings.mcp_toolset)
-    return _listing(resolved, plane=listing_plane(resolved, schema_profile))[1]
+    plugin = plugin_listing(resolved, schema_profile)
+    return _listing(resolved, plane=listing_plane(resolved, schema_profile), plugin=plugin)[1]
 
 
 def name_ops_for_toolset(text: str, toolset: str | None, schema_profile: str | None = None) -> str:
@@ -465,24 +488,29 @@ def _tool_names(ops: list[Operation], resolved: str) -> set[str]:
     return names if is_assistant(resolved) else names | SYNTHETIC_TOOL_NAMES
 
 
-def _listing(resolved: str, *, plane: str) -> tuple[list[Operation], set[str]]:
+def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation], set[str]]:
     """The registry ops a `tools/list` on a resolved toolset describes, and every
     tool name it shows. ``plane`` is the connection's `listing_plane`: `code` lists
-    the code tools alone, `memory` every tool but those."""
-    ops = listed_ops(resolved)
+    the code tools alone, `memory` every tool but those. ``plugin`` is its
+    `plugin_listing`: the `coding` roster without the ops the plugin's hooks run
+    where it lists that plane, and no `loom_activate`, whose profile the
+    `initialize` instructions carry."""
+    ops = listed_ops(resolved, hook_ops=plugin_hook_ops(plane) if plugin else frozenset())
     if plane == "code":
         ops = [op for op in ops if op.name.startswith("code.")]
         return ops, {op.mcp_tool_name for op in ops}
     if plane == "memory":
         ops = [op for op in ops if not op.name.startswith("code.")]
-    return ops, _tool_names(ops, resolved)
+    names = _tool_names(ops, resolved)
+    return ops, names - {_LOOM_ACTIVATE_TOOL_NAME} if plugin else names
 
 
-def listed_ops(toolset: str | None) -> list[Operation]:
+def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -> list[Operation]:
     """The registry ops a `tools/list` on ``toolset`` (the per-request
     ``?toolset=`` value, resolved against the deployment's) lists, in registry
     order. The listing and the primer both read it, so the primer never names
-    a tool the connection does not list."""
+    a tool the connection does not list. ``hook_ops`` are the ops a coding-agent
+    plugin's hooks run (`plugin_hook_ops`), which its `coding` roster leaves out."""
     from server.operations.toolsets import listed_under_all
     from server.settings import settings
 
@@ -498,7 +526,7 @@ def listed_ops(toolset: str | None) -> list[Operation]:
     if is_assistant(toolset):
         return assistant_ops()
     code_tools = bool(settings.mcp_code_tools)
-    core_ops = curated_roster(toolset, code_tools=code_tools) or frozenset()
+    core_ops = curated_roster(toolset, code_tools=code_tools, hook_ops=hook_ops) or frozenset()
     # The code tools are the coding tier's point: listed there regardless of
     # the deployment flag. Everywhere else the flag phase-gates them (they
     # stay HTTP/SDK-only until the eval gate passes and the deployment flips
@@ -528,26 +556,18 @@ def listed_ops(toolset: str | None) -> list[Operation]:
     return out
 
 
-def on_demand_upfront() -> set[str]:
-    """The ops a plugin connection that asks for on-demand loading still gets upfront
-    when the deployment names no list of its own: the pre-edit read, on a request
-    bound to a repository. The plugin's instruction block names that call for
-    definitions the agent can name, and an agent skips a call whose schema it has to
-    load. A request with no repository header comes from a checkout the index does
-    not hold, where setup writes no block: it loads nothing."""
-    return {"code.edit_context"} if current_code_scope() is not None else set()
-
-
 def _upfront_tools(configured: str, toolset: str, profile: str) -> set[str]:
     if configured.strip().casefold() != "auto":
         return {name.strip() for name in configured.split(",") if name.strip()}
     if loads_on_demand(profile):
-        return on_demand_upfront()
+        # Nothing asks this plugin's session for a first Loom call: no schema is
+        # read on every request of a session that may never make one.
+        return set()
     if toolset == "coding":
         # Outside the compact shapes the instructions send a definition lookup to
         # code.symbol, so it loads with the pre-edit read and literal search.
         names = {"code.edit_context", "code.grep"}
-        if profile in PLUGIN_SCHEMA_PROFILES:
+        if names_plugin_profile(profile):
             # A plugin connection that does not ask for on-demand loading may come
             # from a project whose instruction block names the search as a task's
             # first lookup: an agent skips a call whose schema it has to load.
@@ -626,6 +646,21 @@ def code_only_listing(toolset: str | None, schema_profile: str | None) -> bool:
     return listing_plane(toolset, schema_profile) == "code"
 
 
+def plugin_listing(toolset: str | None, schema_profile: str | None) -> bool:
+    """Whether this is a coding-agent plugin's connection: its URL names the plugin
+    profile, in any mode, on a toolset with a `coding` part. Its hooks hand the
+    session the context pack and write its working-memory note, and its
+    `initialize` instructions are one paragraph and the profile (`mcp_primer`), so
+    the listing leaves out the tools that do the same, `loom_activate` among them,
+    and the connection declares no resource. ``schema_profile`` is the URL's own
+    value. Every tool stays callable by name, and every op through `loom_op`."""
+    from server.settings import settings
+
+    return names_plugin_profile(schema_profile) and (
+        "coding" in toolset_parts(resolve_toolset(toolset, settings.mcp_toolset))
+    )
+
+
 def lists_follow_code_scope(toolset: str | None, schema_profile: str | None) -> bool:
     """Whether this connection's lists depend on the repository header: a `coding`
     connection whose URL asks for the compact profile lists the code tools alone
@@ -641,11 +676,10 @@ def lists_follow_code_scope(toolset: str | None, schema_profile: str | None) -> 
 
 def tools_follow_loading_header(schema_profile: str | None) -> bool:
     """Whether this connection's `tools/list` depends on the request's
-    `X-Loom-Tool-Loading` header, which with the repository header decides the
-    schemas a plugin connection's listing marks to load upfront (`loads_on_demand`,
-    `on_demand_upfront`). The headers are the request's, so no shared cache may keep
-    any answer."""
-    return str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
+    `X-Loom-Tool-Loading` header, which decides the schemas a plugin connection's
+    listing marks to load upfront (`loads_on_demand`). The header is the request's,
+    so no shared cache may keep either answer."""
+    return names_plugin_profile(schema_profile)
 
 
 async def _tools_descriptor(
@@ -669,7 +703,7 @@ async def _tools_descriptor(
     descriptors: list[dict[str, Any]] = []
     plane = listing_plane(toolset, schema_profile)
     code_only = plane == "code"
-    ops, listed = _listing(toolset, plane=plane)
+    ops, listed = _listing(toolset, plane=plane, plugin=plugin_listing(toolset, schema_profile))
     writes = routes_writes(toolset)
     for op in ops:
         custom = _curated_description(toolset, op.name)
@@ -705,12 +739,22 @@ async def _tools_descriptor(
             input_schema = _without(
                 input_schema, set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS
             )
-            input_schema = _with_identity(input_schema, op)
+            if isinstance(input_schema.get("properties"), dict):
+                input_schema["properties"] = capped_list_properties(
+                    op.name, input_schema["properties"]
+                )
+            input_schema = _with_identity(input_schema, op, _ASSISTANT_IDENTITY_ARGS)
+        elif op.name == "memory.get":
+            # A search hit's `next` names the row's agent, user and session: one key holds a
+            # row per writer and session, and the key alone reads the newest. The field
+            # descriptions say to pass them: a compact profile keeps one sentence of each
+            # and drops the tool description's ARGS line.
+            input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
             input_schema = _without(
                 input_schema,
                 _PLUGIN_GREP_OMITTED_ARGS
-                if profile in PLUGIN_SCHEMA_PROFILES
+                if names_plugin_profile(profile)
                 else _CODE_ONLY_GREP_OMITTED_ARGS
                 if code_only
                 else _COMPACT_CODING_GREP_OMITTED_ARGS,
@@ -864,6 +908,11 @@ def _instructions_due(session_id: str, *, now: float | None = None) -> bool:
     return True
 
 
+def _next_step(hit: dict[str, Any]) -> str:
+    guidance = hit.get("use_guidance")
+    return str(guidance.get("next_step") or "") if isinstance(guidance, dict) else ""
+
+
 def _memory_section_lines(
     memory: dict[str, Any],
     mem_hits: list[dict[str, Any]],
@@ -919,8 +968,10 @@ def _memory_section_lines(
         ns_label = h.get("namespace") or "-"
         code = code_change.hit_note(h)
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
+        rest = rest_mark(h)
         out.append(
-            f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {excerpt[:200]}"
+            f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {excerpt[:200]}{rest}"
+            + (f" [use: {step}]" if (step := _next_step(h)) else "")
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
         )
     return out
@@ -980,7 +1031,14 @@ def search_answer(
         for h in know_hits[:top_k]:
             uri = h.get("source_uri") or "-"
             excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
-            lines.append(f"  - [{uri}] {excerpt}".rstrip())
+            guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
+            # The document's title, link and source date, then the passage.
+            shown = " ".join(part for part in (document_part(h), excerpt) if part)
+            lines.append(f"  - [{uri}] {shown}".rstrip() + guidance)
+            if synced := h.get("synced_from"):
+                # An imported copy (an assigned source's upload or an MCP worker copy):
+                # how old its text may be, and the id that reads the current document.
+                lines.append(f"    {imported_line(synced, _now())}")
     if conv_hits:
         lines.append("\nConversation hits:")
         for h in conv_hits[:top_k]:

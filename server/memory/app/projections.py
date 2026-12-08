@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -23,6 +23,7 @@ from server.core.ch_params import chunks
 from server.core.ch_writes import async_insert_settings, committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import sha256_value
+from server.core.repo_base import query_all_sliced
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import conflicts as _conflicts
 from server.memory.app import graph_write_marks
@@ -150,6 +151,7 @@ async def write_entity_edges(
     entity_map: dict[str, str] | None = None,
     wait_visible: bool = True,
     dedup_token: str = "",
+    linked: Collection[tuple[str, str]] = (),
 ) -> None:
     """Emit pairwise entity edges + edge-to-memory rows per entry, and the row links
     (`entity_edge_rows`) of an entry whose result names its row.
@@ -160,7 +162,9 @@ async def write_entity_edges(
     Fail-open. `wait_visible` (the default) acks only once the async-insert
     buffer has flushed, so the rows are readable before the graph write mark
     the insert leaves is recorded. `bulk_set` pays nothing for it: its
-    triples, awaited beside its edges, wait already.
+    triples, awaited beside its edges, wait already. `linked`: the pairs the
+    one entry's row already links at its value. They count toward the cap and
+    get no row: a second observation would add to their weight.
     """
     now = naive_utc_now()
     edges: list[dict[str, Any]] = []
@@ -198,6 +202,9 @@ async def write_entity_edges(
                 if pair_count >= _MAX_PAIRS_PER_MEMORY:
                     break
                 a, b = ents[i], ents[i + offset]  # sorted, so a <= b
+                pair_count += 1
+                if (a, b) in linked:
+                    continue
                 edges.append(
                     entity_edge_row(
                         input.org,
@@ -223,7 +230,6 @@ async def write_entity_edges(
                     edge_rows.append(
                         edge_row_link(input, result.memory_id, value_sha256(entry), (a, b))
                     )
-                pair_count += 1
 
     if not edges:
         return
@@ -1174,15 +1180,11 @@ def held_pairs_ctes(pairs: str = "{pairs:Array(Tuple(String, String))}") -> str:
         FROM rowed AS r
         INNER JOIN keyed_rows AS m ON r.memory_id = m.memory_id
     ),
-    held AS (
-        SELECT entity_a, entity_b FROM rowed
-        WHERE (memory_id, content_sha256) IN (
-            SELECT memory_id, content_sha256 FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_id IN (SELECT memory_id FROM rowed)
-              AND {EDGE_HOLDER_SQL})
-        UNION ALL
-        SELECT k.entity_a AS entity_a, k.entity_b AS entity_b
+    -- The pairs a row with no edge link of its own holds by its key's link, with the row
+    -- and the value it holds them at.
+    held_by_key AS (
+        SELECT u.memory_id AS memory_id, u.content_sha256 AS content_sha256,
+               k.entity_a AS entity_a, k.entity_b AS entity_b
         FROM keyed AS k
         INNER JOIN unlinked AS u ON k.memory_key = u.memory_key
         LEFT JOIN first_written AS f
@@ -1193,10 +1195,53 @@ def held_pairs_ctes(pairs: str = "{pairs:Array(Tuple(String, String))}") -> str:
            OR (k.seen_at >= f.at
                AND (k.memory_key, k.entity_a, k.entity_b) NOT IN (
                    SELECT memory_key, entity_a, entity_b FROM linked))
+    ),
+    held AS (
+        SELECT entity_a, entity_b FROM rowed
+        WHERE (memory_id, content_sha256) IN (
+            SELECT memory_id, content_sha256 FROM loom.memory FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND memory_id IN (SELECT memory_id FROM rowed)
+              AND {EDGE_HOLDER_SQL})
+          -- The values whose links to the pairs asked about a drop is deleting hold none
+          -- of them. Their links stay in `linked`, so no other row of their key holds a
+          -- pair by its key link.
+          AND (memory_id, toString(content_sha256))
+              NOT IN {{dropped_versions:Array(Tuple(UUID, String))}}
+        UNION ALL
+        SELECT entity_a, entity_b FROM held_by_key
     )"""
 
 
 _HELD_PAIRS_CTES = held_pairs_ctes()
+
+
+async def pairs_held_by_key(
+    ch: Any, *, org: str, namespace: str, pairs: list[tuple[str, str]], rows: list[str]
+) -> set[tuple[str, str, str]]:
+    """Of `pairs`, those a row of `rows` (ids) holds now by its key's link alone, having
+    no edge link of its own (`held_by_key`): (memory_id, entity_a, entity_b)."""
+    found = await query_all_sliced(
+        ch,
+        f"""
+        WITH {_HELD_PAIRS_CTES}
+        SELECT DISTINCT toString(memory_id) AS id, entity_a, entity_b
+        FROM held_by_key
+        WHERE memory_id IN {{rows:Array(UUID)}}
+        SETTINGS select_sequential_consistency = 1
+        """,
+        {
+            "org": org,
+            "ns": namespace,
+            "pairs": sorted(set(pairs)),
+            "rows": rows,
+            "skip_versions": [],
+            "dropped_versions": [],
+            "edge_links": EDGE_ROW_LINKS_MIGRATION,
+        },
+        "pairs",
+    )
+    return {(str(r["id"]), str(r["entity_a"]), str(r["entity_b"])) for r in found}
 
 
 def as_bulk_write(
@@ -1235,11 +1280,14 @@ async def end_edges(
     ends: list[tuple[str, str, datetime]],
     open_only: bool = False,
     skip_versions: Sequence[tuple[str, str]] = (),
+    dropped_versions: Sequence[tuple[str, str]] = (),
 ) -> list[str]:
     """End each edge (entity_a, entity_b, end) still valid after its `end` (only open ones
     with `open_only`) unless a live row still names both entities (`_HELD_PAIRS_CTES`);
-    the values `skip_versions` hold nothing while their row is 'high'. The UPDATE stamps
-    what it ends with the close's id, and the ids come back for `reopen_closed_by`."""
+    the values `skip_versions` hold nothing while their row is 'high', and the values
+    `dropped_versions` hold none of these pairs: the caller deletes their links to them
+    next. The UPDATE stamps what it ends with the close's id, and the ids come back for
+    `reopen_closed_by`."""
     close_ids = []
     for part in chunks(ends):
         close_id = await _end_edges_slice(
@@ -1249,6 +1297,7 @@ async def end_edges(
             ends=part,
             open_only=open_only,
             skip_versions=skip_versions,
+            dropped_versions=dropped_versions,
         )
         if close_id:
             close_ids.append(close_id)
@@ -1263,6 +1312,7 @@ async def _end_edges_slice(
     ends: list[tuple[str, str, datetime]],
     open_only: bool,
     skip_versions: Sequence[tuple[str, str]],
+    dropped_versions: Sequence[tuple[str, str]],
 ) -> str:
     """`end_edges` for edges whose pairs bind as one parameter; the id it stamped on the
     open edges it ended, or "" when it ended none."""
@@ -1271,6 +1321,7 @@ async def _end_edges_slice(
         "org": org,
         "ns": namespace,
         "skip_versions": sorted(skip_versions),
+        "dropped_versions": sorted(dropped_versions),
         "pairs": [(a, b) for a, b, _end in ends],
         "ends": [end.replace(microsecond=0) for _a, _b, end in ends],
         "edge_links": EDGE_ROW_LINKS_MIGRATION,

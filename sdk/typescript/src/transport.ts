@@ -42,6 +42,7 @@ import {
   LoomError,
   NETWORK_ERROR_CODE,
   NEVER_RETRIED,
+  PastTimeNotAnswered,
   RateLimited,
   TimeoutError,
 } from "./errors.js";
@@ -91,7 +92,10 @@ export interface TransportOptions {
   apiKey?: string;
   /** A credential fetched per request (a bot's `MachineLogin`, a `StoredLogin`); not with `apiKey`. */
   tokenProvider?: TokenProvider;
-  /** Per-call timeout, on each attempt: the wait for the token and then for the response; overridable per request. Default 60 s. */
+  /**
+   * Per-call timeout, on each attempt: the wait for the token and then for the response; overridable per request.
+   * Default 60 s; while unset, an op whose spec names a `clientTimeoutMs` gets that. Set, it applies to every op.
+   */
   timeoutMs?: number;
   /** The retry policy; every field optional, validated by name. */
   retry?: RetryOverride;
@@ -125,15 +129,53 @@ export interface CallOptions {
   /** Sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`, `_` or `-` (the form the
    *  server keeps); otherwise a random id is sent, so the logs and the server name one id. */
   requestId?: string;
+  /** The run this call belongs to, sent as `X-Loom-Run-Id`: the server names it on the call's
+   *  ledger row, which is the only way to name a run on an op whose input has no `run_id`.
+   *  A label, never a filter. Not sent for `""`, `"-"`, or an id that is not a header value
+   *  (a character outside printable ASCII). */
+  runId?: string;
   signal?: AbortSignal;
   /** Per-call retry override; `{ maxAttempts: 1 }` disables retries for this call. */
   retry?: RetryOverride;
+}
+
+/** `runId` as an `X-Loom-Run-Id` value, or `undefined` when it names no run or cannot be a
+ *  header value: a label never fails the call it is on. */
+function runLabel(runId: string | undefined): string | undefined {
+  const id = (runId ?? "").trim();
+  return id && id !== "-" && /^[\x20-\x7e]+$/.test(id) ? id : undefined;
 }
 
 export interface RateState {
   limit: number;
   remaining: number;
   resetAtMs: number;
+}
+
+/**
+ * Throw `PastTimeNotAnswered` when the request asked the op for another time and the
+ * answer has no coverage block: a server that did not read the time field served
+ * today's state. An op whose answer never carries the block is not checked.
+ */
+function requireCoverage(op: string, body: unknown, result: CallResult<unknown>): void {
+  const spec = OP_BY_NAME[op as OpName];
+  if (!spec?.timeFields || !spec.coverageField) return;
+  const asked = (body ?? {}) as Record<string, unknown>;
+  const sent = spec.timeFields.filter((f) => asked[f] !== undefined && asked[f] !== null);
+  const answer = (result.data ?? {}) as Record<string, unknown>;
+  const block = answer[spec.coverageField];
+  if (sent.length === 0 || (block !== undefined && block !== null)) return;
+  throw classed(
+    new PastTimeNotAnswered(
+      `${op} was sent ${sent.join(", ")} and its answer carries no ${spec.coverageField}: the server that ` +
+        "answered did not read the time field and served today's state. Send the request again; " +
+        "during a rolling upgrade an older build answers this way.",
+      sent,
+      { op, status: result.status, requestId: result.requestId },
+    ),
+    "dependency",
+    true,
+  );
 }
 
 /** One successful call with the metadata the server sent. */
@@ -191,8 +233,10 @@ export class Transport {
   #provider: TokenProvider | undefined;
   /** Every non-credential header sent with each request. */
   private readonly headers: Record<string, string>;
-  /** Configured attempt timeout, also bounding durable Session state barriers. */
+  /** Each attempt's timeout, but for an op with a `clientTimeoutMs` while `timeoutMs` is unset; it also bounds durable Session state barriers. */
   readonly timeoutMs: number;
+  /** `timeoutMs` was not given, so an op's own `clientTimeoutMs` applies. */
+  private readonly timeoutUnset: boolean;
   /** The resolved retry policy. */
   readonly retry: RetryPolicy;
   readonly log: Logger;
@@ -233,6 +277,7 @@ export class Transport {
     this.consumer = opts.consumer ?? "";
     if (opts.onBehalfOf) this.headers["X-Loom-On-Behalf-Of"] = opts.onBehalfOf;
     this.timeoutMs = opts.timeoutMs ?? 60_000;
+    this.timeoutUnset = opts.timeoutMs === undefined;
     this.retry = resolveRetryPolicy(DEFAULT_RETRY_POLICY, opts.retry);
     this.log = resolveLogger(opts.logger, opts.logLevel);
     this.ratelimitMaxWaitMs = Math.max(0, (opts.ratelimitMaxWaitS ?? 15) * 1000);
@@ -284,8 +329,10 @@ export class Transport {
   }
 
   /** `post`, returning the body with the response metadata. */
-  postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
-    return this.send<T>("POST", op, body, opts);
+  async postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
+    const result = await this.send<T>("POST", op, body, opts);
+    requireCoverage(op, body, result);
+    return result;
   }
 
   /** GET `{baseUrl}/v1/{path}`: a read, so retried like a read-only op. */
@@ -416,6 +463,8 @@ export class Transport {
       );
     }
     headers["X-Request-Id"] = requestId;
+    const run = runLabel(opts.runId);
+    if (run) headers["X-Loom-Run-Id"] = run;
     const isGet = method === "GET";
     if (isGet) delete headers["Content-Type"];
     const spec = isGet ? undefined : OP_BY_NAME[op as OpName];
@@ -442,6 +491,7 @@ export class Transport {
       automatic: opts.capture !== undefined,
       idempotent: isGet || spec?.idempotent === true,
       deduplicated: spec?.idempotent === true && !spec.readOnly,
+      timeoutMs: opts.timeoutMs ?? (this.timeoutUnset ? spec?.clientTimeoutMs : undefined) ?? this.timeoutMs,
       startedAt: this.now(),
       sent: 0,
       bearer: "",
@@ -595,8 +645,7 @@ export class Transport {
   }
 
   private async postWithRetries<T>(ctx: AttemptContext): Promise<CallResult<T>> {
-    const { op, method, url, payload, headers, opts, policy } = ctx;
-    const timeoutMs = opts.timeoutMs ?? this.timeoutMs;
+    const { op, method, url, payload, headers, opts, policy, timeoutMs } = ctx;
     const requestId = headers["X-Request-Id"] ?? "";
     let sleptMs = 0;
     const budgetLeft = () => policy.totalBackoffBudgetMs - sleptMs;
@@ -811,6 +860,8 @@ interface AttemptContext {
   idempotent: boolean;
   /** The server dedups its Idempotency-Key (idempotent, not read-only): a timeout may be retried. */
   deduplicated: boolean;
+  /** Per attempt: the call's own, the op's while the client set none (`clientTimeoutMs`), or the client's. */
+  timeoutMs: number;
   startedAt: number;
   /** HTTP attempts sent so far, across every 429 pacing round. */
   sent: number;

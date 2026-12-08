@@ -14,6 +14,7 @@ from server.tracker.app import github_feed as app
 from server.tracker.app import linear_feed
 from server.tracker.domain import linear_feed as domain
 from server.tracker.domain.github_feed import FeedInputError
+from tests.unit.ch_fake import RecordingCH
 
 OWNER = "00000000-0000-0000-0000-000000000001"
 TARGET = "00000000-0000-0000-0000-000000000002"
@@ -435,3 +436,106 @@ async def test_sync_reads_a_first_linear_configure_landing_between_its_reads(env
         "comments",
     ]
     assert env.row["available"] == 1
+
+
+def _record(env):
+    """The record's client for the document statements: its issues and comments are the
+    rows the turns published, and its documents the rows they inserted."""
+    ch = RecordingCH()
+
+    def published(table, key):
+        rows = {}
+        for name, items, _identity, _repo in env.records:
+            if name == table:
+                rows |= {row[key]: row for row in items}
+        return [row for _key, row in sorted(rows.items())]
+
+    def among(table, key, column, named="numbers"):
+        return lambda sql, params: [
+            row for row in published(table, key) if row[column] in params[named]
+        ]
+
+    def public(sql, params):
+        stored = {row["number"]: row for row in ch.inserted("feed_documents")}
+        numbers = sorted(n for n, row in stored.items() if not row["is_private"])
+        return [{"number": n} for n in numbers if n > params["after"]][: params["limit"]]
+
+    ch.on("FROM feed_issues FINAL", among("feed_issues", "number", "number"))
+    # The comments of an issue are read as keys by issue number, then as rows by key.
+    comments = "feed_comments", "comment_id"
+    ch.on("SELECT comment_id FROM feed_comments FINAL", among(*comments, "item_number"))
+    ch.on("FROM feed_comments FINAL", among(*comments, "comment_id", "ids"))
+    ch.on("AS now_ms", lambda sql, params: [{"now_ms": len(ch.calls), "prior_ms": 0}])
+    ch.on("SELECT number FROM feed_documents FINAL", public)
+    return ch
+
+
+@pytest.mark.asyncio
+async def test_a_version_4_record_holds_a_linear_teams_issues_as_private_documents(
+    env, monkeypatch
+):
+    await configure()
+    env.version = 4
+    ch = _record(env)
+    issues = [
+        dict(
+            number=2,
+            title="kept",
+            description="Issue body",
+            createdAt=stamp(0),
+            updatedAt=stamp(9),
+            team={"id": TEAM},
+        ),
+        dict(
+            number=3,
+            title="gone",
+            description="Trashed body",
+            trashed=True,
+            createdAt=stamp(0),
+            updatedAt=stamp(8),
+            team={"id": TEAM},
+        ),
+    ]
+    reply = dict(
+        id="3a2b1c0d-1111-4222-8333-444455556666",
+        body="reply",
+        user={"displayName": "Ada"},
+        createdAt=stamp(1),
+        updatedAt=stamp(7),
+        issue={"number": 2, "team": {"id": TEAM}},
+    )
+    scans = [Batch(issues, True), Batch([reply], True), Batch([], True), Batch([], True)]
+    monkeypatch.setattr(linear_feed.client, "pages", AsyncMock(side_effect=scans))
+    turn = dict(org="team", owner_uuid=OWNER, repo="acme/ENG", allowed_repos={"acme/ENG"})
+    assert await app.sync(ch, **turn) == {"items": 2, "comments": 1}
+    written = ch.inserted("feed_documents")
+    # The items stream composes both issues; the comments stream composes issue 2 again.
+    assert [row["number"] for row in written] == [2, 3, 2]
+    first, gone, live = written
+    assert first["body"] == "kept\nState: open.\n\nIssue body"
+    assert live["body"] == first["body"] + "\n\nAda commented at 2025-01-02T00:00:01Z:\nreply"
+    assert (live["item_id"], live["title"], live["deleted"]) == ("acme/ENG#2", "kept", 0)
+    assert live["link"] == "https://linear.app/acme/issue/ENG-2"
+    # A trashed issue's row is a deleted document with no text.
+    assert (gone["item_id"], gone["title"], gone["body"], gone["labels"], gone["deleted"]) == (
+        "acme/ENG#3",
+        "",
+        "",
+        [],
+        1,
+    )
+    for row in written:
+        assert (row["is_private"], row["visibility_checked_at"]) == (1, NOW)
+        assert (row["actor"], row["source_class"]) == ("process:tracker-linear-feed", "imported")
+        assert (row["org"], row["repository"]) == ("team", "acme/ENG")
+    # Each stream's publication looks for documents stored public. It finds none, so no
+    # statement reads a body to write a document again.
+    looked = "SELECT number FROM feed_documents FINAL"
+    assert len(ch.statements(looked)) == 2
+    assert not ch.statements("INSERT INTO feed_documents")
+    # A second private turn with nothing changed writes no document.
+    assert await app.sync(ch, **turn) == {"items": 0, "comments": 0}
+    assert ch.inserted("feed_documents") == written
+    assert len(ch.statements(looked)) == 4
+    assert not ch.statements("INSERT INTO feed_documents")
+    assert not ch.unused_routes()

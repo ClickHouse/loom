@@ -42,6 +42,9 @@ class _StubRepo:
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserts.append((table, rows))
 
+    async def set_state(self, *_: Any, **__: Any) -> None:
+        return None
+
     def file_rows(self) -> list[dict[str, Any]]:
         return [r for t, rows in self.inserts if t == "code_files" for r in rows]
 

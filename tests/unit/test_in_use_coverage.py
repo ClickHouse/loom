@@ -26,6 +26,7 @@ _TRANSIENT = "a short-lived claim or projection in Keeper"
 EXEMPT: dict[str, str] = {
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.namespaces": "the registry row, which every path reads before the check",
+    "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
     "loom.analysis_canary": "the analysis probe's one row, at org '' and namespace '', a scope no tenant uses",
     # derived
     "loom.chunk_supersessions": _DERIVED,
@@ -81,6 +82,11 @@ EXEMPT: dict[str, str] = {
     "loom.memory_schemas": _CONFIG,
     "loom.memory_schema_fields": _CONFIG,
     "loom.profile_schemas": _CONFIG,
+    "loom.memory_copy_rules": (
+        "a rule a later owner of the name finds is inert: only its owner runs it, with the "
+        "roles a copy by hand needs, it writes proposals the namespace's administrators "
+        "decide, and any administrator deletes it"
+    ),
     # the code index
     **{
         f"loom.{t}": _CODE

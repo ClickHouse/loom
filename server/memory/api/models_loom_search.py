@@ -9,16 +9,23 @@ and the SDKs the op returns the assembled sections as they are.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     StrictBool,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
     model_serializer,
+    with_config,
 )
+from typing_extensions import TypedDict
+
+from server.memory.domain.use_guidance import UseGuidance
 
 
 class SearchInput(BaseModel):
@@ -40,6 +47,10 @@ class SearchInput(BaseModel):
     top_k: int = Field(default=5, ge=1, le=100)
     # Tag filter for the memory and knowledge legs; profile and conversations ignore it.
     tags: list[str] = Field(default_factory=list)
+    # The first page's memory rows whose `kind:<name>` tag names one of these come first,
+    # around the rows that keep their places (the home fact that leads, rows placed by
+    # something other than rank), each group in rank order; empty = rank order.
+    kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Memory, knowledge, profile and conversation scope: `this` reads the addressed
     # namespace; `all_mine` (default) adds readable memory-kind namespaces.
     # Tracker search independently reads authorized tracker namespaces.
@@ -48,8 +59,8 @@ class SearchInput(BaseModel):
     # empty = the server's defaults.
     recipe: Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"] = ""
     # What each memory hit carries: `excerpt` (the first 200 characters; a decision or a
-    # constraint as stored), `full` (the stored clip), `none` (keys and scores only) or
-    # `unit` (whole values within a budget).
+    # constraint as stored), `full` (the stored clip; a `kind:summary` row its head, `next`
+    # reads the rest), `none` (keys and scores only) or `unit` (whole values within a budget).
     bodies: Literal["full", "excerpt", "none", "unit"] = "excerpt"
     # Every section unwithheld, and the ranking terms of each memory hit.
     explain: bool = False
@@ -82,12 +93,38 @@ class LiveSearchResults(BaseModel):
     results: list[LiveSearchHit] = Field(default_factory=list, max_length=10)
 
 
+def _preserve_section_order(value: Any, handler: ValidatorFunctionWrapHandler) -> dict[str, Any]:
+    parsed: dict[str, Any] = handler(value)
+    # Match the assembled response's wire order after validating newly typed fields.
+    return {key: parsed[key] for key in value if key in parsed}
+
+
+@with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))
+class SearchSectionHit(TypedDict, total=False):
+    """A plane's hit with guidance for the maintained revision it serves."""
+
+    use_guidance: UseGuidance | None
+
+
+@with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))
+class SearchSection(TypedDict, total=False):
+    """A sparse plane result including its own fields, hits and leg errors."""
+
+    results: list[Annotated[SearchSectionHit, WrapValidator(_preserve_section_order)]]
+    error: str
+
+
 class SearchOutput(BaseModel):
     """The sections, each `{"results": [...], ...}` as its plane's search
     returns it, or `{"error": ..., "results": []}` when that leg failed.
     `tracker` carries similar issues and PRs; a duplicate-check verdict leads for a
     defect report; `withheld` counts what the answer-first rules held back
     and why."""
+
+    # The search models of `memory.results`, in their order. A dumped row has lost the
+    # stored version its text came from, which the read receipt records. Private, never
+    # on the wire.
+    _memory_hits: list[Any] = PrivateAttr(default_factory=list)
 
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -97,19 +134,21 @@ class SearchOutput(BaseModel):
                 data.pop(key, None)
         return data
 
-    # Cited issue/PR matches, or a duplicate-check verdict for a scoped defect report
-    # even with no matches; absent for empty general search or an unavailable, failed
-    # or timed-out tracker leg.
+    # Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit
+    # names, or a scoped defect report's duplicate-check verdict even with no matches;
+    # absent for empty general search or an unavailable, failed or timed-out leg. A match
+    # is left out when its `url` is the hit's `source_link`; `duplicate_dropped` is absent
+    # when none was.
     tracker: dict[str, Any] | None = None
     # Ephemeral connected-source hits; absent unless the optional live leg answered.
     live: LiveSearchResults | None = None
     # The `memory.search` result plus the scoped repository's decisions, rendered as a
     # reader block, without the hits the calibration flagged below its threshold
     # (unless every hit is flagged).
-    memory: dict[str, Any] = Field(default_factory=dict)
+    memory: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # The `knowledge.search` result plus the scoped repository's documents, hits below
     # the knowledge similarity floor dropped.
-    knowledge: dict[str, Any] = Field(default_factory=dict)
+    knowledge: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # Profile sections whose label or text matches the query words, then by meaning.
     profile: dict[str, Any] = Field(default_factory=dict)
     # The `conversation.search` hits under `results`.

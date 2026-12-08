@@ -564,8 +564,7 @@ async def test_an_issue_gets_the_places_it_is_about(deployment: Deployment) -> N
         first = await bot.code.pointer_block(ISSUE, namespace="code-uploads")
     lead, *entries = block.split("\n")
     assert lead == pointers.LEAD
-    # Places to edit, in the index's order: the test and the document the answer
-    # holds are left out.
+    # Places to edit: the test and the document the answer holds are left out.
     served = deployment.answers[0]["results"]
     assert len(served) == 5
     assert any(u["path"].startswith("tests/") for u in served)
@@ -577,6 +576,7 @@ async def test_an_issue_gets_the_places_it_is_about(deployment: Deployment) -> N
     ]
     listed = [entry.split(" ")[1] for entry in entries]
     ranked = [f"{u['path']}:{u['start_line']}-{u['end_line']}" for u in served]
+    # The lead rule moves nothing in this answer: the block is in the index's order.
     assert listed == [pointer for pointer in ranked if pointer in listed]
     # Unasked, the answer is three results, and the block lists the places among them.
     assert len(deployment.answers[1]["results"]) == 3

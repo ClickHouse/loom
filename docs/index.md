@@ -66,7 +66,7 @@ See how Loom supports [shared agent memory](use-cases/agent-memory.md),
 
 ## Evaluate and contribute
 
-[Check whether Loom fits](getting-started/overview.md), [evaluate it with your workload](getting-started/evaluate.md),
+[Check whether Loom fits](getting-started/overview.md), [compare memory tools for coding agents](guides/compare-coding-agent-memory.md), [evaluate it with your workload](getting-started/evaluate.md),
 or read the [architecture](architecture/system-overview.md) and [benchmark results](benchmarks/results.md).
 Contributors can start with the [repository guide](development/repository-guide.md).
 
@@ -77,5 +77,5 @@ Contributors can start with the [repository guide](development/repository-guide.
 ## Find a quick answer
 
 Look up a term in the [glossary](glossary.md) or an answer in the [FAQ](faq.md).
-Agents can use the [documentation index](../llms.txt) or the
+Agents can use the [documentation index](https://loom.clickhouse.com/docs/llms.txt) or the
 [combined Markdown](https://loom.clickhouse.com/docs/llms-full.txt).

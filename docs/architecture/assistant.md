@@ -64,6 +64,16 @@ returned, not that every sentence is entailed by it. Each citation check records
 whether that source was returned to this answer. Support for an uncited answer derives
 from its tool receipts.
 
+History is never evidence. Text that only the caller's history holds is never a verified
+citation and never counted as support: the checks read this answer's own receipts, and
+its reads run under the answer's token against what the namespace holds now. This holds
+when the text was erased since it was first answered. An answer that repeats a citation
+from an earlier turn without reading its source is refused completion. Loom does not
+compare an answer's text with erased content, so a model can repeat words its caller
+sent it, and such an answer carries no verified citation for them
+(`tests/unit/test_native_assistant.py::test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support`,
+`tests/integration/test_assistant_history.py::test_an_erased_fact_sent_back_as_history_is_in_no_answer_or_step`).
+
 Prior-value questions read `memory.history` after locating the key. A historical
 memory citation binds the requested key to the exact version and value returned in
 that receipt; redacted rows cannot verify it. Current-value questions use current
@@ -96,11 +106,36 @@ uncertain stream is never replayed automatically. There is no fallback provider.
 ## The agent definition
 
 `server/assistant/domain/instructions.py` holds the instructions. The host selects
-bounded initial context before the first model request. Named code questions use a
-symbol lookup; conceptual code questions use code search; Loom usage questions use
-help search; counts use the analysis catalog; other questions use memory and document
-search. Additional calls are adaptive, with a shared total bound and normalized
-query deduplication. The model need not select its initial context.
+bounded initial context before the first model request. Questions about what waits
+for a decision read `namespace.worklist`, and that rule is checked before the count
+rule; one that also asks for a count or a trend reads the analysis catalog after the
+worklist, because the SQL tools are offered only with the catalog and the worklist
+counts conflicts, stale verifications and proposals alone. Named code questions use a
+symbol lookup;
+conceptual code questions use code search; Loom usage questions use help search;
+counts use the analysis catalog; other questions use memory and document search.
+Additional calls are adaptive, with a shared total bound and normalized query
+deduplication. The model need not select its initial context.
+
+An assistant call of `namespace.worklist` lists one kind at most, five rows of it, with
+every kind's total, so the widest answer stays under the default bound on one tool result
+(`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000) however many kinds the worklist holds,
+and still says how many wait. The tool's one input is `kinds`, an array of at most one
+name. A call that names no kind is sent with an empty list and answers the totals alone,
+which is what the host's first call of a "what waits" question reads; the model lists a
+kind with a second call that names it. A call that names two kinds is refused before the
+handler: over MCP with `VALIDATION_FAILED`, ledgered under the assistant's consumer, and
+in the built-in chat as an input outside the tool's schema. The worklist tool is offered
+on every question, so one the rule misses can still read it. The op has no citation form:
+a row carries a key and a version and no value, so the instructions have the model name
+it by key and version in plain words, and a memory citation written from a row refuses
+completion. What an answer says from the op counts as uncited support. A call found
+something when a kind it read has a total above 0, so an answer of totals alone is a find
+where something waits; an answer whose kinds all have a total of 0 is a miss, and a kind
+that was not read is no find. The worklist holds
+decisions that wait, not the curator's findings, so for an admin the instructions end the
+answer with one fixed sentence: "Facts reported as harmful or out of date are on the
+Review queue's Curator tab." The answer reads nothing for it.
 
 ## Loom's documentation
 
@@ -413,7 +448,11 @@ access management:
 
 A signed read of `loom.analysis_canary`, whose one row sits in a reserved scope (the
 empty org and namespace, which `insights.query` refuses as a request's scope) under a
-policy with the same key, must return that row: the policies accept the key.
+policy with the same key, must return that row: the policies accept the key. A refused
+login is named as one: the analyst user does not exist, or its password is not the one
+the replica holds. A write never changes an existing user's password, so dropping the
+user lets the next write create it. Any other error is named by its code, or its kind
+when it has none, never as a key the policies refuse.
 
 After that check, a stored entity version newer than this build's skips the remaining
 catalog and grant checks: the newer build checks its own entities. A current, older or
@@ -474,7 +513,12 @@ timestamps, counts, statuses, op names and latencies, from the memory, conflict,
 document and request-ledger tables. Memory values, document text, chunks, prompts,
 search queries and ledger arguments are left out; a question about content goes through
 `memory.search`, `memory.ask` or `knowledge.search`, which apply their own scope and
-sensitivity rules. The allowlist admits a table only when what the
+sensitivity rules. A document's row carries its `tags`, `source_link` and `dated_at`, so
+a statement counts a namespace's documents per tag, per source link or per month; its
+`metadata` and `content_preview` are left out with the text. The rows are ClickHouse's
+copy: under the Postgres memory authority a statement can miss a commit ClickHouse does
+not hold yet ([knowledge documents](storage-authority.md#knowledge-documents)). The
+allowlist admits a table only when what the
 [erasure saga](memory-architecture.md#erasure-saga) removes from it is gone for the
 analyst too: its policy carries the census live predicate of a table the saga tombstones
 (`server/erasure/store/census.py`), the saga deletes or scrubs its rows in place (as

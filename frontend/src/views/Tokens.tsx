@@ -3,10 +3,12 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon } from "@clickhouse/click-ui/Icon";
+import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   createToken,
+  isAuthDisabled,
   registerNamespace,
   revokeToken,
   type CollectionEntry,
@@ -22,7 +24,7 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { relativeTime, parseChTime } from "../lib/format";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import { canCallCodeRepos } from "../lib/canCall";
-import { Alert, ListTime, LoadingSkeleton, Tip, TipTarget } from "../components/ui";
+import { Alert, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal } from "../components/ui/Modal";
 import { IconButton } from "../components/IconButton";
@@ -30,6 +32,7 @@ import { isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
 import { COARSE_POINTER, useMedia } from "../lib/useMedia";
 import {
   CLIENTS,
+  claudePluginEndpoint,
   configPreviewText,
   FIRST_CALL_POLL_MS,
   FIRST_CALL_WAIT_MS,
@@ -180,6 +183,7 @@ export function TokensSection({
   }, [formVisible]);
 
   const [created, setCreated] = useState<TokenCreated | null>(null);
+  const setView = useStore((s) => s.setView);
   // Poll while a token made IN THIS VISIT is waiting for its first call, for at most ten
   // minutes after it was made (so a stale never-used token does not keep every later
   // visit polling forever). Sleeps while the tab is hidden.
@@ -218,6 +222,22 @@ export function TokensSection({
           <p className="text-sm text-text-muted max-w-2xl">
             A token lets an AI tool, agent or script use Loom as you, never with more access than you have. Revoke it
             here at any time.
+            {/* With sign-in off there is no person to invite: everyone reaching the server is in. */}
+            {!isAuthDisabled() && (
+              <>
+                {" "}
+                To give a person access, don't hand them a token:{" "}
+                {/* md is the sentence's 14 px; Click UI's link is inline-flex, so the comma
+                    goes in with it or the line may break before it. */}
+                <span className="whitespace-nowrap">
+                  <Link component="button" type="button" size="md" onClick={() => setView("browse")}>
+                    invite them to a namespace
+                  </Link>
+                  ,
+                </span>{" "}
+                and they sign in as themselves.
+              </>
+            )}
           </p>
           {!formVisible && (
             <Button ref={newTokenRef} type="primary" htmlType="button" iconLeft="plus" onClick={() => toggleForm(true)}>
@@ -804,6 +824,7 @@ function TokenForm({
                 {eligibleCollections.map((n) => {
                   const title = offeredTitle(n.namespace);
                   const place = collectionPlace(n.namespace, collections);
+                  const tipTitle = collectionTitleOf(n.namespace, collections, mine);
                   return (
                     <div key={n.namespace} className="flex items-center gap-2 px-3 py-1.5 text-sm">
                       <Checkbox
@@ -818,10 +839,19 @@ function TokenForm({
                           drawn whole; its tip has it whole, with its place and address. */}
                       <div className="flex-1 min-w-0 flex flex-col">
                         <TipTarget
-                          // An untitled one's title is its address: shown once.
-                          tip={[...new Set([collectionTitleOf(n.namespace, collections, mine), place, n.namespace])]
-                            .filter(Boolean)
-                            .join(" · ")}
+                          tip={
+                            <>
+                              {tipTitle}
+                              {place.length > 0 && (
+                                <>
+                                  {" · "}
+                                  <PathSteps steps={place} />
+                                </>
+                              )}
+                              {/* An untitled one's title is its address: its tip shows it once. */}
+                              {tipTitle !== n.namespace && ` · ${n.namespace}`}
+                            </>
+                          }
                           className="max-w-full self-start truncate rounded"
                         >
                           {title}
@@ -831,7 +861,7 @@ function TokenForm({
                           className="truncate text-xs text-text-muted"
                           data-collection-place
                         >
-                          {place}
+                          <PathSteps steps={place} />
                         </span>
                       </div>
                       <span className="text-xs text-text-muted shrink-0">
@@ -1213,7 +1243,7 @@ function ClientConnect({ client, token, mcpUrl }: { client: ClientId; token: str
             (chmod 600):
           </div>
           <CodeBlock
-            text={JSON.stringify({ url: mcpUrl.replace(/\/mcp$/, ""), token }, null, 2)}
+            text={JSON.stringify({ url: mcpUrl.replace(/\/mcp(?:\?.*)?$/, ""), token }, null, 2)}
             label="Copy"
             ariaLabel="Copy config.json"
           />
@@ -1221,7 +1251,7 @@ function ClientConnect({ client, token, mcpUrl }: { client: ClientId; token: str
             2. Install the plugin; it mounts the Loom tools itself and reads that file. Leave the token prompt empty.
           </div>
           <pre className="text-xs font-mono bg-surface-2 rounded-lg p-3 overflow-auto whitespace-pre-wrap">
-            {pluginInstallLines("claude-code") || ""}
+            {`${pluginInstallLines("claude-code")} --config "server_url=${claudePluginEndpoint(mcpUrl)}"`}
           </pre>
           <div className="text-xs text-text-muted leading-relaxed pt-1 border-t border-border">
             <span className="font-medium text-text">Tools only, no hooks:</span> register the server below instead. Pick

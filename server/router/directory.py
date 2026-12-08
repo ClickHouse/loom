@@ -1539,14 +1539,12 @@ def _later_configuration_refusal(
     pending: dict[str, Any] | None,
 ) -> str:
     """A later cell's pair keeps registration's bound, so a prepare rerun's body can
-    carry it, and, until the cell serves, one configured-org set; checked before the
-    placements read, as `loom cell update` checks it first. A first cell has neither."""
+    carry it, and the configured-org set it registered; checked before the placements
+    read, as `loom cell update` checks it first. A first cell has neither."""
     if row.is_first:
         return ""
     if json_exceeds((current, pending), MAX_PAIR_BYTES):
         return f"a later cell's configuration pair exceeds {MAX_PAIR_BYTES // 1024} KiB"
-    if row.state == "serving":
-        return ""
     held = (expected.values["current_fp"], expected.values["next_fp"])
     return fingerprints.org_change_refusal([*held, current, pending])
 

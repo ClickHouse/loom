@@ -3,12 +3,12 @@ name: loom-memory
 description: "Loom memory, not code. Use before writing to Loom, when the user states, decides or corrects a fact to keep, and to review what to save when a task ends. NOT for duplicate or bisect checks."
 license: Apache-2.0
 metadata:
-  version: "1.3.0"
+  version: "1.4.1"
 ---
 
 # loom-memory — write facts a future session can trust
 
-Loom version of this copy: 1.3.0
+Loom version of this copy: 1.4.1
 
 When a call this file names is refused as unknown or answers `ignored_args`,
 or the user asks whether this skill is current, read the server's `version`
@@ -22,7 +22,7 @@ a constraint, a correction — and about not poisoning the store with guesses.
 
 Not this skill: a code question is `loom-code`; "is this already reported?",
 a duplicate or a bisect check is a direct `loom_search` or
-`loom_tracker_duplicate_check` call with nothing to read first.
+`tracker.duplicate_check` call with nothing to read first.
 
 Ops are named by their dotted name. A listed one is the tool `loom_<op>`
 with dots as underscores (`memory.set` → `loom_memory_set`); one your tool
@@ -72,15 +72,18 @@ file rules" in `reference.md` for removing a wrong one.
 
 ## Writing, reading, reviewing
 
-- Read the receipt: `memory_id` and `version` mean it was saved;
-  `status: duplicate` means `duplicate_of` already holds the fact, so leave
-  both rows; `status: conflicted` names a row to revise instead.
+- Read the receipt: it was saved unless `noop` is true; a merge
+  (`noop: true`) wrote nothing: `merged_into_key` holds the fact;
+  `status: duplicate`: leave both rows; a conflict: revise as `next` says.
 - `abstain` and `below_threshold` are answers; `verified: false` or a stale
   `valid_at` means say so; a moved key answers with `canonical_key`.
 - `code_state: changed` means the code the memory is about changed after it
   was written: check the code before relying on it, then `memory.update` it.
   `unresolved` means it was renamed or removed and not followed: find it again;
   `missing` means it is gone.
+- A fact or passage that is wrong or out of date and not yours to change:
+  report it, never rewrite it ("Reporting a problem with knowledge that is
+  not yours to change" in `reference.md`).
 - Before you report done: one pass over what should outlive the session.
 
 The full shape rules, the receipt table, the end-of-task review and the

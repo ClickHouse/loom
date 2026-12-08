@@ -117,10 +117,13 @@ async def test_first_run_is_full_and_the_delta_is_applied(
     bare.mkdir()
     monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(checkout))
     monkeypatch.setattr(w.settings, "code_git_dir", str(bare))
+    monkeypatch.setattr(w.settings, "code_git_fetch_timeout_s", 7777.0)
     git_calls: list[tuple[str, ...]] = []
+    git_kwargs: list[dict[str, Any]] = []
 
     async def fake_git(cwd, *args, **kw):
         git_calls.append(args)
+        git_kwargs.append(kw)
 
     harness_calls: list[tuple[str, str]] = []
 
@@ -161,6 +164,9 @@ async def test_first_run_is_full_and_the_delta_is_applied(
     assert harness_calls == [("--full", "b" * 40)]  # no watermark: the first index is full
     assert git_calls[0][:2] == ("fetch", "--recurse-submodules=no") and str(bare) in git_calls[0]
     assert git_calls[1] == ("checkout", "--force", "b" * 40)
+    # the fetch and the forced checkout get the configured budget, not the helper default
+    assert git_kwargs[0]["timeout_s"] == 7777.0
+    assert git_kwargs[1]["timeout_s"] == 7777.0
     assert applied == ["b" * 40]
     repo.set_state.assert_awaited_with("org", "code-ts", "scip_commit_ts", "b" * 40)
 
@@ -260,3 +266,16 @@ async def test_dependency_failure_does_not_run_indexer_or_advance_watermark(monk
     harness.assert_not_awaited()
     # the only write is the failure's health record, never the watermark
     assert [c.args[2] for c in repo.set_state.await_args_list] == ["tier_health:typescript"]
+
+
+def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("NPM_TOKEN", "t0k")
+    monkeypatch.setenv("OTHER_TOKEN", "nope")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setattr(w.settings, "code_tier_env_passthrough", " NPM_TOKEN, PATH,UNSET ")
+    env = w._harness_env(tmp_path / "delta.json", (), True, _Cfg())
+    assert env["NPM_TOKEN"] == "t0k"
+    assert "OTHER_TOKEN" not in env and "UNSET" not in env
+    assert env["PATH"] != "/usr/bin", "a variable the tier sets keeps the tier's value"
+    registry = w._harness_env(tmp_path / "delta.json", (), True, _Cfg(source="registry"))
+    assert "NPM_TOKEN" not in registry

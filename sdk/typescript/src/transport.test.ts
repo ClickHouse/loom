@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   BackendUnavailable,
   INVALID_RESPONSE_CODE,
   LoomError,
   NETWORK_ERROR_CODE,
   NotFound,
+  PastTimeNotAnswered,
   RateLimited,
   TimeoutError,
   ValidationError,
@@ -316,6 +317,49 @@ describe("Transport", () => {
     expect(err.retryAfterS).toBe(30);
   });
 
+  it("gives an op with a clientTimeoutMs that bound while timeoutMs is unset, and a set timeout wins", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // A server that never answers: each attempt ends at its own timeout.
+      const hang = (_url: string, init: RequestInit) =>
+        new Promise<Response>((_, reject) =>
+          init.signal?.addEventListener("abort", () =>
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+          ),
+        );
+      const start = (op: string, timeoutMs?: number, callMs?: number) => {
+        const t = new Transport({ baseUrl: "http://loom.test/", apiKey: "k", fetch: hang, sleep, timeoutMs });
+        const state = { err: undefined as unknown };
+        const done = t.post(op, {}, { timeoutMs: callMs, retry: { retryTimeouts: "never" } }).catch((e: unknown) => {
+          state.err = e;
+        });
+        return { state, done };
+      };
+      const redact = start("memory.redact");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(redact.state.err).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(240_000);
+      await redact.done;
+      expect(redact.state.err).toBeInstanceOf(TimeoutError);
+      for (const [op, timeoutMs, callMs, bound] of [
+        ["erasure.request", undefined, undefined, 300_000],
+        ["collection.delete", undefined, undefined, 300_000],
+        ["knowledge.move", undefined, undefined, 300_000],
+        ["knowledge.restore", undefined, undefined, 300_000],
+        ["memory.redact", undefined, 5_000, 5_000],
+        ["memory.redact", 60_000, undefined, 60_000],
+        ["memory.get", undefined, undefined, 60_000],
+      ] as const) {
+        const call = start(op, timeoutMs, callMs);
+        await vi.advanceTimersByTimeAsync(300_000);
+        await call.done;
+        expect((call.state.err as Error).message).toBe(`${op}: no response within the call's ${bound} ms timeout`);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("retries a connection failure but not a timeout on a non-idempotent op", async () => {
     const { t, calls } = transport([
       { status: 0, throw: new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }) },
@@ -381,6 +425,48 @@ describe("Transport", () => {
     expect(t.rateState("memory.search")).toEqual({ limit: 10, remaining: 0, resetAtMs: 3000 });
     await t.post("memory.search", {});
     expect(s).toEqual([3000]);
+  });
+});
+
+describe("Transport answers for another time", () => {
+  const at = "2030-01-01T00:00:00Z";
+
+  it.each([
+    ["memory.get", "known_as_of", at],
+    ["memory.get", "as_of", at],
+    ["memory.get", "version", 7],
+    ["memory.get_by_id", "known_as_of", at],
+    ["memory.bulk_get", "as_of", at],
+  ])("raises when coverage is missing: %s with %s", async (op, field, value) => {
+    // An older build serves today's row and names the field in `ignored_args`.
+    const today = { found: true, value: "today's text", ignored_args: [field] };
+    const { t } = transport([{ status: 200, body: today, headers: { "X-Request-Id": "rid-1" } }]);
+    const err = await t.post(op, { memory_key: "k", [field]: value }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PastTimeNotAnswered);
+    const raised = err as PastTimeNotAnswered;
+    expect(raised.fields).toEqual([field]);
+    expect(raised.code).toBe("PAST_TIME_NOT_ANSWERED");
+    expect(raised.requestId).toBe("rid-1");
+    expect(raised.retryable).toBe(true);
+    expect(raised.message).toContain(field);
+  });
+
+  it("returns an answer that carries coverage", async () => {
+    const answer = { found: false, verdict: "no_recorded_assertion", coverage: { complete: true } };
+    const { t } = transport([{ status: 200, body: answer }]);
+    expect(await t.post("memory.get", { memory_key: "k", known_as_of: at })).toEqual(answer);
+  });
+
+  it.each([
+    // no time field: today's read carries no coverage
+    ["memory.get", { memory_key: "k" }],
+    ["memory.get", { memory_key: "k", known_as_of: null, version: undefined }],
+    // an op whose answer has no coverage block keeps its `as_of`
+    ["memory.list", { prefix: "k" }],
+    ["memory.search", { query: "q", as_of: at }],
+  ])("an op without coverage does not raise: %s", async (op, body) => {
+    const { t } = transport([{ status: 200, body: { found: true } }]);
+    expect(await t.post(op, body)).toEqual({ found: true });
   });
 });
 

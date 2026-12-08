@@ -38,6 +38,10 @@ tier and no compiler tier
 
 Each org holds at most `LOOM_CODE_SELF_SERVICE_MAX_REPOS` (20) entries.
 
+A repository added here gets none of the worker variables
+`LOOM_CODE_TIER_ENV_PASSTHROUGH` names: only the operator's `LOOM_CODE_REPOS_JSON`
+entries do, so a private registry token is never read by a repository an org member chose.
+
 Any signed-in member of an org can add a repository and becomes its first maintainer:
 a sign-in carries the `writer` role, which `code.repo.add` asks of the token itself.
 With `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a platform admin can (see
@@ -70,7 +74,7 @@ chunks carry a vector; until then `code.search` answers lexically
 | --------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings |
 | `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                      |
-| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain; it inherits remote, token, prefixes and access                                                         |
+| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain; it inherits remote, token, prefixes and access, and reuses its source's embeddings                     |
 | `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                       |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))           |
 | `code.repo.remove`          | admin  | retire a self-service index; `confirm` must equal the namespace                                                                                           |
@@ -193,7 +197,7 @@ appears in `quality_warnings` with the workers to enable:
 
 | Candidate             | Preflight in the worker environment                                                                                                                              | Worker                                       |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| C/C++                 | `scip-clang --version` (in the amd64 image); the repository's CMake configures with clang 21                                                                     | `code_scip_full`, then `code_scip_delta`     |
+| C/C++                 | `scip-clang --version` (in the amd64 image); the repository's CMake configures with clang 22                                                                     | `code_scip_full`, then `code_scip_delta`     |
 | TypeScript/JavaScript | Indexer and package managers included in Docker; native servers run `sh scripts/install-code-toolchains.sh`. Repository dependencies are prepared automatically. | `code_scip_ts_delta`                         |
 | Go                    | `scip-go --version`; `go env` succeeds for every module                                                                                                          | `code_scip_go_delta`                         |
 | Python                | `scip-python --version`; project imports resolve in its environment                                                                                              | `code_scip_py_delta`, then `code_scip_apply` |
@@ -255,3 +259,4 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 - [Overview](overview.md) and [operations by question](operations.md)
 - [Freshness](freshness.md) and [history and PRs](history-and-prs.md)
 - [Code index operations runbook](../../operations/code-index-operations.md)
+- [Index an org's repositories for its members](../../guides/code-index-for-an-org.md)

@@ -13,9 +13,12 @@ from typing import Any
 from server.code.api.models_common import _safe_path
 from server.code.app.common import repo_relative
 from server.code.app.index import symbol_forms
+from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 from server.code.domain.symbol_body import complete_source_span
 from server.code.store.index import CodeRepo
+from server.code.store.index.symbols import FUNCTION_KINDS
 from server.embedding.embedder import served_model_label
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -101,29 +104,154 @@ def _innermost(rows: list[dict[str, Any]], line: int) -> dict[str, Any] | None:
 async def _symbols_at_location(
     repo: CodeRepo, org: str, ns: str, path: str, line: int
 ) -> list[dict[str, Any]]:
-    """Innermost function span containing `path:line` (a lambda's enclosing
-    function, not the file), plus the compiler row for the same name when
-    the span came from tree-sitter: scip-clang emits single-line spans, so
-    line containment finds the tree-sitter row, and the scip row is what
-    carries edges and the tier the caller wants to see."""
-    rows = await repo.functions_for_paths(org, ns, [path], limit=2000, with_revision=True)
-    picked = _containing(rows, line)[:2]
-    out: list[dict[str, Any]] = list(picked)
-    seen = {str(r["symbol_id"]) for r in out}
-    for r in picked:
-        for s in await repo.symbols_by_name(org, ns, str(r["qualified_name"]), limit=4):
-            if str(s["symbol_id"]) not in seen:
-                seen.add(str(s["symbol_id"]))
-                out.append(s)
+    """The innermost function span containing `path:line` (a lambda, then its enclosing
+    function), one row per definition (`definitions_at_head`). Other definitions of the
+    name in other files, such as a declaration in a header, are not the code at that
+    line."""
+    return (await symbols_at_locations(repo, org, ns, [(path, line)]))[(path, line)]
+
+
+async def symbols_at_locations(
+    repo: CodeRepo, org: str, ns: str, locations: list[tuple[str, int]]
+) -> dict[tuple[str, int], list[dict[str, Any]]]:
+    """`_symbols_at_location` for several lines, one read per distinct file, at most
+    eight side by side; each file keeps the row bound of a read of it alone."""
+    paths = list(dict.fromkeys(path for path, _ in locations))
+
+    async def read_file(path: str) -> list[dict[str, Any]]:
+        return await definitions_at_head(repo, org, ns, [path])
+
+    by_path = dict(zip(paths, await gather_edit_reads(paths, read_file), strict=True))
+    return {(path, line): _containing(by_path[path], line)[:2] for path, line in locations}
+
+
+# Rows of both tiers per read statement; the parser tier sorts first, so a cut drops
+# compiler rows first.
+# not a setting: a bound on one read, not a tunable
+_FILE_DEFINITIONS = 5000
+
+
+async def definitions_at_head(
+    repo: CodeRepo, org: str, ns: str, paths: list[str]
+) -> list[dict[str, Any]]:
+    """The definitions of `paths` at the indexed head, one row per definition. The parser
+    re-reads every changed file; the compiler index runs less often. In a file the parser
+    reads, parser rows and the rows `_prefer_scip` joined (`tier_ids`) are the
+    definitions, and a compiler row left over only lends its ids (`_lent`). In a file
+    without parser rows the compiler rows are."""
+    return owning(await lent_definitions(repo, org, ns, paths, kinds=FUNCTION_KINDS))
+
+
+async def lent_definitions(
+    repo: CodeRepo, org: str, ns: str, paths: list[str], *, kinds: tuple[str, ...]
+) -> list[dict[str, Any]]:
+    """Every function row of `paths` read with its revision, compiler rows left over
+    included, after the lending of `_lent`."""
+    read = await repo.functions_for_paths(
+        org, ns, paths, limit=_FILE_DEFINITIONS, kinds=kinds, with_revision=True
+    )
+    return _lent(read)
+
+
+def owning(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows of `lent_definitions` that are definitions (`definitions_at_head`)."""
+    by_path: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_path.setdefault(str(row["path"]), []).append(row)
+    out: list[dict[str, Any]] = []
+    for here in by_path.values():
+        parsed = [row for row in here if not _is_compiler(row) or _joined(row)]
+        out += parsed or here
     return out
+
+
+def _lent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`rows` with the ids of the compiler rows `_prefer_scip` left unjoined lent to the
+    parser rows of their qualified name (`_definition_key`) in the same file. Their
+    spans, written by an older index run, may describe an older file, so they claim no
+    line; they carry the call edges. A name with one row in each tier is one definition
+    (`_twin`). A name with several definitions in a tier lends every overload's compiler
+    ids to each of its parser rows (`_with_ids`), since line numbers cannot tell which is
+    which once the file changed."""
+    parsers: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    compilers: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        if _joined(row):
+            continue
+        group = compilers if _is_compiler(row) else parsers
+        group.setdefault((str(row["path"]), _definition_key(row)), []).append(row)
+    finished: dict[int, dict[str, Any]] = {}
+    for key, named in parsers.items():
+        lenders = compilers.get(key, [])
+        if len(named) == len(lenders) == 1:
+            finished[id(named[0])] = _twin(named[0], lenders[0])
+        elif lenders:
+            finished.update((id(row), _with_ids(row, lenders)) for row in named)
+    return [finished.get(id(row)) or dict(row) for row in rows]
+
+
+# One template argument list with no list inside it; `<=>` names an operator.
+_TEMPLATE_ARGUMENTS = re.compile(r"<(?!=>)[^<>]*>")
+
+
+def _definition_key(row: dict[str, Any]) -> str:
+    """The qualified name both tiers spell alike: anonymous namespaces, the file's own
+    path and template argument lists dropped (the compiler tier scopes a file-local name
+    under `$anonymous_namespace_<path>` or, for a `static` one, under the path itself,
+    and names a member of a template without its arguments)."""
+    path = str(row.get("path") or "")
+    segments = str(row.get("qualified_name") or "").split("::")
+    name = "::".join(
+        part for part in segments if not symbol_forms.is_anonymous(part) and part != path
+    )
+    dropped = 1
+    while dropped:  # innermost first: `A<B<int>>` takes two passes
+        name, dropped = _TEMPLATE_ARGUMENTS.subn("", name)
+    return name
+
+
+def _twin(parser: dict[str, Any], compiler: dict[str, Any]) -> dict[str, Any]:
+    """One definition's two rows as one: the compiler identity, which carries the call
+    edges, with the parser's extent, commit and signature, read from the live file (a
+    compiler signature can be an overload placeholder)."""
+    return {
+        **compiler,
+        "tier_ids": list(dict.fromkeys((str(compiler["symbol_id"]), str(parser["symbol_id"])))),
+        "start_line": parser["start_line"],
+        "end_line": parser["end_line"],
+        "extent_commit": parser["extent_commit"],
+        "signature": parser.get("signature") or compiler.get("signature", ""),
+    }
+
+
+def _with_ids(parser: dict[str, Any], compilers: list[dict[str, Any]]) -> dict[str, Any]:
+    """A parser row of an overloaded name with every overload's compiler ids in
+    `overload_ids`: the call and test walks seed them (`walk_ids`), as a lookup by name
+    reaches them, while the row's own ids (`tier_ids`) stay its own, so what is measured
+    of it, such as a coverage run's lines, is its own extent."""
+    ids = [str(c["symbol_id"]) for c in compilers]
+    return {
+        **parser,
+        "overload_ids": [sid for sid in dict.fromkeys(ids) if sid != str(parser["symbol_id"])],
+    }
+
+
+def _is_compiler(row: dict[str, Any]) -> bool:
+    return str(row["tier"]) == "scip"
+
+
+def _joined(row: dict[str, Any]) -> bool:
+    """A row `_prefer_scip` made of both tiers' rows of one definition."""
+    return bool(row.get("tier_ids"))
 
 
 async def _functions_near(
     repo: CodeRepo, org: str, ns: str, path: str, line: int, *, limit: int = 10
 ) -> list[dict[str, Any]]:
     """Functions in `path` ordered by distance to `line` — the candidates
-    for a path:line lookup that landed at file scope."""
-    rows = await repo.functions_for_paths(org, ns, [path], limit=2000)
+    for a path:line lookup that landed at file scope, read as the lookup reads the file
+    (`definitions_at_head`), so a stale compiler row is not the nearest."""
+    rows = await definitions_at_head(repo, org, ns, [path])
 
     def dist(r: dict[str, Any]) -> int:
         lo, hi = int(r.get("start_line") or 0), int(r.get("end_line") or 0)
@@ -268,20 +396,28 @@ async def _file_row(repo: CodeRepo, org: str, ns: str, path: str) -> dict[str, A
     None: a failed read may only lower a verdict (to `not_covered`), never raise it."""
     try:
         rows = await repo.live_files_for_path(org, ns, path)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — a failed read only lowers the verdict
+        degradations.partial("code_index", "file_row_unread", e)
         logger.debug("file-row read skipped: %s", e)
         return None
     return rows[0] if rows else None
 
 
 def _seed_ids_of(seeds: list[dict[str, Any]]) -> list[str]:
-    """A definition both tiers hold seeds the walk under BOTH ids (`tier_ids`, carried by
-    `_prefer_scip`'s collapse): the parser's edges point at the parser id, the compiler's
-    at its own."""
-    return list(
-        dict.fromkeys(str(sid) for r in seeds for sid in (r.get("tier_ids") or [r["symbol_id"]]))
-    )
+    """Every id a walk from `seeds` seeds: each row's `walk_ids`."""
+    return list(dict.fromkeys(sid for r in seeds for sid in walk_ids(r)))
 
 
-_FILE_SYMBOL = re.compile(r"^(?P<path>[\w./+-]+\.[A-Za-z0-9]+):(?P<name>[A-Za-z_~].*)$")
-_FILE_LINE = re.compile(r"^(?P<path>[\w./+-]+\.[A-Za-z0-9]+):(?P<line>\d+)$")
+def walk_ids(row: dict[str, Any]) -> list[str]:
+    """The ids a walk from the definition `row` seeds: every tier's (`tier_ids`), and for
+    an overload row of `definitions_at_head`, its file's compiler ids of the name
+    (`overload_ids`)."""
+    own = [str(sid) for sid in row.get("tier_ids") or [row["symbol_id"]]]
+    return own + [str(sid) for sid in row.get("overload_ids") or ()]
+
+
+# A repository path, with the brackets, parentheses and `@` that route and package
+# directories use (`pages/[id]/index.ts`, `(admin)/`, `@scope/`).
+_PATH = r"(?P<path>[\w./+@()\[\]-]+\.[A-Za-z0-9]+)"
+_FILE_SYMBOL = re.compile(rf"^{_PATH}:(?P<name>[A-Za-z_~].*)$")
+_FILE_LINE = re.compile(rf"^{_PATH}:(?P<line>\d+)$")

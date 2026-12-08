@@ -141,6 +141,13 @@ async def groups_of(org: str, principal: str) -> list[str]:
     return members.get(principal, [])
 
 
+async def groups_with_members(org: str) -> frozenset[str]:
+    """The `group:<id>` principals of the org that are live and have a member, from
+    the value `groups_of` reads: a deleted or empty group appears for no member."""
+    members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
+    return frozenset(group for groups in members.values() for group in groups)
+
+
 async def _load_groups(org: str) -> dict[str, list[str]]:
     from server.core.ch import get_client, own_write_reads
 
@@ -228,6 +235,17 @@ def _capped(
     if None in ceilings:
         return None
     return min(ceilings, key=lambda r: r.value)  # type: ignore[union-attr]
+
+
+async def granted_role(org: str, subject: str, namespace: str) -> Role | None:
+    """The role `subject`'s grants give it on the shared collection `namespace`, read as
+    `roles` reads them (its own, its groups' and everyone's, there or on a collection
+    above), with no token to cap it. A failed read raises."""
+    collections = await tree(org)
+    if namespace not in collections.parent:
+        return None
+    maps = await _grant_maps(org, [subject, *await groups_of(org, subject), EVERYONE])
+    return _best(maps, collections.lineage(namespace))
 
 
 async def role(auth: AuthorizationClaims, org: str, namespace: str) -> Role | None:

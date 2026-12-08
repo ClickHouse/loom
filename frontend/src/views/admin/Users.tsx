@@ -24,7 +24,7 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { PageContainer } from "../../layout/PageContainer";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { TableSkeleton } from "../../components/Skeleton";
-import { Alert, PageHeader, TipTarget } from "../../components/ui";
+import { Alert, PageHeader, PathSteps, TipTarget } from "../../components/ui";
 import { isCollectionName } from "../../lib/namespace";
 import {
   collectionPlace,
@@ -257,7 +257,9 @@ export function Users() {
           <div className="mt-3 text-xs text-text-muted">
             To make someone a platform admin, an operator adds their login handle, or the email they sign in with over
             SSO, to <code className="code-inline text-xs">LOOM_PLATFORM_ADMINS</code> in the deployment's environment,
-            and they sign in again.
+            and they sign in again. With SSO, members of the identity provider's group named by{" "}
+            <code className="code-inline text-xs">LOOM_OIDC_PLATFORM_ADMIN_GROUP</code> sign in as platform admins too;
+            Loom does not record who is in that group, so they carry no badge here.
           </div>
         </div>
       )}
@@ -474,7 +476,19 @@ function GrantBadges({ grants, read }: { grants: AdminUserRow["grants"]; read: C
         // Titles repeat: a collection's place and address are in its tip.
         const place = collectionPlace(g.namespace, collections);
         return (
-          <TipTarget key={key} tip={place ? `${place} · ${g.namespace}` : g.namespace}>
+          <TipTarget
+            key={key}
+            tip={
+              place.length > 0 ? (
+                <>
+                  <PathSteps steps={place} />
+                  {` · ${g.namespace}`}
+                </>
+              ) : (
+                g.namespace
+              )
+            }
+          >
             {badge}
           </TipTarget>
         );

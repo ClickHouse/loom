@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -803,8 +804,10 @@ def test_adoption_worker_checks_every_five_minutes(monkeypatch: pytest.MonkeyPat
     ("cursor", "due"),
     [
         ("", True),
+        ("/2026-11-24T12:50:00+00:00", True),
         ("2026-11-23T00:00:00+00:00", True),
         ("2026-11-23T12:00:00+00:00", False),
+        ("2026-11-23T12:00:00+00:00/2026-11-24T12:50:00+00:00", False),
     ],
 )
 async def test_boot_reports_unacknowledged_windows_without_a_stagger(
@@ -863,7 +866,7 @@ async def test_snapshot_read_limit_skips_only_the_live_report(
 
     with pass_context.ensure_pass("adoption_telemetry") as ctx:
         await adoption_telemetry.run_pass()
-        assert ctx.cursor == "2026-11-23T12:00:00+00:00"
+        assert ctx.cursor == "2026-11-23T12:00:00+00:00/2026-11-24T02:55:00+00:00"
         assert ctx.outcome["snapshot"] == "read_limit"
     send.assert_awaited_once_with(
         {"auth_required": settings.auth_actually_required()}, "window_start"
@@ -980,27 +983,60 @@ async def test_delivery_retries_without_recounting_after_ack(
         with pass_context.ensure_pass("adoption_telemetry") as ctx:
             await adoption_telemetry.run_pass()
             assert ctx.outcome == {"installation_id": str(aggregate.await_args.args[2])}
-            assert ctx.cursor == "" and ctx.count == 1
+            assert ctx.cursor == "/2026-11-24T02:55:00+00:00" and ctx.count == 1
+            ctx.resume_cursor = ctx.cursor
             await adoption_telemetry.run_pass()
-            assert ctx.cursor == "2026-11-23T12:00:00+00:00"
+            assert ctx.cursor == "2026-11-23T12:00:00+00:00/2026-11-24T02:55:00+00:00"
             ctx.resume_cursor = ctx.cursor
             await adoption_telemetry.run_pass()
 
     assert len(completed) == 2 and aggregate.await_count == 2
-    assert snapshots.await_count == 3
-    assert version.await_count == 3
+    snapshots.assert_awaited_once()
+    assert version.await_count == 2
     assert completed[0].content == completed[1].content
     payload = json.loads(completed[0].content)
     assert UUID(payload["installation_id"]).version == 5
     assert payload["window_start"] == "2026-11-23T12:00:00+00:00"
 
 
+async def test_snapshot_spacing_survives_a_new_pass_and_retries_missing_ack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "adoption_telemetry_enabled", True)
+    monkeypatch.setattr(adoption_telemetry, "get_client", object)
+    monkeypatch.setattr(
+        adoption_telemetry,
+        "recorded_authority",
+        AsyncMock(return_value={"deployment_id": str(uuid4())}),
+    )
+    snapshot = AsyncMock(return_value={})
+    monkeypatch.setattr(adoption_telemetry, "domain_snapshot", snapshot)
+    send = AsyncMock(side_effect=[False, True])
+    monkeypatch.setattr(adoption_telemetry, "_send_report", send)
+    last_window = "2026-11-23T12:00:00+00:00"
+    previous_cursor = f"{last_window}/2026-11-24T02:55:00+00:00"
+    passes = [(3, 25, ""), (3, 30, ""), (3, 35, f"{last_window}/2026-11-24T03:30:00+00:00")]
+    for hour, minute, expected_cursor in passes:
+        now = datetime(2026, 11, 24, hour, minute, tzinfo=UTC)
+        monkeypatch.setattr(adoption_telemetry, "utc_now", lambda now=now: now)
+        with pass_context.ensure_pass("adoption_telemetry") as ctx:
+            ctx.resume_cursor = previous_cursor
+            await adoption_telemetry.run_pass()
+            assert ctx.cursor == expected_cursor
+
+    assert [call.args[0].minute for call in snapshot.await_args_list] == [25, 30]
+    assert [call.args[1] for call in send.await_args_list] == ["observed_at", "observed_at"]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_public_directory_assigns_each_installation_to_one_company_or_unassigned_row() -> None:
+def test_public_directory_assigns_each_installation_to_one_company_or_unassigned_row(
+    tmp_path: Path,
+) -> None:
     telemetry = ROOT / "deploy" / "telemetry"
     today = datetime.now(UTC).date()
     yesterday = today - timedelta(days=1)
     earlier = yesterday - timedelta(days=1)
+    older = today - timedelta(days=40)
     clock = f"toDateTime('{today} 01:30:00', 'UTC')"
     warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
     rows = run(
@@ -1022,7 +1058,11 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
                  2, '1.3.0', '26.1.0', NULL, 11, 11, [('mixed.example', 1, 1)], NULL, NULL,
                  NULL),
                 ('mixed', '{earlier} 00:00:00', '{earlier} 12:00:00', '{earlier}',
-                 1, '1.3.0', '26.1.0', NULL, 100, 100, [], NULL, NULL, NULL)
+                 1, '1.3.0', '26.1.0', NULL, 100, 100, [], NULL, NULL, NULL),
+                ('no-domain', '{yesterday} 00:00:00', '{yesterday} 12:00:00', '{yesterday}',
+                 2, '1.3.0', '26.1.0', true, 8, 8, [], NULL, NULL, NULL),
+                ('no-domain', '{older} 00:00:00', '{older} 12:00:00', '{older}',
+                 2, '1.3.0', '26.1.0', true, 4, 4, [], NULL, NULL, NULL)
             """,
             f"""
             INSERT INTO loom_product_analytics.adoption_domain_snapshots
@@ -1049,36 +1089,63 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
             """,
         ],
         """
-        SELECT domain, successful_requests, active_installations, active_accounts
+        SELECT domain, successful_requests, active_installations, active_accounts, length(installations) AS details
         FROM loom_product_analytics.public_adoption_domain_accounts
         WHERE range_days = 30 ORDER BY domain
         """,
+        path=tmp_path,
     )
     assert rows == [
         {
             "domain": "-",
-            "successful_requests": 394,
-            "active_installations": 5,
+            "successful_requests": 402,
+            "active_installations": 6,
             "active_accounts": None,
+            "details": 0,
         },
         {
             "domain": "company.example",
             "successful_requests": 100,
             "active_installations": 1,
             "active_accounts": 3,
+            "details": 1,
         },
         {
             "domain": "gmail.com",
             "successful_requests": 36,
             "active_installations": 1,
             "active_accounts": None,
+            "details": 1,
         },
         {
             "domain": "hotmail.com",
             "successful_requests": 12,
             "active_installations": 1,
             "active_accounts": None,
+            "details": 1,
         },
+    ]
+    reasons = run(
+        [],
+        """
+        SELECT * FROM loom_product_analytics.loom_adoption_unassigned_reasons
+        ORDER BY range_days, reason
+        """,
+        path=tmp_path,
+    )
+    assert reasons == [
+        {
+            "range_days": days,
+            "reason": reason,
+            "active_installations": installations,
+            "successful_requests": requests,
+        }
+        for days in (30, 90, 365)
+        for reason, installations, requests in [
+            ("ambiguous_domain", 2, 88),
+            ("ineligible_activity", 3, 306),
+            ("no_reported_domain", 1, 8 if days == 30 else 12),
+        ]
     ]
 
 
@@ -1088,6 +1155,7 @@ def test_public_directory_counts_users_and_reports_coverage_and_versions() -> No
     # The warehouse view uses the fixture clock, while the snapshot TTL uses real UTC.
     today = datetime.now(UTC).date()
     yesterday = today - timedelta(days=1)
+    earlier = yesterday - timedelta(days=1)
     clock = f"toDateTime('{today} 01:30:00', 'UTC')"
     warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
     [report] = run(
@@ -1112,10 +1180,10 @@ def test_public_directory_counts_users_and_reports_coverage_and_versions() -> No
                  3, '1.2.0', 'oss', '26.1.1', 'oss', '16.8', 4, 4, 4, true, NULL, [('capped.example', 1, 4)], [], NULL),
                 ('stale', '{yesterday} 12:00:00', '{today} 00:00:00', '{yesterday}',
                  3, '1.2.0', '', '26.1.0', '', '', 1, 1, 1, true, NULL, [('stale.example', 1, 1)], [], NULL),
-                ('v2-only', '{yesterday} 00:00:00', '{yesterday} 12:00:00', '{yesterday}',
-                 2, '1.2.0', '', '26.1.0', '', '', 6, 6, NULL, true, NULL, [('live.example', 1, 6)], [], NULL),
-                ('v2-only', '{yesterday - timedelta(days=1)} 12:00:00', '{yesterday} 00:00:00',
-                 '{yesterday - timedelta(days=1)}', 3, '1.2.0', '', '26.1.0', '', '', 0, 0, 0, true, 0, [], [], 4)
+                ('v2-only', '{earlier} 00:00:00', '{earlier} 12:00:00', '{earlier}',
+                 2, '1.1.0', 'cloud', '25.12.0', 'oss', '16.8', 6, 6, NULL, true, NULL, [('live.example', 1, 6)], [], NULL),
+                ('v2-only', '{earlier - timedelta(days=1)} 12:00:00', '{earlier} 00:00:00',
+                 '{earlier - timedelta(days=1)}', 3, '1.2.0', '', '26.1.0', '', '', 0, 0, 0, true, 0, [], [], 4)
             """,
             f"""
             INSERT INTO loom_product_analytics.adoption_domain_snapshots
@@ -1168,8 +1236,7 @@ def test_public_directory_counts_users_and_reports_coverage_and_versions() -> No
         (row["range_days"], row["domain"]): row
         for row in map(json.loads, report["domain_accounts"])
     }
-    # measured's signed-up users (9) plus v2-only's (4): its newest report is a half day
-    # without them, so its earlier complete day stands.
+    # The two installations contribute their own latest versions and signed-up user counts.
     for range_days, count in [(30, 13), (90, 13), (365, 13)]:
         assert accounts[range_days, "live.example"] == {
             "range_days": range_days,
@@ -1179,11 +1246,31 @@ def test_public_directory_counts_users_and_reports_coverage_and_versions() -> No
             "active_accounts": count,
             "account_reporting_installations": 2,
             "loom_version": "1.2.0",
-            "clickhouse_versions": [["", "26.1.0"], ["oss", "26.1.0"]],
-            "postgres_versions": [["cloud", "17.5"]],
+            "clickhouse_versions": [["cloud", "25.12.0"], ["oss", "26.1.0"]],
+            "postgres_versions": [["cloud", "17.5"], ["oss", "16.8"]],
             "day": yesterday.isoformat(),
-            "first_seen": yesterday.isoformat(),
+            "first_seen": earlier.isoformat(),
             "last_seen": yesterday.isoformat(),
+            "installations": [
+                {
+                    "successful_requests": 23,
+                    "active_accounts": 9,
+                    "loom_version": "1.2.0",
+                    "clickhouse": ["oss", "26.1.0"],
+                    "postgres": ["cloud", "17.5"],
+                    "first_seen": yesterday.isoformat(),
+                    "last_seen": yesterday.isoformat(),
+                },
+                {
+                    "successful_requests": 6,
+                    "active_accounts": 4,
+                    "loom_version": "1.1.0",
+                    "clickhouse": ["cloud", "25.12.0"],
+                    "postgres": ["oss", "16.8"],
+                    "first_seen": earlier.isoformat(),
+                    "last_seen": earlier.isoformat(),
+                },
+            ],
         }
     # Without signed-up users, capped and stale count the contact addresses they report.
     capped = accounts[30, "capped.example"]
@@ -1204,6 +1291,7 @@ def test_public_directory_counts_users_and_reports_coverage_and_versions() -> No
     assert shared["loom_version"] == "1.3.0"
     assert shared["clickhouse_versions"] == [["", "26.1.0"], ["cloud", "26.1.1"]]
     assert shared["postgres_versions"] == [["", "16.8"], ["oss", "18.1"]]
+    assert [row["active_accounts"] for row in shared["installations"]] == [None, None]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

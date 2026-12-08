@@ -62,6 +62,7 @@ from server.memory.store.pg_memory import (
     heads_unchanged,
 )
 from server.memory.store.rows import identity_key
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -95,8 +96,6 @@ def count_write(namespace: str, outcome: str) -> None:
       refused   rejected / blacklisted / too_large / precondition_failed
       failed    error            (infrastructure; see handle_memory_set)
       bulk-only unchanged        (byte-identical restatement)
-                unknown          (the existing-key lookup failed, so
-                                  created-vs-updated is not knowable)
 
     Keep this list in step with `_WRITE_OUTCOME_BY_ERROR_CODE`, the instrument
     description in `observability/metrics`, and the table in
@@ -171,7 +170,8 @@ def set_peers(conflict_result: Any) -> list[Any]:
                     similarity=round(float(getattr(p, "similarity", 0.0) or 0.0), 4),
                 )
             )
-        except Exception:  # noqa: BLE001 — a malformed peer must not fail the write
+        except Exception as exc:  # noqa: BLE001 — a malformed peer must not fail the write
+            degradations.partial("memory.set", "peers_dropped", exc)
             continue
     return out
 
@@ -624,6 +624,8 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
         namespace=input.namespace,
         memory_key=input.memory_key,
         degraded=_degradations.current(),
+        # No verdict to report; a proposal's writer still reads that its row waits for review.
+        status="proposed" if memory_row.get("status") == "proposed" else "",
     )
 
 

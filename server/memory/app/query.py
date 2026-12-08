@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from server.auth.context import current_auth
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
+from server.core.past_time import Instants
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_where
@@ -43,6 +44,7 @@ from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.store.rows import MemoryRow
 from server.observability import audit as _audit
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
 log = logging.getLogger(__name__)
@@ -51,6 +53,15 @@ log = logging.getLogger(__name__)
 def _wants_usage(keep: frozenset[str] | None) -> bool:
     """Whether a projection serves a usage counter, which costs one more statement."""
     return keep is None or bool(keep & {"evidence_count", "recall_count", "last_recalled_at"})
+
+
+# The length of the preview the store keeps of a value.
+VALUE_PREVIEW_BYTES = 2048
+
+
+def _preview_chars(input: MemoryListInput) -> int:
+    """The caller's preview length, at most the stored one."""
+    return min(VALUE_PREVIEW_BYTES, int(input.preview_chars or VALUE_PREVIEW_BYTES))
 
 
 def _preview_for_list(row: MemoryRow, max_chars: int) -> tuple[Any, bool]:
@@ -108,15 +119,22 @@ async def handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     """memory.list, then one exposure-ledger row for the keys it returned: the list op is the
     widest read a token can make. Under Postgres it reads once ClickHouse holds every memory
     row the namespace committed (503 PROJECTION_BEHIND past the wait): a write answers at
-    its commit, and the caller's own write is listed."""
+    its commit, and the caller's own write is listed. With a time field the list is read
+    from the version history (`past_time_list`), which waits there as every read of
+    another time does (`past_time.read_scope`)."""
     from server.core.ch import own_write_reads
+    from server.memory.app import past_time_list
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
     input = _cap_viewer_list_limit(input)
-    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
-    with own_write_reads():
-        out = await _handle_memory_list(input)
+    at = past_time_list.asked(input)
+    if at is not None:
+        out = await past_time_list.list_at(input, *at)
+    else:
+        await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+        with own_write_reads():
+            out = await _handle_memory_list(input)
     _record_read_exposure("memory.list", input, [e.memory_key for e in out.entries])
     return out
 
@@ -215,7 +233,6 @@ async def _hidden_under_prefix(
         pinned_only=input.pinned_only,
         conflicted_only=input.conflicted_only,
         include_tombstoned=input.include_tombstoned,
-        as_of=input.as_of,
         include_duplicates=True,
         include_superseded=True,
         include_proposed=True,
@@ -301,85 +318,26 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             limit=input.limit + 1,
             offset=input.offset,
             include_tombstoned=input.include_tombstoned,
-            as_of=input.as_of,
             preview=True,  # The stored 2 KB preview, not the value
             **_served,
             scope=scope,
         )
+    # Sampled before the rows so a poller never misses a write, and again after: a write in
+    # between leaves rows newer than the version, so none is served (a pager reads it as moved).
+    if namespace_version and not count_only:
+        after = await memory_repo.namespace_version(input.org, input.namespace)
+        if str(after) != namespace_version:
+            namespace_version = ""
     truncated = len(rows) > input.limit
     rows = rows[: input.limit]
+    rows_read = len(rows)
     rows = await _served_by_authority(input, rows, _served)
     if _wants_usage(keep):
         rows = await memory_repo.overlay_usage_totals_many(rows)
-    # The two counts under FINAL are remembered per (scope, namespace version, UTC day) — a
-    # changed page recomputes them once, not on every poll that saw a change.
-    from datetime import UTC, datetime
-
-    _today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
-    count_key = (
-        scope,
-        input.org,
-        input.namespace,
-        input.agent,
-        input.user_id,
-        input.session_id,
-        input.memory_type or "",
-        input.prefix or "",
-        input.source_trace or "",
-        tag_filter,
-        input.contains or "",
-        bool(input.pinned_only),
-        bool(input.conflicted_only),
-        bool(input.include_tombstoned),
-        str(input.as_of or ""),
-        tuple(sorted(_served.items())),
-        namespace_version,
-        _today_start.date().isoformat(),
+    total, today = await _list_counts(
+        input, identity, tag_filter, _served, scope, namespace_version
     )
-    cached = _list_counts_cache.get(count_key)
-    if cached is not None:
-        total, today = cached
-    else:
-        total = await memory_repo.count_by_namespace(
-            identity,
-            memory_type=input.memory_type or None,
-            key_prefix=input.prefix or None,
-            source_trace=input.source_trace or None,
-            tag_filter=tag_filter,
-            contains=input.contains or None,
-            pinned_only=input.pinned_only,
-            conflicted_only=input.conflicted_only,
-            include_tombstoned=input.include_tombstoned,
-            as_of=input.as_of,
-            **_served,
-            scope=scope,
-        )
-        # "Today" = created since UTC midnight. CH stores naive-UTC DateTimes, so
-        # pass a naive UTC boundary to match.
-        today = await memory_repo.count_by_namespace(
-            identity,
-            memory_type=input.memory_type or None,
-            key_prefix=input.prefix or None,
-            source_trace=input.source_trace or None,
-            tag_filter=tag_filter,
-            contains=input.contains or None,
-            pinned_only=input.pinned_only,
-            conflicted_only=input.conflicted_only,
-            include_tombstoned=input.include_tombstoned,
-            created_since=_today_start,
-            **_served,
-            scope=scope,
-        )
-        if namespace_version:
-            if len(_list_counts_cache) > 2048:
-                _list_counts_cache.clear()
-            _list_counts_cache[count_key] = (total, today)
-    VALUE_PREVIEW_BYTES = 2048
-    # The caller's preview length, at most the stored one.
-    preview_chars = min(
-        VALUE_PREVIEW_BYTES,
-        int(input.preview_chars or VALUE_PREVIEW_BYTES),
-    )
+    preview_chars = _preview_chars(input)
     return _project_entries(
         MemoryListOutput(
             total=total,
@@ -426,9 +384,85 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                 for r, (pv, pcut) in ((r, _preview_for_list(r, preview_chars)) for r in rows)
             ],
             truncated=truncated,
+            rows_read=rows_read,
         ),
         keep,
     )
+
+
+async def _list_counts(
+    input: MemoryListInput,
+    identity: Any,
+    tag_filter: Any,
+    _served: ServedFlags,
+    scope: Any,
+    namespace_version: str,
+) -> tuple[int, int]:
+    """The total and today counts, remembered per (scope, namespace version, UTC day)."""
+    # The two counts under FINAL are remembered per (scope, namespace version, UTC day) — a
+    # changed page recomputes them once, not on every poll that saw a change.
+    from datetime import UTC, datetime
+
+    import server.memory.store as memory_repo
+
+    _today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    count_key = (
+        scope,
+        input.org,
+        input.namespace,
+        input.agent,
+        input.user_id,
+        input.session_id,
+        input.memory_type or "",
+        input.prefix or "",
+        input.source_trace or "",
+        tag_filter,
+        input.contains or "",
+        bool(input.pinned_only),
+        bool(input.conflicted_only),
+        bool(input.include_tombstoned),
+        tuple(sorted(_served.items())),
+        namespace_version,
+        _today_start.date().isoformat(),
+    )
+    cached = _list_counts_cache.get(count_key)
+    if cached is not None:
+        total, today = cached
+    else:
+        total = await memory_repo.count_by_namespace(
+            identity,
+            memory_type=input.memory_type or None,
+            key_prefix=input.prefix or None,
+            source_trace=input.source_trace or None,
+            tag_filter=tag_filter,
+            contains=input.contains or None,
+            pinned_only=input.pinned_only,
+            conflicted_only=input.conflicted_only,
+            include_tombstoned=input.include_tombstoned,
+            **_served,
+            scope=scope,
+        )
+        # "Today" = created since UTC midnight. CH stores naive-UTC DateTimes, so
+        # pass a naive UTC boundary to match.
+        today = await memory_repo.count_by_namespace(
+            identity,
+            memory_type=input.memory_type or None,
+            key_prefix=input.prefix or None,
+            source_trace=input.source_trace or None,
+            tag_filter=tag_filter,
+            contains=input.contains or None,
+            pinned_only=input.pinned_only,
+            conflicted_only=input.conflicted_only,
+            include_tombstoned=input.include_tombstoned,
+            created_since=_today_start,
+            **_served,
+            scope=scope,
+        )
+        if namespace_version:
+            if len(_list_counts_cache) > 2048:
+                _list_counts_cache.clear()
+            _list_counts_cache[count_key] = (total, today)
+    return total, today
 
 
 async def _served_by_authority(
@@ -444,7 +478,7 @@ async def _served_by_authority(
         return await memory_repo.served_rows(rows)
     hidden = frozenset(status for status, flag in _STATUS_FLAGS if not served[flag]) | {"rejected"}
     return await memory_repo.recovered_rows(
-        rows, source_trace=input.source_trace or None, hidden_statuses=hidden, as_of=input.as_of
+        rows, source_trace=input.source_trace or None, hidden_statuses=hidden
     )
 
 
@@ -501,12 +535,6 @@ async def _list_by_score(
         where.append("pinned = 1")
     if input.conflicted_only:
         where.append("status = 'conflicted'")
-    if input.as_of is not None:
-        where.append(
-            "(valid_at IS NOT NULL AND valid_at <= {as_of:DateTime} "
-            "OR valid_at IS NULL AND created_at <= {as_of:DateTime})"
-        )
-        params["as_of"] = input.as_of
     # Wider pool so per-type quota trimming has rows to choose from.
     if input.quotas:
         params["lim"] = sum(input.quotas.values()) * 4 + 1
@@ -531,6 +559,7 @@ async def _list_by_score(
     if input.quotas:
         rows_dict = _within_quotas(rows_dict, input.quotas, input.limit + 1)
     truncated = len(rows_dict) > input.limit
+    rows_read = min(len(rows_dict), input.limit)
     rows_dict = await memory_repo.served_rows(
         [{**r, "org": input.org, "namespace": input.namespace} for r in rows_dict[: input.limit]]
     )
@@ -544,6 +573,7 @@ async def _list_by_score(
         total=score_total,
         entries=[_score_entry(r) for r in rows_dict],
         truncated=truncated,
+        rows_read=rows_read,
     )
 
 
@@ -755,7 +785,6 @@ async def follow_duplicate(input: Any, row: Any) -> tuple[Any, str | None]:
             target,
             org=input.org,
             namespace=input.namespace,
-            as_of=input.as_of,
             include_usage_totals=True,
             fresh=True,
             scope=request_scope(),
@@ -787,9 +816,51 @@ async def _canonical_keys_for_rows(org: str, namespace: str, rows: list[Any]) ->
     try:
         by_id = await canonical_keys_for(org, namespace, list(dups.values()))
     except Exception as e:  # noqa: BLE001 — rows return without canonicals
+        degradations.partial("memory.get", "canonical_unread", e)
         log.warning("memory.get: canonical lookup failed: %s", e)
         by_id = {}
     return {k: by_id.get(cid, "") for k, cid in dups.items()}
+
+
+async def _bulk_get_at(
+    input: MemoryBulkGetInput, instants: Instants, keep: frozenset[str] | None
+) -> MemoryBulkGetOutput:
+    """memory.bulk_get for another time: every key asked gets an entry with its verdict,
+    under one coverage block; `missing` lists the keys whose entry has `found: false`.
+    A key is read literally: a chunk id has no version history of its own."""
+    from server.memory.app import past_time
+    from server.memory.app.get_output import past_output
+    from server.memory.app.read_receipts import note_row
+
+    read = await past_time.read_keys(
+        input.org,
+        input.namespace,
+        (input.agent, input.user_id, input.session_id),
+        input.memory_keys,
+        instants,
+        stated_dates_only=input.stated_dates_only,
+        widen=False,
+    )
+    results: dict[str, MemoryGetOutput] = {}
+    served: list[tuple[str, MemoryRow]] = []
+    for key, answer in read.answers.items():
+        out = past_output(answer, None)
+        out._projection = keep
+        results[key] = out
+        if answer.serves_value and answer.row is not None:
+            served.append((key, answer.row))
+    await past_time.audit_high_reads(
+        input.org,
+        input.namespace,
+        input.agent,
+        [(key, row) for key, row in served if read.answers[key].high],
+    )
+    if served:
+        _record_read_exposure("memory.bulk_get", input, [key for key, _ in served])
+    for key, row in served:
+        note_row(row, high=read.answers[key].high)
+    missing = [k for k in input.memory_keys if not results[k].found]
+    return MemoryBulkGetOutput(results=results, missing=missing, coverage=read.coverage)
 
 
 async def handle_memory_bulk_get(
@@ -801,15 +872,25 @@ async def handle_memory_bulk_get(
 
     Excludes tombstoned rows from `found`. Missing keys land in `missing`."""
     import server.memory.store as memory_repo
+    from server.memory.app import past_time
     from server.operations import read_projection
 
     # One whitelist for every entry; an unknown name is a 422
     # before the read. None = every field.
+    instants = past_time.instants_of(
+        "memory.bulk_get",
+        known_as_of=input.known_as_of,
+        as_of=input.as_of,
+        stated_dates_only=input.stated_dates_only,
+    )
     keep = read_projection.resolve(
         MemoryGetOutput,
         list(input.fields or []),
-        always=read_projection.GET_ALWAYS,
+        always=read_projection.GET_ALWAYS if instants is None else read_projection.GET_AT_ALWAYS,
     )
+    if instants is not None:
+        # Before the empty-keys answer: an answer for another time always carries coverage.
+        return await _bulk_get_at(input, instants, keep)
     if not input.memory_keys:
         return MemoryBulkGetOutput(results={}, missing=[])
 
@@ -898,6 +979,10 @@ async def handle_memory_bulk_get(
     _record_read_exposure(
         "memory.bulk_get", input, list(dict.fromkeys(r.memory_key for r in answered.values()))
     )
+    from server.memory.app.read_receipts import note_row
+
+    for r in answered.values():
+        note_row(r)
     missing = [k for k in input.memory_keys if k not in results]
     return MemoryBulkGetOutput(results=results, missing=missing)
 

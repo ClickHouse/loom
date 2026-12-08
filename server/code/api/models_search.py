@@ -51,10 +51,14 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # The whole text, with its line breaks, when `query` is only its opening (a bug
     # report the caller cut to search with). The definitions the text names are read
     # from it and not from `query`: the frames of a pasted Python traceback, which
-    # prints its innermost frame last, and the names spelled as code. Every other leg
-    # reads `query`, or under code_search_report_prose the prose of this text for a
-    # long report: its line breaks tell its code from its prose. Clipped like `query`;
-    # "" = the query is the whole text.
+    # prints its innermost frame last, and the names spelled as code. When it pastes a
+    # block (fenced, `{{{ }}}`, `<details>`, an HTML comment) and the query is past
+    # code_search_query_max_tokens, a name the report writes without an owner places no
+    # class, struct or Java record, and no member function named after one. Every other
+    # leg reads `query`, or under code_search_report_prose the prose of this text for a
+    # long report: its line breaks tell its code from its prose. The call that writes
+    # `pick_cause` reads it as sent, and sends up to 6,000 characters of it to the pick
+    # model. Clipped like `query`; "" = the query is the whole text.
     report: str = Field(default="", json_schema_extra=MCP_HIDDEN)
 
     @field_validator("query", "report", mode="before")
@@ -96,7 +100,8 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # LOOM_RERANK_ENDPOINTS_JSON. A URL is refused. The listwise pick is one call of the
     # deployment's pick model (LOOM_CODE_SEARCH_PICK_MODEL; empty = the ranking stays as
     # it is): it reads the report against one line for each of the first 100 ranked units
-    # and serves the definitions it picks first, with `pick_confidence` in the reply.
+    # and serves the definitions it picks first, with `pick_confidence` in the reply and,
+    # after a pick it is confident of, one sentence that states the cause (`pick_cause`).
     rerank: CodeSearchRerankName = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Vocabulary bridge: one LLM hop proposes codebase identifiers for the
     # lexical leg (natural-language wording often misses the implementing
@@ -237,6 +242,7 @@ class CodeSearchOutput(_LessonsOut):
             "partial",
             "partial_reason",
             "pick_confidence",
+            "pick_cause",
         ):
             if not data.get(name):
                 data.pop(name, None)
@@ -293,6 +299,17 @@ class CodeSearchOutput(_LessonsOut):
     # another unit first than the pick handed on (a history anchor, `exclude_unit_ids`,
     # `min_fan_in`, `sort_by: "fan_in"`), and on a later page of a cursor.
     pick_confidence: Literal["", "high", "medium", "low"] = ""
+    # One sentence that states the cause of the reported bug, beside a `pick_confidence`
+    # of high: which definition among the first three picks of this page is at fault and
+    # why it produces the symptom. A second call of the pick model writes it from the
+    # report and the indexed text of those picks, without sight of any fix: a candidate
+    # to check, as the picks are. Empty (and off the wire) when the pick did not say
+    # high, when the search abstains, when the page carries no pick with text among its
+    # first three, when the model answered that the code shown does not let it tell,
+    # when the request's budget left the call no time, when the call failed or its
+    # answer was not one line of at most 600 characters, and wherever `pick_confidence`
+    # is empty.
+    pick_cause: str = ""
     # Share (0-1) of the retrieval routes that ran and agreed: the primary hit, lexical and
     # vector legs sharing a top-10 chunk, a fuzzy-symbol hit; 1.0 on an exact symbol hit.
     route_agreement: float = 0.0

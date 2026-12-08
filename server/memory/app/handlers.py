@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
@@ -20,8 +20,13 @@ from server.core import pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    PastTimeUnsupportedError,
+    ValidationError,
+)
 from server.core.hashing import served_content_sha256
+from server.core.past_time import Instants
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, narrower
@@ -45,13 +50,21 @@ from server.memory.api.models_crud import (
     MemoryUnpinInput,
     MemoryUnpinOutput,
 )
-from server.memory.app import webhooks
-from server.memory.app.get_output import duplicate_of_shown, row_output
+from server.memory.app import past_time, webhooks
+from server.memory.app.get_output import (
+    duplicate_of_shown,
+    item_fields,
+    past_output,
+    row_output,
+    verdict_from_status,
+)
 from server.memory.app.provenance import writer_actor
 from server.memory.app.write import handle_memory_set
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import delete_version_trace
+from server.memory.domain.past_time import Verdict
+from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.served import served_totals
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import key_write_lock
@@ -325,39 +338,31 @@ def same_user(row: Any, identity: Any) -> bool:
     return str(getattr(row, "user_id", "") or "") == str(getattr(identity, "user_id", "") or "")
 
 
-async def _point_lookup(identity: Any, input: MemoryGetInput) -> Any:
-    """The row at `input.memory_key` for this identity, else the same user's
-    row under any agent.
+async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = True) -> Any:
+    """The row at `input.memory_key` for this identity, else, when `wide`, the same
+    user's row under any agent.
 
     A get names a key, not the agent that wrote it: a Claude Code session (agent
     `claude-code`) asking for a key loom_search just served must find the row even when the
     MCP default agent wrote it. The exact identity is tried first so a caller's own row wins
     over a namesake; the `*` form is the fallback, filtered to the caller's user."""
     import server.memory.store as memory_repo
-    from server.memory.app.search import pg_validation
-    from server.memory.store import pg_memory
     from server.observability.otel import traced
 
-    if input.as_of is not None:
-        # A replay reads ClickHouse's history, not the authority's heads: under Postgres
-        # it waits until ClickHouse holds the namespace's committed rows, the caller's
-        # own write that answered at its commit among them.
-        await pg_validation.admit(identity.org, [identity.namespace], owed=pg_memory.MEMORY_ROW)
     strong = bool(getattr(input, "_strong_read", False))  # procedure RMW: latest version
     with traced("ch.query.memory", op="point_lookup", memory_key=input.memory_key):
         row = await memory_repo.get_by_key(
             identity,
             input.memory_key,
-            as_of=input.as_of,
             include_usage_totals=True,
             fresh=True,  # the SDK pattern is set → get; a miss re-reads once
             strong=strong,
             include_expired=False,  # an expired fact reads as gone, like search
             scope=request_scope(),
         )
-    if row is not None or identity.agent == "*":
+    if row is not None or identity.agent == "*" or not wide:
         return row
-    wide = memory_repo.Identity(
+    namespace_wide = memory_repo.Identity(
         org=identity.org,
         namespace=identity.namespace,
         agent="*",
@@ -366,9 +371,8 @@ async def _point_lookup(identity: Any, input: MemoryGetInput) -> Any:
     )
     with traced("ch.query.memory", op="point_lookup_wide", memory_key=input.memory_key):
         row = await memory_repo.get_by_key(
-            wide,
+            namespace_wide,
             input.memory_key,
-            as_of=input.as_of,
             include_usage_totals=True,
             fresh=True,
             strong=strong,
@@ -378,34 +382,11 @@ async def _point_lookup(identity: Any, input: MemoryGetInput) -> Any:
     return row if row is not None and same_user(row, identity) else None
 
 
-# What `memory.get` reports for a row from its lifecycle status.
-_STATUS_VERDICT = {
-    "active": "clear",
-    "conflicted": "conflict",
-    "duplicate": "duplicate",
-    "superseded": "superseded",
-    "rejected": "rejected",
-    "tombstoned": "tombstoned",
-}
-
-
-def _verdict_from_status(status: Any, duplicate_of: Any = "") -> str:
-    """The verdict a row shows on read, from its lifecycle status (`active` →
-    `clear`, `conflicted` → `conflict`, an active row pointing at its original →
-    `duplicate`, …)."""
-    s = str(status or "")
-    if s == "active" and str(duplicate_of or ""):
-        return "duplicate"
-    return _STATUS_VERDICT.get(s, s)
-
-
-async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
-    # Exact-key reads are still reads: apply the same token read-scope ceiling
-    # as search before constructing the point-lookup identity. Without this,
-    # a token pinned to one end user could name another user in the body and
-    # retrieve that row by key.
+def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
+    """Exact-key reads are still reads: the token's read-scope ceiling applies before the
+    point-lookup identity is built, so a token pinned to one end user cannot name another
+    user in the body and read that row by key."""
     from server.identity.domain.read_scope import resolve_read_filters
-    from server.operations import read_projection
 
     filters = resolve_read_filters(
         requested="namespace",
@@ -418,16 +399,131 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         identity_updates["user_id"] = filters.user_id
     if filters.session_id is not None and filters.session_id != input.session_id:
         identity_updates["session_id"] = filters.session_id
-    if identity_updates:
-        input = input.model_copy(update=identity_updates)
+    return input.model_copy(update=identity_updates) if identity_updates else input
+
+
+class ReadableRow(NamedTuple):
+    """A row `readable_version` found: its version, its served content hash, the identity
+    tuple it is stored under, its status and whether it awaits review, never its value."""
+
+    version: int
+    content_sha256: str
+    agent: str
+    user_id: str
+    session_id: str
+    status: str
+    requires_review: bool
+
+
+async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> ReadableRow | None:
+    """The row `memory.get` would serve the caller at `input.memory_key`, or None when it
+    serves none; with `exact`, only a row stored under the input's own identity tuple.
+    Nothing of the row is served, so no read exposure or sensitive-read audit is
+    recorded."""
+    import server.memory.store as memory_repo
+    from server.core.ch import own_write_reads
+
+    if input.memory_key.startswith("chunk:"):
+        return None
+    input = _within_read_scope(input)
+    identity = memory_repo.Identity(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+    )
+    with own_write_reads():
+        row = await _point_lookup(identity, input, wide=not exact)
+    if row is None:
+        return None
+    return ReadableRow(
+        int(row.version or 0),
+        served_content_sha256(row.value),
+        row.agent,
+        row.user_id,
+        row.session_id,
+        row.status,
+        row.requires_review,
+    )
+
+
+async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRow | None:
+    """What `live_row_by_id` finds for `memory_id` in `namespace`, as a `ReadableRow`."""
+    row = await live_row_by_id(org, namespace, memory_id)
+    if row is None:
+        return None
+    return ReadableRow(
+        int(row.version or 0),
+        served_content_sha256(row.value),
+        row.agent,
+        row.user_id,
+        row.session_id,
+        row.status,
+        row.requires_review,
+    )
+
+
+async def live_row_by_id(org: str, namespace: str, memory_id: str) -> Any | None:
+    """The live row `memory.get_by_id` would serve the caller for `memory_id` in
+    `namespace`, or None: a tombstoned or absent row, one outside the request's read
+    scope, or a `high` row past its retention. Nothing of the row is served, so no read
+    receipt and no sensitive-read audit is recorded."""
+    import server.memory.store as memory_repo
+
+    row = await memory_repo.get_by_id(
+        memory_id, org=org, namespace=namespace, fresh=True, scope=request_scope()
+    )
+    if row is None:
+        return None
+    expires_at = row.expires_at
+    if (
+        row.sensitivity == "high"
+        and expires_at
+        and expires_at.replace(tzinfo=None) <= naive_utc_now()
+    ):
+        return None
+    return row
+
+
+async def live_versions_by_ids(org: str, namespace: str, ids: list[str]) -> dict[str, int]:
+    """The newest version of each of `ids` the caller reads by id in `namespace` now, in
+    one statement; an id `readable_by_id` finds no row for is absent. Nothing of a row
+    is served, so no read receipt and no sensitive-read audit is recorded."""
+    import server.memory.store as memory_repo
+
+    return await memory_repo.versions_by_ids(org, namespace, ids, scope=request_scope())
+
+
+async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
+    from server.operations import read_projection
+
+    input = _within_read_scope(input)
+    instants = past_time.instants_of(
+        "memory.get",
+        known_as_of=input.known_as_of,
+        as_of=input.as_of,
+        # the validator took a decimal string to an int
+        version=None if input.version is None else int(input.version),
+        stated_dates_only=input.stated_dates_only,
+        todays={
+            "follow": input.follow,
+            "if_version": input.if_version is not None,
+            "include_recall_breakdown": input.include_recall_breakdown,
+        },
+    )
 
     # Resolve the field whitelist before the read so an unknown name is a 422 that cost no
     # statement; None = every field.
     keep = read_projection.resolve(
         MemoryGetOutput,
         list(input.fields or []),
-        always=read_projection.GET_ALWAYS,
+        always=read_projection.GET_ALWAYS if instants is None else read_projection.GET_AT_ALWAYS,
     )
+    if instants is not None:
+        out = await _memory_get_at(input, instants)
+        out._projection = keep
+        return out
     from server.core.ch import own_write_reads
 
     with own_write_reads():  # the value a set/update just wrote
@@ -438,6 +534,38 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
 
         _record_read_exposure("memory.get", input, [input.memory_key])
     return out
+
+
+async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGetOutput:
+    """memory.get for another time: the answer comes from the key's version history. It
+    leaves the receipt, the sensitive-read audit row and the exposure-ledger row a read
+    leaves, and nothing else."""
+    if input.memory_key.startswith("chunk:"):
+        raise PastTimeUnsupportedError(
+            "memory.get cannot answer for another time for a chunk key: a chunk keeps "
+            "no version history. Send the key without the time field."
+        )
+    read = await past_time.read_keys(
+        input.org,
+        input.namespace,
+        (input.agent, input.user_id, input.session_id),
+        [input.memory_key],
+        instants,
+        stated_dates_only=input.stated_dates_only,
+    )
+    answer = read.answers[input.memory_key]
+    row = answer.row
+    if answer.serves_value and row is not None:
+        from server.memory.app.query import _record_read_exposure
+        from server.memory.app.read_receipts import note_row
+
+        if answer.high:
+            await past_time.audit_high_reads(
+                input.org, input.namespace, input.agent, [(input.memory_key, row)]
+            )
+        note_row(row, high=answer.high)
+        _record_read_exposure("memory.get", input, [input.memory_key])
+    return past_output(answer, read.coverage)
 
 
 async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
@@ -497,6 +625,9 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     # content_sha256 isn't stored on loom.memory; compute from canonical
     # JSON so the wire shape matches the SDK precondition.
     sha = served_content_sha256(row.value)
+    from server.memory.app.read_receipts import note_row
+
+    note_row(row)  # past the unchanged poll: this answer carries the row
     recall_by_agent: list[_RecallByAgent] = []
     served: dict[str, Any] = {}
     if input.include_recall_breakdown:
@@ -517,6 +648,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
                 if int(r["n_30d"]) > 0
             ]
         except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
+            degradations.partial("memory.get", "served_unread", e)
             log.warning("served lookup failed (non-fatal): %s", e)
 
     from server.memory.app.query import _canonical_keys_for_rows
@@ -544,7 +676,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         superseded_by=successors.get(str(row.memory_id), ""),
         code=links,
         resolved_from=resolved_from,
-        conflict_verdict=_verdict_from_status(row.status, duplicate_of),
+        conflict_verdict=verdict_from_status(row.status, duplicate_of),
         recall_by_agent=recall_by_agent,
         **served,
     )
@@ -827,7 +959,7 @@ class _DeleteDeferred(BackendUnavailableError):
 def _check_deferred(e: Exception) -> _DeleteDeferred:
     """The 503 of a delete that did not finish: its check record, its tombstone, the check
     after it, or a retry's run of an owed check failed. A recorded check stays owed."""
-    degradations.note("memory.delete_version", "check_deferred", e)
+    degradations.partial("memory.delete_version", "check_deferred", e)
     log.warning("memory.delete_version: the delete did not finish: %s", e)
     return _DeleteDeferred(
         "the delete did not finish; a retry finishes it, or the background worker once its "
@@ -1451,7 +1583,14 @@ async def handle_memory_touch(input: MemoryTouchInput) -> MemoryTouchOutput:
         mirror = [
             (
                 (r.org, r.namespace, r.agent, r.user_id, r.session_id, r.memory_key),
-                {"expires_at": naive_expiry},
+                {
+                    "expires_at": naive_expiry,
+                    **(
+                        {"version": versions[r.memory_key]}
+                        if is_content_hash(r.content_sha256)
+                        else {}
+                    ),
+                },
             )
             for r in (by_key[k] for k in versions)
             # a 'high' head keeps no vector: never copy one forward under it
@@ -1459,11 +1598,11 @@ async def handle_memory_touch(input: MemoryTouchInput) -> MemoryTouchOutput:
         ]
         if mirror:
             try:
-                if input.memory_keys:
-                    await memory_repo.reemit_embedding_rows_for_keys(mirror, ch=ch)
-                else:  # one key: the keyed read the single-key path always ran
-                    (o, n, a, u, s_, k), ov = mirror[0]
-                    await memory_repo.reemit_embedding_rows_for_key(o, n, a, u, s_, k, ch=ch, **ov)
+                # Without a hash, update expiry at the vector's next version only.
+                hashes = {
+                    key: by_key[key[-1]].content_sha256 for key, ov in mirror if "version" in ov
+                }
+                await memory_repo.reemit_embedding_rows_for_keys(mirror, ch=ch, of_content=hashes)
             except Exception as e:  # noqa: BLE001 — expiry mirror is best-effort; memory rows already updated
                 log.warning("memory_embeddings expiry mirror failed (non-fatal): %s", e)
 
@@ -1487,60 +1626,9 @@ async def handle_memory_touch(input: MemoryTouchInput) -> MemoryTouchOutput:
     )
 
 
-async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
-    """Resolve an opaque memory_id to the full memory row (latest version,
-    non-tombstoned). Returns found=False if no row matches."""
-    import server.memory.store as memory_repo
-    from server.memory.app.id_namespace import namespace_for_id
-
-    # Addressed by an org-wide id: the transport had no namespace to bind, so a
-    # namespace the caller cannot read is hidden, not refused.
-    namespace = await namespace_for_id(input.org, input.memory_id, strong=False)
-    if namespace is None:
-        return MemoryGetByIdOutput(found=False)
-    if input.as_of is not None:
-        from server.memory.app.search import pg_validation
-        from server.memory.store import pg_memory
-
-        # A replay reads ClickHouse's history, as `_point_lookup`'s does.
-        await pg_validation.admit(input.org, [namespace], owed=pg_memory.MEMORY_ROW)
-    row = await memory_repo.get_by_id(
-        input.memory_id,
-        org=input.org,
-        namespace=namespace,
-        as_of=input.as_of,
-        include_usage_totals=True,
-        fresh=True,
-        scope=request_scope(),
-    )
-    if row is None:
-        return MemoryGetByIdOutput(found=False)
-    # A 'high' row past its retention window is never served, as memory.bulk_get leaves it out.
-    expires_at = row.expires_at
-    if (
-        row.sensitivity == "high"
-        and expires_at
-        and expires_at.replace(tzinfo=None) <= naive_utc_now()
-    ):
-        return MemoryGetByIdOutput(found=False)
-    high = str(getattr(row, "sensitivity", "") or "") == "high"
-    # A caller that only names the row (the dashboard's conflict peer) never reads a
-    # high value, so nothing sensitive was read and nothing is audited.
-    omit_value = high and input.omit_high_value
-    sha = served_content_sha256(row.value)
-    if high and not omit_value:
-        # Key-only read of a 'high' row: audited. Never raises.
-        from server.observability import audit as _audit
-
-        note_budget_shape("audited")
-        await _audit.emit(
-            "memory.sensitive_read",
-            org=input.org,
-            namespace=row.namespace,
-            # The reader, from the token; get_by_id names no agent to fall back on.
-            actor=writer_actor("-"),
-            subject={"memory_id": str(row.memory_id), "memory_key": row.memory_key},
-        )
+def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> MemoryGetByIdOutput:
+    """The memory.get_by_id answer for one stored row; `extra` carries what only an
+    answer for another time has."""
     return MemoryGetByIdOutput(
         found=True,
         sensitivity=str(getattr(row, "sensitivity", "") or ""),
@@ -1572,4 +1660,176 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         verification=_trust.verification_state(
             getattr(row, "verified_by", ""), getattr(row, "verified_sha256", ""), sha
         ),
+        **extra,
     )
+
+
+async def _history_namespace_of_id(org: str, memory_id: str) -> str | None:
+    """The one namespace whose history holds `memory_id` and that the caller reaches;
+    None when it reaches none or several, or a grant could not be read. An id deleted
+    since has no live head, so a read of the past finds its namespace here."""
+    from server.auth.authz import row_reach
+    from server.auth.fail_closed import note_answered_unverified
+    from server.memory.store import past_time as past_time_store
+
+    reachable: list[str] = []
+    for ns in await past_time_store.namespaces_of_id(org, memory_id):
+        verdict = await row_reach(org, ns)
+        if verdict is None:
+            note_answered_unverified()
+            return None
+        if verdict:
+            reachable.append(ns)
+    return reachable[0] if len(reachable) == 1 else None
+
+
+async def _memory_get_by_id_at(
+    input: MemoryGetByIdInput, instants: Instants
+) -> MemoryGetByIdOutput:
+    """memory.get_by_id for another time. The id's namespace is authorized as for a read
+    with no time field; an id the caller cannot reach, an erased one and one that never
+    existed answer alike, coverage included."""
+    import uuid
+
+    from server.memory.app.id_namespace import namespace_for_id
+
+    def missing() -> MemoryGetByIdOutput:
+        blank = past_time.unresolved(instants)
+        verdict: Verdict = "no_recorded_assertion" if instants.settled else "pending"
+        return MemoryGetByIdOutput(found=False, verdict=verdict, coverage=blank.coverage)
+
+    try:
+        memory_id = str(uuid.UUID(input.memory_id))
+    except ValueError:
+        return missing()
+    namespace = await namespace_for_id(input.org, memory_id, strong=False)
+    live = namespace is not None
+    if namespace is None:
+        namespace = await _history_namespace_of_id(input.org, memory_id)
+    if namespace is None:
+        return missing()
+    key = await past_time.key_of_id(input.org, namespace, memory_id, live=live)
+    if key is None:
+        return missing()
+    read = await past_time.read_keys(
+        input.org,
+        namespace,
+        key[:3],
+        [key[3]],
+        instants,
+        stated_dates_only=input.stated_dates_only,
+        widen=False,
+        admitted=True,
+    )
+    answer = read.answers[key[3]]
+    row = answer.row
+    if answer.dropped:
+        return missing()
+    if row is not None and str(row.memory_id) != memory_id:
+        # The version that decides belongs to another id of the same key.
+        return MemoryGetByIdOutput(
+            found=False, verdict="no_recorded_assertion", coverage=read.coverage
+        )
+    if not answer.found or row is None:
+        status = row.status if answer.verdict == "withdrawn" and row is not None else None
+        return MemoryGetByIdOutput(
+            found=False, verdict=answer.verdict, status=status, coverage=read.coverage
+        )
+    fields = item_fields(answer)
+    omit_value = answer.high and input.omit_high_value
+    if not answer.serves_value:
+        return MemoryGetByIdOutput(
+            found=True,
+            memory_id=memory_id,
+            namespace=row.namespace,
+            agent=row.agent,
+            user_id=row.user_id,
+            session_id=row.session_id,
+            memory_key=row.memory_key,
+            memory_type=row.memory_type,
+            version=row.version,
+            created_at=row.created_at,
+            valid_to=row.valid_to,
+            sensitivity=answer.sensitivity,
+            actor=row.actor,
+            source_class=row.source_class,
+            status=row.status,
+            coverage=read.coverage,
+            **fields,
+        )
+    from server.memory.app.read_receipts import note_row
+
+    note_row(row, high=answer.high)
+    if answer.high and not omit_value:
+        await past_time.audit_high_reads(input.org, namespace, "-", [(row.memory_key, row)])
+    out = _by_id_output(
+        row,
+        sha=served_content_sha256(row.value),
+        omit_value=omit_value,
+        status=row.status,
+        coverage=read.coverage,
+        **fields,
+    )
+    out.sensitivity = answer.sensitivity
+    return out
+
+
+async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
+    """Resolve an opaque memory_id to the full memory row (latest version,
+    non-tombstoned). Returns found=False if no row matches."""
+    import server.memory.store as memory_repo
+    from server.memory.app.id_namespace import namespace_for_id
+
+    instants = past_time.instants_of(
+        "memory.get_by_id",
+        known_as_of=input.known_as_of,
+        as_of=input.as_of,
+        stated_dates_only=input.stated_dates_only,
+    )
+    if instants is not None:
+        return await _memory_get_by_id_at(input, instants)
+    # Addressed by an org-wide id: the transport had no namespace to bind, so a
+    # namespace the caller cannot read is hidden, not refused.
+    namespace = await namespace_for_id(input.org, input.memory_id, strong=False)
+    if namespace is None:
+        return MemoryGetByIdOutput(found=False)
+    row = await memory_repo.get_by_id(
+        input.memory_id,
+        org=input.org,
+        namespace=namespace,
+        include_usage_totals=True,
+        fresh=True,
+        scope=request_scope(),
+    )
+    if row is None:
+        return MemoryGetByIdOutput(found=False)
+    # A 'high' row past its retention window is never served, as memory.bulk_get leaves it out.
+    expires_at = row.expires_at
+    if (
+        row.sensitivity == "high"
+        and expires_at
+        and expires_at.replace(tzinfo=None) <= naive_utc_now()
+    ):
+        return MemoryGetByIdOutput(found=False)
+    high = str(getattr(row, "sensitivity", "") or "") == "high"
+    # A caller that only names the row (the dashboard's conflict peer) never reads a
+    # high value, so nothing sensitive was read and nothing is audited.
+    omit_value = high and input.omit_high_value
+    sha = served_content_sha256(row.value)
+    from server.memory.app.read_receipts import note_row
+
+    note_row(row)
+    if high and not omit_value:
+        # Key-only read of a 'high' row: audited. Never raises.
+        from server.observability import audit as _audit
+
+        note_budget_shape("audited")
+        await _audit.emit(
+            "memory.sensitive_read",
+            org=input.org,
+            namespace=row.namespace,
+            # The reader, from the token; get_by_id names no agent to fall back on.
+            actor=writer_actor("-"),
+            subject={"memory_id": str(row.memory_id), "memory_key": row.memory_key},
+        )
+    return _by_id_output(row, sha=sha, omit_value=omit_value)

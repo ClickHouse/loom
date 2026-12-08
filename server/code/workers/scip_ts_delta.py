@@ -38,10 +38,12 @@ from typing import TYPE_CHECKING
 from server.code.app.index.compiler_tier import (
     checkout_fetch_args,
     compiler_target,
+    fetch_timeout_s,
     git,
     gone_documents,
     harness_failure,
     open_tier_delta,
+    passthrough_env,
     refusal_held,
     resolve_binary,
     resolve_checkout,
@@ -120,8 +122,20 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
     if missing:
         result.skipped.append(f"{cfg.namespace}: {missing}")
         return
-    await git(checkout, *checkout_fetch_args(bare, target), local_remote=bare)
-    await git(checkout, "checkout", "--force", target)
+    fetch_s = fetch_timeout_s()  # one read for both steps
+    await git(
+        checkout,
+        *checkout_fetch_args(bare, target),
+        local_remote=bare,
+        timeout_s=fetch_s,
+    )
+    await git(
+        checkout,
+        "checkout",
+        "--force",
+        target,
+        timeout_s=fetch_s,
+    )
     lockfile_changed = bool(scip_commit and await _lockfile_changed(checkout, scip_commit, target))
     if lockfile_changed:
         note = (
@@ -131,7 +145,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
         result.lockfile_changed.append(note)
         logger.warning("code_scip_ts_delta: %s", note)
 
-    env = await asyncio.to_thread(_harness_env, Path("unused"), (), paths)
+    env = await asyncio.to_thread(_harness_env, Path("unused"), (), paths, cfg)
     await prepare_dependencies(checkout, cfg.scip_ts_projects, env, force=lockfile_changed)
 
     with tempfile.TemporaryDirectory(prefix="scip_ts_delta_") as tmp:
@@ -143,6 +157,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
             delta_path,
             cfg.scip_ts_projects,
             paths=paths,
+            cfg=cfg,
         )
         try:
             delta = await open_tier_delta(
@@ -181,7 +196,9 @@ def _delta_shape(cfg: RepoConfig) -> dict[str, object]:
     return {"projects": list(cfg.scip_ts_projects), "paths": settings.code_scip_ts_paths}
 
 
-def _harness_env(delta_path: Path, projects: tuple[str, ...], paths: bool) -> dict[str, str]:
+def _harness_env(
+    delta_path: Path, projects: tuple[str, ...], paths: bool, cfg: RepoConfig
+) -> dict[str, str]:
     """The harness's environment (sync: resolves the binary's path); `paths` is the
     pass's read of `code_scip_ts_paths` (`_delta_shape`)."""
     # `.absolute()`, never `.resolve()`: an npm-installed scip-typescript is a
@@ -189,6 +206,7 @@ def _harness_env(delta_path: Path, projects: tuple[str, ...], paths: bool) -> di
     # sits beside the LINK, not beside its target
     binary = resolve_binary(settings.code_scip_typescript_path)
     env = {
+        **passthrough_env(cfg),
         **git_config_env(),
         # the binary's directory first: an npm-installed scip-typescript sits
         # beside the pnpm / node shims the harness needs
@@ -236,12 +254,13 @@ async def _run_harness(
     projects: tuple[str, ...],
     *,
     paths: bool,
+    cfg: RepoConfig,
 ) -> None:
     """`run_typescript_delta.sh` in DELTA_OUT mode: index, convert, write
     the JSON delta — no upload, no watermark read (the worker owns both)."""
-    env = await asyncio.to_thread(_harness_env, delta_path, projects, paths)
+    env = await asyncio.to_thread(_harness_env, delta_path, projects, paths, cfg)
     binary = await asyncio.to_thread(resolve_binary, settings.code_scip_typescript_path)
-    returncode, out = await run_harness(
+    returncode, out, printed = await run_harness(
         _HARNESS,
         checkout,
         [base, head],
@@ -251,7 +270,7 @@ async def _run_harness(
         readonly=tool_mounts(binary.parent),
     )
     if returncode != 0:
-        raise harness_failure(returncode, out[-2000:])
+        raise harness_failure(returncode, out, printed)
 
 
 __all__ = ["PRODUCER", "WATERMARK", "CodeScipTsDeltaResult", "run_pass"]

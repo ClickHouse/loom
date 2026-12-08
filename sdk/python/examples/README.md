@@ -57,6 +57,21 @@ or inaccessible fact, document or section supplies no support. Offline HTTP doub
 check the SDK contracts; no captured live output is supplied. See the
 [memory and document boundary](../../../docs/features/knowledge.md#how-do-agents-connect-a-memory-to-a-source-document).
 
+## knowledge_factory.py
+
+One correction of a published definition, from a failed report and the problem report
+filed against the revision it read, through an administrator's approval of the exact
+text, to a fresh run that is served it. Three tokens, a disposable
+org and one command; the script exits 0 when every check passes and writes a result
+document that lists every check and each stage's request ids. The reporter,
+the curator, the reviewer and the grader are scripted, and no call is answered by a
+model. The [workflow guide](../../../docs/guides/knowledge-factory-workflow.md) has the
+commands, what a pass proves, what the run does not exercise and the cleanup.
+
+The folder `knowledge_factory_fixture/two-source/` holds a two-source reporting case, a
+`case.json` and three documents, that `knowledge_factory_two_source.py` loads and checks;
+another harness can read `case.json` as it stands.
+
 ## software_factory_memory.py
 
 A software-factory memory reference for an implementation agent handing source evidence
@@ -285,11 +300,11 @@ The script needs no `LOOM_API_KEY`: every call runs as one of its two end users,
 
 1. `collection.create`, `grants.create`, `knowledge.add` ×2 as the lead: two shared collections, each granted to the person and holding one document.
 2. `knowledge.add` in `@me` as the person: their own note.
-3. A private request: `collection.list` as the person, then `knowledge.search` naming the personal collection and both shared ones.
-4. A shared request for `channel:support`: the same two ops, with the search naming the support collection alone.
+3. A private request: `collection.list` as the person, then `knowledge.search` naming the personal collection and both shared ones. A server process may not yet hold the new grants, so the request repeats, for up to 10 s, until the note and both collections come back.
+4. A shared request for `channel:support`: the same two ops, with the search naming the support collection alone, repeated the same way until that collection comes back.
 5. Six tool calls that try to widen the shared request, and a private reply sent to the shared conversation: the host refuses each without a request.
 6. A destination the host cannot resolve and one the person is not known to be in: no search.
-7. `knowledge.get` through a citation of the shared conversation, then `grants.revoke` as the lead: the shared request gets nothing, the citation no longer opens, and a reply drafted before the revoke is not delivered.
+7. `knowledge.get` through a citation of the shared conversation, then `grants.revoke` as the lead: the shared request gets nothing (it is repeated for up to 10 s until nothing comes back), the citation no longer opens, and a reply drafted before the revoke is not delivered.
 8. `knowledge.delete` and `collection.delete` ×2 in a `finally`, also when a step fails: the note is tombstoned and both collections are erased. The person's personal collection stays, without a live document, until that user is erased. Each delete is tried on its own, and one that fails or leaves its target behind fails the run.
 
 The script exits 1 when a check fails.

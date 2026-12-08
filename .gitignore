@@ -29,7 +29,6 @@ docs/node_modules/
 docs/.blume/
 docs/.blume-content/
 docs/.vercel/
-docs/public/docs-media/
 frontend/dist/
 frontend/.vite/
 frontend/*.log
@@ -216,3 +215,6 @@ skills-lock.json
 
 # The documentation site build (mkdocs build)
 /site/
+
+# Operator secrets for the source worker Compose profile.
+/source_worker/operator/

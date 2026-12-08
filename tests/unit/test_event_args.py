@@ -283,6 +283,25 @@ def test_an_assistant_op_records_how_many_rows_it_found() -> None:
     assert miss["out_found"] == "false" and "out_hits" not in miss
 
 
+def test_a_worklist_answer_is_a_find_only_when_a_kind_holds_a_waiting_thing() -> None:
+    from server.observability.event_args import project_result
+
+    def hits(totals: list[int], **more: object) -> str:
+        kinds = [{"kind": f"k{n}", "total": total} for n, total in enumerate(totals)]
+        answer = {"kinds": kinds, "items": [], "entries": [], **more}
+        return project_result(answer, op_name="namespace.worklist")["out_hits"]
+
+    # A call that names no kind lists no row: the totals say whether anything waits.
+    assert hits([3, 0, 1]) == "2"
+    assert hits([0, 0, 0]) == "0"
+    # A kind that was not read has no total and is no find.
+    withheld = [{"kind": "review", "cause": "role", "listing_role": "admin", "code": ""}]
+    assert hits([0, 0], not_listed=withheld) == "0"
+    # A kind's row that carries no total is no find.
+    answer = {"kinds": [{"kind": "conflict"}, {"kind": "proposal", "total": 0}]}
+    assert project_result(answer, op_name="namespace.worklist")["out_hits"] == "0"
+
+
 def test_an_outcome_records_whether_its_label_landed() -> None:
     from server.memory.api.models_temporal import MemoryOutcomeOutput
     from server.observability.event_args import project_result
@@ -291,3 +310,64 @@ def test_an_outcome_records_whether_its_label_landed() -> None:
     missed = MemoryOutcomeOutput(recorded=False, evidence_count_after=0)
     assert project_result(landed)["out_recorded"] == "true"
     assert project_result(missed)["out_recorded"] == "false"
+
+
+def _citation_check_args(quote: str = "keeps every pinned row") -> dict:
+    return {
+        "org": "acme",
+        "namespace": "kb",
+        "citations": [{"ref": {"key": "runbooks/retention.md", "version": 3}, "quote": quote}],
+    }
+
+
+def test_a_citation_check_records_its_verdict_and_reason_counts() -> None:
+    """The verdict mix of a deployment is a query on the ledger: both maps are on the
+    row as `name=count` pairs, largest first, and an empty one is left off."""
+    from server.knowledge.api.models_citations import CitationAnswer, KnowledgeCitationsCheckOutput
+    from server.observability.event_args import project_result
+
+    out = KnowledgeCitationsCheckOutput(
+        citations=[
+            CitationAnswer(verdict="found", recheck="0:12:" + "a" * 64, text_sha256="b" * 64),
+            CitationAnswer(verdict="unchecked", reason="superseded"),
+            CitationAnswer(verdict="unchecked", reason="missing"),
+            CitationAnswer(verdict="unchecked", reason="superseded"),
+        ],
+        verdict_counts={"found": 1, "not_in_cited_revision": 0, "unchecked": 3},
+        reason_counts={"superseded": 2, "missing": 1},
+        note="n",
+    )
+    assert project_result(out, op_name="knowledge.citations.check") == {
+        "out_verdict_counts": "unchecked=3,found=1,not_in_cited_revision=0",
+        "out_reason_counts": "superseded=2,missing=1",
+    }
+    all_found = out.model_copy(update={"reason_counts": {}})
+    assert "out_reason_counts" not in project_result(all_found)
+
+
+def test_a_citation_checks_quotes_are_digested_never_stored() -> None:
+    raw = _citation_check_args()
+    row = project_args(raw)
+    payload = json.dumps(raw["citations"], sort_keys=True, separators=(",", ":"))
+    assert row["citations"] == f"sha256:{_sha16(payload)}/{len(payload)}"
+    assert "pinned" not in json.dumps(row)
+
+
+def test_a_restricted_namespace_drops_the_citations_before_the_digest() -> None:
+    """In a restricted namespace the quotes are removed before the row's digest is
+    taken, so neither a `citations` entry nor `_sha256` covers them."""
+    import server.identity.app.namespace_classification as nc
+    from server.observability.event_args import redact_args
+
+    nc.reset()
+    nc._cache["acme"] = (1e12, frozenset({"kb"}))
+    try:
+        rows = [
+            project_args(redact_args(_citation_check_args(quote), "acme", "kb"))
+            for quote in ("keeps every pinned row", "another quote entirely")
+        ]
+    finally:
+        nc.reset()
+    assert all("citations" not in row for row in rows)
+    assert rows[0]["_sha256"] == rows[1]["_sha256"]
+    assert rows[0]["_sha256"] != project_args(_citation_check_args())["_sha256"]

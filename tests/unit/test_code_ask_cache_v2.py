@@ -471,7 +471,7 @@ def test_an_answer_quoting_a_hit_is_cached_only_under_a_memory_key(
     monkeypatch.setattr(settings, "code_ask_memory_namespace", "decisions")
     monkeypatch.setattr(settings, "code_ask_memory_org", ORG)
     monkeypatch.setattr(ca, "_inject_memory_context", _REAL_INJECT)
-    monkeypatch.setattr(authz, "row_in_scope", _allowed)
+    monkeypatch.setattr(authz, "row_reach", _allowed)
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
     monkeypatch.setattr("server.identity.app.namespace_visibility.visibility_map", _public)
     repo = env["repo"]
@@ -481,6 +481,46 @@ def test_an_answer_quoting_a_hit_is_cached_only_under_a_memory_key(
         assert not repo.inserts
     else:
         assert repo.inserts[-1]["memory_keys"] == stamped
+
+
+def test_an_answer_without_memory_context_whose_grant_was_unread_is_not_cached(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound memory namespace's grant could not be read: the answer is served without
+    its excerpts, says so, and is not kept, since the excerpts may be readable."""
+    import server.auth.authz as authz
+    from server.observability import degradations
+
+    async def _unverified(*a: Any, **k: Any) -> None:
+        return None
+
+    async def _search(inp: Any) -> Any:
+        raise AssertionError("an unverified namespace is not searched")
+
+    monkeypatch.setattr(settings, "code_ask_memory_namespace", "decisions")
+    monkeypatch.setattr(settings, "code_ask_memory_org", ORG)
+    monkeypatch.setattr(ca, "_inject_memory_context", _REAL_INJECT)
+    monkeypatch.setattr(authz, "row_reach", _unverified)
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+    repo = env["repo"]
+
+    async def ask() -> tuple[Any, list[str]]:
+        degradations.begin()
+        out = await ca.ask(
+            repo,
+            ORG,
+            NS,
+            question="why is the guard there?",
+            embedder=_Embedder(),
+            llm=_LLM(),
+            search_kwargs={"top_k": 10, "token_budget": 4000},
+            index_head=HEAD,
+        )
+        return out, degradations.current()
+
+    out, notes = asyncio.run(ask())
+    assert out.source == "synthesized" and not repo.inserts
+    assert notes == ["identity: memory_context_unverified"]
 
 
 @pytest.mark.parametrize("pending", [True, None])
@@ -1003,7 +1043,7 @@ def branch(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     import server.identity.app.namespace_classification as nc
     import server.identity.app.namespace_visibility as nv
 
-    cfg = SimpleNamespace(embed_reuse_from=NS)
+    cfg = SimpleNamespace(embed_reuse_from=NS, source="config")  # an operator release branch
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: cfg if ns == BRANCH else None)
     env["restricted"] = set()
     env["vis"] = {NS: "private", BRANCH: "private"}
@@ -1146,6 +1186,23 @@ def test_reuse_needs_the_same_visibility_and_a_readable_trunk(branch: dict[str, 
     assert not _ask(branch["repo"], "how are TTL parts dropped?", ns=BRANCH).cache.startswith(
         "reused"
     )
+
+
+def test_a_branch_added_from_the_page_never_serves_its_source_answers(
+    branch: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import server.code.domain.index.repos as repos
+
+    page = SimpleNamespace(embed_reuse_from=NS, source="registry")
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: page if ns == BRANCH else None)
+    repo = branch["repo"]
+    # A viewer who may read the source asks first: the branch synthesizes its own answer.
+    assert _ask(repo, "how does TTL drop old parts?", ns=BRANCH).source == "synthesized"
+    # A second viewer without the source grant (or the first, once revoked) reads the
+    # branch's own entry, never a copy of the source's.
+    branch["readable"] = False
+    assert _ask(repo, "how does TTL drop old parts?", ns=BRANCH).cache == "hit"
+    assert not [r for r in repo.inserts if r.get("reused_from")]
 
 
 # ---- 6. feedback invalidation ----------------------------------------------------

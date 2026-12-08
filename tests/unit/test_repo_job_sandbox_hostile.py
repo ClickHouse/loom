@@ -504,7 +504,7 @@ async def test_tier_jobs_run_in_a_checkout_sharing_the_mirrors_packs(
     harness.write_text('cd "$1" && git diff --quiet HEAD && git ls-files > "$2/files"\n')
     out = tmp_path / "out"
     out.mkdir()
-    code, output = await compiler_tier.run_harness(
+    code, output, _ = await compiler_tier.run_harness(
         harness, checkout, [str(out)], dict(ENV), out_dir=out, timeout_s=60, readonly=[harness]
     )
     assert (code, (out / "files").read_text()) == (0, "main.py\n"), output

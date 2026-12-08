@@ -16,6 +16,8 @@ import secrets
 import time
 from typing import Any
 
+import httpx
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 
@@ -395,10 +397,12 @@ def test_consent_page_names_where_the_code_goes() -> None:
     assert "Claude&lt;b&gt;" in page  # control chars dropped, markup escaped
 
 
-def _refresh_token(c: TestClient, roles: list[str] | None = None) -> str:
+def _refresh_token(c: TestClient, roles: list[str] | None = None, **fields: Any) -> str:
     code, verifier = _seed_code()
     if roles is not None:
-        oauth.store.change("code", roles=roles)
+        fields["roles"] = roles
+    if fields:
+        oauth.store.change("code", **fields)
     return c.post(
         "/oauth/token",
         data={
@@ -443,6 +447,236 @@ def test_refresh_carries_the_re_derived_roles(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(login, "refreshed_roles", demoted)
     tok = _refresh(c, rt).json()
     assert [r.name for r in verify_token(tok["access_token"]).roles] == ["WRITER"]
+
+
+@pytest.mark.parametrize(("in_group", "want"), [(True, ["PLATFORM_ADMIN"]), (False, ["WRITER"])])
+def test_a_platform_admin_keeps_the_role_while_the_refreshed_id_token_lists_the_group(
+    monkeypatch: pytest.MonkeyPatch, in_group: bool, want: list[str]
+) -> None:
+    from server.auth import oidc
+    from server.auth.jwt import verify_token
+    from server.settings import settings
+
+    async def demoted(subject: str, org: str, roles: list[str]) -> list[str]:
+        return ["writer"]  # LOOM_PLATFORM_ADMINS does not name the person
+
+    async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
+        return oidc.Refreshed("idp-next", "idp-id-token", "idp-access-token")
+
+    async def still(grant: dict[str, Any], id_token: str, access_token: str) -> bool:
+        assert (id_token, access_token) == ("idp-id-token", "idp-access-token")
+        return in_group
+
+    c = _client()
+    rt = _refresh_token(c, roles=["platform_admin"])
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(login, "refreshed_roles", demoted)
+    monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
+    monkeypatch.setattr(oauth, "_still_in_admin_group", still)
+    tok = _refresh(c, rt).json()
+    assert [r.name for r in verify_token(tok["access_token"]).roles] == want
+
+
+def test_a_refresh_never_promotes_a_member_the_group_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A person added to the group signs in again to get the role.
+    from server.auth import oidc
+    from server.auth.jwt import verify_token
+    from server.settings import settings
+
+    async def member(subject: str, org: str, roles: list[str]) -> list[str]:
+        return ["writer"]
+
+    async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
+        return oidc.Refreshed("idp-next", "idp-id-token", "")
+
+    async def listed(grant: dict[str, Any], id_token: str, access_token: str) -> bool:
+        return True
+
+    c = _client()
+    rt = _refresh_token(c, roles=["writer"], verified_email="alice@example.com")
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
+    monkeypatch.setattr(login, "refreshed_roles", member)
+    monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
+    monkeypatch.setattr(oauth, "_still_in_admin_group", listed)
+    tok = _refresh(c, rt).json()
+    assert [r.name for r in verify_token(tok["access_token"]).roles] == ["WRITER"]
+
+
+@pytest.mark.parametrize(("listed", "status"), [(True, 200), (False, 503)])
+def test_while_the_providers_keys_are_away_a_listed_admin_refreshes_and_a_group_admin_retries(
+    monkeypatch: pytest.MonkeyPatch, listed: bool, status: int
+) -> None:
+    # LOOM_PLATFORM_ADMINS keeps the role, so the group check, which needs the keys, never
+    # runs; a group-conferred admin's refresh reaches the keys and is retried.
+    from server.auth import oidc
+    from server.auth.jwt import verify_token
+    from server.settings import settings
+
+    async def re_derived(subject: str, org: str, roles: list[str]) -> list[str]:
+        return ["platform_admin"] if listed else ["writer"]
+
+    async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
+        return oidc.Refreshed("idp-next", "idp-id-token", "")
+
+    async def keys_away(token: str) -> dict[str, Any]:
+        raise jwt.PyJWKClientConnectionError("keys")
+
+    c = _client()
+    rt = _refresh_token(c, roles=["platform_admin"], verified_email="alice@example.com")
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
+    monkeypatch.setattr(login, "refreshed_roles", re_derived)
+    monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
+    monkeypatch.setattr(oidc, "verify_id_token_without_nonce", keys_away)
+    r = _refresh(c, rt)
+    assert r.status_code == status, r.text
+    if listed:
+        roles = verify_token(r.json()["access_token"]).roles
+        assert [x.name for x in roles] == ["PLATFORM_ADMIN"]
+
+
+def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import oidc
+    from server.auth.jwt import verify_token
+    from server.settings import settings
+
+    sent: list[str] = []
+    keys_away = [False, True]  # popped from the end: away once, then back
+
+    async def demoted(subject: str, org: str, roles: list[str]) -> list[str]:
+        return ["writer"]
+
+    async def upstream(grant: dict[str, Any], refresh_token: str) -> oidc.Refreshed:
+        sent.append(grant["upstream_refresh"])
+        return oidc.Refreshed(f"idp-{len(sent)}", "idp-id-token", "")
+
+    async def still(grant: dict[str, Any], id_token: str, access_token: str) -> bool:
+        if keys_away.pop():
+            raise jwt.PyJWKClientConnectionError("keys")
+        return True
+
+    c = _client()
+    rt = _refresh_token(c, roles=["platform_admin"])
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(login, "refreshed_roles", demoted)
+    monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
+    monkeypatch.setattr(oauth, "_still_in_admin_group", still)
+    assert _refresh(c, rt).status_code == 503
+    again = _refresh(c, rt)  # the same token works again
+    assert again.status_code == 200, again.text
+    assert sent[1] == "idp-1"  # with the IdP token the first refresh rotated
+    roles = verify_token(again.json()["access_token"]).roles
+    assert [r.name for r in roles] == ["PLATFORM_ADMIN"]
+
+
+def _admin_grant(email: str = "ada@example.com") -> dict[str, Any]:
+    return {"roles": ["platform_admin"], "verified_email": email}
+
+
+@pytest.mark.parametrize(
+    ("grant", "id_token", "claims", "want"),
+    [
+        (_admin_grant(), "t", {"groups": ["admins"]}, True),
+        (_admin_grant(), "t", {"groups": ["eng"]}, False),
+        (_admin_grant(), "t", {"groups": ["admins"], "email": "eve@x.io"}, False),
+        (_admin_grant(), "", {"groups": ["admins"]}, False),  # none sent
+        (_admin_grant(""), "t", {"groups": ["admins"], "email": ""}, False),
+        (_admin_grant(), "t", None, False),  # it fails verification
+        (
+            _admin_grant(),
+            "t",
+            {"groups": ["admins"], "email_verified": False},
+            False,
+        ),
+    ],
+)
+async def test_still_in_admin_group_answers_yes_only_for_a_verified_same_email_listing(
+    monkeypatch: pytest.MonkeyPatch,
+    grant: dict[str, Any],
+    id_token: str,
+    claims: dict[str, Any] | None,
+    want: bool,
+) -> None:
+    from server.auth import oidc
+    from server.settings import settings
+
+    async def verify(token: str) -> dict[str, Any]:
+        if claims is None:
+            raise ValueError("signature")
+        return {"email": "ada@example.com", "email_verified": True, **claims}
+
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
+    monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
+    assert await oauth._still_in_admin_group(grant, id_token, "") is want  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        jwt.InvalidSignatureError("signature"),
+        jwt.ExpiredSignatureError("expired"),
+        jwt.PyJWKSetError("no usable keys"),
+        jwt.PyJWKClientError('Unable to find a signing key that matches: "never-published"'),
+    ],
+)
+async def test_a_token_that_fails_verification_ends_the_role(
+    monkeypatch: pytest.MonkeyPatch, refused: Exception
+) -> None:
+    # Only an outage is retried: a token that fails a check answers no, never a 503 loop.
+    from server.auth import oidc
+    from server.settings import settings
+
+    async def verify(token: str) -> dict[str, Any]:
+        raise refused
+
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
+    monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
+    assert not await oauth._still_in_admin_group(_admin_grant(), "t", "")  # type: ignore[arg-type]
+
+
+async def test_a_cleared_group_ends_the_role_at_the_next_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import oidc
+    from server.settings import settings
+
+    verified: list[str] = []
+
+    async def verify(token: str) -> dict[str, Any]:
+        verified.append(token)
+        return {"email": "ada@example.com", "email_verified": True, "groups": ["admins"]}
+
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "")
+    monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
+    assert not await oauth._still_in_admin_group(_admin_grant(), "t", "")  # type: ignore[arg-type]
+    assert verified == []  # the ID token is not even read
+
+
+@pytest.mark.parametrize(
+    "away",
+    [
+        jwt.PyJWKClientConnectionError("keys"),
+        httpx.ConnectError("provider"),
+        ConnectionResetError("reading the keys"),
+    ],
+)
+async def test_still_in_admin_group_lets_a_provider_outage_retry_the_refresh(
+    monkeypatch: pytest.MonkeyPatch, away: Exception
+) -> None:
+    # Re-raised, the refresh answers 503 with its token put back instead of ending the role.
+    from server.auth import oidc
+    from server.settings import settings
+
+    async def verify(token: str) -> dict[str, Any]:
+        raise away
+
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
+    monkeypatch.setattr(oidc, "verify_id_token_without_nonce", verify)
+    with pytest.raises(type(away)):
+        await oauth._still_in_admin_group(_admin_grant(), "t", "")  # type: ignore[arg-type]
 
 
 class _RowCH:

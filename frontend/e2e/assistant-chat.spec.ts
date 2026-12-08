@@ -241,7 +241,10 @@ test("an unavailable assistant is a plain state, not a crash", async ({ page }) 
   const why = panel(page).getByTestId("assistant-unavailable");
   await expect(why).toHaveAttribute("data-reason", "not_configured");
   await expect(why.getByRole("heading", { level: 3 })).toHaveText("Chat isn't set up");
-  await expect(why.getByRole("button", { name: "How to configure the assistant" })).toBeVisible();
+  await expect(why.getByRole("link", { name: "How to configure the assistant (opens in a new tab)" })).toHaveAttribute(
+    "href",
+    "https://loom.clickhouse.com/docs/operations/assistant#configuration",
+  );
   await expect(page.getByRole("textbox", { name: "Question" })).toHaveCount(0);
   await expect(panel(page).getByRole("checkbox")).toHaveCount(0);
   // Chat not set up is no broken mark on the launcher: its starters still read.

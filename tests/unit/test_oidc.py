@@ -9,9 +9,11 @@ against an in-process fake IdP.
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from server.auth import jit, login, oauth, oidc, revocation, self_signup, sso_links  # noqa: E402
+from server.auth.jwt import verify_token  # noqa: E402
 from server.core.secrets_at_rest import unseal  # noqa: E402
 from server.settings import settings  # noqa: E402
 
@@ -87,7 +90,7 @@ def _id_token(priv: Any, **overrides: Any) -> str:
         "nonce": "the-nonce",
     }
     claims.update(overrides)
-    return pyjwt.encode(claims, priv, algorithm="RS256")
+    return pyjwt.encode({k: v for k, v in claims.items() if v is not None}, priv, algorithm="RS256")
 
 
 def _inject(monkeypatch: pytest.MonkeyPatch, pub: Any) -> None:
@@ -125,10 +128,19 @@ async def test_verify_id_token_rejects_wrong_audience(_signing_key, monkeypatch)
         await oidc.verify_id_token(_id_token(priv, aud="someone-else"), nonce="the-nonce")
 
 
+async def test_verify_id_token_allows_the_providers_clock_a_little_ahead(
+    _signing_key, monkeypatch
+) -> None:
+    priv, pub = _signing_key
+    _inject(monkeypatch, pub)
+    ahead = _id_token(priv, iat=int(time.time()) + 10)
+    assert (await oidc.verify_id_token(ahead, nonce="the-nonce"))["email"] == "user@example.com"
+
+
 async def test_verify_id_token_rejects_expired(_signing_key, monkeypatch) -> None:
     priv, pub = _signing_key
     _inject(monkeypatch, pub)
-    stale = _id_token(priv, exp=int(time.time()) - 10)
+    stale = _id_token(priv, exp=int(time.time()) - settings.jwt_leeway_seconds - 10)
     with pytest.raises(_VERIFY_ERRORS):
         await oidc.verify_id_token(stale, nonce="the-nonce")
 
@@ -142,6 +154,124 @@ async def test_verify_id_token_rejects_wrong_signer(_signing_key, monkeypatch) -
         await oidc.verify_id_token(
             _id_token(other), nonce="the-nonce"
         )  # ...token signed by `other`
+
+
+@pytest.mark.parametrize(
+    ("overrides", "when", "accepted"),
+    [
+        ({}, "now", True),  # a refresh's ID token may carry no nonce
+        ({"aud": "someone-else"}, "now", False),
+        ({"iss": "https://other.example"}, "now", False),
+        ({}, "expired", False),  # past the leeway
+        ({}, "ahead", True),  # the provider's clock a little ahead of Loom's
+        ({}, "too_far_ahead", False),
+    ],
+)
+async def test_a_refreshed_id_token_is_verified_but_for_the_nonce(
+    _signing_key, monkeypatch, overrides: dict[str, Any], when: str, accepted: bool
+) -> None:
+    priv, pub = _signing_key
+    _inject(monkeypatch, pub)
+    leeway = settings.jwt_leeway_seconds
+    iat, exp = {  # seconds from now, taken when the test runs rather than at collection
+        "now": (0, 300),
+        "expired": (-600, -leeway - 10),
+        "ahead": (10, 300),
+        "too_far_ahead": (leeway + 10, 300),
+    }[when]
+    now = int(time.time())
+    token = _id_token(priv, nonce=None, iat=now + iat, exp=now + exp, **overrides)
+    if accepted:
+        assert (await oidc.verify_id_token_without_nonce(token))["email"] == "user@example.com"
+    else:
+        with pytest.raises(pyjwt.PyJWTError):
+            await oidc.verify_id_token_without_nonce(token)
+
+
+@pytest.mark.parametrize("sign_in", [True, False])
+def test_a_rotated_in_key_is_fetched_at_once_at_sign_in_while_a_bot_trust_keeps_the_cooldown(
+    monkeypatch, sign_in: bool
+) -> None:
+    # Sign-in's ID tokens come from Loom's own token request, so no caller picks their key
+    # id. A bot trust's tokens come from the caller: that client keeps PyJWT's cooldown.
+    from jwt.algorithms import RSAAlgorithm
+
+    first, rotated = (
+        rsa.generate_private_key(public_exponent=65537, key_size=2048) for _ in range(2)
+    )
+    published = {"k1": first}
+
+    class _Endpoint:  # the provider's JWKS endpoint, under PyJWT's own fetch and cache
+        def __init__(self, *_handlers: Any) -> None:
+            pass
+
+        def open(self, _request: Any, timeout: float) -> io.BytesIO:
+            keys = [
+                {**RSAAlgorithm.to_jwk(k.public_key(), as_dict=True), "kid": kid, "use": "sig"}
+                for kid, k in published.items()
+            ]
+            return io.BytesIO(json.dumps({"keys": keys}).encode())
+
+    def token(key: Any, kid: str) -> str:
+        return pyjwt.encode({"sub": "s"}, key, algorithm="RS256", headers={"kid": kid})
+
+    monkeypatch.setattr(oidc, "_jwk_clients", {})
+    monkeypatch.setattr(urllib.request, "build_opener", _Endpoint)
+    oidc.signing_key(f"{_ISS}/jwks", token(first, "k1"), sign_in=sign_in)
+    published["k2"] = rotated
+    if sign_in:
+        key = oidc.signing_key(f"{_ISS}/jwks", token(rotated, "k2"), sign_in=True)
+        assert key.public_numbers() == rotated.public_key().public_numbers()
+    else:
+        with pytest.raises(pyjwt.PyJWKClientError):
+            oidc.signing_key(f"{_ISS}/jwks", token(rotated, "k2"))
+
+
+@pytest.mark.parametrize("sign_in", [True, False])  # False: a bot trust's keys
+@pytest.mark.parametrize("body", [b"<html>bad gateway</html>", "<html>é</html>".encode("latin-1")])
+def test_a_key_set_that_is_not_json_is_an_outage(monkeypatch, body: bytes, sign_in: bool) -> None:
+    # A body cut short, or a proxy's page: PyJWT does not wrap the parse or decode error.
+    class _Endpoint:
+        def __init__(self, *_handlers: Any) -> None:
+            pass
+
+        def open(self, _request: Any, timeout: float) -> io.BytesIO:
+            return io.BytesIO(body)
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    token = pyjwt.encode({"sub": "s"}, key, algorithm="RS256", headers={"kid": "k1"})
+    monkeypatch.setattr(oidc, "_jwk_clients", {})
+    monkeypatch.setattr(urllib.request, "build_opener", _Endpoint)
+    with pytest.raises(pyjwt.PyJWKClientConnectionError):
+        oidc.signing_key(f"{_ISS}/jwks", token, sign_in=sign_in)
+
+
+@pytest.mark.parametrize(
+    ("group", "listed", "asked"),
+    [
+        ("loom-admins", ["openid", "groups"], True),
+        ("loom-admins", ["openid"], False),  # a provider may refuse a scope it does not list
+        ("", ["openid", "groups"], False),
+    ],
+)
+async def test_the_groups_scope_is_asked_only_for_a_group_the_provider_lists(
+    monkeypatch, group: str, listed: list[str], asked: bool
+) -> None:
+    from urllib.parse import parse_qs, urlsplit
+
+    async def doc() -> dict[str, Any]:
+        return {"authorization_endpoint": f"{_ISS}/authorize", "scopes_supported": listed}
+
+    monkeypatch.setattr(oidc, "_discover", doc)
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", group)
+    url = await oidc.build_authorize_url(
+        redirect_uri="https://loom.example/oauth/callback",
+        state="s",
+        nonce="n",
+        code_challenge="c",
+        offline=False,
+    )
+    assert ("groups" in parse_qs(urlsplit(url).query)["scope"][0].split()) is asked
 
 
 # ── email → loom identity mapping ──────────────────────────────────────────
@@ -655,7 +785,7 @@ async def test_signing_in_finishes_a_jit_account_whose_owner_grant_never_landed(
         granted.append((namespace, subject))
 
     async def exchange(**_k: Any) -> dict[str, str]:
-        return {"id_token": "t"}
+        return {"id_token": "t", "access_token": "a", "token_type": "Bearer"}
 
     async def claims(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {"email": "bob@acme.com", "email_verified": True}
@@ -663,7 +793,9 @@ async def test_signing_in_finishes_a_jit_account_whose_owner_grant_never_landed(
     class _Req:
         client = None
         query_params = {"code": "c", "state": "s"}
-        cookies = {oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": 2**31 - 1})}
+        cookies = {
+            oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": int(time.time()) + 600})
+        }
 
     monkeypatch.setattr(oauth, "store", store)
     monkeypatch.setattr(oidc, "exchange_code", exchange)
@@ -684,3 +816,68 @@ async def test_signing_in_finishes_a_jit_account_whose_owner_grant_never_landed(
         "someone",  # the identity resolver's owner, not the JIT account name
         {"email": "bob@acme.com", "email_verified": True},
     )
+
+
+@pytest.mark.parametrize("kind", ["dashboard", "mcp"])
+@pytest.mark.parametrize(
+    ("groups", "carried", "want"),
+    [
+        (["eng", "loom-admins"], False, ["platform_admin"]),
+        (["eng"], False, ["writer"]),
+        ("loom-admins", False, ["writer"]),  # a groups claim that is no list lists nothing
+        (["loom-admins-old"], False, ["writer"]),  # an exact entry, never a prefix
+        (["eng"], True, ["writer"]),  # the verified ID token decides, not the sealed cookie
+    ],
+)
+async def test_the_platform_admin_group_signs_its_members_in_as_platform_admin(
+    monkeypatch, groups: Any, carried: bool, want: list[str], kind: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastapi import Response
+
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "loom-admins")
+    pending = {"kind": kind, "nonce": "n", "code_verifier": "v", "state": "s"}
+    if carried:
+        pending["matched_admin_group"] = "loom-admins"  # type: ignore[assignment]
+    signed_in: dict[str, Any] = {}
+
+    async def exchange(**_k: Any) -> dict[str, str]:
+        return {"id_token": "t", "access_token": "a", "token_type": "Bearer"}
+
+    async def claims(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {"email": "bob@acme.com", "email_verified": True, "groups": groups}
+
+    async def account(*_a: Any) -> login.Identity:
+        return ("bob", "acme", ["bob"], ["writer"])
+
+    async def connect(_p: Any, identity: login.Identity, *_a: Any, **_k: Any) -> Response:
+        signed_in["roles"] = identity[3]  # the identity the consent page stores for the code
+        return Response(status_code=302)
+
+    class _Req:
+        client = None
+        query_params = {"code": "c", "state": "s"}
+        cookies = {
+            oauth._state_cookie("s"): oauth.seal_pending(pending | {"exp": int(time.time()) + 600})
+        }
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(oidc, "exchange_code", exchange)
+    monkeypatch.setattr(oidc, "verify_id_token", claims)
+    monkeypatch.setattr(oauth, "_account_for", account)
+    monkeypatch.setattr(oauth, "_connect_consent", connect)
+    monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
+    monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock())
+    resp = await oauth.oidc_callback(_Req())  # type: ignore[arg-type]
+    assert resp.status_code == 302
+    if kind == "dashboard":  # the token delivered at /me
+        token = verify_token(resp.headers["location"].split("#token=")[1])
+        signed_in["roles"] = [r.name.lower() for r in token.roles]
+    assert signed_in["roles"] == want
+
+
+def test_no_group_is_the_platform_admin_group_when_none_is_set(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "oidc_platform_admin_group", "")
+    assert not oidc.in_platform_admin_group({"groups": [""]})

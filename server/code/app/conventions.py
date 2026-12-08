@@ -45,6 +45,7 @@ from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -156,6 +157,7 @@ async def _placed(
     try:
         return await history_bound.placed(repo, org, ns, git_dir, tip, src.head_sha, src.pr_number)
     except Exception as e:  # noqa: BLE001 — a head the store cannot place is unknown, not a failed call
+        degradations.partial("code_index", "head_unplaced", e)
         logger.warning("conventions: head %s not placed: %s", src.head_sha[:12], e)
         return None
 
@@ -164,7 +166,7 @@ async def resolve_source(repo: CodeRepo, org: str, ns: str, cfg: Any | None, inp
     src = Source(pr_number=int(inp.pr_number or 0), head_sha=(inp.head_sha or "").strip().lower())
     max_bytes = int(settings.code_conventions_diff_max_bytes)
     git_dir, gap = await history_dir(cfg)
-    branch = cfg.git_branch if cfg is not None else settings.code_git_branch
+    branch = cfg.git_branch if cfg is not None else ""  # no entry: no branch of its own
     if src.pr_number:
         row = await repo.pr_facts(org, ns, src.pr_number)
         if row:
@@ -176,7 +178,7 @@ async def resolve_source(repo: CodeRepo, org: str, ns: str, cfg: Any | None, inp
             src.merge_sha = sha_text(row.get("merge_commit_sha"))
             src.target_branch = str(row.get("target_branch") or "")
             src.source = "ledger"
-            if src.target_branch and src.target_branch != branch:
+            if branch and src.target_branch and src.target_branch != branch:
                 src.notes.append(f"merged into {src.target_branch}, not {branch}")
         else:
             src.notes.append("pr_not_in_ledger")
@@ -192,10 +194,7 @@ async def resolve_source(repo: CodeRepo, org: str, ns: str, cfg: Any | None, inp
             src.notes.append("supplied diff: file reads use the indexed branch tip as pre-image")
         return src
     if not git_dir:
-        src.notes.append(
-            f"{gap or 'no bare mirror configured for this namespace'}: "
-            "diff-dependent rules are unknown"
-        )
+        src.notes.append(f"{gap}: diff-dependent rules are unknown")
         return src
     try:
         # A commit on the branch after the indexed head is of a change merged after it:
@@ -296,6 +295,7 @@ async def _externs(
         try:
             rows = await repo.chunk_contains(org, ns, path, cv.extern_pattern(name), limit=1)
         except Exception as e:  # noqa: BLE001 — a failed read is an unknown, not a verdict
+            degradations.partial("code_index", "extern_unread", e)
             logger.info("conventions: extern read failed: %s", e)
             return None
         return bool(rows)
@@ -355,6 +355,7 @@ async def _census(
         try:
             labels = await repo.pr_category_census(org, ns, prefix, days=365, branch=branch)
         except Exception as e:  # noqa: BLE001 — a lead's prior; unknown is fine
+            degradations.partial("code_index", "category_census_unread", e)
             logger.info("conventions: census read failed for %s: %s", prefix, e)
             return None
         dist: dict[str, int] = {}
@@ -397,6 +398,7 @@ async def _wide_callers(
         # parser tier's extents say which function an added line falls in
         symbols = await repo.functions_for_paths(org, ns, paths)
     except Exception as e:  # noqa: BLE001 — the check reports unknown
+        degradations.partial("code_index", "wide_callers_unread", e)
         logger.info("conventions: functions read failed: %s", e)
         return [], {}, False, True
     funcs = conventions_rules.touched_functions(src.diff, symbols)[:_MAX_TOUCHED]
@@ -413,6 +415,7 @@ async def _wide_callers(
             per_match=400,
         )
     except Exception as e:  # noqa: BLE001 — the check reports unknown
+        degradations.partial("code_index", "wide_callers_unread", e)
         logger.info("conventions: callers read failed: %s", e)
         return funcs, {}, False, True
     conventions_rules.attach_callers(funcs, edges)
@@ -428,6 +431,7 @@ async def _wide_callers(
                     repo, org, ns, "symbol", f.name, [f.path], limit=5
                 )
             except Exception as e:  # noqa: BLE001 — the check reports unknown
+                degradations.partial("code_index", "wide_callers_coverage_unread", e)
                 logger.info("conventions: coverage read failed: %s", e)
                 return cv.UNKNOWN, 0
             return cc.coverage_verdict(ordered, control_ok=True), max(len(ordered), total)
@@ -484,9 +488,9 @@ async def _gather(
     has_diff_input: bool,
 ) -> Reads:
     git_dir = (await history_dir(cfg))[0]
-    branch = cfg.git_branch if cfg is not None else settings.code_git_branch
+    branch = cfg.git_branch if cfg is not None else ""  # no entry: no branch of its own
     rd = Reads(diff_known=bool(src.diff.files) or has_diff_input)
-    if src.target_branch and src.target_branch != branch:
+    if branch and src.target_branch and src.target_branch != branch:
         rd.off_branch = src.target_branch  # not this branch's change
     rd.changes = cv.setting_changes(src.diff) if rd.diff_known else []
     rd.uses = cv.error_code_uses(src.diff) if rd.diff_known else []
@@ -513,6 +517,7 @@ async def _gather(
         try:
             return await history_chunks(repo, org, ns)
         except Exception as e:  # noqa: BLE001 — the check reports unknown
+            degradations.partial("code_index", "setting_history_unread", e)
             logger.info("conventions: history read failed: %s", e)
             return None
 
@@ -527,6 +532,7 @@ async def _gather(
                 repo.max_stateless_test_number(org, ns),
             )
         except Exception as e:  # noqa: BLE001 — the check reports unknown
+            degradations.partial("code_index", "stateless_numbers_unread", e)
             logger.info("conventions: stateless read failed: %s", e)
             return None, {}, None, 0
         own = {t.stem for t in rd.new_tests}
@@ -540,6 +546,7 @@ async def _gather(
                     _preexisting(git_dir, src.post_sha, same),
                 )
             except Exception as e:  # noqa: BLE001 — the check reports unknown
+                degradations.partial("code_index", "test_owners_unread", e)
                 logger.info("conventions: owner read failed: %s", e)
         return paths, owners, pre, int(max_number or 0)
 

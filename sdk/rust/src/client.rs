@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     env, fmt,
     future::Future,
+    panic::{RefUnwindSafe, UnwindSafe},
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -16,9 +17,9 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
-    capabilities::supports_namespace_hint, token::decode_token_claims, ApiError, CallFailure,
-    CallMetadata, CallOptions, CallResult, Capabilities, DeleteResponse, Error, GetResponse,
-    RetryPolicy, SearchRequest, SearchResponse, SetRequest, SetResponse, TokenClaims,
+    capabilities::supports_namespace_hint, ApiError, CallFailure, CallMetadata, CallOptions,
+    CallResult, Capabilities, DeleteResponse, Error, GetResponse, RetryPolicy, SearchRequest,
+    SearchResponse, SetRequest, SetResponse, TokenClaims,
 };
 use tokio::sync::Mutex;
 use unicode_general_category::{get_general_category, GeneralCategory};
@@ -71,21 +72,22 @@ macro_rules! typed_call {
 pub struct Client {
     pub(crate) http: HttpClient,
     pub(crate) base_url: Url,
-    authorization: Option<HeaderValue>,
+    pub(crate) auth: Arc<crate::auth::Auth>,
     identity: Value,
     consumer: String,
-    claims: Option<TokenClaims>,
     retry: RetryPolicy,
     pub(crate) pacing: bool,
     pub(crate) ratelimit_max_wait: Duration,
     rate_state: Arc<Mutex<HashMap<String, Duration>>>,
-    capabilities: Arc<Mutex<Option<Capabilities>>>,
+    capabilities: Arc<Mutex<Option<(u64, Capabilities)>>>,
 }
 
-/// Explicit endpoint and token options override LOOM_BASE_URL and LOOM_API_KEY.
+/// Explicit endpoints and nonempty tokens override LOOM_BASE_URL and LOOM_API_KEY.
 pub struct ClientBuilder {
     base_url: Option<String>,
     api_key: Option<String>,
+    profile: Option<String>,
+    provider: Option<Arc<dyn crate::CredentialProvider + UnwindSafe + RefUnwindSafe>>,
     identity: Value,
     consumer: String,
     timeout: Duration,
@@ -95,6 +97,17 @@ pub struct ClientBuilder {
 }
 
 impl Client {
+    pub(crate) fn file_scope(&self) -> Result<(String, String), Error> {
+        let scope = |key: &str| {
+            self.identity
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| Error::Input(format!("file operations require an explicit {key}")))
+        };
+        Ok((scope("org")?, scope("namespace")?))
+    }
     typed_call!(
         health,
         health_with_options,
@@ -118,6 +131,8 @@ impl Client {
         ClientBuilder {
             base_url: None,
             api_key: None,
+            profile: None,
+            provider: None,
             identity: json!({"org": org.into(), "namespace": namespace.into(), "agent": agent.into()}),
             consumer: String::new(),
             timeout: Duration::from_secs(60),
@@ -152,11 +167,12 @@ impl Client {
         })
     }
 
-    /// The bearer token's payload, decoded and not verified; `None` without a JWT.
+    /// The most recently acquired token's payload, decoded and not verified.
+    /// A dynamic source has no claims before its first successful acquisition.
     ///
     /// The server verifies every call. The SDK uses the claims for role hints.
-    pub fn token_claims(&self) -> Option<&TokenClaims> {
-        self.claims.as_ref()
+    pub fn token_claims(&self) -> Option<TokenClaims> {
+        self.auth.snapshot().1
     }
 
     /// The deployment's served operations with this token's claims.
@@ -164,18 +180,36 @@ impl Client {
     /// A snapshot at most `max_age` old is reused; a zero age fetches again. A
     /// failed fetch is an error and is not cached.
     pub async fn permissions(&self, max_age: Duration) -> Result<Capabilities, Error> {
+        let token = self.auth.token().await?;
+        self.permissions_with_token(max_age, token).await
+    }
+
+    async fn permissions_with_token(
+        &self,
+        max_age: Duration,
+        token: String,
+    ) -> Result<Capabilities, Error> {
         let mut cache = self.capabilities.lock().await;
-        if let Some(caps) = cache
-            .as_ref()
-            .filter(|caps| !max_age.is_zero() && caps.age() <= max_age)
-        {
+        let generation = self.auth.generation_for(&token);
+        if let Some((_, caps)) = cache.as_ref().filter(|(version, caps)| {
+            Some(*version) == generation && !max_age.is_zero() && caps.age() <= max_age
+        }) {
             return Ok(caps.clone());
         }
-        let output = self
-            .capabilities(crate::OpsCapabilitiesInput::new())
-            .await?;
-        let caps = Capabilities::new(output, self.claims.clone());
-        *cache = Some(caps.clone());
+        let (output, token) = self
+            .call_with_token(
+                "ops.capabilities",
+                &crate::OpsCapabilitiesInput::new(),
+                CallOptions::default(),
+                Some(token),
+            )
+            .await
+            .map_err(|failure| failure.error)?;
+        let caps = Capabilities::new(output.data, crate::token::decode_token_claims(Some(&token)));
+        // A concurrent request can replace credentials while this fetch is pending.
+        if let Some(generation) = self.auth.generation_for(&token) {
+            *cache = Some((generation, caps.clone()));
+        }
         Ok(caps)
     }
 
@@ -188,19 +222,29 @@ impl Client {
             .as_str()
             .unwrap_or_default()
             .trim();
-        let Some(token_org) = self.token_claims().and_then(|claims| claims.org.as_deref()) else {
+        let token = self.auth.token().await?;
+        let claims = crate::token::decode_token_claims(Some(&token));
+        if claims.as_ref().and_then(|c| c.org.as_deref()) != Some(org)
+            || crate::token::role_on(claims.as_ref(), Some(namespace)).is_none()
+            || !supports_namespace_hint(op)
+        {
+            return Ok(None);
+        }
+        let caps = self.permissions_with_token(CAPS_MAX_AGE, token).await?;
+        let Some(token_org) = caps
+            .claims
+            .as_ref()
+            .and_then(|claims| claims.org.as_deref())
+        else {
             return Ok(None);
         };
         // A blank org uses server resolution; a plane default can differ from
         // the token's org. Explicit target operations are not this bound scope.
-        if org != token_org || crate::token::role_on(self.token_claims(), Some(namespace)).is_none()
+        if org != token_org
+            || crate::token::role_on(caps.claims.as_ref(), Some(namespace)).is_none()
         {
             return Ok(None);
         }
-        if !supports_namespace_hint(op) {
-            return Ok(None);
-        }
-        let caps = self.permissions(CAPS_MAX_AGE).await?;
         Ok(caps.can_call(op, Some(namespace)))
     }
 
@@ -339,6 +383,18 @@ impl Client {
         request: &impl Serialize,
         options: CallOptions,
     ) -> Result<CallResult<T>, CallFailure> {
+        self.call_with_token(op, request, options, None)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    async fn call_with_token<T: DeserializeOwned>(
+        &self,
+        op: &str,
+        request: &impl Serialize,
+        options: CallOptions,
+        token: Option<String>,
+    ) -> Result<(CallResult<T>, String), CallFailure> {
         if !valid_operation(op) {
             return Err(Error::Input("operation must be a dotted identifier".into()).into());
         }
@@ -346,6 +402,7 @@ impl Client {
             .iter()
             .find(|(name, _, _, _, _)| *name == op);
         let idempotent = policy.is_some_and(|(_, idempotent, _, _, _)| *idempotent);
+        let read_only = policy.is_some_and(|(_, _, read_only, _, _)| *read_only);
         let replayable = policy.is_some_and(|(_, idem, read_only, _, _)| *idem && !*read_only);
         options.validate(replayable)?;
         let retry = options.retry.as_ref().unwrap_or(&self.retry);
@@ -437,6 +494,12 @@ impl Client {
         let mut attempt = 0_u32;
         let mut slept = Duration::ZERO;
         let mut paced = Duration::ZERO;
+        let mut refreshed = false;
+        let mut token = match token {
+            Some(token) => token,
+            None => self.auth.token().await?,
+        };
+        let mut ambiguity = None;
         loop {
             attempt += 1;
             let mut request = self
@@ -444,6 +507,7 @@ impl Client {
                     self.http.post(url.clone()).json(&body),
                     &request_id,
                     options.timeout,
+                    &token,
                 )
                 .header("x-loom-retry-count", sent.to_string());
             if let Some(key) = &idempotency_key {
@@ -469,7 +533,39 @@ impl Client {
                 }
                 Ok((status, headers, bytes)) => {
                     self.record_rate_state(op, &headers).await;
+                    if status == StatusCode::UNAUTHORIZED && !refreshed {
+                        refreshed = true;
+                        match self.auth.refresh(&token).await {
+                            Ok(Some(replacement)) => {
+                                // Server replay keys include the authenticated principal.
+                                if !crate::token::same_principal(&token, &replacement) {
+                                    if let Some(error) = ambiguity.take() {
+                                        return Err(CallFailure {
+                                            error,
+                                            metadata: Some(Box::new(metadata)),
+                                        });
+                                    }
+                                }
+                                token = replacement;
+                                continue;
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                return Err(CallFailure {
+                                    error,
+                                    metadata: Some(Box::new(metadata)),
+                                })
+                            }
+                        }
+                    }
                     if status.is_success() {
+                        if let Some(error) = past_time_not_answered(op, &body, &bytes) {
+                            log::error!(target: "clickhouse_loom", "{op} past_time_not_answered attempts={sent} rid={request_id}");
+                            return Err(CallFailure {
+                                error,
+                                metadata: Some(Box::new(metadata)),
+                            });
+                        }
                         let result =
                             serde_json::from_slice(&bytes).map_err(|source| Error::Protocol {
                                 status: status.as_u16(),
@@ -481,7 +577,7 @@ impl Client {
                             log::error!(target: "clickhouse_loom", "{op} invalid_response status={} attempts={sent} rid={request_id}", status.as_u16());
                         }
                         return match result {
-                            Ok(data) => Ok(CallResult { data, metadata }),
+                            Ok(data) => Ok((CallResult { data, metadata }, token)),
                             Err(error) => Err(CallFailure {
                                 error,
                                 metadata: Some(Box::new(metadata)),
@@ -537,6 +633,15 @@ impl Client {
                 });
             }
             log::warn!(target: "clickhouse_loom", "{op} retry status={status} attempt={attempt} wait_ms={} rid={request_id}", delay.as_millis());
+            if !read_only
+                && match &error {
+                    Error::Transport(transport) => !transport.is_connect(),
+                    Error::Api(api) => !api.handler_never_ran(),
+                    _ => false,
+                }
+            {
+                ambiguity = Some(error);
+            }
             tokio::time::sleep(delay).await;
             slept = slept.saturating_add(delay);
         }
@@ -562,6 +667,7 @@ impl Client {
         request: RequestBuilder,
         request_id: &str,
         timeout: Option<Duration>,
+        token: &str,
     ) -> RequestBuilder {
         let request = request
             .header("x-request-id", request_id)
@@ -581,7 +687,7 @@ impl Client {
             Some(timeout) => request.timeout(timeout),
             None => request,
         };
-        match &self.authorization {
+        match crate::auth::Auth::header(token).expect("credential was validated") {
             Some(authorization) => request.header(AUTHORIZATION, authorization),
             None => request,
         }
@@ -602,12 +708,47 @@ pub(crate) async fn send(
 }
 
 impl ClientBuilder {
+    /// Use a stored login profile and its server.
+    pub fn profile(mut self, profile: impl Into<String>) -> Self {
+        self.profile = Some(profile.into());
+        self
+    }
+
+    /// Use an application credential source instead of local credential discovery.
+    ///
+    /// The provider must be unwind-safe so the builder can cross a `catch_unwind` boundary.
+    /// These bounds apply to the provider, not to the futures it returns.
+    ///
+    /// Providers with state that is not unwind-safe cannot be passed to the builder:
+    ///
+    /// ```compile_fail
+    /// use clickhouse_loom::{Client, CredentialFuture, CredentialProvider};
+    ///
+    /// struct Provider(tokio::sync::Mutex<String>);
+    ///
+    /// impl CredentialProvider for Provider {
+    ///     fn token(&self) -> CredentialFuture<'_> {
+    ///         Box::pin(async { Ok(self.0.lock().await.clone()) })
+    ///     }
+    /// }
+    ///
+    /// let provider = Provider(tokio::sync::Mutex::new("token".into()));
+    /// let builder = Client::builder("org", "namespace", "agent").credential_provider(provider);
+    /// ```
+    pub fn credential_provider(
+        mut self,
+        provider: impl crate::CredentialProvider + UnwindSafe + RefUnwindSafe,
+    ) -> Self {
+        self.provider = Some(Arc::new(provider));
+        self
+    }
+
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = Some(base_url.into());
         self
     }
 
-    /// An empty explicit token disables authorization, including the environment token.
+    /// A nonempty token overrides discovery; an empty token uses environment or local credentials.
     pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
         self.api_key = Some(api_key.into());
         self
@@ -658,6 +799,26 @@ impl ClientBuilder {
     }
 
     pub fn build(self) -> Result<Client, Error> {
+        let api_key = self.api_key.filter(|key| !key.is_empty());
+        if (api_key.is_some() && (self.profile.is_some() || self.provider.is_some()))
+            || (self.profile.is_some() && self.provider.is_some())
+        {
+            return Err(Error::Configuration(
+                "configure only one credential source".into(),
+            ));
+        }
+        let login = self.profile.map(crate::StoredLogin::profile).transpose()?;
+        let bound_server = login
+            .as_ref()
+            .map(|login| login.server())
+            .or_else(|| self.provider.as_ref().and_then(|p| p.server()));
+        if let (Some(base), Some(server)) = (&self.base_url, bound_server) {
+            if !crate::credentials::same_server(base, server) {
+                return Err(Error::Configuration(
+                    "login profile belongs to another server".into(),
+                ));
+            }
+        }
         self.retry.validate()?;
         if self.timeout.is_zero() {
             return Err(Error::Configuration("timeout must be positive".into()));
@@ -679,6 +840,7 @@ impl ClientBuilder {
         }
         let endpoint = self
             .base_url
+            .or_else(|| bound_server.map(str::to_owned))
             .or_else(|| env_value("LOOM_BASE_URL"))
             .unwrap_or_else(|| DEFAULT_URL.into());
         let mut base_url =
@@ -698,21 +860,28 @@ impl ClientBuilder {
             let path = format!("{}/", base_url.path());
             base_url.set_path(&path);
         }
-        let token = self.api_key.or_else(|| env_value("LOOM_API_KEY"));
-        let authorization = token
-            .filter(|s| !s.trim().is_empty())
-            .map(|token| {
-                let mut header = HeaderValue::from_str(&format!("Bearer {}", token.trim()))
-                    .map_err(|_| Error::Configuration("invalid bearer token".into()))?;
-                header.set_sensitive(true);
-                Ok(header)
-            })
-            .transpose()?;
-        let claims = authorization
-            .as_ref()
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .and_then(|value| decode_token_claims(Some(value)));
+        let mut provider = self
+            .provider
+            .map(|provider| provider as Arc<dyn crate::CredentialProvider>)
+            .or_else(|| login.map(|login| Arc::new(login) as Arc<dyn crate::CredentialProvider>));
+        let mut token = api_key.or_else(|| {
+            if provider.is_none() {
+                env_value("LOOM_API_KEY")
+            } else {
+                None
+            }
+        });
+        if token.is_none() && provider.is_none() {
+            provider = crate::StoredLogin::discover(&endpoint)?
+                .map(|login| Arc::new(login) as Arc<dyn crate::CredentialProvider>);
+            if provider.is_none() {
+                token = crate::credentials::default_path()
+                    .ok()
+                    .and_then(|path| std::fs::read_to_string(path.with_file_name("token")).ok())
+                    .map(|text| text.trim().lines().next().unwrap_or("").trim().to_owned());
+            }
+        }
+        let auth = crate::auth::Auth::new(token.unwrap_or_default(), provider)?;
         let http = HttpClient::builder()
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
@@ -722,10 +891,9 @@ impl ClientBuilder {
         Ok(Client {
             http,
             base_url,
-            authorization,
+            auth,
             identity,
             consumer: self.consumer,
-            claims,
             retry: self.retry,
             pacing: self.pacing,
             ratelimit_max_wait: self.ratelimit_max_wait,
@@ -852,6 +1020,32 @@ impl fmt::Debug for ClientBuilder {
             .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
+}
+
+/// The error for a request that asked `op` for another time and got an answer with no
+/// coverage block: a server that did not read the time field served today's state.
+/// `None` for an operation whose answer never carries the block, a request with no
+/// time field, and an answer that carries the block.
+fn past_time_not_answered(op: &str, request: &Value, answer: &[u8]) -> Option<Error> {
+    let (_, fields, block) = crate::wire_models::PAST_TIME_OPS
+        .iter()
+        .find(|(name, _, _)| *name == op)?;
+    let sent: Vec<&str> = fields
+        .iter()
+        .copied()
+        .filter(|field| request.get(field).is_some_and(|value| !value.is_null()))
+        .collect();
+    if sent.is_empty() {
+        return None;
+    }
+    let answer: Value = serde_json::from_slice(answer).ok()?;
+    if answer.get(block).is_some_and(|value| !value.is_null()) {
+        return None;
+    }
+    Some(Error::PastTimeNotAnswered {
+        op: op.into(),
+        fields: sent.join(", "),
+    })
 }
 
 #[cfg(test)]

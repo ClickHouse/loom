@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installApi, NAMESPACE, ROUTES, SMALL_SEED, TASK_INBOX } from "./fixtures";
+import { HEALTH_WARNING, installApi, NAMESPACE, ROUTES, SMALL_SEED, TASK_INBOX } from "./fixtures";
 
 // Every focus ring fits inside each box that clips it; after Tab a scroll box counts its whole
 // scrollable area, after an arrow key only its visible area.
@@ -315,13 +315,16 @@ const TAB = '[role="tab"]';
 const ROUTE_TARGETS: Record<string, string[]> = {
   "/memories": [ROW, TAB],
   "/recall": [TAB],
+  "/copy-rules": [TAB],
   "/settings": [TAB],
   "/library": [ROW],
+  "/skills": [ROW],
   "/spaces": [ROW],
   "/profile": [ROW],
   "/runs": [ROW],
   "/tasks": [".tq-row", '[data-nav^="group:"]'],
   "/admin/health": [TAB],
+  "/admin/suites": [ROW],
   "/admin/activity": [TAB],
 };
 
@@ -453,6 +456,16 @@ for (const phone of [false, true]) {
         await expectWhole(page, path, { targets: ROUTE_TARGETS[path] });
       });
     }
+
+    test("a health warning's banner: every focus ring is drawn whole", async ({ page }) => {
+      await installApi(page, { memoryRows: 8 });
+      await page.route("**/v1/health", (r) => r.fulfill({ json: HEALTH_WARNING }));
+      await page.goto("/memories");
+      await expect(page.getByTestId("problems-banner")).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      await page.waitForFunction(() => document.getAnimations().length === 0);
+      await expectWhole(page, "/memories banner", { targets: ["[data-testid='problems-banner'] summary"] });
+    });
 
     test("Namespaces in your org with a member's guide summary: every focus ring is drawn whole", async ({ page }) => {
       // A member of team-002, the last row, which carries a guide summary: its link sits

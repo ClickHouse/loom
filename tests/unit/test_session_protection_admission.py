@@ -3,15 +3,34 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from unittest.mock import AsyncMock
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.auth.session_protection import request_declaration
-from server.core.errors import SessionProtectionRequiredError, classified
+from server.core.ch import acquire_slot
+from server.core.errors import (
+    BackendUnavailableError,
+    OverloadedError,
+    SessionProtectionRequiredError,
+    classified,
+)
 from server.knowledge.store import mirror_latch
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
+
+# What the gate answers for a proof that was not read, on every transport.
+UNREADABLE = {
+    "code": "BACKEND_UNAVAILABLE",
+    "message": "Session protection state could not be confirmed; retry shortly",
+    "operation": "session_protection",
+    "outcome_unknown": False,
+    "retry_after_s": 5,
+    "category": "dependency",
+    "retryable": True,
+}
 
 
 @pytest.mark.parametrize(
@@ -76,6 +95,154 @@ async def test_durable_state_and_local_switch_have_one_constant_refusal(
             }
     assert ensure.await_count == int(switch)
     assert enabled.await_count == int(not switch and not declared)
+
+
+@pytest.mark.parametrize("switch", [False, True])
+async def test_an_unreadable_proof_is_a_retryable_503(monkeypatch, mirror_latch_world, switch):
+    """Fails when a proof that was not read answers as a set latch, the 409 a client does
+    not resend; or when it admits; or when a latch read as set stops answering that 409."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", switch)
+    world = mirror_latch_world
+    op = OPERATIONS_BY_NAME["memory.set_from_messages"]
+    for error in (
+        TimeoutError("private-backend detail"),
+        OverloadedError("every ClickHouse connection of this process is busy; retry shortly"),
+    ):
+        with monkeypatch.context() as unread, request_declaration({"headers": []}):
+            unread.setattr(world, "query_one", AsyncMock(side_effect=error))
+            with pytest.raises(BackendUnavailableError) as caught:
+                await gates.session_content(op, None)
+        refusal = caught.value
+        assert refusal.status_code == 503
+        assert classified(refusal.to_detail(), refusal.status_code) == UNREADABLE
+        assert refusal.headers() == {"Retry-After": "5"}
+        assert not any(
+            name in refusal.message.lower() for name in ("clickhouse", "keeper", "connection")
+        )
+        assert refusal.__cause__ is None and refusal.__suppress_context__
+        assert not world.enabled and not world.leases
+
+    world.enabled = True
+    with request_declaration({"headers": []}):
+        with pytest.raises(SessionProtectionRequiredError) as constant:
+            await gates.session_content(op, None)
+    assert classified(constant.value.to_detail(), constant.value.status_code) == {
+        "code": "SESSION_PROTECTION_REQUIRED",
+        "message": "This operation requires a client that protects session content",
+        "category": "configuration",
+        "retryable": False,
+    }
+
+
+def _behind_a_pool(world, monkeypatch, slots):
+    """Each statement of `world` takes one of `slots` first, or is refused as the client
+    refuses a statement that found none within `ch_pool_wait_ms`."""
+
+    async def pooled(statement, sql, params=None):
+        await acquire_slot(slots, "ClickHouse connection")
+        try:
+            return await statement(sql, params)
+        finally:
+            slots.release()
+
+    monkeypatch.setattr(world, "query_one", partial(pooled, world.query_one))
+    monkeypatch.setattr(world, "execute", partial(pooled, world.execute))
+
+
+async def test_a_saturated_pool_refuses_retryably_and_admits_after(monkeypatch, mirror_latch_world):
+    """Fails when a first write that met a full pool is answered 409 or admitted, or when
+    the same write is still refused once the pool has a slot."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 5)
+    world = mirror_latch_world
+    held = 4
+    slots = asyncio.Semaphore(held)
+    _behind_a_pool(world, monkeypatch, slots)
+    op = OPERATIONS_BY_NAME["memory.set_from_messages"]
+
+    async def first_writes():
+        with request_declaration({"headers": []}):
+            calls = [gates.session_content(op, None) for _ in range(20)]
+            return await asyncio.gather(*calls, return_exceptions=True)
+
+    for _ in range(held):
+        await slots.acquire()
+    refused = await first_writes()
+    assert [type(answer) for answer in refused] == [BackendUnavailableError] * 20
+    assert all(classified(answer.to_detail(), 503) == UNREADABLE for answer in refused)
+    # No statement reached the store, so nothing was read, written or left behind.
+    assert world.calls == [] and not world.leases
+
+    for _ in range(held):
+        slots.release()
+    assert await first_writes() == [None] * 20
+    # The twenty waited together: one proof answered them all.
+    assert world.counts["barrier"] == 1 and not world.leases
+
+
+async def test_a_store_short_of_shared_memory_refuses_retryably_and_admits_nothing(
+    monkeypatch, mirror_latch_world
+):
+    """Fails when a proof one of whose statements ClickHouse had no shared memory for is
+    answered 409 or admitted. Inside the proof's coordination session that refusal is the
+    driver's error, not the client's `OverloadedError`."""
+    world = mirror_latch_world
+    query_one = world.query_one
+    short = True
+
+    async def read(sql, params=None):
+        if short and sql == mirror_latch._HEAD:
+            world.route("head")
+            raise DatabaseError(
+                "Code: 241. DB::Exception: (total) memory limit exceeded: private detail. "
+                "(MEMORY_LIMIT_EXCEEDED)"
+            )
+        return await query_one(sql, params)
+
+    monkeypatch.setattr(world, "query_one", read)
+    op = OPERATIONS_BY_NAME["memory.set_from_messages"]
+    with request_declaration({"headers": []}):
+        with pytest.raises(BackendUnavailableError) as caught:
+            await gates.session_content(op, None)
+        refusal = caught.value
+        assert refusal.status_code == 503 and refusal.headers() == {"Retry-After": "5"}
+        assert classified(refusal.to_detail(), refusal.status_code) == UNREADABLE
+        assert refusal.__cause__ is None and refusal.__suppress_context__
+        # The proof stopped at its head, and so did the one more the request was due: no
+        # barrier was written and nothing is kept.
+        assert world.calls == ["head"] * 2
+        assert not world.enabled and not world.leases
+
+        short = False
+        assert await gates.session_content(op, None) is None
+    assert world.counts["barrier"] == 1 and not world.leases
+
+
+async def test_a_connection_lost_mid_proof_keeps_the_constant_refusal(
+    monkeypatch, mirror_latch_world
+):
+    """Fails when a connection failure turns retryable: the store may have answered, so the
+    proof refuses as a set latch does."""
+    world = mirror_latch_world
+    execute = world.execute
+
+    async def dropped(sql, params=None):
+        if sql.startswith("INSERT INTO loom._migration_lock"):
+            world.route("barrier")
+            raise OperationalError("Network Error: private peer detail")
+        return await execute(sql, params)
+
+    monkeypatch.setattr(world, "execute", dropped)
+    op = OPERATIONS_BY_NAME["memory.set_from_messages"]
+    with request_declaration({"headers": []}):
+        calls = [gates.session_content(op, None) for _ in range(20)]
+        refused = await asyncio.gather(*calls, return_exceptions=True)
+    assert [type(answer) for answer in refused] == [SessionProtectionRequiredError] * 20
+    # One proof for the twenty, and the one more each was due, which they shared too.
+    assert world.counts["barrier"] == 2 and not world.leases
 
 
 async def test_an_ordinary_op_never_reads_or_repairs_privacy_state(monkeypatch):
@@ -197,6 +364,40 @@ async def test_mcp_protection_precedes_identity_validation_replay_and_implicit_r
     assert identity.await_count == int(declared)
 
 
+async def test_mcp_answers_an_unreadable_proof_as_a_retryable_json_rpc_error(
+    monkeypatch, mirror_latch_world
+):
+    """Fails when MCP answers a proof that was not read as the `isError` result of a set
+    latch, marks it not retryable on an op that is not idempotent, or reads the arguments."""
+    from server.transport import mcp_call
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+    from server.transport.mcp_refusals import classify_tool_errors
+
+    op = OPERATIONS_BY_NAME["memory.set_from_messages"]
+    assert not op.idempotent
+    monkeypatch.setattr(mcp_call, "_resolve_connection_tool", AsyncMock(return_value=op))
+    identity = AsyncMock(side_effect=AssertionError("identity must not be read"))
+    monkeypatch.setattr(mcp_call, "_another_cells_org", identity)
+    monkeypatch.setattr(
+        mirror_latch_world,
+        "query_one",
+        AsyncMock(side_effect=TimeoutError("private-backend detail")),
+    )
+    params = {"name": op.mcp_tool_name, "arguments": {"malformed": "private-canary"}}
+    with request_declaration({"headers": []}):
+        # The transport classifies every tools/call answer (`server.transport.mcp`).
+        answer = classify_tool_errors(await mcp_call._call_tool(7, params))
+    assert answer["id"] == 7 and "result" not in answer
+    assert answer["error"]["code"] == TOOL_EXEC_FAILED
+    assert answer["error"]["data"] == {**UNREADABLE, "status": 503, "op": op.name}
+    assert answer["error"]["message"] == (
+        "memory.set_from_messages did not run. BACKEND_UNAVAILABLE: Session protection "
+        "state could not be confirmed; retry shortly (retry after 5 s)"
+    )
+    assert "private" not in str(answer)
+    identity.assert_not_awaited()
+
+
 async def test_unit_store_seam_runs_real_absence_proofs_and_observes_later_enablement(
     mirror_latch_world,
 ):
@@ -228,7 +429,35 @@ async def test_unit_store_unreadability_refuses_before_http_body(monkeypatch, mi
     assert refused.value.status_code == 409
     assert refused.value.detail["code"] == "SESSION_PROTECTION_REQUIRED"
     body.assert_not_awaited()
-    assert world.calls == ["engines"]
+    # The proof that distrusted the engines, and the one more the request was due.
+    assert world.calls == ["head", "head"]
+
+
+async def test_an_unreadable_proof_answers_503_before_the_http_body(
+    monkeypatch, mirror_latch_world
+):
+    """Fails when the endpoint reads the body of a request whose proof was not read, or
+    answers it with the 409 of a set latch."""
+    from fastapi import HTTPException, Request, Response
+
+    from server.transport import http
+
+    world = mirror_latch_world
+    monkeypatch.setattr(
+        world, "query_one", AsyncMock(side_effect=TimeoutError("private-backend detail"))
+    )
+    monkeypatch.setattr(http, "_extract_auth", AsyncMock(return_value=None))
+    body = AsyncMock(side_effect=AssertionError("private body must not be read"))
+    monkeypatch.setattr(http, "_read_body", body)
+    endpoint = http._make_endpoint(OPERATIONS_BY_NAME["memory.set_from_messages"])
+    with request_declaration({"headers": []}):
+        with pytest.raises(HTTPException) as refused:
+            await endpoint(Request({"type": "http", "headers": []}), Response())
+    assert refused.value.status_code == 503
+    assert classified(refused.value.detail, 503) == UNREADABLE
+    assert refused.value.headers["Retry-After"] == "5"
+    body.assert_not_awaited()
+    assert "private" not in str(refused.value.detail)
 
 
 async def test_declared_switch_on_client_reasserts_the_real_latch_before_admission(

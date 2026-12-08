@@ -3,8 +3,9 @@
 `recall_count` holds only the recall credit (`recall_credit.py`), which a credited
 `memory.search` writes and the rank reads. Every agent read that recalls memory, credited
 or not, also writes one row per key it returned to `loom.memory_served_daily`, in the
-background (`store.served`). Nothing ranks on it; it answers "has an agent been shown
-this?" for the inspector and `memory.health`.
+background (`store.served`). No retrieval ranks on it; it answers "has an agent been shown
+this?" for the inspector and `memory.health`, and `namespace.worklist` orders the rows
+that wait for a decision by it.
 
 The row is written by the op, over what its answer carries, so a hit the op trims (a
 transcript row a context pack drops, an item past a section budget) is never counted. The
@@ -68,13 +69,13 @@ def schedule_served(org: str, agent: str, keys: Iterable[tuple[str, str]]) -> No
 
 class _AgentRead(Protocol):
     """The input of an agent read op: the org it reads, and the agent from its `agent`
-    field when it has one (`_reader`)."""
+    field when it has one (`reader`)."""
 
     @property
     def org(self) -> str: ...
 
 
-def _reader(input: Any) -> str:
+def reader(input: Any) -> str:
     """Who read: the input's agent when it names one; for a sentinel agent (`*`, `-`: the
     SDK's and MCP's cross-agent reads, a context pack) or an input with none
     (memory.for_file), the named consumer behind it. With neither, the sentinel stays and
@@ -101,9 +102,9 @@ def records_served[I: _AgentRead, O](
             try:
                 keys = keys_of(input, out)
                 if keys:
-                    reader = _reader(input)
-                    if reader:
-                        schedule_served(input.org, reader, keys)
+                    agent = reader(input)
+                    if agent:
+                        schedule_served(input.org, agent, keys)
             except Exception as e:  # noqa: BLE001 — a served row must not fail the read
                 log.warning("served keys of %s failed (non-fatal): %s", handler.__name__, e)
             return out
@@ -139,10 +140,16 @@ def procedure_keys(input: Any, out: Any) -> Keys:
 
 
 def rendered_rows(input: Any, out: Any) -> Keys:
-    """context.pack, memory.for_file: the stored rows the op noted its `rendered` answer
-    prints (`_served_rows`), after every budget: a pack's sections and its own
-    (`context_layout.served_rows`), a file block's row budget (`for_file.render_block`)."""
+    """context.pack: the stored rows the op noted its `rendered` answer prints
+    (`_served_rows`), after every budget: its sections' and its own
+    (`context_layout.served_rows`)."""
     return list(out._served_rows)
+
+
+def printed_rows(input: Any, out: Any) -> Keys:
+    """memory.for_file: the rows its `rendered` block prints (`printed`), after the row
+    budget and the ceiling (`for_file.render_block`)."""
+    return [(row.namespace, row.memory_key) for row in out.printed]
 
 
 def stack_keys(input: Any, out: Any) -> Keys:

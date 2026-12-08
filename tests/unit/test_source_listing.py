@@ -14,6 +14,7 @@ from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import source_documents
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain.serving import Serving
+from server.observability import degradations
 
 NOW = datetime(2025, 1, 1, tzinfo=UTC)
 NS = "acl-" + "1" * 24
@@ -57,6 +58,7 @@ def world(monkeypatch):
             "description": "Description",
             "tags": ["source-id:" + sid, *tags],
             "ingested_at": NOW + timedelta(seconds=stamp),
+            "dated_at": NOW + timedelta(seconds=stamp),
             "superseded_at": None,
             "blob_path": "",
             "blob_size": 0,
@@ -334,9 +336,11 @@ async def test_discovery_failure_marks_unread_and_never_reads_selected_fields(wo
     add("gdrive:a", 100)
     state.stream_error = RuntimeError("private candidate failure")
     mark = []
-    monkeypatch.setattr(request_work, "mark_mirrored", lambda **kwargs: mark.append(kwargs))
+    monkeypatch.setattr(request_work, "mark_mirrored", lambda: mark.append(True))
+    degradations.begin()
     assert await collect(world) == []
-    assert plan.failed and plan.unread and mark == [{"unread": True}]
+    assert plan.failed and plan.unread and mark == [True]
+    assert degradations.current() == ["knowledge: mirror_unread"]
     source_documents.store.list_projection.assert_not_awaited()
 
 
@@ -345,8 +349,10 @@ async def test_conditional_failure_keeps_all_fixed_discovery_but_does_not_mark_u
     for index in range(130):
         add(f"gdrive:{index:04d}", 100)
     state.conditional_error = True
+    degradations.begin()
     assert await collect(world) == []
     assert state.discovered == 130 and plan.failed and not plan.unread
+    assert degradations.current() == []  # a candidate's read: no marker
     source_documents.store.list_projection.assert_not_awaited()
 
 

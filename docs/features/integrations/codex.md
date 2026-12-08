@@ -118,7 +118,8 @@ such an override with `bearer_token_env_var` and `?toolset=coding`, and writes `
 | edits go through `apply_patch`                                   | file context and blast radius read the target paths out of the patch text (`*** Update File:` / `*** Add File:`)                                                                                                                                                                                                                                                           |
 | `transcript_path` may be missing or in Codex's own shape         | the hooks keep a turn journal: `loom-run` records each prompt, `loom-conversation` each reply (`last_assistant_message`) at Stop; the working-memory note, the run close, the conversation plane and session memory read it                                                                                                                                                |
 | no per-turn token counters in the payload                        | `loom-usage` is not wired                                                                                                                                                                                                                                                                                                                                                  |
-| no file for the session's shell environment                      | no [test report](claude-code.md#the-test-report): no option is added to `PYTEST_ADDOPTS`, and `loom-test-report` is not wired                                                                                                                                                                                                                                              |
+| `loom-record`, which reads a shell command's text, is not wired  | no [command conventions](claude-code.md#command-conventions): no run is noted, no row is read and no line is printed                                                                                                                                                                                                                                                       |
+| no file for the session's shell environment                      | no [test report](claude-code.md#the-test-report): no option is added to `PYTEST_ADDOPTS`, and `loom-test-report` and `loom-prompt-rows` are not wired                                                                                                                                                                                                                      |
 | `SessionEnd` hooks get about one second                          | only fire-and-forget scripts run there (capture, run close, session memory, session brief); conversation turns are sent at Stop                                                                                                                                                                                                                                            |
 | no `PostToolUseFailure` event                                    | a `PostToolUse` result flagged as an error (`is_error`, `isError` or `error`) is observed as type `error`                                                                                                                                                                                                                                                                  |
 | the mentor-hint hook matches every tool                          | it ignores results without a Loom `hint` and makes no request of its own                                                                                                                                                                                                                                                                                                   |
@@ -139,7 +140,8 @@ name (`$loom-status`) or let its description trigger it.
 
 ## AGENTS.md
 
-With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each repository. It
+With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each repository. Where
+prompts get no code pointers it
 writes [the instruction block](claude-code.md#the-instruction-block) into `AGENTS.md` at
 the repository root; without that block the agent rarely searches Loom's code index. It
 writes nothing under `LOOM_MODE=memory` or in a checkout no index holds, and says why.
@@ -149,11 +151,15 @@ when unset, which adds the code index's pointers to each prompt where the Loom t
 talks to holds the checkout's own repository and sends no prompt text to the code index
 elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
 `LOOM_PROMPT_CONTEXT=off` stops both. `LOOM_PROMPT_PACK=off` is the one line that turns the
-pointers off. The block's text follows `LOOM_PROMPT_PACK` and whether the checkout's own
-repository is indexed, so run the skill again after setting or unsetting the variable or
-once the repository is indexed; `LOOM_PROMPT_CONTEXT` does not change the block.
+pointers off. Where prompts get pointers the skill writes no block and removes the one it
+finds: the pointer block of a search answer says what to do with it. Run the skill again
+after setting or
+unsetting the variable or
+once the repository's index is ready; `LOOM_PROMPT_CONTEXT` does not change the block.
 `$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a
-checkout has none.
+checkout lacks the block it needs. Where prompts get pointers it warns of a block the
+file holds: any block under `LOOM_PROMPT_PACK=on`, and with the variable unset or `auto`
+only one that is not the current text.
 
 Codex without the plugin reads the longer block in
 [agent instructions](agent-instructions.md) from `AGENTS.md` at the repository root: that

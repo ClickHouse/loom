@@ -1010,6 +1010,23 @@ async def test_a_delegated_token_needs_its_own_grant_and_its_creators(
 
 
 @pytest.mark.asyncio
+async def test_a_delegated_tokens_inherited_write_claim_does_not_stand_for_its_namespaces(
+    _cfg, _active_creator
+) -> None:
+    """A child's write claim, inherited whole from its parent, names the restricted
+    namespace and its own namespaces leave it out: refused, though it and its creator
+    hold admin there; with the namespace in its own namespaces it is admitted."""
+    ch = _cfg
+    await handle_tracker_source_add(_restricted_only())  # alice holds admin there
+    ch.grant_admin("sa:bot", _PRIVATE)
+    with pytest.raises(AuthInsufficientError):
+        await _rotate_as(
+            _token(creator="alice", namespaces=("team-a",), write_namespaces=(_PRIVATE,))
+        )
+    await _rotate_as(_token(creator="alice", namespaces=(_PRIVATE,), write_namespaces=(_PRIVATE,)))
+
+
+@pytest.mark.asyncio
 async def test_a_change_needs_every_namespace_and_inspect_needs_one(_cfg, monkeypatch) -> None:
     """set_mapping and rotate change what every namespace of the source reads, so
     they need all of them, the public one too; inspecting by name reads the
@@ -1223,7 +1240,9 @@ async def test_a_refusal_is_the_servers_only_when_a_failed_read_decided_it(
 
 @pytest.mark.parametrize("op", ["rotate", "set_mapping", "remove", "inspect"])
 @pytest.mark.asyncio
-async def test_a_source_whose_namespaces_did_not_parse_is_refused(_cfg, monkeypatch, op) -> None:
+async def test_a_source_whose_namespaces_did_not_parse_is_refused(
+    _cfg, monkeypatch, op, caplog
+) -> None:
     """A damaged `namespaces_json` reads as no namespace; "every namespace" of none
     admits nobody, so each op refuses rather than reading `all([])` as admin."""
     from server.auth import fail_closed
@@ -1252,10 +1271,14 @@ async def test_a_source_whose_namespaces_did_not_parse_is_refused(_cfg, monkeypa
             TrackerSourceInspectInput(org=ORG, name="clickstack")
         ),
     }
-    with pytest.raises(AuthInsufficientError):
-        await calls[op]()
+    with caplog.at_level("WARNING", logger="loom.tracker.registry_sources"):
+        with pytest.raises(AuthInsufficientError):
+            await calls[op]()
     found = rs.find(ORG, "clickstack")
     assert found is not None and found.namespaces == {}  # still registered, no namespace
+    # the operator is told which source, and not what the stored map held
+    assert f"tracker source {ORG}/clickstack: stored namespace map did not parse" in caplog.text
+    assert "not json" not in caplog.text
     assert fail_closed.answered_unverified() is False  # the caller's refusal, not the server's
 
 

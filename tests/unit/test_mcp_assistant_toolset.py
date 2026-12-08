@@ -131,6 +131,63 @@ def test_forced_arguments_and_the_consumer_override_the_model(
     )
 
 
+def test_the_worklist_limit_is_forced_and_hidden(bound: list[dict[str, Any]]) -> None:
+    listed = {d["name"]: d for d in asyncio.run(mcp._tools_descriptor(toolset="assistant"))}
+    props = listed["loom_namespace_worklist"]["inputSchema"]["properties"]
+    # The window stays for a host; the limit is the connection's, so it is not offered.
+    assert "limit" not in props and "window_days" in props
+    with pytest.raises(_Stop):
+        _call("loom_namespace_worklist", {"limit": 100, "window_days": 7})
+    assert bound[0]["limit"] == 5 and bound[0]["window_days"] == 7
+    # Another listing serves the op's own limit.
+    with pytest.raises(_Stop):
+        _call("loom_namespace_worklist", {"limit": 100}, toolset="readonly")
+    assert bound[1]["limit"] == 100
+
+
+def test_the_worklist_tool_offers_kinds_with_at_most_one_value(
+    bound: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda name, auth, **k: rows.append((name, k["error_code"], k.get("consumer", ""))),
+    )
+    listed = {d["name"]: d for d in asyncio.run(mcp._tools_descriptor(toolset="assistant"))}
+    kinds = listed["loom_namespace_worklist"]["inputSchema"]["properties"]["kinds"]
+    # An array of names and nothing else: no null alternative, since an absent list is
+    # sent as an empty one.
+    assert kinds == {"type": "array", "items": {"type": "string", "maxLength": 64}, "maxItems": 1}
+    # A call that names no kind lists none; one name is kept.
+    with pytest.raises(_Stop):
+        _call("loom_namespace_worklist", {})
+    with pytest.raises(_Stop):
+        _call("loom_namespace_worklist", {"kinds": ["conflict"]})
+    assert [b["kinds"] for b in bound] == [[], ["conflict"]]
+    assert rows == []
+    # A null would list every kind in the op: here it names none, as an absent list does.
+    with pytest.raises(_Stop):
+        _call("loom_namespace_worklist", {"kinds": None})
+    assert bound.pop()["kinds"] == []
+    # Two names are refused before the handler, and the refusal is the assistant's.
+    out = _call("loom_namespace_worklist", {"kinds": ["conflict", "proposal"]})["result"]
+    assert out["isError"] is True
+    assert out["structuredContent"]["code"] == "VALIDATION_FAILED"
+    assert out["content"][0]["text"] == (
+        "`kinds` takes at most one value on this connection; name one kind a call."
+    )
+    assert len(bound) == 2
+    assert rows == [("namespace.worklist", "VALIDATION_FAILED", "loom-assistant")]
+    # Another toolset keeps the caller's list and offers the op's own bound.
+    with pytest.raises(_Stop):
+        _call("loom_namespace_worklist", {"kinds": ["conflict", "proposal"]}, toolset="readonly")
+    assert bound[2]["kinds"] == ["conflict", "proposal"]
+    with pytest.raises(_Stop):
+        _call("loom_namespace_worklist", {}, toolset="readonly")
+    assert "kinds" not in bound[3]
+
+
 def test_other_toolsets_keep_the_model_arguments(bound: list[dict[str, Any]]) -> None:
     ask = OPERATIONS_BY_NAME["memory.ask"].mcp_tool_name
     with pytest.raises(_Stop):
@@ -639,7 +696,11 @@ def test_an_assistant_call_reads_the_namespace_its_token_names(
     monkeypatch.setattr(mcp_identity, "caller_org", lambda _: "acme")
     monkeypatch.setattr(mcp_identity, "default_and_readable", _home)
     monkeypatch.setattr(mcp_identity, "readable_named_claims", _claims)
-    defaults = asyncio.run(mcp_identity._caller_defaults(object(), assistant=assistant))
+    from server.operations.base import Role
+    from tests.unit.principals import principal
+
+    token = principal(Role.VIEWER, org="acme", namespaces=tuple(claimed))
+    defaults = asyncio.run(mcp_identity._caller_defaults(token, assistant=assistant))
     assert defaults is not None and defaults["namespace"] == namespace
 
 

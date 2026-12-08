@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -75,6 +76,11 @@ def fixture(name: str, root: Path) -> tuple[Path, str]:
             "scripts": {"preinstall": "touch lifecycle-ran", "postinstall": "touch lifecycle-ran"},
             "devDependencies": {"@types/node": "22.10.2"},
         }
+        if name == "yarn-modern":
+            # A workspace root that pins a Yarn 4 release other than the shipped one:
+            # scip-typescript lists it by running `yarn`, which Yarn classic refuses for a
+            # pinned modern Yarn.
+            package.update(workspaces=[], packageManager="yarn@4.14.1")
         (source / "package.json").write_text(json.dumps(package))
         (source / "tsconfig.json").write_text(
             '{"compilerOptions":{"target":"es2022","module":"commonjs","types":["node"]},"include":["*.ts"]}'
@@ -101,9 +107,31 @@ def fixture(name: str, root: Path) -> tuple[Path, str]:
             )
         if name in commands:
             run(source, *commands[name], env=env)
+        if name == "yarn-modern":
+            # Give the lockfile an earlier Yarn 4's metadata version: the tier must
+            # install it anyway.
+            lock = source / "yarn.lock"
+            shipped = lock.read_text()
+            text = re.sub(r"(?m)^  version: \d+$", "  version: 9", shipped, count=1)
+            assert text != shipped, "the yarn-modern fixture lockfile is not skewed"
+            lock.write_text(text)
+            # Neither the repository's own Yarn binary nor its rc file's plugins may run, in
+            # the install or the listing.
+            (source / ".yarnrc.yml").write_text(
+                "yarnPath: own-yarn.cjs\nplugins:\n  - path: own-plugin.cjs\n    spec: own\n"
+            )
+            marker = 'require("fs").writeFileSync("lifecycle-ran", "");'
+            (source / "own-yarn.cjs").write_text(marker + "\n")
+            (source / "own-plugin.cjs").write_text(
+                'module.exports = { name: "own", factory: () => { ' + marker + " return {}; } };\n"
+            )
         assert not (source / "lifecycle-ran").exists(), f"{name} executed lifecycle scripts"
     run(source, "git", "init", "-q", "-b", "main")
-    tracked = [p.name for p in source.iterdir() if p.is_file() and not p.name.startswith(".")]
+    tracked = [
+        p.name
+        for p in source.iterdir()
+        if p.is_file() and (p.name == ".yarnrc.yml" or not p.name.startswith("."))
+    ]
     run(source, "git", "add", "--", *tracked)
     run(
         source,
@@ -315,7 +343,9 @@ async def verify(repo: CodeRepo, entries: list[dict[str, str]]) -> None:
         cfg = next(c for c in registry_repos() if c.namespace == ns)
         checkout = Path(cfg.scip_checkout_dir)
         assert await asyncio.to_thread(checkout.is_dir), f"{ns}: checkout is not persistent"
-        assert not (checkout / "lifecycle-ran").exists(), f"{ns}: lifecycle scripts ran"
+        assert not (checkout / "lifecycle-ran").exists(), (
+            f"{ns}: lifecycle scripts, yarnPath or an rc plugin ran"
+        )
         row = await get_client().query_one(
             "SELECT count() AS n FROM loom.code_symbols FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
@@ -323,6 +353,10 @@ async def verify(repo: CodeRepo, entries: list[dict[str, str]]) -> None:
             {"org": "dev", "ns": ns},
         )
         assert row and int(row["n"]) >= 2, f"{ns}: no compiler symbols: {row}"
+        if ns == "code-docker-smoke-yarn-modern":
+            lock = checkout / "yarn.lock"
+            text = await asyncio.to_thread(lock.read_text)
+            assert "\n  version: 9\n" not in text, f"{ns}: Yarn did not rewrite the skewed lockfile"
         print(f"PASS {ns}: compiler watermark and symbols persisted", flush=True)
 
 

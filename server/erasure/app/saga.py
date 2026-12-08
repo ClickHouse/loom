@@ -59,6 +59,7 @@ from server.erasure.store.provider_copies import fold_census
 from server.erasure.store.rows import CheckpointRow, RequestRow, VerifyColumns, census_kept
 from server.memory.app import webhooks
 from server.memory.app.provenance import writer_actor
+from server.memory.app.run_feedback import ClaimBusyError
 from server.observability import audit
 
 log = logging.getLogger(__name__)
@@ -71,6 +72,37 @@ _TRANSIENT_FAILURES = (
     PostgresUnavailableError,
     OverloadedError,
 )
+
+
+def _gives_back_attempt(e: BaseException) -> bool:
+    """Whether a failed run does not count its attempt: a step found a claim another
+    erasure's step holds (`ClaimBusyError.by_erasure`). That step keeps it for at most
+    one mutation wait, and claims are taken in namespace order, so no two wait on each
+    other. A claim a retraction holds counts: steady retraction traffic, which `take`
+    does not queue behind, then still ends the saga abandoned for a person to see."""
+    cause = getattr(e, "cause", None)
+    return isinstance(cause, ClaimBusyError) and cause.by_erasure
+
+
+def _left_to_another_run(
+    e: BaseException, erasure_id: str, requested_at: datetime, purge: bool, completed: set[str]
+) -> ErasureRequestOutput | None:
+    """`in_progress` when a step found its claim held by another run of this saga, still
+    working (a recovery copy of a saga whose mutation outlasts the stale threshold): that
+    run writes the saga's row, so this one writes nothing, no failed checkpoint, audit
+    row or census. None for any other failure."""
+    cause = getattr(e, "cause", None)
+    if not (isinstance(cause, ClaimBusyError) and cause.same_saga):
+        return None
+    log.info("erasure %s: another run of the saga holds a claim; leaving the row to it", erasure_id)
+    return ErasureRequestOutput(
+        erasure_id=erasure_id,
+        status="in_progress",
+        steps=[],
+        requested_at=requested_at,
+        purge=purge,
+        steps_completed=sorted(completed),
+    )
 
 
 def audit_namespace(scope_type: str, scope_value: str) -> str:
@@ -366,7 +398,7 @@ async def run_saga(
     census_purge = applied_purge(input.scope_type, input.scope_value, bool(input.purge))
     # The saga id names every mutation this run submits,
     # so a resumed step finds its own pending mutation instead of adding one.
-    with erasure_mutations.saga_scope(erasure_id):
+    with erasure_mutations.saga_scope(erasure_id), erasure_mutations.recorded_scope(requested_at):
         try:
             if input.scope_type == "user_id":
                 # A user's erasure purges when asked: the rows leave the parts, not just
@@ -408,6 +440,9 @@ async def run_saga(
             else:  # pragma: no cover — Pydantic enforces ScopeType
                 raise ValueError(f"unsupported scope_type: {input.scope_type}")
         except Exception as e:
+            running = _left_to_another_run(e, erasure_id, requested_at, census_purge, completed)
+            if running is not None:
+                return running
             # A backend that refused, timed out or dropped its connection is the
             # fail-closed path working: the recovery worker retries it, so log one line;
             # a traceback is for the unexpected case.
@@ -446,6 +481,8 @@ async def run_saga(
                 )
             census = _census(verify)
             completed_at = datetime.now(UTC).replace(tzinfo=None)
+            if _gives_back_attempt(e):  # another erasure's work, not this one's failure
+                row["attempts"] = max(0, int(row["attempts"]) - 1)
             await checkpoint(
                 row=row,
                 status="failed",

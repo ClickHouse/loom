@@ -2,7 +2,7 @@
 
 A repository keeps what agents read about it beyond its code (its documents
 and its decision memories) in one place: its trunk branch's code namespace
-(`repos.docs_namespaces`). Every branch of the repository reads that one
+(the first of `repos.repo_members`). Every branch of the repository reads that one
 namespace, and it carries the repository's own access, so a restricted
 repository's documents and decisions are as restricted as its code.
 """
@@ -11,14 +11,16 @@ from __future__ import annotations
 
 import logging
 
-from server.auth.authz import row_in_scope
+from server.auth.authz import row_reach
 from server.code.domain.index.repos import (
     RegistryUnread,
     configured_repos,
-    docs_namespaces,
+    derived_once,
     repo_for_namespace,
+    repo_members,
 )
 from server.code.domain.scope import current_code_scope
+from server.observability import degradations
 from server.operations.base import Role
 
 log = logging.getLogger("loom.repo_scope")
@@ -30,20 +32,27 @@ def trunk_namespace_of(org: str, code_namespace: str) -> str:
     cfg = repo_for_namespace(org, code_namespace)
     if cfg is None:
         return ""
-    return docs_namespaces().get((org, str(cfg.repo)), "")
+    members = repo_members(org, cfg.repo)
+    return members[0].namespace if members else ""
 
 
 async def readable_repo_namespace(org: str, code_namespace: str) -> str:
     """`trunk_namespace_of`, passed through the gate for the current
-    principal (VIEWER); "" when unbound, refused, or the check fails (closed)."""
+    principal (VIEWER); "" when unbound, refused, or the check fails (closed). A grant
+    that could not be read is noted: the repository legs it drops may be readable."""
     try:
         ns = trunk_namespace_of(org, code_namespace)  # refuses until the registry is read
         if not ns:
             return ""
-        return ns if await row_in_scope(org, ns, Role.VIEWER, hides_answer=False) else ""
-    except RegistryUnread:
-        return ""  # unread: closed, and no gate failure worth a warning per request
+        verdict = await row_reach(org, ns, Role.VIEWER)
+        if verdict is None:
+            degradations.partial("identity", "repo_gate_unverified")
+        return ns if verdict else ""
+    except RegistryUnread as e:  # unread: closed, and no warning per request
+        degradations.partial("identity", "repo_registry_unread", e)
+        return ""
     except Exception as e:  # noqa: BLE001 — a gate that cannot check refuses
+        degradations.partial("identity", "repo_gate_unchecked", e)
         # One line per scoped request while the grants read is down.
         log.warning("repository namespace gate failed (closed): %s", e)
         return ""
@@ -62,8 +71,8 @@ def repo_trunk(org: str, repo: str) -> tuple[str, str]:
     entries = [c for c in configured_repos() if slug and c.org == org and repo_slug(c.repo) == slug]
     if not entries:
         return "", ""
-    # The entries the trunk is chosen from (`docs_namespaces` keys on the spelling of
-    # `repo`); any of them may be the one that names the remote.
+    # The entries that spell the repository as the first does; any of them may be the one
+    # that names the remote.
     same = [c for c in entries if c.repo == entries[0].repo]
     tag = next((t for c in same if (t := repo_tag(c.git_remote or c.repo))), "")
     return trunk_namespace_of(org, entries[0].namespace), tag
@@ -103,10 +112,11 @@ def repo_names(org: str) -> dict[str, tuple[str, str]]:
     from server.code.domain.index.remote import repo_tag
 
     names: dict[str, tuple[str, str]] = {}
-    for c in configured_repos():
-        if c.org == org and (tag := repo_tag(c.git_remote or c.repo)):
-            name = repo_slug(c.repo) or c.repo
-            names.setdefault(tag, (name, trunk_namespace_of(org, c.namespace)))
+    with derived_once():  # each entry is asked for its trunk
+        for c in configured_repos():
+            if c.org == org and (tag := repo_tag(c.git_remote or c.repo)):
+                name = repo_slug(c.repo) or c.repo
+                names.setdefault(tag, (name, trunk_namespace_of(org, c.namespace)))
     return names
 
 

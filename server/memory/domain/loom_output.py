@@ -17,6 +17,9 @@ LOOM_OUTPUT_RE = re.compile(
     r"loom-code-shunt:|Loom test gate|Loom validate gate:|Loom task inbox:|"
     r"# Loom memory primer|# Loom code index|Loom mentor [—(]|Loom recall for this prompt|"
     r"Loom index pointers for this prompt|tracker record \(qa-|"
+    # The two lines a bug report carries with or without pointers
+    r"Test cost in this repository \(measured in earlier sessions\)|"
+    r"Command conventions in this repository \(counted in earlier sessions|"
     r"has no likely duplicate in the tracker index|"
     r"no likely duplicate in the indexed records|"
     # The nearest rows' header (server and plugin)

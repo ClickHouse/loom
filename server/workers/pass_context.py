@@ -57,6 +57,11 @@ class PassContext:
     # an `idle_interval_seconds` is next run after that instead of its
     # interval: it asks less often while the last answer was "nothing".
     idle: bool = False
+    # `code_git_fetch_timeout_s` as the supervisor read it at admission, the value
+    # the pass deadline was computed from. A checkout move runs its git steps under
+    # it, so an operator raising the setting mid-pass cannot outlast that deadline.
+    # None outside a supervised pass.
+    git_fetch_timeout_s: float | None = None
     # The outcome `status.record_pass(worker)` recorded when this pass's
     # block finished cleanly; None when it recorded none (it raised, it was
     # cancelled, or the worker does not use `record_pass`). The status row
@@ -126,6 +131,11 @@ def check_stop() -> None:
 
 def current() -> PassContext | None:
     return _current.get()
+
+
+def of(context: contextvars.Context) -> PassContext | None:
+    """The pass a task's context is bound to (`Task.get_context()`)."""
+    return context.get(_current)
 
 
 def clear() -> None:

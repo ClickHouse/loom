@@ -825,6 +825,49 @@ async def test_a_supplied_diff_with_a_pr_number_takes_the_ledger_metadata_not_it
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("org", "ns"), [("other-org", NS), (ORG, "code-unlisted")], ids=["other_org", "same_org"]
+)
+async def test_a_namespace_no_entry_indexes_takes_no_branch_from_the_scalar_entry(
+    wired, monkeypatch, org, ns
+) -> None:
+    """ORG/NS is the scalar entry (`LOOM_CODE_*`, branch `master`). A namespace no entry
+    indexes, in another org or in the scalar entry's own, has no branch: a PR the ledger
+    says merged into `main` is not off its branch, and the note names why it reads no
+    mirror. An entry on `master` reads the same PR as merged off its branch."""
+    from server.code.domain.index import repos
+
+    repo, git = wired
+    row = await repo.pr_facts(ORG, NS, 4242)
+
+    async def pr_facts(org, ns, pr_number):
+        return {**row, "target_branch": "main"}
+
+    async def bugfix_has_test(org: str, ns: str) -> tuple[str, list[str]]:
+        files = ["src/Databases/x.cpp"]  # a bug fix with no test
+        out = await h.handle_code_conventions(
+            CodeConventionsInput(org=org, namespace=ns, pr_number=4242, files=files)
+        )
+        (rule,) = [r for r in out.rules if r["rule"] == "bugfix_has_test"]
+        return rule["verdict"], out.notes
+
+    monkeypatch.setattr(repo, "pr_facts", pr_facts)
+    monkeypatch.setattr(h, "repo_for_namespace", repos.repo_for_namespace)
+    verdict, notes = await bugfix_has_test(org, ns)
+    assert verdict == cv.VIOLATED and "merged into" not in str(notes)
+    out = await h.handle_code_conventions(
+        CodeConventionsInput(org=org, namespace=ns, pr_number=4242)
+    )
+    gap = "no_git_mirror: the namespace has no repository entry: diff-dependent rules are unknown"
+    assert gap in out.notes and "merged into" not in str(out.notes)
+    assert git.runs == []
+
+    monkeypatch.setattr(h, "repo_for_namespace", lambda org, ns: _Cfg())
+    verdict, notes = await bugfix_has_test(ORG, NS)
+    assert verdict == cv.NOT_APPLICABLE and "merged into main, not master" in notes
+
+
+@pytest.mark.asyncio
 async def test_a_supplied_diff_checks_error_codes_at_the_namespaces_own_branch(
     monkeypatch,
 ) -> None:

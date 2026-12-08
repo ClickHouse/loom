@@ -591,6 +591,14 @@ def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[A
         "Should be 0.",
         unit="1",
     )
+    # Read from the relink worker's last pass, which links what it finds.
+    meter.create_observable_gauge(
+        name="loom.integrity.graph_facts_unlinked",
+        callbacks=[_reading("graph_facts_unlinked")],
+        description="Graph facts the last relink pass found with no row link at their "
+        "memory's current value, and linked. Should be 0 from the pass after.",
+        unit="1",
+    )
 
 
 def _register_retention_gauges(meter: Any, rseries: Callable[[str], Callable[[Any], Any]]) -> None:
@@ -881,7 +889,7 @@ def _register_code_tier_gauges(meter: Any) -> None:
 
 
 def _register_health_gauges(meter: Any) -> None:
-    """This process's health problems and its lost ledger rows; in-process only."""
+    """This process's health problems and its lost ledger and audit rows; in-process only."""
 
     def _problems(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
@@ -927,6 +935,25 @@ def _register_health_gauges(meter: Any) -> None:
         name="loom.ledger.dropped",
         callbacks=[_dropped],
         description="Ledger rows this process lost since it started, by reason",
+        unit="1",
+    )
+
+    def _audit_dropped(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.observability import audit
+
+        by_event_type = audit.stats()["by_event_type"]
+        return [Observation(n, attributes={"event_type": t}) for t, n in by_event_type.items()]
+
+    # A fail-open audit write that raises leaves the verifier nothing to report, so this
+    # count and its log line are the only trace of it. An upper bound on the rows missing:
+    # an insert that raised may have landed, and the projection repair writes an owed
+    # `memory.auto_supersede` record later.
+    meter.create_observable_counter(
+        name="loom.audit.dropped",
+        callbacks=[_audit_dropped],
+        description="Rows of fail-open audit writes whose insert raised, by event type",
         unit="1",
     )
 

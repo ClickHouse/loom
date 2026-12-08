@@ -23,6 +23,7 @@ from server.auth.grant_claims import accounts_change
 from server.core.errors import AuthInsufficientError, ValidationError, caller_text
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 from server.tracker.api.models import (
@@ -200,6 +201,7 @@ async def _contract_view(
             )
             checked_here = rep is not None
         except Exception as e:  # noqa: BLE001 — the card says "unchecked", not a 500
+            degradations.partial("tracker", "contract_unchecked", e)
             logger.info("tracker.source.list: contract check of %r did not answer: %s", name, e)
             rep = None
     if rep is None:
@@ -264,6 +266,7 @@ async def _freshness(org: str, namespace: str) -> dict[str, Any]:
             timeout=settings.tracker_freshness_budget_s,
         )
     except Exception as e:  # noqa: BLE001 — freshness is advisory
+        degradations.partial("tracker", "freshness_unread", e)
         logger.info("tracker.source.list: freshness of %s/%s did not answer: %s", org, namespace, e)
         return {}
     if isinstance(out, dict) and out:
@@ -893,7 +896,7 @@ async def _admits(auth: AuthInfo, org: str, namespace: str, *, flagged: bool) ->
 async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> bool:
     """`authz._check_restricted` at admin, mirrored rule for rule but the naming
     rule; the rules and why: docs/architecture/security.md, Restricted namespaces."""
-    from server.auth.delegation import ceiling_role, creator_account_active
+    from server.auth.delegation import creator_account_active, write_ceiling
 
     if not settings.restricted_serve or auth.org != org:
         return False
@@ -901,9 +904,7 @@ async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> b
     # subject's: it is held to the naming rule the subject's registration lifts.
     if auth.impersonated_by and not authz.names_namespace(auth, org, namespace):
         return False
-    if auth.write_namespaces and not auth.can_write(org, namespace):
-        return False
-    own = ceiling_role(auth, org, namespace, write=True)
+    own = write_ceiling(auth, org, namespace)
     if own is None or own.value < Role.ADMIN.value:
         return False
     if not await _holds_admin(org, namespace, auth.subject):

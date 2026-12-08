@@ -25,13 +25,14 @@ import time
 import types
 import unittest.mock
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import dns.asyncresolver
 import pytest
+import pytest_asyncio
 
 # A run from a git hook exports GIT_DIR; drop it so every test's git uses the
 # repository the test made.
@@ -57,6 +58,9 @@ os.environ["LOOM_ENV_FILE"] = ""
 from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
 from server.settings import settings  # noqa: E402
+
+if TYPE_CHECKING:
+    from tests.unit.clock_fake import ManualClock
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -105,6 +109,65 @@ def mirror_latch_world(monkeypatch):
     world = KeeperWorld()
     monkeypatch.setattr(mirror_latch, "get_client", lambda: world)
     yield world
+
+
+@pytest.fixture(autouse=True)
+def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A `knowledge.search` page reads its hits' documents for their title, link and
+    date (`hit_documents`). The unit fakes rank chunks and hold no document rows, so
+    the read finds none unless a test is marked `page_documents` and answers it. No
+    `monkeypatch`: requesting it would set it up ahead of the settings guard."""
+    from server.knowledge.store import documents
+
+    before = documents.page_documents
+    if not request.node.get_closest_marker("page_documents"):
+
+        async def _none(org: str, addresses: Any, **_: Any) -> list[Any]:
+            return []
+
+        documents.page_documents = _none  # type: ignore[assignment]
+    yield
+    documents.page_documents = before
+
+
+class RequestMarkers:
+    """The request markers of document sources, in memory: the latest value per (org,
+    namespace, source name), with every read and write in order."""
+
+    def __init__(self) -> None:
+        self.pending: dict[tuple[str, str, str], bool] = {}
+        self.reads: list[tuple[str, str, str]] = []
+        self.writes: list[tuple[str, str, str, bool]] = []
+        self.scans: list[tuple[str, str, str]] = []
+
+    async def read(self, org: str, namespace: str, name: str, **_: Any) -> bool:
+        self.reads.append((org, namespace, name))
+        return self.pending.get((org, namespace, name), False)
+
+    async def write(self, org: str, namespace: str, name: str, *, pending: bool, **_: Any) -> None:
+        self.writes.append((org, namespace, name, pending))
+        self.pending[(org, namespace, name)] = pending
+
+    async def page(self, after: tuple[str, str, str], **_: Any) -> list[tuple[str, str, str]]:
+        from server.knowledge.store import source_requests
+
+        self.scans.append(after)
+        waiting = sorted(k for k, pending in self.pending.items() if pending and k > after)
+        return waiting[: source_requests.PAGE_SIZE]
+
+
+@pytest.fixture(autouse=True)
+def request_markers(monkeypatch):
+    """A sync request and a sync turn read and write the source's request marker
+    (`server.knowledge.store.source_requests`) beside the registry and the sync state a
+    test's own fake holds: in memory here, so no test reaches a ClickHouse listening on
+    this host. A test of the statements calls the functions it imported itself."""
+    from server.knowledge.store import source_requests
+
+    markers = RequestMarkers()
+    for name in ("read", "write", "page"):
+        monkeypatch.setattr(source_requests, name, getattr(markers, name))
+    yield markers
 
 
 @pytest.fixture
@@ -244,6 +307,44 @@ def settings_override() -> Iterator[Callable[..., None]]:
         setattr(settings, name, value)
 
 
+@pytest_asyncio.fixture(loop_scope="function")
+async def pg_clock(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[ManualClock]:
+    """Postgres cleanup deadlines and the test's loop on one manual clock that moves only
+    while every task waits, so a paused process cannot spend a deadline before the close or
+    drain it bounds has started. `pg`, `pg_migrate`, `cell_control` and `provider_barrier`
+    read it.
+
+    It drives the test's own loop, so a test that uses it runs on a function loop
+    (`pytest.mark.asyncio(loop_scope="function")`): on the session loop those clocks would
+    never move. A task the test leaves on that loop is cancelled and fails the test."""
+    marker = request.node.get_closest_marker("asyncio")
+    if marker is None or marker.kwargs.get("loop_scope") != "function":
+        pytest.fail("pg_clock needs pytest.mark.asyncio(loop_scope='function')")
+    from server.cli import cell_control
+    from server.core import pg
+    from server.core.schema import pg_migrate
+    from server.insights.app import provider_barrier
+
+    # Not imported at module level: the import-binding guard's tests import it first.
+    from tests.unit.clock_fake import ManualClock, idle_time
+
+    # Not 0: a deadline read before any wait must not be falsy (`end or default`).
+    clock = ManualClock(t=1000.0)
+    for module in (pg, pg_migrate, cell_control):
+        monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(provider_barrier, "monotonic", clock.monotonic)
+    before = asyncio.all_tasks()
+    with idle_time(asyncio.get_running_loop(), clock):
+        yield clock
+        leaked = asyncio.all_tasks() - before - {asyncio.current_task()}
+        for task in leaked:
+            task.cancel()
+        await asyncio.gather(*leaked, return_exceptions=True)
+    assert not leaked, f"the test left tasks on its loop: {leaked}"
+
+
 @pytest.fixture(autouse=True)
 def _settings_left_as_found() -> Iterator[None]:
     """Fail a test that leaves a settings field changed.
@@ -274,8 +375,15 @@ _KNOWN_PROCESS_STATE_LEAKS: frozenset[str] = frozenset()
 # pytest rewrites this for every phase; it is not a test's state.
 _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
-# bucket's, the blacklist matchers', the PR overlay's parses) outlive every test by design.
-_SHARED_THREAD_PREFIXES = ("asyncio_", "loom-object-store", "loom-blacklist", "loom-overlay-parse")
+# bucket's, the blacklist matchers', the PR overlay's parses, the mail's sends)
+# outlive every test by design.
+_SHARED_THREAD_PREFIXES = (
+    "asyncio_",
+    "loom-object-store",
+    "loom-blacklist",
+    "loom-overlay-parse",
+    "loom-mail",
+)
 _THREAD_JOIN_SECONDS = 2.0
 
 
@@ -453,11 +561,15 @@ def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _all_served(rows: list[object], *_a: object) -> tuple[list[object], list[object]]:
         return rows, []
 
+    async def _no_heads(_rows: list[object]) -> dict[object, object]:
+        return {}
+
     targets = [
         (embeddings, "retire_copies_under_unembedded_heads", _skip),
         (entities, "retire_copies_under_unembedded_heads", _skip),
         (memory_repo, "retire_copies_under_unembedded_heads", _skip),
         (high_fence, "recheck_live_vectors", _skip_recheck),
+        (embedding_worker, "_stub_heads", _no_heads),
         (embedding_worker, "_stubs_still_served", _all_served),
     ]
     before = [(mod, name, getattr(mod, name)) for mod, name, _ in targets]
@@ -470,23 +582,43 @@ def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_deleted_value_read(request: pytest.FixtureRequest) -> Iterator[None]:
-    """An extraction write reads the refusal policy for the values it is about to write
-    (`pipeline.drop_deleted_values`). The unit tests of that write stub `memory.bulk_set`
-    and hold no policy, so the read finds nothing deleted unless a test is marked
-    `deleted_value_check`. No `monkeypatch`: requesting it would set it up ahead of the
-    settings guard."""
+    """An extraction write, and an instance import, read the refusal policy for the
+    values they are about to write (`refusals.without_forgotten`). Their unit tests stub
+    the writer and hold no policy, so the read finds nothing deleted unless a test is
+    marked `deleted_value_check`. No `monkeypatch`: requesting it would set it up ahead of
+    the settings guard."""
     if request.node.get_closest_marker("deleted_value_check"):
         yield
         return
-    from server.memory.app import pipeline
+    from server.memory.store import refusals
 
-    async def _none_deleted(*_a: object) -> bool:
-        return False
+    async def _none_deleted(_ch: object, items: Any, _rows: object) -> tuple[list[Any], list[Any]]:
+        return list(items), []
 
-    before = pipeline._any_deleted
-    pipeline._any_deleted = _none_deleted
+    before = refusals.without_forgotten
+    refusals.without_forgotten = _none_deleted
     yield
-    pipeline._any_deleted = before
+    refusals.without_forgotten = before
+
+
+@pytest.fixture(autouse=True)
+def _no_code_lead(request: pytest.FixtureRequest) -> Iterator[None]:
+    """code.symbol and code.grep lead with three op reads per definition, each run
+    in-process through its own handler and repository (`server.code.app.lead`). A unit
+    fake stands in for one handler's repository, so those reads would reach a ClickHouse
+    listening on this host: the block is empty unless a test is marked `code_lead`."""
+    if request.node.get_closest_marker("code_lead"):
+        yield
+        return
+    from server.code.app import lead
+
+    async def _none(*_a: object, **_k: object) -> Any:
+        return lead.Block([], ran=False)
+
+    original = lead.definition_leads
+    lead.definition_leads = _none  # type: ignore[assignment]
+    yield
+    lead.definition_leads = original
 
 
 @pytest.fixture(autouse=True)
@@ -540,6 +672,51 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     grant_cache.clear()
 
 
+@pytest.fixture(autouse=True)
+def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Platform authority covers a check at writer or above only where the repository
+    registry holds no active row for the namespace that is not a maintainer's access row
+    (`repo_registry.registered`, read at the check). Unit fakes answer statements by
+    shape, so the registry holds no row beyond the configured entries unless a test is
+    marked `registry_rows`."""
+    from server.code.app.index import repo_registry
+
+    before = repo_registry.registered
+    if not request.node.get_closest_marker("registry_rows"):
+
+        async def _none(org: str, namespace: str) -> bool:
+            return False
+
+        repo_registry.registered = _none  # type: ignore[assignment]
+    yield
+    repo_registry.registered = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A document write reads its sources' versions once its row is in, and retires its
+    own chunks at a source a delete took meanwhile (`writes._retire_overtaken`); a
+    delete reads its sources' live chunks once its row is in, and retires the ones such
+    a write stored meanwhile (`writes._retire_late_chunks`). Unit fakes of the document
+    store hold no such read, so both checks are off unless a test is marked
+    `overtaken_check`."""
+    if request.node.get_closest_marker("overtaken_check"):
+        yield
+        return
+    from server.knowledge.app import writes
+
+    async def _none_overtaken(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _none_late(*_a: object, **_k: object) -> dict[str, int]:
+        return {}
+
+    original = writes._retire_overtaken, writes._retire_late_chunks
+    writes._retire_overtaken, writes._retire_late_chunks = _none_overtaken, _none_late
+    yield
+    writes._retire_overtaken, writes._retire_late_chunks = original
+
+
 @pytest.fixture
 def subjects_not_revoked(monkeypatch: pytest.MonkeyPatch) -> None:
     """Token-minting paths read the subject's revocations from ClickHouse;
@@ -564,6 +741,25 @@ def _grant_claims_in_memory() -> Iterator[None]:
     grant_claims.take = MemoryClaims().take  # type: ignore[assignment]
     yield
     grant_claims.take = before
+
+
+@pytest.fixture(autouse=True)
+def _owed_dependents_claimed_in_memory() -> Iterator[None]:
+    """The writers of the dependents record claim it in process memory: the unit fakes
+    have no lease table. No `monkeypatch`, as above."""
+    from server.code.app.index import dependents
+
+    locks: dict[tuple[str, str], asyncio.Lock] = {}
+
+    @asynccontextmanager
+    async def claim(org: str, ns: str) -> AsyncIterator[None]:
+        async with locks.setdefault((org, ns), asyncio.Lock()):
+            yield
+
+    before = dependents._owed_claim
+    dependents._owed_claim = claim  # type: ignore[assignment]
+    yield
+    dependents._owed_claim = before
 
 
 @pytest.fixture(autouse=True)
@@ -909,6 +1105,18 @@ def _cost_accumulator_left_as_found() -> Iterator[None]:
     token = _current.set(None)
     yield
     _current.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _degradation_notes_left_as_found() -> Iterator[None]:
+    """Start every test with no degradation note list, and put back what was there:
+    a sync test that calls `degradations.begin()` or `note()` binds the main thread's
+    list, and every later test's responses would then carry its notes."""
+    from server.observability.degradations import _notes
+
+    token = _notes.set(None)
+    yield
+    _notes.reset(token)
 
 
 @pytest.fixture(autouse=True)

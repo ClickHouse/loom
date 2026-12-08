@@ -1,11 +1,12 @@
 // The launcher: at a prompt, after a tool call, at Stop and at SessionEnd the
 // host waits for a hand-off, not for a recording request; it also waits, in
 // the same process, for the scripts whose answer it reads (a prompt's two
-// lookups, a tool call's context and test line, the gates at Stop); before a
-// compaction it waits for the records.
-// Each case runs hooks/loom-record.mjs as the host does against a fake Loom
-// that keeps its answers back until the test lets them go, so "the hook
-// returned" and "the record arrived" are observed apart.
+// lookups, a bug report's test cost and command conventions lines, a tool
+// call's context and test line, the gates at Stop); before a compaction it
+// waits for the records. Each case runs hooks/loom-record.mjs as the host
+// does against a fake Loom that keeps its answers back until the test lets
+// them go, so "the hook returned" and "the record arrived" are observed
+// apart.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -129,6 +130,10 @@ function env(box, url, extra = {}) {
   });
 }
 
+function codeMode(url) {
+  return { CLAUDE_PLUGIN_OPTION_SERVER_URL: `${url}/mcp?toolset=coding&schema_profile=plugin&mode=code` };
+}
+
 /** Environment in which a detached copy of the launcher ends before it runs
  *  anything, as one killed at its start: whatever was handed to it stays. */
 function dyingCopy(box) {
@@ -247,6 +252,26 @@ test("with no credential the launcher hands nothing off", async () => {
     const r = await runHook("PostToolUse", box, loom.url, { ...dyingCopy(box), LOOM_API_KEY: "" });
     assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
     assert.deepEqual(fs.readdirSync(box.tmp), []);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("an invalid installed endpoint hands nothing off and leaves no file", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  try {
+    // An origin-only `server_url`, which is invalid.
+    const invalid = { CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_OPTION_SERVER_URL: loom.url };
+    for (const event of ["UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PreCompact", "Stop", "SessionEnd"]) {
+      // The user's default: no hook debug output.
+      const r = await runHook(event, box, loom.url, { ...invalid, LOOM_HOOK_DEBUG: "off" });
+      assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], event);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(handedOff(box), []);
+    assert.deepEqual(loom.ops, []);
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -651,11 +676,7 @@ test("after a shell command one hook prints the file's memory and its test line,
     assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
     // Index only: the test line alone, and nothing asked of or sent to memory.
     const before = loom.ops.length;
-    const code = await runLauncher(
-      ["PostToolUse"],
-      env(box, loom.url, { CLAUDE_PLUGIN_OPTION_MODE: "code" }),
-      read("code-mode"),
-    );
+    const code = await runLauncher(["PostToolUse"], env(box, loom.url, codeMode(loom.url)), read("code-mode"));
     assert.equal(code.stderr, "");
     assert.equal(context(code), tests);
     assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
@@ -671,7 +692,7 @@ test("after a shell command one hook prints the file's memory and its test line,
     const quietFrom = loom.ops.length;
     const codeReads = await runLauncher(
       ["PostToolUse"],
-      env(box, loom.url, { CLAUDE_PLUGIN_OPTION_MODE: "code" }),
+      env(box, loom.url, codeMode(loom.url)),
       read("code-only-reads", "cat src/app.py"),
     );
     assert.deepEqual(codeReads, { code: 0, stdout: "", stderr: "" });
@@ -694,10 +715,15 @@ function unboundedOp(box, ...ops) {
   const preload = path.join(box.dir, "unbounded-op.cjs");
   fs.writeFileSync(
     preload,
-    `const real = globalThis.fetch;
+    `const http = require("node:http");
+     const real = http.request;
      const unbounded = ${JSON.stringify(ops.map((op) => `/v1/${op}`))};
-     globalThis.fetch = (url, init) =>
-       real(url, unbounded.some((op) => String(url).endsWith(op)) ? { ...init, signal: undefined } : init);\n`,
+     http.request = (url, ...rest) => {
+       const sent = real(url, ...rest);
+       // The bound ends a request by destroying it.
+       if (unbounded.some((op) => String(url).endsWith(op))) sent.destroy = () => sent;
+       return sent;
+     };\n`,
   );
   return { NODE_OPTIONS: `--require ${preload}` };
 }
@@ -782,7 +808,7 @@ test("a Stop's gates answer as one block, and a mode runs its own plane's gates 
     assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
     // Index only: neither gate is memory's to run, so the stop passes and sends the usage counters alone.
     const before = loom.ops.length;
-    const code = await stop("code-mode", { CLAUDE_PLUGIN_OPTION_MODE: "code" });
+    const code = await stop("code-mode", codeMode(loom.url));
     assert.deepEqual(code, { code: 0, stdout: "", stderr: "" });
     assert.ok(await until(() => loom.ops.slice(before).includes("cost.record_turns")), "the usage counters arrive");
     assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
@@ -816,7 +842,7 @@ test("a Stop the test gate holds, where the install asks for it, is held through
   try {
     // By default the stop is not the test gate's: in code mode the hook loads no
     // script and asks the server nothing about the change.
-    const off = { CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE: "false", CLAUDE_PLUGIN_OPTION_MODE: "code" };
+    const off = { CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE: "false", ...codeMode(loom.url) };
     assert.deepEqual(await stop("default", off), { code: 0, stdout: "", stderr: "" });
     assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
     assert.ok(!loom.ops.includes("code.test_gate"), loom.ops.join(", "));
@@ -824,11 +850,11 @@ test("a Stop the test gate holds, where the install asks for it, is held through
     const alone = JSON.parse((await stop("alone", {}, path.join(root, "hooks", "loom-test-gate.mjs"))).stdout);
     assert.equal(alone.decision, "block");
     assert.match(alone.reason, /pytest tests\/test_app\.py/);
-    const code = await stop("code-mode", { CLAUDE_PLUGIN_OPTION_MODE: "code" });
+    const code = await stop("code-mode", codeMode(loom.url));
     assert.equal(code.stderr, "");
     assert.deepEqual(JSON.parse(code.stdout), alone);
     // The change's one block is spent: the session's next stop passes.
-    assert.deepEqual(await stop("code-mode", { CLAUDE_PLUGIN_OPTION_MODE: "code" }), {
+    assert.deepEqual(await stop("code-mode", codeMode(loom.url)), {
       code: 0,
       stdout: "",
       stderr: "",
@@ -863,9 +889,47 @@ test("before a compaction the hook returns with the working-memory note written,
     assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
     // Index only: the event has nothing to record.
     const before = loom.ops.length;
-    const code = await runHook("PreCompact", box, loom.url, { CLAUDE_PLUGIN_OPTION_MODE: "code" });
+    const code = await runHook("PreCompact", box, loom.url, codeMode(loom.url));
     assert.deepEqual(code, { code: 0, stdout: "", stderr: "" });
     assert.deepEqual(loom.ops.slice(before), []);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("before a compaction the hook hands the session's turns to extraction and returns before the answer", async () => {
+  const box = sandbox();
+  // The note and the observation are answered; the hand-off to extraction is held.
+  const loom = await heldLoom({ now: ["working_memory.set", "observe.crystallize"] });
+  try {
+    const r = await runHook("PreCompact", box, loom.url);
+    assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
+    // Two turns, under a Stop's threshold: a compaction takes them whatever their number.
+    await arrived(loom, ["memory.set_from_messages"]);
+    loom.release();
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a Stop hands the session's turns to extraction once enough follow the last hand-off, and none before", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const quietly = { LOOM_NAMESPACE_HEALTH: "off" };
+    assert.deepEqual(await runHook("Stop", box, loom.url, quietly), { code: 0, stdout: "", stderr: "" });
+    // The Stop's other records have landed, and its two turns were not handed off.
+    await arrived(loom, ["conversation.append", "working_memory.set"]);
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    assert.ok(!loom.ops.includes("memory.set_from_messages"), loom.ops.join(", "));
+    const due = { ...quietly, LOOM_SESSION_MEMORY_EVERY_TURNS: "2" };
+    assert.deepEqual(await runHook("Stop", box, loom.url, due), { code: 0, stdout: "", stderr: "" });
+    await arrived(loom, ["memory.set_from_messages"]);
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -1056,6 +1120,80 @@ test("a file whose memory comes after the hook stopped waiting for it is asked a
   }
 });
 
+test("two tool calls of one turn that read the same file get its memory once", async () => {
+  const box = sandbox();
+  changedCheckout(box);
+  indexed(box);
+  // The file's memory comes after both hooks have started.
+  const loom = await slowLoom({ replies: { "memory.for_file": FOR_FILE }, delays: { "memory.for_file": 500 } });
+  const call = (extra) =>
+    runLauncher(["PostToolUse"], env(box, loom.url), payload("PostToolUse", box, { session_id: "one-turn", ...extra }));
+  try {
+    const both = await Promise.all([
+      call({ tool_input: { command: "cat src/app.py" } }),
+      call({ tool_name: "Read", tool_input: { file_path: path.join(box.cwd, "src", "app.py") } }),
+    ]);
+    assert.deepEqual(
+      both.map((r) => r.stderr),
+      ["", ""],
+    );
+    const shown = both.filter((r) => r.stdout);
+    assert.equal(shown.length, 1, "one hook adds the file's memory");
+    assert.match(context(shown[0]), /f stays pure/);
+    assert.equal(loom.ops.filter((op) => op === "memory.for_file").length, 1, "and one asks for it");
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a read whose lookup outlives its two seconds gives the lookup back: the file's edit and its next read ask", async () => {
+  const box = sandbox();
+  changedCheckout(box);
+  indexed(box);
+  // The file's memory comes after the two seconds a read waits for it, and
+  // nothing else holds the process: it ends during the lookup.
+  const delays = { "memory.for_file": 2600 };
+  const loom = await slowLoom({ replies: { "memory.for_file": FOR_FILE }, delays });
+  const file = path.join(box.cwd, "src", "app.py");
+  const call = (event, session, tool) =>
+    payload(event, box, { session_id: session, tool_name: tool, tool_input: { file_path: file } });
+  const alone = { script: path.join(root, "hooks", "loom-file-context.mjs") };
+  const claims = () => fs.readdirSync(box.tmp).filter((name) => name.includes("claim"));
+  try {
+    const hookEnv = env(box, loom.url, unboundedOp(box, "memory.for_file"));
+    // In the launcher, which waits for this script alone after a Read.
+    const late = await runLauncher(["PostToolUse"], hookEnv, call("PostToolUse", "late-launcher", "Read"));
+    assert.equal(late.stderr, "loom hook loom-file-context.mjs: Error: no answer within 2000 ms\n");
+    assert.equal(late.stdout, "");
+    // As a hook of its own, which ends its process after as long.
+    const own = await runLauncher(["PostToolUse"], hookEnv, call("PostToolUse", "late-alone", "Read"), alone);
+    assert.equal(own.stdout, "");
+    assert.deepEqual(claims(), [], "no lookup is left taken");
+    delays["memory.for_file"] = 0;
+    const edit = await runLauncher(
+      ["PreToolUse"],
+      env(box, loom.url),
+      call("PreToolUse", "late-launcher", "Edit"),
+      alone,
+    );
+    assert.equal(edit.stderr, "");
+    assert.match(context(edit), /f stays pure/, "the edit right after gets the file's memory");
+    const next = await runLauncher(
+      ["PostToolUse"],
+      env(box, loom.url),
+      call("PostToolUse", "late-alone", "Read"),
+      alone,
+    );
+    assert.match(context(next), /f stays pure/, "and so does the next read");
+    assert.equal(loom.ops.filter((op) => op === "memory.for_file").length, 4);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("the recall has the request bound: one that answers after the pointers' bound still arrives", async () => {
   const box = sandbox();
   indexed(box);
@@ -1095,8 +1233,8 @@ test("the code pointers' repository lookup and their answer share one bound", as
     runLauncher(
       ["UserPromptSubmit"],
       env(box, loom.url, {
+        ...codeMode(loom.url),
         ...POINTERS,
-        CLAUDE_PLUGIN_OPTION_MODE: "code",
         LOOM_PROMPT_PACK_TIMEOUT_MS: bound,
         LOOM_RUN_LEDGER: "off",
       }),
@@ -1349,8 +1487,8 @@ test("the SessionEnd hook does not wait on a stdin its host leaves open", async 
   }
 });
 
-// SessionEnd: five scripts in the copy ask for the scope. A prompt: two
-// lookups in the hook, two recorders in the copy. Asked once per script,
+// SessionEnd: five scripts in the copy ask for the scope. A prompt: three
+// scripts in the hook, two recorders in the copy. Asked once per script,
 // their git calls would keep the first script's request from leaving.
 for (const [event, processes] of [
   ["SessionEnd", 1],

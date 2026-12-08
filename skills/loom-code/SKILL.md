@@ -3,12 +3,12 @@ name: loom-code
 description: "Use before you grep or open files to answer a question about a Loom-indexed codebase: where something is defined, how it works, who calls it, what a change touches. NOT for unindexed repositories."
 license: Apache-2.0
 metadata:
-  version: "1.3.0"
+  version: "1.4.1"
 ---
 
 # loom-code — the indexed answer before the grep reflex
 
-Loom version of this copy: 1.3.0
+Loom version of this copy: 1.4.1
 
 When a call this file names is refused as unknown or answers `ignored_args`,
 or the user asks whether this skill is current, read the server's `version`
@@ -40,7 +40,7 @@ make it a literal-search request.
 |---|---|
 | where is X defined / its signature and doc | `loom_code_symbol` (`name`) |
 | what could changing X affect | `loom_code_impact` (`name`, or the current diff) |
-| who calls X | `loom_code_callers`, or `loom_code_symbol` with `uses_brief: true` |
+| who calls X | `loom_code_symbol`: its `lead` counts the callers and lists the first three; `loom_code_callers` for all or more hops |
 | a concept with no greppable keyword ("where do we retry s3 uploads") | `loom_code_search` |
 | an exact literal or error string | `loom_code_grep` (each hit with its enclosing symbol) |
 | what is in a file | `loom_code_outline` (`path`) — then read one span |

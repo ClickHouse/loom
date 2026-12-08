@@ -157,6 +157,8 @@ class CodeClient:
         exclude_globs: list[str] | None = None,
         langs: list[str] | None = None,
         namespaces: list[str] | None = None,
+        lead: bool = True,
+        at_commit: str = "",
     ) -> dict[str, Any]:
         """Exact literal (or RE2 regex) match over indexed chunks; every hit
         carries its enclosing symbol (`scope`) and that unit's span
@@ -186,7 +188,13 @@ class CodeClient:
         `mode="message"` takes a RENDERED error/log message and returns the
         statement whose template printed it (`verdict` raised_at |
         no_template_match, `template`, `error_code`). A regex-shaped literal
-        that matches nothing is run once as a regex; `note` says so."""
+        that matches nothing is run once as a regex; `note` says so.
+        A first page with bodies starts with a `lead` block: the callers through
+        overrides, test coverage and changing PRs of the enclosing definition the
+        pattern names, read within the op's latency budget; `lead=False` leaves it
+        out (sent only then). `at_commit` (a commit the indexed head contains, such as
+        a reviewed PR's merge commit) makes the block answer as of it: the PRs merged by
+        it, and the tests and callers in files it holds (sent only when set)."""
         body: dict[str, Any] = {
             "pattern": pattern,
             "regex": regex,
@@ -213,6 +221,10 @@ class CodeClient:
             body["exclude_globs"] = list(exclude_globs)
         if langs:
             body["langs"] = list(langs)
+        if not lead:
+            body["lead"] = False
+        if at_commit:
+            body["at_commit"] = at_commit
         return await self._agent.transport.post("/v1/code.grep", body)
 
     async def files(
@@ -310,6 +322,8 @@ class CodeClient:
         pr_number: int = 0,
         namespaces: list[str] | None = None,
         presence: bool = False,
+        lead: bool = True,
+        at_commit: str = "",
     ) -> dict[str, Any]:
         """Exact definition lookup by (qualified) name — or by `path:line`
         ("src/Foo.cpp:123"), which returns the innermost function containing
@@ -317,6 +331,14 @@ class CodeClient:
         PRs, tested usage examples, and lessons from the memory plane.
 
         Set `example_context_lines` to include retained source around usage examples.
+
+        The answer starts with a `lead` block for the first function, method, class
+        or type definition outside test files and documents: its callers through
+        overrides, test coverage and the PRs that changed it, read within the op's
+        latency budget. `lead=False` leaves it out (sent only then). `at_commit` (a
+        commit the indexed head contains, such as a reviewed PR's merge commit) makes
+        the block answer as of it: the PRs merged by it, and the tests and callers in
+        files it holds (sent only when set).
 
         `uses_brief=True` makes a lookup that resolves to
         one definition carry a compact `uses` block: `count`, `files`, the
@@ -369,6 +391,10 @@ class CodeClient:
         if presence or namespaces:
             body["presence"] = True
             body["namespaces"] = list(namespaces or [])
+        if not lead:
+            body["lead"] = False
+        if at_commit:
+            body["at_commit"] = at_commit
         return await self._agent.transport.post("/v1/code.symbol", body)
 
     async def callers(
@@ -497,6 +523,7 @@ class CodeClient:
         diff: str = "",
         depth: int = 2,
         limit: int = 30,
+        at_commit: str = "",
     ) -> dict[str, Any]:
         """Pre-PR obligations for a change: `tests` to run in evidence order
         (each with `why`, and `run` or `run_unknown`), `untested` touched
@@ -504,12 +531,16 @@ class CodeClient:
         index links no test to, and `obligations` — true while `tests` or
         `untested` is non-empty. Pass the unified diff against the indexed
         revision to touch only the definitions its changed lines sit in;
-        files alone means every function in them."""
+        files alone means every function in them. `at_commit` (a commit the indexed
+        head contains) answers as of that commit: the test files it does not
+        hold are left out."""
         body: dict[str, Any] = {"depth": depth, "limit": limit}
         if files:
             body["files"] = files
         if diff:
             body["diff"] = diff
+        if at_commit:
+            body["at_commit"] = at_commit
         return await self._agent.transport.post("/v1/code.test_gate", body)
 
     async def trace(
@@ -649,12 +680,16 @@ class CodeClient:
         symbol_id: str = "",
         path: str = "",
         limit: int = 5,
+        offset: int = 0,
         reviews_per_pr: int | None = None,
     ) -> dict[str, Any]:
-        """The merged PRs that last touched a symbol or path; each row carries
-        up to `reviews_per_pr` (server default 3, max 10, 0 = none) human
-        review comments on that file and `review_count`."""
+        """The merged PRs that last touched a symbol or path, newest first: `limit`
+        (at most 50) of them after skipping `offset`; each row carries up to
+        `reviews_per_pr` (server default 3, max 10, 0 = none) human review comments
+        on that file and `review_count`."""
         body: dict[str, Any] = {"name": name, "symbol_id": symbol_id, "path": path, "limit": limit}
+        if offset:
+            body["offset"] = offset
         if reviews_per_pr is not None:
             body["reviews_per_pr"] = reviews_per_pr
         return await self._agent.transport.post("/v1/code.history", body)

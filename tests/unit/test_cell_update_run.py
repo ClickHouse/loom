@@ -317,7 +317,7 @@ async def test_a_later_attaching_cell_updates_with_its_configured_orgs_unplaced(
 async def test_a_later_attaching_cell_refuses_other_configured_orgs_before_any_write(
     coordinator, monkeypatch, orgs
 ):
-    """Until it serves, a later cell keeps its configured orgs: a target naming others
+    """A later cell keeps the configured orgs it registered: a target naming others
     refuses before the directory publish and before the local write, so no finish is
     left to be refused after the cell's Postgres moved."""
     run, _events = coordinator
@@ -333,7 +333,7 @@ async def test_a_later_attaching_cell_refuses_other_configured_orgs_before_any_w
 
     monkeypatch.setattr(cell_update_run.probe, "post", forbidden)
     monkeypatch.setattr(cell_update_pg, "write", forbidden)
-    with pytest.raises(cell_control.Refused, match="must be serving before configured orgs change"):
+    with pytest.raises(cell_control.Refused, match="configured orgs are fixed at registration"):
         await run.configuration()
 
 
@@ -361,5 +361,5 @@ async def test_a_later_attaching_cell_refuses_other_configured_orgs_before_scim_
     )
     monkeypatch.setattr(cell_update_run.cell_scim, "check", forbidden)
     monkeypatch.setattr(cell_control, "claim", forbidden)
-    with pytest.raises(cell_control.Refused, match="must be serving before configured orgs change"):
+    with pytest.raises(cell_control.Refused, match="configured orgs are fixed at registration"):
         await run.start(SimpleNamespace(conn=object()))

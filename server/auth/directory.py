@@ -63,6 +63,13 @@ class NamespaceDirectory(Protocol):
         """The configured code-plane entry for (org, namespace). No I/O."""
         ...
 
+    async def is_repository(self, org: str, namespace: str) -> bool:
+        """Whether (org, namespace) is a repository: a configured code-plane entry, or an
+        active registry row that is not a maintainer's access row, read at the call (one
+        this process's snapshot may not hold yet). Raises `ClassificationUnavailable`
+        when the registry cannot be read."""
+        ...
+
     def restricted_code_namespaces(self, org: str) -> set[str]:
         """The configured code-plane entries of `org` classified restricted. No I/O."""
         ...

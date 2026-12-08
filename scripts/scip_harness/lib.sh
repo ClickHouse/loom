@@ -56,16 +56,21 @@ require_base() {
 # the tree names it (core.quotePath off, so a non-ASCII name is not C-quoted).
 # A name git must still quote (a tab, newline, quote or backslash in it) cannot
 # be carried by a line-per-path list; it is dropped with a warning instead of
-# being passed on as a path that names nothing.
+# being passed on as a path that names nothing. A name that is not UTF-8 is dropped
+# the same way (utf8_paths.py): no index holds a row under it, and a step that reads
+# the list as text (a Python `open`, a locale-aware grep) would fail on it.
 git_paths() {
-  git -c core.quotePath=false "$@" | while IFS= read -r p; do
+  local -a status
+  git -c core.quotePath=false "$@" | "$PYTHON" "$HARNESS_DIR/utf8_paths.py" | while IFS= read -r p; do
     if [[ "$p" == \"* ]]; then
       echo "scip harness: skipping a path git cannot print unquoted: $p" >&2
     else
       printf '%s\n' "$p"
     fi
   done
-  return "${PIPESTATUS[0]}"
+  status=("${PIPESTATUS[@]}")
+  ((status[1] == 0)) || return "${status[1]}"
+  return "${status[0]}"
 }
 
 # window_files <out_dir> <base> <head> [pathspec...]: the window's files in the

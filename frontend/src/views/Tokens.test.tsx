@@ -37,11 +37,12 @@ vi.mock("../api", async (importOriginal) => {
     listCodeRepos: vi.fn(async (): Promise<CodeRepoSummary[]> => []),
     listBlacklist: vi.fn(async () => ({ rows: [] })),
     createToken: vi.fn(async () => created()),
+    isAuthDisabled: vi.fn(() => false),
     registerNamespace: vi.fn(async () => ({ registered: true })),
     listCollections: vi.fn(async () => ({ collections: [], next_cursor: null })),
   };
 });
-import { createToken, listCodeRepos, listCollections, listMine, listTokens } from "../api";
+import { createToken, isAuthDisabled, listCodeRepos, listCollections, listMine, listTokens } from "../api";
 
 const ORG = "dev";
 function row(namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry {
@@ -99,6 +100,7 @@ describe("the token form", () => {
     // Each case answers list_mine and code.repos its own way.
     invalidateShared();
     vi.mocked(listMine).mockResolvedValue(ROWS);
+    vi.mocked(isAuthDisabled).mockReturnValue(false);
     vi.mocked(listCodeRepos).mockResolvedValue(REPOS);
     vi.mocked(listCollections).mockResolvedValue({ collections: [], next_cursor: null });
     vi.stubGlobal(
@@ -121,6 +123,19 @@ describe("the token form", () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  });
+
+  it("points a person to an invitation, not a token", async () => {
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("button", { name: "invite them to a namespace" }, WAIT));
+    expect(useStore.getState().view).toBe("browse");
+  });
+
+  it("with sign-in off, says nothing of inviting a person", async () => {
+    vi.mocked(isAuthDisabled).mockReturnValue(true);
+    render(<Setup />);
+    await screen.findByText(/A token lets an AI tool, agent or script use Loom as you/, undefined, WAIT);
+    expect(screen.queryByRole("button", { name: "invite them to a namespace" })).toBeNull();
   });
 
   it("by default reads everything and saves to the page's namespace, with no name", async () => {
@@ -580,6 +595,9 @@ describe("the token form", () => {
     );
     expect(screen.getByLabelText(/^Connect/)).toHaveTextContent("Claude Code");
     expect(screen.getByTestId("claude-code-recommended")).toBeInTheDocument();
+    expect(screen.getByTestId("claude-code-recommended")).toHaveTextContent(
+      "server_url=http://loom.test/mcp?toolset=coding&schema_profile=plugin",
+    );
   });
 
   it("the result of a `*` token whose claim names a collection names it, and no other", async () => {
@@ -852,9 +870,9 @@ describe("the token form", () => {
     const group = screen.getByText("Collections", { selector: ".section-label" }).parentElement as HTMLElement;
     expect(within(group).getByText("Research")).toBeInTheDocument();
     // Its place is where it sits, its own title shown once, beside it.
-    await waitFor(() => expect(within(group).getByText("Library › Papers")).toBeInTheDocument(), WAIT);
+    await waitFor(() => expect(group).toHaveTextContent("Library / Papers"), WAIT);
     // The place describes the checkbox, so two collections of one title differ by ear too.
-    expect(box).toHaveAccessibleDescription("Library › Papers");
+    expect(box).toHaveAccessibleDescription("Library / Papers");
     expect(within(group).getAllByText(/Research/)).toHaveLength(1);
     // Never under the namespaces, never by its address, and none it reads only through a parent.
     expect(screen.queryByRole("checkbox", { name: "Read col-r" })).toBeNull();

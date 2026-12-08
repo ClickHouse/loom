@@ -173,3 +173,525 @@ def test_an_unparseable_error_body_prints_the_status_only(
     _write(src, [("user", "hi")])
     assert shell._cmd_ingest_transcript(_args(src)) == 6
     assert capsys.readouterr().err.strip() == "ERROR: turn 0 failed: HTTP 502 Bad Gateway"
+
+
+def _write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+
+def test_claude_jsonl_parsing_and_dry_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _no_call(*a: Any, **k: Any) -> Any:
+        raise AssertionError("dry run wrote")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _no_call)
+    src = tmp_path / "sess.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "sessionId": "claude-s1",
+                "cwd": "/tmp/my-app",
+                "timestamp": "2026-11-01T10:00:00Z",
+                "isMeta": True,
+                "message": {"role": "user", "content": "caveat"},
+            },
+            {
+                "type": "user",
+                "sessionId": "claude-s1",
+                "cwd": "/tmp/my-app",
+                "timestamp": "2026-11-01T10:00:01Z",
+                "message": {"role": "user", "content": "<command-name>/help</command-name>"},
+            },
+            {
+                "type": "user",
+                "sessionId": "claude-s1",
+                "cwd": "/tmp/my-app",
+                "timestamp": "2026-11-01T10:00:02Z",
+                "message": {"role": "user", "content": "how do we deploy?"},
+            },
+            {
+                "type": "assistant",
+                "sessionId": "claude-s1",
+                "cwd": "/tmp/my-app",
+                "timestamp": "2026-11-01T10:00:05Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "tool_use", "id": "t1", "name": "Read", "input": {}},
+                        {"type": "text", "text": "Run make deploy."},
+                    ],
+                },
+            },
+            {
+                "type": "user",
+                "sessionId": "claude-s1",
+                "cwd": "/tmp/my-app",
+                "timestamp": "2026-11-01T10:00:06Z",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}],
+                },
+            },
+            {
+                "type": "user",
+                "sessionId": "claude-s1",
+                "isSidechain": True,
+                "timestamp": "2026-11-01T10:00:07Z",
+                "message": {"role": "user", "content": "subagent prompt"},
+            },
+        ],
+    )
+    assert shell._cmd_ingest_transcript(_args(src, dry_run=True)) == 0
+    out = capsys.readouterr().out
+    assert "would ingest 2 turns" in out
+    assert "how do we deploy?" not in out
+
+
+def test_codex_jsonl_parsing_and_dry_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _no_call(*a: Any, **k: Any) -> Any:
+        raise AssertionError("dry run wrote")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _no_call)
+    src = tmp_path / "rollout-1.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "session_meta",
+                "timestamp": "2026-11-02T09:00:00Z",
+                "payload": {"id": "codex-s1", "cwd": "/tmp/codex-proj"},
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-11-02T09:00:01Z",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": "<environment_context>...</environment_context>",
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-11-02T09:00:02Z",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "fix the parser"}],
+                },
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-11-02T09:00:04Z",
+                "payload": {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Patched the parser."}],
+                },
+            },
+        ],
+    )
+    assert shell._cmd_ingest_transcript(_args(src, dry_run=True)) == 0
+    out = capsys.readouterr().out
+    assert "would ingest 2 turns" in out
+    assert "fix the parser" not in out
+
+
+def test_discover_lists_claude_and_codex_sessions_by_project(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _no_call(*a: Any, **k: Any) -> Any:
+        raise AssertionError("discover must not call network")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _no_call)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    claude_file = tmp_path / ".claude" / "projects" / "proj-a" / "s1.jsonl"
+    _write_jsonl(
+        claude_file,
+        [
+            {
+                "type": "user",
+                "sessionId": "c1",
+                "cwd": "/work/alpha",
+                "timestamp": "2026-10-10T12:00:00Z",
+                "message": {"role": "user", "content": "hello"},
+            }
+        ],
+    )
+    codex_file = tmp_path / ".codex" / "sessions" / "2026" / "11" / "05" / "rollout.jsonl"
+    _write_jsonl(
+        codex_file,
+        [
+            {
+                "type": "session_meta",
+                "timestamp": "2026-11-05T08:00:00Z",
+                "payload": {"id": "x1", "cwd": "/work/alpha"},
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-11-05T08:01:00Z",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "world"}],
+                },
+            },
+        ],
+    )
+    claude_before = claude_file.read_bytes()
+    codex_before = codex_file.read_bytes()
+
+    ns = argparse.Namespace(
+        discover=True,
+        namespace=None,
+        file=None,
+        token=None,
+        server_url="http://x",
+        org="",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 0
+    out = capsys.readouterr().out
+    assert "/work/alpha" in out
+    assert "claude, codex" in out
+    assert "2 session(s)" in out
+    assert "2026-10-10..2026-11-05" in out
+    assert claude_file.read_bytes() == claude_before
+    assert codex_file.read_bytes() == codex_before
+
+
+def test_injected_tags_stripped_without_dropping_real_prompts_or_xml_replies(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _no_call(*a: Any, **k: Any) -> Any:
+        raise AssertionError("dry run wrote")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _no_call)
+    src = tmp_path / "mixed.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "session_meta",
+                "timestamp": "2026-11-03T10:00:00Z",
+                "payload": {"id": "mix-1", "cwd": "/tmp/p"},
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-11-03T10:00:01Z",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": "<environment_context>cwd=/tmp/p</environment_context>",
+                        },
+                        {"type": "input_text", "text": "render an HTML snippet"},
+                    ],
+                },
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-11-03T10:00:02Z",
+                "payload": {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "<div>hello</div>"}],
+                },
+            },
+        ],
+    )
+    assert shell._cmd_ingest_transcript(_args(src, dry_run=True)) == 0
+    out = capsys.readouterr().out
+    assert "would ingest 2 turns" in out
+
+
+def test_empty_jsonl_reports_jsonl_specific_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "empty.jsonl"
+    src.write_text('{"type": "unknown"}\n', encoding="utf-8")
+    assert shell._cmd_ingest_transcript(_args(src)) == 5
+    err = capsys.readouterr().err
+    assert "Claude Code or Codex JSONL session file" in err
+
+
+def test_jsonl_file_ingest_redacts_secrets_in_outgoing_body(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    srv = _Server()
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    src = tmp_path / "secret.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "sessionId": "s-sec",
+                "cwd": "/tmp/p",
+                "timestamp": "2026-11-03T10:00:00Z",
+                "message": {
+                    "role": "user",
+                    "content": (
+                        "use éghp_12345678901234567890123456é, éBearer supersecret, "
+                        "Bearer\u00a0nbspsecret, Authorization: Basic\u00a0dXNlcjpwYXNz, "
+                        'token=\u00a0assignsecret, password="abc\\"tail_secret", '
+                        "secret='xyz\\'tail_single', and passwd=abc\\tail_backslash"
+                    ),
+                },
+            }
+        ],
+    )
+    assert shell._cmd_ingest_transcript(_args(src, token="tok-12345678")) == 0
+    assert len(srv.rows) == 1
+    sent = next(iter(srv.rows.values()))["content"]
+    assert "[redacted]" in sent
+    assert "ghp_12345678901234567890123456" not in sent
+    assert "supersecret" not in sent
+    assert "nbspsecret" not in sent
+    assert "dXNlcjpwYXNz" not in sent
+    assert "assignsecret" not in sent
+    assert "tail_secret" not in sent
+    assert "tail_single" not in sent
+    assert "tail_backslash" not in sent
+
+
+def test_claude_jsonl_follows_active_branch_and_dedups_replayed_uuids(tmp_path: Path) -> None:
+    from server.cli._transcripts import parse_claude_jsonl
+
+    src = tmp_path / "rewound.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-rew",
+                "cwd": "/tmp/p",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "start"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a1-rewound",
+                "parentUuid": "u1",
+                "sessionId": "s-rew",
+                "timestamp": "2026-12-01T10:00:01Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "abandoned"}],
+                },
+            },
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-rew",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "start"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a2-live",
+                "parentUuid": "u1",
+                "sessionId": "s-rew",
+                "timestamp": "2026-12-01T10:00:02Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "kept"}]},
+            },
+        ],
+    )
+    sess = parse_claude_jsonl(src)
+    assert sess is not None
+    assert [t.content for t in sess.turns] == ["start", "kept"]
+
+
+def test_discover_sorts_undated_projects_after_dated_projects(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from server.cli._transcripts import discover_sessions
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _write_jsonl(
+        tmp_path / ".claude" / "projects" / "undated" / "s1.jsonl",
+        [{"type": "user", "cwd": "/work/undated", "message": {"role": "user", "content": "hi"}}],
+    )
+    _write_jsonl(
+        tmp_path / ".claude" / "projects" / "dated" / "s2.jsonl",
+        [
+            {
+                "type": "user",
+                "cwd": "/work/dated",
+                "timestamp": "2026-11-01T10:00:00Z",
+                "message": {"role": "user", "content": "hello"},
+            }
+        ],
+    )
+    summaries = discover_sessions()
+    assert [s.project for s in summaries] == ["/work/dated", "/work/undated"]
+
+
+def test_claude_jsonl_follows_logical_parent_uuid_across_compaction(tmp_path: Path) -> None:
+    from server.cli._transcripts import parse_claude_jsonl
+
+    src = tmp_path / "compacted.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-cmp",
+                "cwd": "/tmp/p",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "before compaction"},
+            },
+            {
+                "type": "system",
+                "uuid": "compact-1",
+                "parentUuid": None,
+                "logicalParentUuid": "u1",
+                "sessionId": "s-cmp",
+                "timestamp": "2026-12-01T10:01:00Z",
+            },
+            {
+                "type": "assistant",
+                "uuid": "a2",
+                "parentUuid": "compact-1",
+                "sessionId": "s-cmp",
+                "timestamp": "2026-12-01T10:02:00Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "after"}]},
+            },
+        ],
+    )
+    sess = parse_claude_jsonl(src)
+    assert sess is not None
+    assert [t.content for t in sess.turns] == ["before compaction", "after"]
+
+
+def test_claude_jsonl_follows_leaf_uuid_after_rewind(tmp_path: Path) -> None:
+    from server.cli._transcripts import parse_claude_jsonl
+
+    src = tmp_path / "rewound-tip.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-leaf",
+                "cwd": "/tmp/p",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "first"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a1",
+                "parentUuid": "u1",
+                "sessionId": "s-leaf",
+                "timestamp": "2026-12-01T10:00:05Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "discarded"}],
+                },
+            },
+            {
+                "type": "last-prompt",
+                "leafUuid": "u1",
+                "sessionId": "s-leaf",
+            },
+        ],
+    )
+    sess = parse_claude_jsonl(src)
+    assert sess is not None
+    assert [t.content for t in sess.turns] == ["first"]
+
+
+def test_claude_jsonl_does_not_truncate_turns_appended_after_leaf_uuid(tmp_path: Path) -> None:
+    from server.cli._transcripts import parse_claude_jsonl
+
+    src = tmp_path / "post-summary.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-post",
+                "cwd": "/tmp/p",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "first"},
+            },
+            {"type": "summary", "leafUuid": "u1", "sessionId": "s-post"},
+            {
+                "type": "user",
+                "uuid": "u2",
+                "parentUuid": "u1",
+                "sessionId": "s-post",
+                "timestamp": "2026-12-01T10:01:00Z",
+                "message": {"role": "user", "content": "second"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a2",
+                "parentUuid": "u2",
+                "sessionId": "s-post",
+                "timestamp": "2026-12-01T10:02:00Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "reply"}]},
+            },
+        ],
+    )
+    sess = parse_claude_jsonl(src)
+    assert sess is not None
+    assert [t.content for t in sess.turns] == ["first", "second", "reply"]
+
+
+def test_claude_jsonl_falls_back_to_logical_parent_when_physical_parent_missing(
+    tmp_path: Path,
+) -> None:
+    from server.cli._transcripts import parse_claude_jsonl
+
+    src = tmp_path / "missing-phys-parent.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-mp",
+                "cwd": "/tmp/p",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "recovered"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a2",
+                "parentUuid": "missing-uuid",
+                "logicalParentUuid": "u1",
+                "sessionId": "s-mp",
+                "timestamp": "2026-12-01T10:02:00Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "after"}]},
+            },
+        ],
+    )
+    sess = parse_claude_jsonl(src)
+    assert sess is not None
+    assert [t.content for t in sess.turns] == ["recovered", "after"]

@@ -104,3 +104,21 @@ def test_as_of_interval_is_half_open_start_inclusive_end_exclusive():
     # a supersession that happened exactly at T is not believed at T
     st = status_predicate("knowledge_time", alias="e", replaying=True)
     assert "e.invalid_at > {as_of:DateTime}" in st and ">=" not in st
+
+
+def test_the_point_reads_take_no_as_of():
+    """`memory.get`, `memory.get_by_id` and `memory.list` answer another time from the
+    version history, never by a date clause on today's head: the head reads take no
+    `as_of` and their statements name no date parameter."""
+    import inspect
+
+    from server.memory.store import reads
+
+    for read in (
+        reads.get_by_key,
+        reads.get_by_id,
+        reads.list_by_namespace,
+        reads.count_by_namespace,
+    ):
+        assert "as_of" not in inspect.signature(read).parameters, read.__name__
+        assert "as_of" not in inspect.getsource(read), read.__name__

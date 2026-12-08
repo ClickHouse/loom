@@ -9,6 +9,10 @@ from typing import Any
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.store.event_reads import MASKED_EVENTS
 
+# not a setting: the op whose own polls a request share must not count, since a client
+# polling it through an outage would dilute the failures it asks about
+INCIDENTS_OP = "ops.incidents"
+
 
 async def active_parts_by_table(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """The 20 loom tables with the most active parts, with their row counts."""
@@ -99,5 +103,31 @@ async def memory_op_counts(
         LIMIT 200
         """,
             params=params,
+        )
+    )
+
+
+async def request_errors_by_class(
+    org: str, minutes: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The org's requests and server-side failures per SLO class over the last
+    `minutes`, from the SLI rollup (`slo_class != ''` leaves out its resume marks), not
+    counting `ops.incidents`' own polls. The rollup trails the ledger by one to two
+    minutes."""
+    ch = ch or _default_client()
+    return list(
+        await ch.query_all(
+            """
+            SELECT slo_class, sum(requests) AS requests, sum(server_errors) AS server_errors
+            FROM loom_telemetry.sli_minute
+            WHERE slo_class != ''
+              AND minute >= toStartOfMinute(now() - toIntervalMinute({minutes:UInt32}))
+              AND org = {org:String}
+              AND operation != {polls:String}
+            GROUP BY slo_class
+            ORDER BY slo_class
+            LIMIT 16
+            """,
+            params={"org": org, "minutes": int(minutes), "polls": INCIDENTS_OP},
         )
     )

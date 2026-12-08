@@ -38,6 +38,7 @@ from loom.errors import (
     NETWORK_ERROR_CODE,
     BackendUnavailable,
     LoomError,
+    PastTimeNotAnswered,
     RateLimited,
     _set_sdk_class,
     from_response,
@@ -364,7 +365,7 @@ class Transport:
         self._rate_state: dict[str, RateLimit] = {}
         # An optional `async (op_path, payload) -> headers`
         # hook run before every POST; the ambient run uses it to stamp writes
-        # and to label reads with `X-Loom-Run-Id`. None = no hook.
+        # and to label calls with `X-Loom-Run-Id`. None = no hook.
         self.before_post: Callable[[str, dict[str, Any]], Awaitable[dict[str, str]]] | None = None
 
     async def _before_dispatch(self, request: httpx.Request) -> None:
@@ -677,7 +678,7 @@ class Transport:
                 Transport's policy for this call (`{"max_attempts": 1}`
                 disables retries).
             extra_headers: More request headers for this call, for example
-                `X-Loom-Run-Id`, which labels a read with a run.
+                `X-Loom-Run-Id`, which labels the call with a run.
 
         Returns:
             A `CallResult`: the decoded JSON body plus the request id, the
@@ -700,14 +701,16 @@ class Transport:
         if self.before_post is not None:
             with automatic_for(automatic), observation_scope(roots):
                 extra = await self.before_post(op_path, payload)
-            if extra:
-                headers.update(extra)
-        # A RunScope injects its run_id into every body; on a recall read that is
-        # a filter that empties the result, so move it to the label header
-        # (works with or without an ambient run). Import here to avoid a cycle.
-        from loom.run import scope_read_label
+            # A header the caller passed for this call wins over the hook's.
+            for _k, _v in (extra or {}).items():
+                headers.setdefault(_k, _v)
+        # A RunScope labels every call with its run through the header, and
+        # takes the run_id it injects off a recall read's body, where it would
+        # be a filter that empties the result (works with or without an
+        # ambient run). Import here to avoid a cycle.
+        from loom.run import scope_label
 
-        for _k, _v in scope_read_label(op_path, payload).items():
+        for _k, _v in scope_label(op_path, payload).items():
             headers.setdefault(_k, _v)
 
         if self._pacing:
@@ -864,7 +867,9 @@ class Transport:
                 why = f"{resp.status_code} {err.code}"
                 slept_s += await self._backoff(op_path, policy, attempt, delay, why, echoed)
                 continue
-            return self._result(op_path, resp, echoed, call.sent, elapsed_ms)
+            result = self._result(op_path, resp, echoed, call.sent, elapsed_ms)
+            _require_coverage(op_path, payload, result.data, echoed)
+            return result
 
     def _result(
         self, op_path: str, resp: httpx.Response, echoed: str, attempt: int, elapsed_ms: float
@@ -1003,6 +1008,28 @@ def _json_object(op_path: str, resp: httpx.Response, request_id: str) -> dict[st
     err.status = resp.status_code
     err.request_id = request_id
     err.detail = {"message": resp.text[:200]}
+    raise err
+
+
+def _require_coverage(
+    op_path: str, payload: Mapping[str, Any], body: Mapping[str, Any], request_id: str
+) -> None:
+    """Raise `PastTimeNotAnswered` when the request asked the op for another time and
+    the answer has no coverage block: a server that did not read the time field served
+    today's state. An op whose answer never carries the block is not checked."""
+    from loom.ops import PAST_TIME_OPS  # generated; imported lazily to keep import time low
+
+    fields, block = PAST_TIME_OPS.get(op_path.rsplit("/", 1)[-1], ((), ""))
+    sent = tuple(f for f in fields if payload.get(f) is not None)
+    if not sent or body.get(block) is not None:
+        return
+    err = PastTimeNotAnswered(
+        f"{op_path} was sent {', '.join(sent)} and its answer carries no {block}: the "
+        "server that answered did not read the time field and served today's state. "
+        "Send the request again; during a rolling upgrade an older build answers this way.",
+        sent,
+    )
+    err.request_id = request_id
     raise err
 
 

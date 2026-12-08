@@ -91,7 +91,7 @@ async def handle_code_outcome(input: CodeOutcomeInput) -> CodeOutcomeOutput:
     # tombstones the entry it was served from.
     try:
         await _fold_outcome_signal(org, ns, input)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — one lost vote, never the op
         logger.debug("code.outcome signal fold failed: %s", e)
     return CodeOutcomeOutput(recorded=True)
 

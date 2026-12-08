@@ -27,6 +27,8 @@ export interface AcrossPage {
   refused: PlaceFailure[];
   /** The server ignored `namespaces` (a build a release behind): only the first was read. */
   oneAtATime: boolean;
+  /** The server ignored `order` (a build a release behind): the rows are by upload time. */
+  orderIgnored: boolean;
 }
 
 type ListOpts = Omit<NonNullable<Parameters<typeof listKnowledge>[1]>, "namespaces" | "signal">;
@@ -57,7 +59,15 @@ export async function listAcross(
   const skipped = new Set(known.map((f) => f.namespace));
   const asked = places.filter((p) => !skipped.has(p));
   if (asked.length === 0) {
-    return { rows: [], next_cursor: null, read: [], failed: known, refused: [], oneAtATime: false };
+    return {
+      rows: [],
+      next_cursor: null,
+      read: [],
+      failed: known,
+      refused: [],
+      oneAtATime: false,
+      orderIgnored: false,
+    };
   }
   const read = (names: string[]) =>
     listKnowledge(
@@ -73,6 +83,7 @@ export async function listAcross(
       failed: [...known, ...found],
       refused: found.filter((f) => isRefusal(f.error)),
       oneAtATime,
+      orderIgnored: (page.ignored_args ?? []).includes("order"),
     };
   };
   try {

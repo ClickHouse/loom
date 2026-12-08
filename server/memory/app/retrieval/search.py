@@ -10,6 +10,7 @@ import logging
 from collections.abc import Awaitable, Sequence
 from typing import Any
 
+from server.core.hashing import hash_text
 from server.core.repo_base import _default_client
 from server.memory.app.retrieval.chunks import _search_memory_chunks
 from server.memory.app.retrieval.fact_rank import (
@@ -42,6 +43,7 @@ from server.memory.domain.search_types import (
     hit_row_key,
     row_identity,
 )
+from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
 
@@ -94,6 +96,7 @@ async def _fold_reinforcement_into_rows(
             memory_keys=[str(r.get("memory_key") or "") for r in rows],
         )
     except Exception as e:  # noqa: BLE001 — the fold is a boost, never the leg
+        degradations.partial("memory.search", "reinforcement_unread", e)
         _reinforcement_read_failures += 1
         if _reinforcement_read_failures <= 3 or _reinforcement_read_failures % 100 == 0:
             log.warning(
@@ -225,6 +228,9 @@ def _fact_rows_to_hits(
 ) -> list[SearchHit]:
     """Phase 9 of `vector_search`: the fact rows as typed hits, with the
     per-hit score decomposition the SQL computed."""
+    from server.memory.app.read_receipts import note_selected
+
+    note_selected(q.namespace, rows)  # the version and hash this leg read, for a receipt
     hits = [
         SearchHit(
             memory_key=r["memory_key"],
@@ -238,6 +244,7 @@ def _fact_rows_to_hits(
             valid_at=_iso_date(str(r.get("valid_at", ""))),
             status=str(r.get("status") or ""),
             version=int(r.get("version") or 0),
+            content_sha256=hash_text(r.get("content_sha256")),
             created_at=_iso_date(str(r.get("created_at", ""))),
             source_resource_id=str(r.get("source_resource_id") or ""),
             source_class=str(r.get("source_class") or ""),

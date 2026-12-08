@@ -42,6 +42,7 @@ refuses to start with it (except the `make dev` stack).
 | `--namespaces`             | none         | Readable namespaces, space- or comma-separated; `*` reads every namespace of the org. Exclusive with `--namespace-role`.                                                        |
 | `--roles`                  | `writer`     | `viewer`, `writer` and/or `admin`, applied to every namespace the token names.                                                                                                  |
 | `--namespace-role NS=ROLE` | none         | Repeatable. Makes a **scoped** token: exactly these namespaces, in this order (the read priority), each with its own role (`ns_roles` claim).                                   |
+| `--saves-to NAMESPACE`     | none         | Where the token's calls that name no namespace save (`saves_to` claim): a memory namespace it names and may write. Not with `*` ([where it saves](#one-token-for-every-use)).   |
 | `--ttl-days N`             | none         | Lifetime. Without it the token has no `exp` and lives until revoked; use a TTL for anything that leaves your machine, and re-mint on a schedule.                                |
 | `--read-scope`             | none         | `namespace`, `own_user` or `own_session`: the widest read the token may make ([read scope](#read-scope)).                                                                       |
 | `--read-user-id USER_ID`   | none         | Pin every read to one end user; a request naming another user is refused.                                                                                                       |
@@ -148,13 +149,13 @@ Verification accepts only `HS256` and `RS256`; `alg=none` is rejected. The
 Roles are ordered; a higher role satisfies every check for a lower one. Each op declares its
 `required_role` (`GET /v1/operations`, and the [operations reference](../reference/operations.md)).
 
-| Role             | Grants                                                                                                                                                                                                                                             |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `viewer`         | Read.                                                                                                                                                                                                                                              |
-| `writer`         | Read and write memory, knowledge and the other data planes.                                                                                                                                                                                        |
-| `admin`          | Administer the namespace: grants, configuration, policy, restore into it. Not org-wide visibility.                                                                                                                                                 |
-| `org_admin`      | Org-wide views (for example `cost.summary` without a namespace). A recognised gate with no in-product assignment path.                                                                                                                             |
-| `platform_admin` | Cross-org operator views. Conferred at login to the handles in `LOOM_PLATFORM_ADMINS`, and to its emails only when an IdP verified them; to every token of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
+| Role             | Grants                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `viewer`         | Read.                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `writer`         | Read and write memory, knowledge and the other data planes.                                                                                                                                                                                                                                                                                                                                                        |
+| `admin`          | Administer the namespace: grants, configuration, policy, restore into it. Not org-wide visibility.                                                                                                                                                                                                                                                                                                                 |
+| `org_admin`      | Org-wide views (for example `cost.summary` without a namespace). A recognised gate with no in-product assignment path.                                                                                                                                                                                                                                                                                             |
+| `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. Conferred at login to the handles in `LOOM_PLATFORM_ADMINS`, to its emails only when an IdP verified them, and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names; to every token of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
 
 Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except a
 `platform_admin` one: a bot's ([Bots and CI](../operations/sso.md#bots-and-ci)) or
@@ -171,10 +172,25 @@ A call on `(org, namespace)` is allowed when:
    [restricted namespaces](#restricted-namespaces-classificationrestricted));
 2. for a **scoped** token (`ns_roles`): its role for that namespace reaches the op's role,
    and a write also needs the namespace in `ns_write` when the token has one. Nothing else
-   widens it, except that a viewer grant lets it read a code namespace;
+   widens it, except that a viewer grant lets it read a code namespace and make a
+   member's writes in a repository it names (below), and that an agent
+   of a workload trust settles the conflicts of its own namespace
+   ([resolving conflicts](../features/memory/conflicts-and-refusal.md#resolving-conflicts));
 3. for a **flat** token: the token covers the namespace (`namespaces` for reads, `ns_write`
    for writes) and a role in `roles` reaches the op's role, or a live grant on the
-   namespace does.
+   namespace does. A platform admin's own authority (a flat token that is not delegated
+   and acts for no other subject) covers every namespace of every org but a repository
+   (a namespace with a repository entry), whatever `namespaces` names and whatever grant
+   its subject holds there, as a `*` claim covers its own org's; `ns_write` still bounds
+   its checks at writer or above. A third-party MCP client's OAuth session gets none of
+   this authority: it keeps its claim and grants, and, holding the role, still passes
+   every other check that admits the role, though it changes no person's sign-in and
+   registers no platform-admin bot ([the gate](../architecture/security.md#the-gate)).
+
+A repository's members also write its team rows with a viewer grant: `memory.set`, and
+`memory.update` and `memory.delete` of their own rows. The token's own claim must reach
+the repository: a scoped token's `ns_roles` names it, a delegated token's `namespaces`
+covers it, and `ns_write`, on a token that has one, holds it.
 
 A scoped token called without `org` and `namespace` in the body answers
 400 `IDENTITY_INCOMPLETE`: its authority is per namespace. The exceptions are ops that read
@@ -225,13 +241,17 @@ answer to the user (the entity graph, conversation reads, exports, admin ops) is
 namespace above what the token carries. Grants add; where the subject holds one, a
 token's claim goes no further than it.
 
-| Op                      | Role   | Does                                                                                                                     |
-| ----------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `grants.create`         | admin  | Give `subject` a `role`. Below the subject's current role it answers 409 `GRANT_WOULD_DOWNGRADE` unless `replace: true`. |
-| `grants.revoke`         | admin  | Remove it; on a restricted namespace the grants of tokens the subject minted there go too.                               |
-| `grants.list`           | viewer | The namespace's grants.                                                                                                  |
-| `grants.approve`        | admin  | Activate a pending join request. Below the subject's current grant it answers 409: an approval never asks to lower one.  |
-| `grants.pending_for_me` | viewer | Requests waiting on the caller's approval.                                                                               |
+| Op                      | Role               | Does                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `grants.create`         | admin              | Give `subject` a `role`. Below the subject's current role it answers 409 `GRANT_WOULD_DOWNGRADE` unless `replace: true`.                                                                                                                                                                                                                                                                       |
+| `grants.invite`         | admin              | Give a person a `role` by login handle or email: a handle that owns an active namespace or holds a live grant, or a verified email, is granted at once; any other email gets a single-use invitation link, or, under single sign-on only, a grant as typed. Any other handle is refused (404). A request with no token, which only auth off serves, grants any other handle or email as typed. |
+| `grants.accept_invite`  | a signed-in person | Accept an invitation link; its role goes to the account the caller signs in as.                                                                                                                                                                                                                                                                                                                |
+| `grants.list_invites`   | admin              | The open invitations, each marked `stopped` when its maker's grants, account or tokens no longer stand behind it, so it admits nobody now; it stays listed until it is cancelled or expires.                                                                                                                                                                                                   |
+| `grants.cancel_invite`  | admin              | Withdraw an open invitation.                                                                                                                                                                                                                                                                                                                                                                   |
+| `grants.revoke`         | admin              | Remove a grant; on a restricted namespace the grants of tokens the subject minted there go too.                                                                                                                                                                                                                                                                                                |
+| `grants.list`           | viewer             | The namespace's grants.                                                                                                                                                                                                                                                                                                                                                                        |
+| `grants.approve`        | admin              | Activate a pending join request. Below the subject's current grant it answers 409: an approval never asks to lower one.                                                                                                                                                                                                                                                                        |
+| `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval.                                                                                                                                                                                                                                                                                                                                                     |
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -247,13 +267,15 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   server or another, and a pending or rejected request caps it at no access. A scoped
   token keeps its own role there, capped at the grant. A namespace an operator named at
   mint that was never granted to the subject keeps its claim; revoke the token for that.
+  No grant caps a `*` claim or a platform admin's own authority.
 - **A grant under an email reaches the account only once the email is verified.** An SSO
   account's email is verified (the identity provider vouched for it), and so is an email
   linked to a password account (`loom sso adopt`, `loom sso link`, a password link, or its
   owner proving the password from an SSO sign-in). A self-signup email is not: whoever
   typed the address first does not hold the grants written under it, which still cap
   that account's claims. Grant a self-signup account under its login handle, the namespace
-  it signed up with. A `grants.revoke` of an address no verified account holds, and that
+  it signed up with, or invite its email with `grants.invite`, whose link the person
+  accepts signed in. A `grants.revoke` of an address no verified account holds, and that
   never held a row of its own on the namespace, takes the rows stored under each
   unverified account naming it, and the grants there of the tokens those accounts made.
   When the address held a row of its own there, its revoke also takes the grants of the
@@ -324,23 +346,30 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
   repository brings its bound restricted tracker record, read-only. A list without `*`
   reads exactly those, in that order (the read priority), each at the role given there,
   never above the person's grant.
-- **Where it saves.** A call that names no namespace lands, for a `*` token (or an
-  `admin/token.mint` token whose `namespaces` start with one), in the namespace named
-  before `*` when it is a memory namespace it may write (a collection there is a 422);
-  otherwise it follows the namespace the person works in on the dashboard, as their own
-  sign-in does, except that a collection picked there is skipped for the next memory
-  namespace it may write. A list token saves where the mint recorded it, in the token
-  itself: `saves_to`, a memory namespace of the list it may write (anything else, such as
-  a repository, a collection or a namespace it only reads, is a 422 naming it), else the
-  first such namespace in the list's order, else nowhere by default: a call names where it
-  saves (with no write role it only reads). So a token can search a shared namespace first
-  and save to another. Switching namespace on the dashboard never moves it. If the token
-  may no longer write there, a call lands in the first memory namespace of its list it may
-  write (never a collection), then, to read, in the recorded one or the first namespace of
-  its list it may read, a collection only while it cannot write there; never in the
-  person's dashboard pick. `saves_to` goes with a list only (`*` takes the namespace
-  before it), and `loom token create --saves-to` sends whichever form the token takes. A
-  token minted from a list token saves where its parent does when it may write there.
+- **Where it saves.** A call that names no namespace lands, for a `*` token (or
+  an `admin/token.mint` token whose `namespaces` start with one), in the namespace
+  named before `*` when it is a memory namespace it may write (a collection there is
+  a 422); otherwise it follows the namespace the person works in on the dashboard,
+  as their own sign-in does, except that a collection picked there is skipped
+  for the next memory namespace it may write, and a platform admin's pick of a
+  namespace no live claim or active grant names is not saved server-side ([dashboard
+  limits](../features/dashboard.md#limits)). A list token saves where the mint recorded
+  it, in the token itself: `saves_to`, a memory namespace of the list it may write
+  (anything else, such as a repository, a collection or a namespace it only reads, is
+  a 422 naming it), else the first such namespace in the list's order, else nowhere by
+  default: a call names where it saves (with no write role it only reads). So a token
+  can search a shared namespace first and save to another. Switching namespace on the
+  dashboard never moves it. If the token may no longer write there, a call lands in the
+  first memory namespace of its list it may write (never a collection), then, to read,
+  in the recorded one or the first namespace of its list it may read, a collection only
+  while it cannot write there; never in the person's dashboard pick. `saves_to` goes with
+  a list only (`*` takes the namespace before it), and `loom token create --saves-to`
+  sends whichever form the token takes. `loom mint-token --saves-to` signs the same
+  claim under the same rules, checked against the namespaces and roles of that mint: it
+  refuses, with the same message and without signing, a namespace the token does not list,
+  only reads or that takes no memory, and one beside `*`. It reads the org's namespace
+  directory for the kinds and refuses when that read fails; omitted, it signs no claim.
+  A token minted from a list token saves where its parent does when it may write there.
   `service_accounts.create` answers with the namespace (`saves_to`); `admin/token.mint`
   answers the namespace the token names for its saves while it may write there, ""
   otherwise.
@@ -375,9 +404,12 @@ what was asked for, cut to what the caller's token allows and to the caller's li
   own namespace list, at the lowest role the narrower token holds on it (a role per
   namespace needs a list). A namespace named beside `*` without a role does not lower that one
   role: the person's live grant caps every call there anyway;
-- the caller's `read_scope`, `read_user_id` and `ns_write`; a per-namespace child asking for
-  `writer` or `admin` on a namespace outside the caller's `ns_write` is refused, and the
-  inherited `ns_write` binds the child's writes whatever its `ns_roles` say;
+- the caller's `read_scope`, `read_user_id` and `ns_write`, which binds the child's writes
+  whatever its `ns_roles` say and never widens them: a child writes only inside its own
+  namespaces too. A per-namespace child asking for `writer` or `admin` outside the
+  caller's `ns_write` is refused from a delegated or per-namespace token, and minted on the
+  person's grant from a primary token (only one minted through
+  `mint_token(write_namespaces=…)` carries `ns_write`);
 - a service-account token under its own `sa:` subject, saved to the caller's token list
   (`loom.service_accounts`), where it is revoked on its own;
 - an expiry: `ttl_days`/`ttl_seconds`, 90 days when unset, `0` for never, and never past
@@ -434,13 +466,18 @@ A namespace's directory row (`namespace.register`) says who may join it:
 
 `inherit` resolves to `open` for a public namespace that does not require approval, and to
 `approval` otherwise. `namespace.join` takes a `role` (default `writer`; ask for `viewer` to
-be admitted at once on an open namespace) and decides:
+be admitted at once on an open namespace) and decides as below:
 
 | Policy     | `viewer` join  | `writer` / `admin` join |
 | ---------- | -------------- | ----------------------- |
 | `open`     | active at once | pending                 |
 | `approval` | pending        | pending                 |
 | `closed`   | refused        | refused                 |
+
+A namespace whose directory row is restricted admits nobody at once: unless its rule is
+`closed`, a join for more than a caller holds there waits for an admin, as on `approval`,
+and to a caller with no grant or request there it answers as for an absent name, except a
+repository whose rule resolves to `approval`, which takes their request.
 
 `namespace.leave`, `namespace.cancel_request`, `namespace.browse` and `namespace.list_mine`
 complete the self-service surface.
@@ -475,8 +512,9 @@ read or write passes only when **all** hold:
 An authenticated platform administrator using its own unscoped authority can read every
 registered repository, including restricted entries. This authority remains subject to
 deployment tenancy, token validity, classification availability and `LOOM_RESTRICTED_SERVE`.
-It does not extend to scoped or delegated tokens, impersonated subjects, writes or other
-namespace kinds ([repository read authority](../architecture/security.md#restricted-namespaces)).
+It does not extend to scoped or delegated tokens, impersonated subjects, writes or
+restricted namespaces that are not repositories
+([repository read authority](../architecture/security.md#restricted-namespaces)).
 No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A refusal is
 the generic "cannot access" message, so it does not reveal whether the namespace exists.
 If the classification cannot be read, access is denied.

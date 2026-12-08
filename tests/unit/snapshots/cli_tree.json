@@ -3226,7 +3226,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "print the report as JSON instead of text",
            "metavar": null
           },
           {
@@ -3540,7 +3540,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "The org of the namespace holding the document",
            "metavar": null
           },
           {
@@ -3797,7 +3797,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "The org of the namespace the sources live in",
            "metavar": null
           },
           {
@@ -4044,7 +4044,8 @@
                 "item_json",
                 "include",
                 "credential_file",
-                "dry_run"
+                "dry_run",
+                "no_mining"
                ]
               }
              ],
@@ -4230,6 +4231,21 @@
                "required": false,
                "help": "Probe and store nothing",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--no-mining"
+               ],
+               "dest": "no_mining",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Do not mine decisions from this source's documents.",
+               "metavar": null
               }
              ]
             },
@@ -4264,11 +4280,21 @@
                 "item_json",
                 "include",
                 "remove_link",
-                "remove_item_json"
+                "remove_item_json",
+                "mining",
+                "mining"
                ]
               }
              ],
-             "mutually_exclusive": [],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "mining",
+                "mining"
+               ]
+              }
+             ],
              "arguments": [
               {
                "option_strings": [
@@ -4435,6 +4461,2062 @@
                "required": false,
                "help": "An item to remove as JSON, such as {\"type\": \"folder\", \"id\": \"...\"}; repeatable",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--mining"
+               ],
+               "dest": "mining",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Mine decisions from this source's documents.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--no-mining"
+               ],
+               "dest": "mining",
+               "action": "_StoreFalseAction",
+               "default": null,
+               "const": false,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Do not mine decisions from this source's documents.",
+               "metavar": null
+              }
+             ]
+            },
+            "sync-now": {
+             "prog": "loom knowledge source sync-now",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_sync_now"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "name",
+                "full"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace the source's documents live in",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The source's name in the namespace",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--full"
+               ],
+               "dest": "full",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "List every document, not only those changed since the last sync",
+               "metavar": null
+              }
+             ]
+            },
+            "assign": {
+             "prog": "loom knowledge source assign",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_assign"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "name",
+                "worker_subject",
+                "reader",
+                "ref",
+                "generation",
+                "profile_digest",
+                "selection",
+                "item",
+                "changed_since",
+                "max_documents",
+                "paused"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace the copies live in: the agent's own for an agent's subject, a shared one for any other",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The source's name in the namespace",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--worker-subject"
+               ],
+               "dest": "worker_subject",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The subject whose token syncs the source: an agent's, sa:<trust>:<agent>, or a service account's",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--reader"
+               ],
+               "dest": "reader",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The reader the worker runs",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--ref"
+               ],
+               "dest": "ref",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The host's id of the connection",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--generation"
+               ],
+               "dest": "generation",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": true,
+               "help": "The connection's generation, from 1",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile-digest"
+               ],
+               "dest": "profile_digest",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The approved reader profile's SHA-256",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--selection"
+               ],
+               "dest": "selection",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "selected",
+                "listed"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "selected: each --item is a document; listed: the one --item is a container",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--item"
+               ],
+               "dest": "item",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "An id to read; repeatable",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--changed-since"
+               ],
+               "dest": "changed_since",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "listed: ask the container only for what changed since the last pass",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--max-documents"
+               ],
+               "dest": "max_documents",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "The documents kept, at most; default 2000",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--paused"
+               ],
+               "dest": "paused",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Keep the assignment and stop its sync",
+               "metavar": null
+              }
+             ]
+            },
+            "remove": {
+             "prog": "loom knowledge source remove",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_remove"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "name",
+                "confirm",
+                "delete_documents"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace the source's documents live in",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The source's name in the namespace",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--confirm"
+               ],
+               "dest": "confirm",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "Type the source's name again to confirm",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--delete-documents"
+               ],
+               "dest": "delete_documents",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Also retire the documents a namespace source wrote; they stay by default",
+               "metavar": null
+              }
+             ]
+            },
+            "worker-profiles": {
+             "prog": "loom knowledge source worker-profiles",
+             "usage": null,
+             "description": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental, answered denied until the CLI declares session protection).",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_worker_profiles"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "limit",
+                "after_json"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The collection (namespace)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--limit"
+               ],
+               "dest": "limit",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "Profiles per page, 1-50; 20 by default",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--after-json"
+               ],
+               "dest": "after_json",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The previous page's next_page, as JSON",
+               "metavar": null
+              }
+             ]
+            },
+            "worker-approve": {
+             "prog": "loom knowledge source worker-approve",
+             "usage": null,
+             "description": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental, answered denied until the CLI declares session protection).",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_worker_approve"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "worker_id",
+                "profile_digest",
+                "mode",
+                "revoke",
+                "team_access",
+                "expected_generation"
+               ]
+              }
+             ],
+             "mutually_exclusive": [
+              {
+               "required": true,
+               "dests": [
+                "mode",
+                "revoke"
+               ]
+              }
+             ],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The collection (namespace)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--worker-id"
+               ],
+               "dest": "worker_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The profile's worker ID",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile-digest"
+               ],
+               "dest": "profile_digest",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The profile's digest",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--mode"
+               ],
+               "dest": "mode",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A mode to approve (live, snapshot, selected_refresh); repeatable",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--revoke"
+               ],
+               "dest": "revoke",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Revoke the approval",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--team-access"
+               ],
+               "dest": "team_access",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Approve team reads",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--expected-generation"
+               ],
+               "dest": "expected_generation",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The approval_generation last read",
+               "metavar": null
+              }
+             ]
+            },
+            "worker-accounts": {
+             "prog": "loom knowledge source worker-accounts",
+             "usage": null,
+             "description": "List the worker profiles the collection approves, with your own account on each (knowledge.source.worker_accounts; experimental, answered denied until the CLI declares session protection).",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_worker_accounts"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "limit",
+                "after_json"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The collection (namespace)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--limit"
+               ],
+               "dest": "limit",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "Profiles per page, 1-50; 20 by default",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--after-json"
+               ],
+               "dest": "after_json",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The previous page's next_page, as JSON",
+               "metavar": null
+              }
+             ]
+            },
+            "worker-enroll": {
+             "prog": "loom knowledge source worker-enroll",
+             "usage": null,
+             "description": "Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental, answered denied until the CLI declares session protection).",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_worker_enroll"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "worker_id",
+                "profile_digest",
+                "connection_id",
+                "connection_generation"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The collection (namespace)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--worker-id"
+               ],
+               "dest": "worker_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The profile's worker ID",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile-digest"
+               ],
+               "dest": "profile_digest",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The profile's digest",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--connection-id"
+               ],
+               "dest": "connection_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "Your worker account's ID",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--connection-generation"
+               ],
+               "dest": "connection_generation",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "That account's generation",
+               "metavar": null
+              }
+             ]
+            },
+            "worker-preview": {
+             "prog": "loom knowledge source worker-preview",
+             "usage": null,
+             "description": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental, answered denied until the CLI declares session protection).",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_worker_preview"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "name",
+                "worker_id",
+                "profile_digest",
+                "connection_id",
+                "mode",
+                "interval_seconds",
+                "team_access",
+                "selection_file"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The collection (namespace)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The source's name in the namespace",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--worker-id"
+               ],
+               "dest": "worker_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The profile's worker ID",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile-digest"
+               ],
+               "dest": "profile_digest",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The profile's digest",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--connection-id"
+               ],
+               "dest": "connection_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "Your linked worker account's ID",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--mode"
+               ],
+               "dest": "mode",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "live, snapshot or selected_refresh; the last two answer unavailable unless the server keeps worker copies",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--interval-seconds"
+               ],
+               "dest": "interval_seconds",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "selected_refresh: the least seconds between a resource's copies, 300-86400",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--team-access"
+               ],
+               "dest": "team_access",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Let other members read; answers unavailable, since no operation links a team reader",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--selection-file"
+               ],
+               "dest": "selection_file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "A JSON list of the resources to read, such as [{\"type\": \"resource\", \"id\": \"...\"}]; - reads it from stdin",
+               "metavar": null
+              }
+             ]
+            },
+            "worker-register": {
+             "prog": "loom knowledge source worker-register",
+             "usage": null,
+             "description": "Register the worker source a preview showed (knowledge.source.worker_register; experimental, answered denied until the CLI declares session protection).",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_worker_register"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "name",
+                "worker_id",
+                "profile_digest",
+                "connection_id",
+                "mode",
+                "interval_seconds",
+                "team_access",
+                "selection_file",
+                "preview_file"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The collection (namespace)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The source's name in the namespace",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--worker-id"
+               ],
+               "dest": "worker_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The profile's worker ID",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile-digest"
+               ],
+               "dest": "profile_digest",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The profile's digest",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--connection-id"
+               ],
+               "dest": "connection_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "Your linked worker account's ID",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--mode"
+               ],
+               "dest": "mode",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "live, snapshot or selected_refresh; the last two answer unavailable unless the server keeps worker copies",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--interval-seconds"
+               ],
+               "dest": "interval_seconds",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "selected_refresh: the least seconds between a resource's copies, 300-86400",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--team-access"
+               ],
+               "dest": "team_access",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Let other members read; answers unavailable, since no operation links a team reader",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--selection-file"
+               ],
+               "dest": "selection_file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "A JSON list of the resources to read, such as [{\"type\": \"resource\", \"id\": \"...\"}]; - reads it from stdin",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--preview-file"
+               ],
+               "dest": "preview_file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The file holding worker-preview's answer; - reads it from stdin",
+               "metavar": null
+              }
+             ]
+            },
+            "worker-link": {
+             "prog": "loom knowledge source worker-link",
+             "usage": null,
+             "description": "Link your own enrolled worker account to a team worker source, to read it live (knowledge.source.worker_link; experimental, answered denied until the CLI declares session protection).",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_worker_link"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "name",
+                "connection_id"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The collection (namespace)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The team worker source's name",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--connection-id"
+               ],
+               "dest": "connection_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "Your worker account's ID",
+               "metavar": null
+              }
+             ]
+            },
+            "worker-unlink": {
+             "prog": "loom knowledge source worker-unlink",
+             "usage": null,
+             "description": "Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental, answered denied until the CLI declares session protection).",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_worker_unlink"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "name",
+                "reader"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The collection (namespace)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The worker source's name",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--reader"
+               ],
+               "dest": "reader",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Any verified spelling of the reader; default: yourself",
+               "metavar": null
               }
              ]
             }
@@ -4442,7 +6524,18 @@
            "aliases_of": {
             "list": "loom knowledge source list",
             "add": "loom knowledge source add",
-            "update": "loom knowledge source update"
+            "update": "loom knowledge source update",
+            "sync-now": "loom knowledge source sync-now",
+            "assign": "loom knowledge source assign",
+            "remove": "loom knowledge source remove",
+            "worker-profiles": "loom knowledge source worker-profiles",
+            "worker-approve": "loom knowledge source worker-approve",
+            "worker-accounts": "loom knowledge source worker-accounts",
+            "worker-enroll": "loom knowledge source worker-enroll",
+            "worker-preview": "loom knowledge source worker-preview",
+            "worker-register": "loom knowledge source worker-register",
+            "worker-link": "loom knowledge source worker-link",
+            "worker-unlink": "loom knowledge source worker-unlink"
            },
            "choices_help": [
             {
@@ -4452,13 +6545,68 @@
             },
             {
              "dest": "add",
-             "help": "Register a source from links or items, probed with the credential before anything is stored (knowledge.source.add).",
+             "help": "Register a source from links or items, probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace (knowledge.source.add).",
              "metavar": "add"
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items or change its file kinds, the added items probed with the stored credential (knowledge.source.update).",
+             "help": "Add and remove a source's items, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential (knowledge.source.update).",
              "metavar": "update"
+            },
+            {
+             "dest": "sync-now",
+             "help": "Record a request to sync a source and print when its turn starts; nothing is fetched on the request (knowledge.source.sync_now).",
+             "metavar": "sync-now"
+            },
+            {
+             "dest": "assign",
+             "help": "Assign a source to a worker subject, or change that assignment; every reader of the namespace reads the copies (knowledge.source.worker_assign, experimental).",
+             "metavar": "assign"
+            },
+            {
+             "dest": "remove",
+             "help": "Retire a source: its row goes inactive and its credential is cleared. The copies of a mirrored source and of one assigned to a worker subject always go; for an assigned source the answer's documents_pending counts those still live (knowledge.source.remove).",
+             "metavar": "remove"
+            },
+            {
+             "dest": "worker-profiles",
+             "help": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental, answered denied until the CLI declares session protection).",
+             "metavar": "worker-profiles"
+            },
+            {
+             "dest": "worker-approve",
+             "help": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental, answered denied until the CLI declares session protection).",
+             "metavar": "worker-approve"
+            },
+            {
+             "dest": "worker-accounts",
+             "help": "List the worker profiles the collection approves, with your own account on each (knowledge.source.worker_accounts; experimental, answered denied until the CLI declares session protection).",
+             "metavar": "worker-accounts"
+            },
+            {
+             "dest": "worker-enroll",
+             "help": "Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental, answered denied until the CLI declares session protection).",
+             "metavar": "worker-enroll"
+            },
+            {
+             "dest": "worker-preview",
+             "help": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental, answered denied until the CLI declares session protection).",
+             "metavar": "worker-preview"
+            },
+            {
+             "dest": "worker-register",
+             "help": "Register the worker source a preview showed (knowledge.source.worker_register; experimental, answered denied until the CLI declares session protection).",
+             "metavar": "worker-register"
+            },
+            {
+             "dest": "worker-link",
+             "help": "Link your own enrolled worker account to a team worker source, to read it live (knowledge.source.worker_link; experimental, answered denied until the CLI declares session protection).",
+             "metavar": "worker-link"
+            },
+            {
+             "dest": "worker-unlink",
+             "help": "Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental, answered denied until the CLI declares session protection).",
+             "metavar": "worker-unlink"
             }
            ]
           }
@@ -6326,7 +8474,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "Most changes to print, newest first (default: 50)",
            "metavar": null
           },
           {
@@ -7430,6 +9578,310 @@
       }
      ]
     },
+    "instance": {
+     "prog": "loom instance",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "subcommand"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "subcommand",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "export": {
+         "prog": "loom instance export",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.instance:_cmd_export"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "orgs",
+            "namespaces",
+            "out"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "orgs",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "An org to export (repeat)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespaces",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Export only this namespace, with the accounts that own it or hold grants on it (repeat; default: every memory namespace of the orgs)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--out"
+           ],
+           "dest": "out",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": true,
+           "help": "A new or empty directory",
+           "metavar": null
+          }
+         ]
+        },
+        "import": {
+         "prog": "loom instance import",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true,
+          "apply_gated": false,
+          "func": "server.cli.instance:_cmd_import"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "bundle",
+            "map",
+            "expect_plan",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--bundle"
+           ],
+           "dest": "bundle",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": true,
+           "help": "The bundle directory",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--map"
+           ],
+           "dest": "map",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": false,
+           "help": "The YAML map of orgs, namespaces and subjects",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--expect-plan"
+           ],
+           "dest": "expect_plan",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The digest the dry run printed: --apply refuses a plan that changed since",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "write the plan (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "report what --apply would write, write nothing (the default)",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "export": "loom instance export",
+        "import": "loom instance import"
+       },
+       "choices_help": [
+        {
+         "dest": "export",
+         "help": "Write the selected orgs' namespaces, accounts, grants, memories and documents into a new bundle directory. Reads only.",
+         "metavar": "export"
+        },
+        {
+         "dest": "import",
+         "help": "Plan a bundle's import against this deployment and print it; with --apply and the plan's digest, write it.",
+         "metavar": "import"
+        }
+       ]
+      }
+     ]
+    },
     "reembed": {
      "prog": "loom reembed",
      "usage": null,
@@ -7523,7 +9975,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Rows read per page (default: 200)",
        "metavar": null
       },
       {
@@ -7996,7 +10448,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8011,7 +10463,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8029,7 +10481,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "GraphML (graphml, the default) or JSON-LD (jsonld)",
        "metavar": null
       },
       {
@@ -8124,7 +10576,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8139,7 +10591,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8249,7 +10701,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8264,7 +10716,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8309,7 +10761,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Dump the output model as JSON",
        "metavar": null
       }
      ]
@@ -8388,7 +10840,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Port to bind (default: LOOM_BIND_PORT, 7777)",
        "metavar": null
       },
       {
@@ -8403,7 +10855,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "uvicorn's log level",
        "metavar": null
       },
       {
@@ -9225,7 +11677,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org of the destination namespace.",
        "metavar": null
       },
       {
@@ -9382,7 +11834,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org of the destination namespace.",
        "metavar": null
       },
       {
@@ -9539,7 +11991,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org of the destination namespace.",
        "metavar": null
       },
       {
@@ -9554,7 +12006,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Destination namespace for MEMORY.md profile sections and memory/contexts/*.md knowledge docs (use a dedicated one so rollback = namespace.delete).",
        "metavar": null
       },
       {
@@ -9677,7 +12129,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org that owns the claim",
        "metavar": null
       },
       {
@@ -9692,7 +12144,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace of the claim to release",
        "metavar": null
       },
       {
@@ -9741,6 +12193,7 @@
         "roles",
         "platform_admin",
         "namespace_role",
+        "saves_to",
         "ttl_days",
         "save",
         "read_scope",
@@ -9783,7 +12236,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "The token's subject (sub claim).",
        "metavar": null
       },
       {
@@ -9798,7 +12251,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "The org the token belongs to.",
        "metavar": null
       },
       {
@@ -9834,7 +12287,7 @@
        "nargs": "+",
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Roles the token grants (default writer).",
        "metavar": null
       },
       {
@@ -9849,7 +12302,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Mint the platform_admin role, which spans every org, instead of --roles: for a service account (--subject sa:<name>, never an agent's) and with --ttl-days (at most 90); each mint is audited, and the token covers every namespace unless --namespaces names some.",
+       "help": "Mint the platform_admin role, which spans every org, instead of --roles: for a service account (--subject sa:<name>, never an agent's) and with --ttl-days (at most 90); each mint is audited. The token reads, writes and administers every standard namespace of every org whatever --namespaces names: that claim (default '*') adds only what a claim covers, such as its own org's repositories.",
        "metavar": null
       },
       {
@@ -9866,6 +12319,21 @@
        "required": false,
        "help": "Scoped per-namespace role, repeatable; ARG ORDER = read priority (first = searched first). e.g. --namespace-role priv=admin --namespace-role pub=viewer. Emits an ns_roles claim (a scoped token: restricted to these namespaces, ordered, per-namespace roles).",
        "metavar": "NS=ROLE"
+      },
+      {
+       "option_strings": [
+        "--saves-to"
+       ],
+       "dest": "saves_to",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Where the token's calls that name no namespace save: a memory namespace the token names (through --namespaces or --namespace-role) and may write, signed into the token. Not with --namespaces '*': name the namespace before '*' instead. Omit to sign no such claim.",
+       "metavar": "NAMESPACE"
       },
       {
        "option_strings": [
@@ -11257,6 +13725,9 @@
         "pg_allow_role",
         "stray_orgs",
         "stray_orgs_budget",
+        "capacity",
+        "capacity_org",
+        "capacity_namespace",
         "token"
        ]
       }
@@ -11367,6 +13838,51 @@
        "type": "builtins:float",
        "required": false,
        "help": "Seconds --stray-orgs may read for, smallest tables first (default 60).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--capacity"
+       ],
+       "dest": "capacity",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Read bounded capacity observations from the configured deployment.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--capacity-org"
+       ],
+       "dest": "capacity_org",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "The single org to observe.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--capacity-namespace"
+       ],
+       "dest": "capacity_namespace",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "The single namespace to observe with --capacity-org.",
        "metavar": null
       },
       {
@@ -11888,7 +14404,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Re-run each failed saga from its steps_completed checkpoint",
+       "help": "Re-run each failed saga from its steps_completed checkpoint; with --completed-since, delete what that mode counts",
        "metavar": null
       },
       {
@@ -11918,7 +14434,7 @@
        "nargs": null,
        "type": "server.cli.hygiene:_utc_instant",
        "required": false,
-       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran. Only their orphan row links are counted (entity_triple_rows and entity_edge_rows rows whose memory has no live row and no row written since the census); --resume deletes them",
+       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Two things are counted: their orphan row links (entity_triple_rows and entity_edge_rows rows whose memory has no live row and no row written since the census) and the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in); --resume deletes them",
        "metavar": "ISO_TIMESTAMP"
       },
       {
@@ -12072,7 +14588,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "the store restored from a backup; the other store's records are run again in it. both is refused: later erasures and redactions are in neither backup",
        "metavar": null
       },
       {
@@ -14344,7 +16860,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "the org of the tracker namespace (default: LOOM_TRACKER_ORG)",
        "metavar": null
       },
       {
@@ -14479,7 +16995,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "the org of the tracker namespace (default: LOOM_TRACKER_ORG)",
        "metavar": null
       },
       {
@@ -14647,7 +17163,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
            "metavar": null
           },
           {
@@ -14662,7 +17178,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse user that writes the record",
            "metavar": null
           },
           {
@@ -14677,7 +17193,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
            "metavar": null
           },
           {
@@ -14692,7 +17208,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse host of the record",
            "metavar": null
           },
           {
@@ -14707,7 +17223,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "ClickHouse port of the record (default 8443)",
            "metavar": null
           },
           {
@@ -14722,7 +17238,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Dedicated database of the record",
            "metavar": null
           },
           {
@@ -14774,6 +17290,15 @@
             "read_only_token",
             "max_pages"
            ]
+          },
+          {
+           "title": "application key",
+           "description": "Mint a short-lived installation token from an application key file at each run. Nothing about the application is stored.",
+           "dests": [
+            "app_id",
+            "installation_id",
+            "app_key_file"
+           ]
           }
          ],
          "mutually_exclusive": [],
@@ -14806,7 +17331,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
            "metavar": null
           },
           {
@@ -14821,7 +17346,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse user that writes the record",
            "metavar": null
           },
           {
@@ -14836,7 +17361,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
            "metavar": null
           },
           {
@@ -14851,7 +17376,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Name of the tracker source",
            "metavar": null
           },
           {
@@ -14867,6 +17392,51 @@
            "type": null,
            "required": true,
            "help": "A repository in the source's allowlist: owner/name, or workspace/TEAM",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--app-id"
+           ],
+           "dest": "app_id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The application's id or client id (or LOOM_TRACKER_FEED_APP_ID)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--installation-id"
+           ],
+           "dest": "installation_id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The id of the application's installation that holds the repository (or LOOM_TRACKER_FEED_INSTALLATION_ID)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--app-key-file"
+           ],
+           "dest": "app_key_file",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "File that holds the application's private key, read at each run (or LOOM_TRACKER_FEED_APP_KEY_FILE)",
            "metavar": null
           },
           {
@@ -14914,7 +17484,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Attest the token or API key has only read permissions",
+           "help": "Attest the token or API key has only read permissions; an application key's token is checked instead",
            "metavar": null
           },
           {
@@ -14962,6 +17532,15 @@
             "source",
             "repo"
            ]
+          },
+          {
+           "title": "application key",
+           "description": "Mint a short-lived installation token from an application key file at each run. Nothing about the application is stored.",
+           "dests": [
+            "app_id",
+            "installation_id",
+            "app_key_file"
+           ]
           }
          ],
          "mutually_exclusive": [],
@@ -14994,7 +17573,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
            "metavar": null
           },
           {
@@ -15009,7 +17588,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse user that writes the record",
            "metavar": null
           },
           {
@@ -15024,7 +17603,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
            "metavar": null
           },
           {
@@ -15039,7 +17618,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Name of the tracker source",
            "metavar": null
           },
           {
@@ -15056,6 +17635,365 @@
            "required": true,
            "help": "A repository in the source's allowlist: owner/name, or workspace/TEAM",
            "metavar": null
+          },
+          {
+           "option_strings": [
+            "--app-id"
+           ],
+           "dest": "app_id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The application's id or client id (or LOOM_TRACKER_FEED_APP_ID)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--installation-id"
+           ],
+           "dest": "installation_id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The id of the application's installation that holds the repository (or LOOM_TRACKER_FEED_INSTALLATION_ID)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--app-key-file"
+           ],
+           "dest": "app_key_file",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "File that holds the application's private key, read at each run (or LOOM_TRACKER_FEED_APP_KEY_FILE)",
+           "metavar": null
+          }
+         ]
+        },
+        "documents": {
+         "prog": "loom tracker-feed documents",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.tracker_feed:_command"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "org",
+            "writer_user",
+            "writer_password_env",
+            "source",
+            "repo",
+            "rebuild"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--writer-user"
+           ],
+           "dest": "writer_user",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "ClickHouse user that writes the record",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--writer-password-env"
+           ],
+           "dest": "writer_password_env",
+           "action": "_StoreAction",
+           "default": "LOOM_TRACKER_FEED_WRITER_PASSWORD",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--source"
+           ],
+           "dest": "source",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "Name of the tracker source",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--repo"
+           ],
+           "dest": "repo",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "One repository in the source's allowlist; without it, every configured repository of the source",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--rebuild"
+           ],
+           "dest": "rebuild",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Compose every document again from the stored rows, 500 issues at a time; a cut run resumes from its cursor",
+           "metavar": null
+          }
+         ]
+        },
+        "ignore": {
+         "prog": "loom tracker-feed ignore",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.tracker_feed:_command"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "org",
+            "writer_user",
+            "writer_password_env",
+            "source",
+            "label",
+            "login",
+            "remove_label",
+            "remove_login"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--writer-user"
+           ],
+           "dest": "writer_user",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "ClickHouse user that writes the record",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--writer-password-env"
+           ],
+           "dest": "writer_password_env",
+           "action": "_StoreAction",
+           "default": "LOOM_TRACKER_FEED_WRITER_PASSWORD",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--source"
+           ],
+           "dest": "source",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "Name of the tracker source",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--label"
+           ],
+           "dest": "label",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Ignore issues that carry this label; repeat for more",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--login"
+           ],
+           "dest": "login",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Ignore issues and comments by this login; repeat for more",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--remove-label"
+           ],
+           "dest": "remove_label",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Take this label off the list; repeat for more",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--remove-login"
+           ],
+           "dest": "remove_login",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Take this login off the list; repeat for more",
+           "metavar": null
           }
          ]
         }
@@ -15063,9 +18001,37 @@
        "aliases_of": {
         "init": "loom tracker-feed init",
         "configure": "loom tracker-feed configure",
-        "sync": "loom tracker-feed sync"
+        "sync": "loom tracker-feed sync",
+        "documents": "loom tracker-feed documents",
+        "ignore": "loom tracker-feed ignore"
        },
-       "choices_help": []
+       "choices_help": [
+        {
+         "dest": "init",
+         "help": "Initialize the team's tracker record database",
+         "metavar": "init"
+        },
+        {
+         "dest": "configure",
+         "help": "Enable one allowlisted repository for a source, with a sealed provider token or an application key",
+         "metavar": "configure"
+        },
+        {
+         "dest": "sync",
+         "help": "Import issues, pull requests and comments from an allowlisted repository into the tracker record",
+         "metavar": "sync"
+        },
+        {
+         "dest": "documents",
+         "help": "Show the issue documents of the feed; --rebuild composes them again from the stored rows.",
+         "metavar": "documents"
+        },
+        {
+         "dest": "ignore",
+         "help": "Leave issues with these labels, and issues and comments by these logins, out of the feed's documents. The tracker's own rows keep everything.",
+         "metavar": "ignore"
+        }
+       ]
       }
      ]
     },
@@ -15664,7 +18630,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org that owns the namespace",
        "metavar": null
       },
       {
@@ -15679,7 +18645,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace whose knowledge documents are re-chunked",
        "metavar": null
       },
       {
@@ -15789,7 +18755,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "json: MCP tools/list manifest with loom extras; cedar: Cedar schema",
        "metavar": null
       },
       {
@@ -15869,7 +18835,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org that owns the namespace",
        "metavar": null
       },
       {
@@ -15884,7 +18850,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace whose lexical stats are recomputed",
        "metavar": null
       },
       {
@@ -15899,7 +18865,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Skip knowledge chunks",
        "metavar": null
       },
       {
@@ -15914,7 +18880,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Skip memory excerpts",
        "metavar": null
       }
      ]
@@ -16030,6 +18996,7 @@
         "vscode",
         "cline",
         "windsurf",
+        "devin",
         "zed",
         "gemini",
         "opencode",
@@ -16401,7 +19368,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else http://localhost:7777).",
        "metavar": null
       },
       {
@@ -16540,6 +19507,7 @@
         "agent",
         "thread_id",
         "file",
+        "discover",
         "dry_run"
        ]
       }
@@ -16618,8 +19586,8 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Namespace to ingest the thread into.",
+       "required": false,
+       "help": "Namespace to ingest the thread into (required unless --discover).",
        "metavar": null
       },
       {
@@ -16663,8 +19631,23 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Path to the transcript file. Format: markdown with alternating `# user` / `# assistant` H1 sections, OR JSON array of {role, content} objects.",
+       "required": false,
+       "help": "Path to the transcript file. Format: Claude Code or Codex .jsonl, markdown with `# user` / `# assistant` H1 sections, OR JSON array of {role, content} objects.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--discover"
+       ],
+       "dest": "discover",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "List local Claude Code and Codex sessions by project without writing anything.",
        "metavar": null
       },
       {
@@ -16749,7 +19732,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else http://localhost:7777).",
        "metavar": null
       },
       {
@@ -16764,7 +19747,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "JWT (default: LOOM_API_KEY, then the LOOM_API_KEY_FILE file, then ~/.loom/config.json token, else ~/.loom/token; for an agent, LOOM_CLIENT_ID with a workload token, only this flag or LOOM_API_KEY).",
        "metavar": null
       },
       {
@@ -16794,7 +19777,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace to search.",
        "metavar": null
       },
       {
@@ -16809,7 +19792,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Agent identifier sent with the search (default cli).",
        "metavar": null
       },
       {
@@ -16824,7 +19807,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "User to filter the search by (default '-' leaves the user filter unset, so rows written for any user can match).",
        "metavar": null
       },
       {
@@ -16839,7 +19822,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Text to search for.",
        "metavar": null
       },
       {
@@ -16854,7 +19837,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Number of results to print (default 10).",
        "metavar": null
       },
       {
@@ -16869,7 +19852,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "semantic, lexical, hybrid, bm25_hybrid, related, graph, rrf or temporal (default bm25_hybrid).",
        "metavar": null
       },
       {
@@ -17164,6 +20147,174 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "curator": {
+     "prog": "loom curator",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
+    "skill": {
+     "prog": "loom skill",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
+    "copy-rule": {
+     "prog": "loom copy-rule",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
+    "proposals": {
+     "prog": "loom proposals",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
+    "history": {
+     "prog": "loom history",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
+    "corrections": {
+     "prog": "loom corrections",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
+    "worklist": {
+     "prog": "loom worklist",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -17184,6 +20335,7 @@
     "provider-lock": "loom provider-lock",
     "export-analytics": "loom export-analytics",
     "sql-access": "loom sql-access",
+    "instance": "loom instance",
     "reembed": "loom reembed",
     "reextract": "loom reextract",
     "deploy-delta": "loom deploy-delta",
@@ -17236,7 +20388,14 @@
     "call": "loom call",
     "token": "loom token",
     "connect": "loom connect",
-    "pointers": "loom pointers"
+    "pointers": "loom pointers",
+    "curator": "loom curator",
+    "skill": "loom skill",
+    "copy-rule": "loom copy-rule",
+    "proposals": "loom proposals",
+    "history": "loom history",
+    "corrections": "loom corrections",
+    "worklist": "loom worklist"
    },
    "choices_help": [
     {
@@ -17323,6 +20482,11 @@
      "dest": "sql-access",
      "help": "Make, rescope or drop a ClickHouse user that reads a tenant's memory, conversations and request ledger through the sql_v1_* views.",
      "metavar": "sql-access"
+    },
+    {
+     "dest": "instance",
+     "help": "Move orgs between deployments: export a bundle on the source, import it on the target by a reviewed plan.",
+     "metavar": "instance"
     },
     {
      "dest": "reembed",
@@ -17588,6 +20752,41 @@
      "dest": "pointers",
      "help": "Print the code pointer block for the task prompt on standard input.",
      "metavar": "pointers"
+    },
+    {
+     "dest": "curator",
+     "help": "Report what in a namespace needs a person, set its curator mode and name its reminders inbox (`loom curator --help`).",
+     "metavar": "curator"
+    },
+    {
+     "dest": "skill",
+     "help": "List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, and report which revisions were fetched (`loom skill --help`).",
+     "metavar": "skill"
+    },
+    {
+     "dest": "copy-rule",
+     "help": "Preview a namespace's copy rule, or run it to propose each new match (`loom copy-rule --help`).",
+     "metavar": "copy-rule"
+    },
+    {
+     "dest": "proposals",
+     "help": "List a namespace's pending proposals, read one whole, and accept or reject by the hash of the text that was read (`loom proposals --help`).",
+     "metavar": "proposals"
+    },
+    {
+     "dest": "history",
+     "help": "Read what a memory key or a namespace held at another time, with what the answer covers (`loom history --help`).",
+     "metavar": "history"
+    },
+    {
+     "dest": "corrections",
+     "help": "List a namespace's corrections, read one, and cancel an open one (`loom corrections --help`).",
+     "metavar": "corrections"
+    },
+    {
+     "dest": "worklist",
+     "help": "Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`).",
+     "metavar": "worklist"
     }
    ]
   }

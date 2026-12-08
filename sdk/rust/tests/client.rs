@@ -51,6 +51,18 @@ mod routes;
 #[path = "retry_scope/mod.rs"]
 mod retry_scope;
 
+#[path = "auth_renewal/mod.rs"]
+mod auth_renewal;
+
+#[path = "auth_retry_review/mod.rs"]
+mod auth_retry_review;
+
+#[path = "builder_compatibility/mod.rs"]
+mod builder_compatibility;
+
+#[path = "knowledge_files/mod.rs"]
+mod knowledge_files;
+
 #[cfg(feature = "blocking")]
 #[path = "blocking_cases/mod.rs"]
 mod blocking_cases;
@@ -72,8 +84,13 @@ struct Server {
 
 impl Server {
     fn new(responses: Vec<String>) -> Self {
+        Self::respond_with(|_| responses)
+    }
+
+    fn respond_with(make: impl FnOnce(&str) -> Vec<String>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        let responses = make(&url);
         listener.set_nonblocking(true).unwrap();
         let (sender, requests) = mpsc::unbounded_channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -126,6 +143,12 @@ impl Server {
                     // Neither request completes until both connections arrive.
                     paired = Some(stream);
                 } else {
+                    let response = if let Some(response) = response.strip_prefix("delayed:") {
+                        thread::park_timeout(Duration::from_millis(250));
+                        response
+                    } else {
+                        &response
+                    };
                     stream.write_all(response.as_bytes()).unwrap();
                     if let Some(mut first) = paired.take() {
                         first.write_all(response.as_bytes()).unwrap();
@@ -844,6 +867,68 @@ async fn precondition_and_wrong_cell_answers_expose_their_details() {
 }
 
 #[tokio::test]
+async fn client_raises_when_coverage_missing() {
+    use clickhouse_loom::CallOptions;
+    // An older build serves today's row and names the field in `ignored_args`.
+    let today = json!({"found": true, "value": "today's text", "ignored_args": ["known_as_of"]});
+    let server = Server::new(vec![response(200, today, "")]);
+    let asked = json!({"memory_key": "key", "known_as_of": "2030-01-01T00:00:00Z", "as_of": null});
+    let failure = server
+        .client()
+        .call::<Value>("memory.get", &asked, CallOptions::default())
+        .await
+        .unwrap_err();
+    assert!(failure.metadata.is_some());
+    assert_eq!(failure.error.category(), ErrorCategory::Dependency);
+    assert!(failure.error.retryable());
+    match failure.error {
+        Error::PastTimeNotAnswered { op, fields, .. } => {
+            assert_eq!(
+                (op.as_str(), fields.as_str()),
+                ("memory.get", "known_as_of")
+            );
+        }
+        other => panic!("{other}"),
+    }
+
+    let answer =
+        json!({"found": false, "verdict": "no_recorded_assertion", "coverage": {"complete": true}});
+    let server = Server::new(vec![response(200, &answer, "")]);
+    let asked = json!({"memory_key": "key", "version": 7});
+    let served = server
+        .client()
+        .call::<Value>("memory.get", &asked, CallOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(served.data, answer);
+}
+
+#[tokio::test]
+async fn op_without_coverage_does_not_raise() {
+    use clickhouse_loom::CallOptions;
+    // No time field: today's read carries no coverage. An operation whose answer has
+    // no coverage block keeps its `as_of`.
+    for (op, asked) in [
+        (
+            "memory.get",
+            json!({"memory_key": "key", "known_as_of": null}),
+        ),
+        (
+            "memory.search",
+            json!({"query": "q", "as_of": "2030-01-01T00:00:00Z"}),
+        ),
+    ] {
+        let server = Server::new(vec![response(200, json!({"found": true}), "")]);
+        let served = server
+            .client()
+            .call::<Value>(op, &asked, CallOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(served.data, json!({"found": true}));
+    }
+}
+
+#[tokio::test]
 async fn successful_but_invalid_payloads_are_protocol_errors() {
     for body in ["not json", "[]", "{}"] {
         let server = Server::new(vec![response(200, body, "")]);
@@ -969,11 +1054,10 @@ async fn environment_configuration_is_tested_in_a_private_process() {
         server.request().await.headers["authorization"],
         "Bearer environment-token"
     );
-    assert!(!explicit
-        .request()
-        .await
-        .headers
-        .contains_key("authorization"));
+    assert_eq!(
+        explicit.request().await.headers["authorization"],
+        "Bearer environment-token"
+    );
 }
 
 #[tokio::test]

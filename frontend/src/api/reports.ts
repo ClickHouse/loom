@@ -1,0 +1,179 @@
+// The problem report clients, imported from here rather than through the `api.ts` barrel:
+// only the Review queue's Reports tab and the stewardship review dialog call them.
+import { post } from "../api";
+import type { Identity, RequestOpts } from "../api";
+
+type Scope = Pick<Identity, "org" | "namespace">;
+
+export type ReportKind = "missing" | "incorrect" | "outdated";
+export type ReportState = "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
+
+/** One report as the queue lists it: no words and no target state. The reported version is
+ *  declared as its decimal text alone: a memory version is above 2^53, which JSON parsing
+ *  rounds in the number the server sends beside it. */
+export interface ReportRow {
+  report_id: string;
+  version: number;
+  kind: ReportKind;
+  state: ReportState;
+  /** "" for a report with no target (missing knowledge). */
+  target_kind?: "" | "memory" | "document";
+  /** A memory's key or a document's address; "" for a document the caller may not know of. */
+  target_key?: string;
+  target_version_text?: string;
+  reporter: string;
+  /** "" while nobody has taken the report. */
+  assignee?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One report as its reporter or an administrator reads it. The server leaves out the
+ *  words written about a target the caller cannot read now. */
+export interface ReportDetail extends ReportRow {
+  /** The target changed or was deleted since the report was filed. */
+  target_changed?: boolean;
+  /** "" when the server withheld it: a filed report always has one. */
+  problem: string;
+  suggested_correction?: string;
+  run_id?: string;
+  evidence?: string[];
+  related?: string[];
+  reason?: string;
+  /** The revision that corrected the item, or the one the server read at the reference. */
+  resolution_revision?: string;
+  /** What a resolved report with no target names; "" otherwise. A server one release
+   *  behind sends none of the three. */
+  resolution_kind?: "" | "memory" | "shared" | "document";
+  resolution_key?: string;
+  /** The agent of a `memory` reference's row. */
+  resolution_agent?: string;
+  /** False when the caller cannot read the target now, or it is gone. */
+  target_readable?: boolean;
+  // A server one release behind sends none of the four below.
+  filed_by_me?: boolean;
+  /** The identity of the memory row the report is about; "" for a document, no target or a
+   *  row the caller cannot read now. */
+  target_agent?: string;
+  target_user_id?: string;
+  target_session_id?: string;
+}
+
+export interface ReportList {
+  reports?: ReportRow[];
+  /** More reports match than were asked for. A server one release behind sends none. */
+  truncated?: boolean;
+  /** The inputs the server did not read. */
+  ignored_args?: string[];
+}
+
+/** POST /v1/knowledge.reports.list (viewer): the namespace's reports for an administrator,
+ *  the reports the caller filed for anyone else, the latest change first. Every filter runs
+ *  on the server, which also decides whose reports the caller reads: no person is named
+ *  here, and `assignedToMe` is the token's own person. */
+export async function listReports(
+  id: Scope,
+  opts: {
+    states: ReportState[];
+    kinds: ReportKind[];
+    targetKey?: string;
+    assignedToMe?: boolean;
+    limit: number;
+  } & RequestOpts,
+): Promise<ReportList> {
+  const body = {
+    org: id.org,
+    namespace: id.namespace,
+    // Empty lists every state, and every kind.
+    states: opts.states,
+    kinds: opts.kinds,
+    limit: opts.limit,
+    ...(opts.targetKey ? { target_key: opts.targetKey } : {}),
+    ...(opts.assignedToMe ? { assigned_to_me: true } : {}),
+  };
+  return post<ReportList>("/v1/knowledge.reports.list", body, opts.signal);
+}
+
+/** POST /v1/knowledge.reports.get (viewer): one report. `found` is false, with no refusal,
+ *  for a report that does not exist and for one the caller may not read. */
+export async function getReport(
+  id: Scope,
+  reportId: string,
+  opts: RequestOpts = {},
+): Promise<{ found: boolean; report?: ReportDetail | null }> {
+  return post("/v1/knowledge.reports.get", { org: id.org, namespace: id.namespace, report_id: reportId }, opts.signal);
+}
+
+/** What a filed report says. A memory's `target_version` is the decimal text an op served,
+ *  which a number would round. */
+export interface NewReport {
+  kind: ReportKind;
+  target_kind?: "memory" | "document";
+  target_key?: string;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+  target_version?: string | number;
+  target_sha256?: string;
+  target_doc_id?: string;
+  problem: string;
+  suggested_correction?: string;
+}
+
+/** POST /v1/knowledge.reports.submit (writer): file a report. A target that holds another
+ *  write now answers 409 and files nothing; the same words from the same reporter about the
+ *  same target answer with the report already filed, in the `state` it is in now. */
+export async function submitReport(
+  id: Scope,
+  report: NewReport,
+): Promise<{ report_id: string; state: ReportState; version: number }> {
+  return post("/v1/knowledge.reports.submit", { org: id.org, namespace: id.namespace, ...report });
+}
+
+/** A maintainer's action on a report that names no revision and no item. */
+export type ReportAction = "take" | "release" | "request_evidence" | "dismiss" | "reopen";
+
+/** What a resolve names. A report about an item names the revision readers are served now,
+ *  as the decimal text the read served. A report with no target names a reference: the
+ *  namespace's shared copy at a key, a memory row stored under an agent and no user, or a
+ *  document at an address. The server reads a reference's revision, so none is sent. */
+export type ReportResolution =
+  | { resolution_revision: string }
+  | { resolution_kind: "shared" | "document"; resolution_key: string }
+  | { resolution_kind: "memory"; resolution_key: string; resolution_agent: string };
+
+/** One change to a report: an action with its reason, report ids to link, or a resolve. */
+export type ReportChange =
+  | { action?: ReportAction; reason?: string; related?: string[] }
+  | ({ action: "resolve" } & ReportResolution);
+
+/** What a write to a report answers: its state and version after the write. */
+export interface ReportWritten {
+  report_id: string;
+  state: ReportState;
+  version: number;
+}
+
+/** POST /v1/knowledge.reports.update (admin): one action on a report, or report ids to link
+ *  to it, which the server adds to the links it holds. `expected_version` is the version
+ *  the caller read: a report changed since answers 409 `PRECONDITION_FAILED` and is not
+ *  written. A refused resolve answers 422 with the rule it broke as `detail.reason`. The
+ *  body holds the keys of `change` and no other. */
+export async function updateReport(
+  id: Scope,
+  reportId: string,
+  change: ReportChange & { expected_version: number },
+): Promise<ReportWritten> {
+  return post("/v1/knowledge.reports.update", { org: id.org, namespace: id.namespace, report_id: reportId, ...change });
+}
+
+/** POST /v1/knowledge.reports.evidence (writer): the reporter adds evidence references
+ *  (`run:<id>`, `gap:<id>`) to their own report. Any other caller is answered 404. */
+export async function addEvidence(id: Scope, reportId: string, evidence: string[]): Promise<ReportWritten> {
+  return post("/v1/knowledge.reports.evidence", {
+    org: id.org,
+    namespace: id.namespace,
+    report_id: reportId,
+    evidence,
+  });
+}
