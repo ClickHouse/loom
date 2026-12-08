@@ -119,7 +119,7 @@ server/code/app/spans.py::span_attrs::1                                         
 server/code/app/symbol/symbol.py::_read_edit_targets::1                                answer  # the batch fails with the read's own error, raised once the example-read group has closed, so the group neither wraps it nor raises it in place of a cancel
 server/code/app/unit_risk.py::read_rows::1                                             cache_fallback
 server/code/app/watches.py::notify_once::1                                             logged_only_nonanswer
-server/knowledge/app/chunk_writes.py::reset_after_erasure::1                           write  # the index reset after an erased write; the write's own answer stands and the erasure step resets too
+server/knowledge/app/chunk_writes.py::reset_after_erasure::1                           write  # the index reset or partition drop after an erased write; the write's own answer stands and the erasure step resets too
 server/knowledge/app/connected_accounts.py::_revoke::timeout::1                        write  # the provider revoke after local inactivation; the disconnect is already durable
 server/knowledge/app/connected_accounts.py::token_for::2                               write  # cleanup of the refresh reservation inside a handler that re-raises the failure
 server/knowledge/app/connected_restore.py::_restore_owner::1                           logged_only_nonanswer  # the restore CLI's cleanup: local deletion goes on without the remote revoke
@@ -188,7 +188,7 @@ server/knowledge/app/sources.py::_WorkerViewer._role::1                         
 server/knowledge/app/sources.py::_source_access::1                                     fail_closed  # unverifiable crawl selectors stay private, as for a non-operator
 server/knowledge/app/sources.py::_source_access::2                                     fail_closed  # unverifiable personal-source details stay private, as for another owner
 server/knowledge/app/sources_queue.py::queued::timeout::1                              write  # the wait for a namespace's sources lease ran out: sources_lease refuses the write as OVERLOADED, nothing smaller is served
-server/knowledge/app/vector_index_state.py::state_rows::1                              write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
+server/knowledge/app/vector_index_state.py::_state::1                                  write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
 server/llm/anthropic.py::AnthropicLLMClient.complete::1                                telemetry  # cost and content capture of the call

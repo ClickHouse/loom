@@ -1725,8 +1725,10 @@ when no row of the user is left in the table to name it; no other writer's `rese
 replaces a pending one. For a namespace it waits and
 drops the same way, then deletes the namespace's state rows, which the census lists
 under `STEP_ONLY_TABLES`. A write that finds its document erased, whether an add, a
-move or a restore, withdraws its chunks and writes a `reset` for the namespace when the
-namespace has an index, since index rows the write inserted first may remain.
+move or a restore, withdraws its chunks and reads the state again, since index rows the
+write inserted first may remain: it writes a `reset` for the namespace when the
+namespace has an index, and drops the namespace's partitions of `loom.chunk_vectors`
+when it has none, as after the erasure of the namespace itself.
 
 The user saga's `documents.tombstone` step also writes before it deletes: before the
 user's rows of `loom.knowledge_ingest_cancels` go, a cancel the user asked for on another

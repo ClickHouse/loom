@@ -673,6 +673,7 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import vector_index as V
 
     await V.read_state(ORG, ch=ch)
+    await V.declared_width(ch=ch)
     await V.write_reset(ORG, [NS, "n2"], detail='{"reason": "erasure"}', actor="process:x", ch=ch)
     await V.write_reset_every_index(detail='{"reason": "reembed"}', actor="process:x", ch=ch)
     await V.pending_drops(ORG, ch=ch)

@@ -677,8 +677,8 @@ layout. A plain deployment whose model was chosen in the dashboard at another wi
 an index of the configured width; the publication of its next embedding rebuild declares
 it for the active width. The quantization is `b1`, one bit per dimension, from 3,072 dimensions where the
 width is a multiple of 8, which ClickHouse requires of `b1`, and `i8` for every other
-width. ClickHouse refuses an insert that carries a vector of another width, or an empty
-one, with code 117 and stores no row of it. `scripts/ops/dump_schema.py` keeps this one
+width. ClickHouse refuses an insert that builds the graph and carries a vector of
+another width, or an empty one, with code 117 and stores no row of it. `scripts/ops/dump_schema.py` keeps this one
 declared index in `schemas/schema.sql` and removes every other `vector_similarity` index
 from the dump, so an index an operator added by hand never reaches the file.
 
@@ -710,7 +710,7 @@ every statement that makes a chunk live writes the chunk's index row before it
 
 | What makes a chunk live                                             | Its index rows, written first                                                               |
 | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| a batch insert (`knowledge.add`, `upsert`, `bulk_add`, an ingest)   | one insert of the batch's rows of the serving document model at its width                   |
+| a batch insert (`knowledge.add`, `upsert`, `bulk_add`, an ingest)   | one insert of the batch's rows of the serving document model at the index's width           |
 | a move's copy into the namespace                                    | one `INSERT INTO loom.chunk_vectors SELECT … FROM loom.chunks` over the rows the copy reads |
 | a restore, which deletes the supersession rows of a retired version | one `INSERT … SELECT` of the version's rows the index lacks; run again, it inserts nothing  |
 
@@ -731,10 +731,17 @@ skip indexes, builds them when a merge rewrites the part, and searches a part wi
 graph exactly. On ClickHouse 26.4 and 26.11, 200 rows of 3,072-wide vectors inserted
 with the setting made a part with 0 bytes of index, and the merge of two such parts
 made one with a graph; the same insert without the setting made a part with its graph.
-The index insert is thus the same kind of statement as the chunk insert beside it. Rows
-of another model, or of another width than the serving model's, get no index row:
-ClickHouse refuses a whole insert that carries a vector of another width, and a
-partition holds one model.
+The index insert is thus the same kind of statement as the chunk insert beside it.
+
+**An index row has the index's width.** Rows of another model, or of another width than
+the index's, get no index row: a partition holds one model, and a part that holds a
+vector of another width cannot be merged into a part with a graph. On 26.4 and 26.11 an
+insert with the setting accepted 8-wide vectors under an index declared for 16, and
+every merge of the parts it wrote failed with code 117. The width is therefore the one
+the index is declared for, read from `system.data_skipping_indices` and kept with the
+state, not the serving model's. On a plain deployment whose model was chosen at another
+width than the configured one, a write takes no index row until an embedding rebuild
+declares the index for the active width.
 
 **The state table.** `chunk_vector_state` (`ReplacingMergeTree(written_at)`, sorted by
 `(org, namespace, slot)`) holds at most three rows per namespace:
@@ -746,26 +753,36 @@ partition holds one model.
 | `build`  | what the index build did, and when its last fill statement started     | no statement of the server                                                                               |
 
 Each slot has one kind of writer, so no writer overwrites another's fact, and
-`tests/unit/test_vector_index_state.py` holds the list of callers. `written_at` is
-ClickHouse's clock: it is the row's version and the one clock every comparison reads.
-Every state row is written by an `INSERT … SELECT` that names `now64(3)`. A row left to
-the column's default is dropped when the same fact is written a second time: the table
-deduplicates identical inserted blocks, and on 26.4 and 26.11, of three identical
-inserts that left `written_at` to its default one row landed, and of three that
-selected `now64(3)` all three did. The method
+`tests/unit/test_vector_index_state.py` holds the list of callers. `written_at` is the
+row's version: the newest row of a slot wins. Every state row is written by an
+`INSERT … SELECT` that names its version, the later of `now64(3)`, which is the clock
+of the ClickHouse replica that runs the statement, and one millisecond after the slot's
+newest row, which the statement reads with `select_sequential_consistency`. The resets
+of a namespace therefore order as they were written whatever the replicas' clocks: an
+erasure's second `reset` replaces its first even when a replica whose clock is behind
+runs it. Rows of two slots written on two replicas order by those replicas' clocks. A
+row left to the column's default is dropped when the same fact is written a second
+time: the table deduplicates identical inserted blocks, and on 26.4 and 26.11, of three
+identical inserts that left `written_at` to its default one row landed, and of three
+that selected `now64(3)` all three did. The method
 is not a column of `namespaces`: many writers insert whole rows there, and a build one
 release behind would write the column back to its default.
 
 A process reads an org's state rows with one `FINAL` statement and keeps them 30 s
-(`server/knowledge/app/vector_index_state.py`), so a write to a namespace with no method
-costs a dictionary lookup and the unchanged chunk insert. The state is rows in
+(`server/knowledge/app/vector_index_state.py`), with the set of namespaces whose method
+is `hnsw` computed at that read, so a write to a namespace with no method costs a
+dictionary lookup and the unchanged chunk insert. An org that has such a namespace also
+reads the declared index's width then, and keeps it as long. The state is rows in
 ClickHouse; a process that loses its cache reads them again. A state that cannot be
 read means no index: the writer writes no index row. Two processes whose caches differ
 in age disagree about a changed method for at most 30 s, and a write that started under
 the older cache ends within the write time limit (`LOOM_CH_TIMEOUT_WRITE_S`, 60 s by
 default). A chunk written in the 90 s after a method row changes can therefore lack its
-index row under the defaults, and one written later cannot: an index is whole only once
-the chunks of that window have been copied into it.
+index row under the defaults, and so can one written in the 90 s after an embedding
+rebuild declares the index for another width. So can a chunk written while its process
+could not read the state, and a chunk whose index row went in before a partition drop
+and whose chunk row after it. An index is whole only once those chunks have been copied
+into it.
 
 **A reset, not a row delete, is how an erasure reaches the index.** The
 `chunk_vectors.drop` step of a user erasure, for each namespace it drops, writes a
@@ -782,8 +799,12 @@ first when it resumes. No other request is written over a drop that is to come: 
 statement leaves the namespace out, since the erasure's second `reset` is later than
 any it would have written. A namespace erasure waits and drops the same way and then
 deletes the namespace's state rows. A write, a move or a restore that an erasure
-overtook deletes or retires its chunks and writes a `reset` for its namespace, because
-its index rows went in first. A reset removes nothing `chunks` does not still hold. The
+overtook deletes or retires its chunks and then reads the state again, not from its
+cache, because its index rows went in first. Where the namespace's method is `hnsw` it
+writes a `reset`. Where the namespace has no index, because the erasure deleted its
+state rows or its method was turned off since the write began, it drops the namespace's
+partitions of `chunk_vectors`, which no search reads and no build would empty. A reset
+removes nothing `chunks` does not still hold. The
 publication of an embedding rebuild writes a `reset` for every namespace whose method is
 `hnsw`, after it empties the table.
 

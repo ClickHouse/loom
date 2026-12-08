@@ -3,9 +3,11 @@ writes each slot, which row of a slot is the one read, and the statements that w
 and read it, run on clickhouse-local against the table as schemas/schema.sql has it.
 
 A defect these fail on: a second writer of a slot, a state write outside the store
-module, a method that an older row turns back on, a second reset that ClickHouse drops
-as a duplicate of the first, an erasure that drops a partition while a fill statement
-can still commit, and a fleet gate that names another migration.
+module, a state write that leaves a column of the table to its default, a method that
+an older row turns back on, a second reset that ClickHouse drops as a duplicate of the
+first, a reset that loses to an older one written by a clock that is ahead, an erasure
+that drops a partition while a fill statement can still commit, and a fleet gate that
+names another migration.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import pytest
 from server.knowledge.domain import vector_index
 from server.knowledge.store import vector_index as repo
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.schema_ddl import column_names
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -199,6 +202,61 @@ def test_an_erasures_pending_drop_is_found_until_its_second_reset(tmp_path: Path
     assert ch.run(repo.PENDING_DROPS, org="o") == []
     ch.run(repo.WRITE_RESET_EVERY_INDEX, detail='{"reason": "reembed"}', actor="r")
     assert ch.state()[("a", "reset")]["detail"] == '{"reason": "reembed"}'
+
+
+_RESET_AHEAD = (
+    "INSERT INTO loom.chunk_vector_state (org, namespace, slot, detail, actor, written_at) "
+    "SELECT {org:String}, arrayJoin({ns:Array(String)}), 'reset', {detail:String}, 'ahead', "
+    "now64(3) + toIntervalHour(1)"
+)
+
+
+@needs_clickhouse
+def test_a_reset_replaces_one_written_by_a_clock_that_is_ahead(tmp_path: Path) -> None:
+    """The replica that runs a reset can be behind the one that wrote the slot's newest
+    row. The later request still wins: an erasure's second reset ends its pending drop,
+    and a rebuild's reset is the one read after it."""
+    ch = _Local(tmp_path)
+    pending, done = (
+        '{"drop": "pending", "reason": "erasure"}',
+        '{"drop": "done", "reason": "erasure"}',
+    )
+    ch.run(_METHOD_ROW, org="o", ns="a", value="hnsw", at=0)
+    ch.run(_RESET_AHEAD, org="o", ns=["a", "b"], detail=pending)
+    ch.run(_RESET_AHEAD, org="other", ns=["c"], detail=pending)  # another org's slot
+    ahead = ch.state()[("a", "reset")]["written_at"]
+
+    ch.run(repo.WRITE_RESET, org="o", ns=["a", "b", "c"], actor="x", detail=done)
+
+    assert ch.run(repo.PENDING_DROPS, org="o") == []
+    state = ch.state()
+    assert {state[(ns, "reset")]["detail"] for ns in ("a", "b", "c")} == {done}
+    assert state[("a", "reset")]["written_at"] > ahead
+    assert state[("c", "reset")]["written_at"] < ahead  # no reset before it: the clock's time
+    assert [r["namespace"] for r in ch.run(repo.PENDING_DROPS, org="other")] == ["c"]
+
+    ch.run(repo.WRITE_RESET_EVERY_INDEX, detail='{"reason": "reembed"}', actor="r")
+    after = ch.state()[("a", "reset")]
+    assert after["detail"] == '{"reason": "reembed"}'
+    assert after["written_at"] > state[("a", "reset")]["written_at"]
+
+
+def test_a_state_write_names_every_column_of_the_table() -> None:
+    """Under `FINAL` the newest row of a slot is served whole, so a write that left a
+    column out would land that column's default over the value the slot held."""
+    named = re.findall(r"\w+", repo._STATE_COLUMNS)
+    assert named == column_names("chunk_vector_state")
+    for statement in (repo.WRITE_RESET, repo.WRITE_RESET_EVERY_INDEX):
+        assert statement.startswith(f"INSERT INTO loom.chunk_vector_state {repo._STATE_COLUMNS} ")
+
+
+def test_the_index_columns_are_listed_once() -> None:
+    """The batch insert and the two statements that copy inside ClickHouse name the
+    same columns, in the table's order."""
+    assert repo._INDEX_COLUMNS == f"({', '.join(vector_index.INDEX_COLUMNS)})"
+    assert list(vector_index.INDEX_COLUMNS) == column_names("chunk_vectors")
+    for statement in (repo.COPY_REVISION, repo.FILL_VERSIONS):
+        assert statement.startswith(f"INSERT INTO loom.chunk_vectors {repo._INDEX_COLUMNS} ")
 
 
 @needs_clickhouse

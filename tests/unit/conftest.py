@@ -97,6 +97,18 @@ def auth_account_lifecycle(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_vector_index_state() -> Iterator[None]:
+    """A knowledge write asks which namespaces have a vector index, and the answer is
+    kept per org for a cache period: without this a test would be served the state
+    another test's fake answered, and only the first write of an org would read it."""
+    from server.knowledge.app import vector_index_state
+
+    vector_index_state.reset_cache()
+    yield
+    vector_index_state.reset_cache()
+
+
+@pytest.fixture(autouse=True)
 def mirror_latch_world(monkeypatch):
     """A fresh control-plane store, separate from a test's business-domain client.
 

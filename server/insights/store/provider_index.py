@@ -18,10 +18,6 @@ from server.core.schema import vector_index_ddl
 # it; a publication runs under a drained fence and must not wait for an operator.
 TRUNCATE = "TRUNCATE TABLE loom.chunk_vectors SYNC SETTINGS max_table_size_to_drop = 0"
 _ROWS = "SELECT count() AS rows FROM loom.chunk_vectors"
-_DECLARED = (
-    "SELECT type_full FROM system.data_skipping_indices "
-    "WHERE database = currentDatabase() AND table = {table:String} AND name = {name:String}"
-)
 
 
 async def reset_derived_index(dimensions: int, *, ch: _CHClient | None = None) -> None:
@@ -37,7 +33,8 @@ async def reset_derived_index(dimensions: int, *, ch: _CHClient | None = None) -
     if count["rows"]:
         await client.execute(TRUNCATE)
     declared = await client.query_one(
-        _DECLARED, {"table": vector_index_ddl.INDEX_TABLE, "name": vector_index_ddl.INDEX_NAME}
+        vector_index_ddl.DECLARED,
+        {"table": vector_index_ddl.INDEX_TABLE, "name": vector_index_ddl.INDEX_NAME},
     )
     if declared is not None and str(declared["type_full"]) == wanted:
         return

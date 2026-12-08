@@ -4,8 +4,9 @@ chunk live (`server/knowledge/app/chunk_writes.py`), through a recording client.
 A defect these fail on: a chunk written with no index row to a namespace whose method
 is `hnsw`, a chunk written after its index insert failed, an index insert that builds
 its graph inside the write, an index row for a vector the index cannot hold, an index
-row that drops a chunk's identity columns, and an index turned on by a state nobody
-could read. CH-free; the statements run on a real ClickHouse in
+row that drops a chunk's identity columns, an index turned on by a state nobody could
+read, and the index rows of a write that an erasure overtook left in a namespace with
+no index. CH-free; the statements run on a real ClickHouse in
 tests/integration/test_vector_index_writes.py.
 """
 
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import BackendUnavailableError
+from server.core.schema import vector_index_ddl
 from server.knowledge.app import chunk_writes, vector_index_state
 from server.knowledge.domain import vector_index
 from server.knowledge.store import vector_index as vector_index_repo
@@ -30,12 +32,17 @@ class _Embedder:
 
 class _CH:
     """Records every statement in order, with its settings; answers the state read
-    with `state` and fails the statements whose text or table holds `failing`."""
+    with `state`, the read of the declared index with one `width` wide and the read of
+    a namespace's index partitions with `partitions`, and fails the statements whose
+    text or table holds `failing`."""
 
     _client = object()  # connected, as the state cache checks
 
-    def __init__(self, state: list[dict[str, Any]] | Exception, failing: str = "") -> None:
-        self.state, self.failing = state, failing
+    def __init__(
+        self, state: list[dict[str, Any]] | Exception, failing: str = "", width: int = WIDTH
+    ) -> None:
+        self.state, self.failing, self.width = state, failing, width
+        self.partitions: list[str] = []
         self.calls: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
         self.rows: dict[str, list[dict[str, Any]]] = {}
 
@@ -50,10 +57,14 @@ class _CH:
             if isinstance(self.state, Exception):
                 raise self.state
             return self.state
+        if "_partition_id" in sql:
+            return [{"partition_id": p, "n": 3} for p in self.partitions]
         return []
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
         self._record("read", sql, params, None)
+        if "system.data_skipping_indices" in sql:
+            return {"type_full": vector_index_ddl.index_type(self.width)} if self.width else None
         return {"here": 1, "there": 1}  # a move's count of what it copied
 
     async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> None:
@@ -156,17 +167,27 @@ async def test_a_failed_index_insert_fails_the_write_and_no_chunk_is_inserted(
 
 async def test_a_namespace_without_the_method_inserts_chunks_only(install: Any) -> None:
     """No method row, a `brute_force` row and another namespace's `hnsw` row all leave
-    the write as one chunk insert; the state is read once for the three batches."""
+    the write as one chunk insert; the state is read once for the three batches, and
+    the declared index once, with it."""
     ch = install(_CH([_method("docs", vector_index.BRUTE_FORCE), _method("other")]))
     for namespace in ("docs", "plain", "docs"):
         await chunk_writes.insert_chunks([_chunk(namespace)])  # type: ignore[list-item]
     assert ch.writes() == ["loom.chunks"] * 3
-    assert [c[0] for c in ch.calls].count("read") == 1
+    assert [c[1] for c in ch.calls if c[0] == "read"] == [
+        vector_index_repo.STATE,
+        vector_index_ddl.DECLARED,
+    ]
+
+    # an org with no `hnsw` namespace reads its state alone
+    ch = install(_CH([_method("docs", vector_index.BRUTE_FORCE)]))
+    await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
+    assert [c[1] for c in ch.calls if c[0] == "read"] == [vector_index_repo.STATE]
 
 
 async def test_rows_of_another_model_or_width_get_no_index_row(install: Any) -> None:
-    """ClickHouse refuses a whole insert that carries a vector of another width, and a
-    partition holds one model: such a chunk is written without an index row."""
+    """A partition holds one model, and a part that holds a vector of another width
+    than the index's cannot be merged into a part with a graph: such a chunk is written
+    without an index row."""
     ch = install(_CH([_method("docs")]))
     rows = [
         _chunk(idx=0),
@@ -183,6 +204,44 @@ async def test_rows_of_another_model_or_width_get_no_index_row(install: Any) -> 
     ch = install(_CH([_method("docs")]))
     await chunk_writes.insert_chunks([_chunk(embedding_model="older-model")])  # type: ignore[list-item]
     assert ch.writes() == ["loom.chunks"]
+
+
+async def test_an_index_declared_for_another_width_gets_no_row(install: Any) -> None:
+    """The width is the declared index's, not the serving model's. Where the two
+    differ a batch of the serving width takes no index row, and a move and a restore
+    select rows of the declared width only. Where the table holds no index, no index
+    statement runs at all."""
+    move = dict(revision=3, upto_version=9, to_namespace="docs", to_version=11, to_revision=4)
+    at = datetime(2026, 1, 2, 3, 4, 5)
+
+    ch = install(_CH([_method("docs")], width=WIDTH * 2))
+    await chunk_writes.insert_chunks([_chunk(idx=0), _chunk(idx=1)])  # type: ignore[list-item]
+    assert ch.writes() == ["loom.chunks"] and len(ch.rows["loom.chunks"]) == 2
+    assert await chunk_writes.copy_revision("o", "src", "doc://a", **move)
+    await chunk_writes.unretire("o", "docs", "doc://a", [5], at)
+    dims = [c[2]["dim"] for c in ch.calls if "INSERT INTO loom.chunk_vectors" in c[1]]
+    assert dims == [WIDTH * 2, WIDTH * 2]
+    for statement in (vector_index_repo.COPY_REVISION, vector_index_repo.FILL_VERSIONS):
+        assert "embedding_dim = {dim:UInt16} AND length(embedding) = {dim:UInt16}" in statement
+
+    ch = install(_CH([_method("docs")], width=0))
+    await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
+    assert await chunk_writes.copy_revision("o", "src", "doc://a", **move)
+    await chunk_writes.unretire("o", "docs", "doc://a", [5], at)
+    assert ch.writes() == ["loom.chunks", "loom.chunks", "DELETE"]
+
+
+async def test_the_declared_width_is_read_with_the_state_and_kept_as_long(install: Any) -> None:
+    """One read of the declared index per org and cache period, whatever number of
+    writes: the move's copy and the restore's fill carry the width it returned."""
+    ch = install(_CH([_method("docs")]))
+    move = dict(revision=3, upto_version=9, to_namespace="docs", to_version=11, to_revision=4)
+    assert await chunk_writes.copy_revision("o", "src", "doc://a", **move)
+    ch.width = WIDTH * 2  # declared again since: not read before the cache period ends
+    await chunk_writes.unretire("o", "docs", "doc://a", [5], datetime(2026, 1, 2, 3, 4, 5))
+    dims = [c[2]["dim"] for c in ch.calls if "INSERT INTO loom.chunk_vectors" in c[1]]
+    assert dims == [WIDTH, WIDTH]
+    assert [c[1] for c in ch.calls if c[0] == "read"].count(vector_index_ddl.DECLARED) == 1
 
 
 async def test_a_move_copies_the_index_rows_first(install: Any) -> None:
@@ -305,3 +364,45 @@ async def test_a_reset_after_an_erasure_is_written_only_where_an_index_is(instal
     ch = install(_CH([_method("docs")], failing="INSERT INTO loom.chunk_vector_state"))
     await chunk_writes.reset_after_erasure("o", "docs")
     assert ch.writes() == ["loom.chunk_vector_state"]
+
+
+async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
+    install: Any,
+) -> None:
+    """A namespace erasure deletes the state rows, and a method can be turned off: a
+    write that held the older state put its index rows in first, and no rebuild would
+    remove them. The state is read again, not taken from the cache, and where the
+    namespace has no index its partitions of the index table are dropped."""
+    ch = install(_CH([_method("docs")]))
+    assert await vector_index_state.indexed_namespaces("o") == frozenset({"docs"})  # cached
+    ch.state, ch.partitions = [], ["0af3"]  # the erasure deleted the namespace's state
+
+    await chunk_writes.reset_after_erasure("o", "docs")
+
+    assert ch.writes() == ["ALTER"]
+    kind, sql, params, _ = next(c for c in ch.calls if c[0] == "execute")
+    assert sql.startswith("ALTER TABLE loom.chunk_vectors DROP PARTITION ID ")
+    assert params == {"partition_id": "0af3"}
+    partitions_read = next(c for c in ch.calls if "_partition_id" in c[1])
+    assert partitions_read[2] == {"org": "o", "ns": "docs"}  # the namespace's own, no other
+    # what it read is what the next write is served
+    assert await vector_index_state.indexed_namespaces("o") == frozenset()
+
+    # a method that was turned off, the same; a namespace that holds no row, no statement
+    ch = install(_CH([_method("docs", vector_index.BRUTE_FORCE)]))
+    await chunk_writes.reset_after_erasure("o", "docs")
+    assert ch.writes() == []
+    assert any("_partition_id" in c[1] for c in ch.calls)
+
+    # the other way: a method the cache has not seen yet takes the reset, and no drop
+    ch = install(_CH([]))
+    assert await vector_index_state.indexed_namespaces("o") == frozenset()
+    ch.state, ch.partitions = [_method("docs")], ["0af3"]
+    await chunk_writes.reset_after_erasure("o", "docs")
+    assert ch.writes() == ["loom.chunk_vector_state"]
+
+    # a drop that fails is logged: the write it follows keeps its answer
+    ch = install(_CH([], failing="DROP PARTITION"))
+    ch.partitions = ["0af3"]
+    await chunk_writes.reset_after_erasure("o", "docs")
+    assert ch.writes() == ["ALTER"]

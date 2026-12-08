@@ -8,6 +8,11 @@ goes in first and its failure is the write's failure, before `loom.chunks` holds
 anything. A chunk statement that fails after it leaves an index row with no live
 chunk, which no read returns.
 
+An index row has the width the table's index is declared for. Where the serving model
+has another width, as on a plain deployment whose model was chosen at another width
+than the configured one until its next embedding rebuild, a write takes no index row:
+a part that holds a vector of another width cannot be merged into a part with a graph.
+
 A namespace with no method row costs one cached lookup and the chunk statement alone.
 Retiring and deleting chunks write nothing to the index table.
 """
@@ -24,6 +29,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
 from server.embedding import get_embedder
+from server.erasure.app import saga_steps
 from server.knowledge.app import vector_index_state
 from server.knowledge.domain import vector_index
 from server.knowledge.store import chunks as chunks_repo
@@ -55,7 +61,8 @@ async def _index_write(namespace: str) -> AsyncIterator[None]:
 
 async def insert_chunks(rows: list[ChunkInsertRow]) -> int:
     """Insert a chunk batch: first the index rows of its namespaces whose method is
-    `hnsw` (the rows of the serving document model, at its width), then the chunks."""
+    `hnsw` (the rows of the serving document model, at the width the index is declared
+    for), then the chunks."""
     if not rows:
         return 0
     index_rows: list[dict[str, Any]] = []
@@ -64,12 +71,11 @@ async def insert_chunks(rows: list[ChunkInsertRow]) -> int:
         namespaces = await vector_index_state.indexed_namespaces(org)
         if not namespaces:
             continue
-        embedder = get_embedder()
         index_rows += vector_index.index_rows(
             (cast("dict[str, Any]", r) for r in rows if r["org"] == org),
             namespaces=namespaces,
-            model=embedder.model_name,
-            width=embedder.dim,
+            model=get_embedder().model_name,
+            width=await vector_index_state.index_width(org),
         )
     if index_rows:
         async with _index_write(index_rows[0]["namespace"]):
@@ -91,8 +97,8 @@ async def copy_revision(
     """A move's copy of a document's chunks into `to_namespace`
     (`chunks.copy_revision`), its index rows first when that namespace's method is
     `hnsw`. Whether every chunk landed."""
-    if to_namespace in await vector_index_state.indexed_namespaces(org):
-        embedder = get_embedder()
+    width = await _width_of_index(org, to_namespace)
+    if width:
         async with _index_write(to_namespace):
             await vector_index_repo.copy_revision_rows(
                 org,
@@ -102,8 +108,8 @@ async def copy_revision(
                 upto_version=upto_version,
                 to_namespace=to_namespace,
                 to_version=to_version,
-                model=embedder.model_name,
-                dim=embedder.dim,
+                model=get_embedder().model_name,
+                dim=width,
             )
     return await chunks_repo.copy_revision(
         org,
@@ -122,25 +128,37 @@ async def unretire(
 ) -> None:
     """A restore's un-retirement of a document's ingestions (`restore.unretire`), their
     index rows filled first when the namespace's method is `hnsw`."""
-    if namespace in await vector_index_state.indexed_namespaces(org):
-        embedder = get_embedder()
+    width = await _width_of_index(org, namespace)
+    if width:
         async with _index_write(namespace):
             await vector_index_repo.fill_versions(
-                org, namespace, source_uri, versions, model=embedder.model_name, dim=embedder.dim
+                org, namespace, source_uri, versions, model=get_embedder().model_name, dim=width
             )
     await restore_repo.unretire(org, namespace, source_uri, versions, at)
 
 
+async def _width_of_index(org: str, namespace: str) -> int:
+    """The vector width the namespace's index rows have; 0 when the namespace takes
+    none: its method is not `hnsw`, or the table holds no index."""
+    if namespace not in await vector_index_state.indexed_namespaces(org):
+        return 0
+    return await vector_index_state.index_width(org)
+
+
 async def reset_after_erasure(org: str, namespace: str) -> None:
-    """Ask for the namespace's index to be built again: a write that raced an erasure
-    put a vector in it that the erasure's own step may have run too early to remove.
-    A namespace with no index gets no row; one whose state cannot be read gets it.
-    Never raises: the write it follows has its own answer, and the erasure's step
-    resets the index too."""
-    rows = await vector_index_state.state_rows(org)
-    if rows is not None and namespace not in vector_index.indexed_namespaces(rows):
-        return
+    """Remove the vector a write that raced an erasure put in the index table, which
+    the erasure's own step may have run too early to remove. The state is read now,
+    not from the cache the write used. A namespace whose method is `hnsw` is asked to
+    build its index again, and so is one whose state cannot be read. A namespace with
+    no index (the erasure deleted its state, or its method was turned off) loses its
+    partitions of the index table: no search reads them, and no build would empty
+    them. Never raises: the write it follows has its own answer, and the erasure's
+    step resets the index too."""
+    rows = await vector_index_state.state_rows(org, fresh=True)
     try:
+        if rows is not None and namespace not in vector_index.indexed_namespaces(rows):
+            await saga_steps.drop_chunk_vectors_without_index(org, namespace)
+            return
         await vector_index_state.request_reset(
             org,
             [namespace],
@@ -149,7 +167,7 @@ async def reset_after_erasure(org: str, namespace: str) -> None:
         )
     except Exception as e:  # noqa: BLE001 — the write's own answer stands, not this
         log.error(
-            "knowledge write: no index reset was requested for %s: %s",
+            "knowledge write: the index rows of an erased write stay in %s: %s",
             log_value(namespace),
             error_summary(e),
         )

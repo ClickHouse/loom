@@ -9,8 +9,11 @@ slot has one kind of writer, so no writer overwrites another's fact:
 - `build`: what the index build did. Its `detail` holds `fill_started_at`, when its
   last fill statement started, by ClickHouse's clock.
 
-`written_at` is ClickHouse's clock and the row's version: the newest row of a slot wins,
-and every comparison between slots reads it, so no two hosts' clocks are compared.
+`written_at` is the row's version: the newest row of a slot wins. A reset takes the
+later of the clock of the ClickHouse replica that runs its insert and one millisecond
+after the slot's newest row, so the resets of a namespace order as they were written
+whatever the replicas' clocks. Rows of two slots written on two replicas order by
+those replicas' clocks.
 
 Pure: no I/O.
 """
@@ -86,8 +89,10 @@ def index_rows(
     rows: Iterable[Mapping[str, Any]], *, namespaces: frozenset[str], model: str, width: int
 ) -> list[dict[str, Any]]:
     """The index rows of a chunk batch: one for every chunk row of a namespace in
-    `namespaces` whose vector is `model`'s and `width` wide. ClickHouse refuses a whole
-    insert that carries a vector of another width, and a partition holds one model."""
+    `namespaces` whose vector is `model`'s and `width` wide, the width the index is
+    declared for. Rows of another model, or of another width than the index's, get no
+    index row: a partition holds one model, and a part that holds a vector of another
+    width cannot be merged into a part with a graph."""
     return [
         {column: r[column] for column in INDEX_COLUMNS}
         for r in rows

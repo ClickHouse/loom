@@ -4,7 +4,8 @@ and the residue census counts what is left.
 
 A defect these fail on: a drop that reaches another namespace or org, a partition
 addressed by a name instead of its id, a user erasure that leaves a namespace holding
-the user's vectors, and a drop ClickHouse refuses above its size limit.
+the user's vectors, a drop ClickHouse refuses above its size limit, and the index rows
+of a write an erasure overtook left in a namespace that has no index.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from server.erasure.app import saga_steps
 from server.erasure.store import census
 from server.erasure.store import steps_chunk_vectors as steps
 from server.erasure.store import steps_ledgers as ledger_steps
-from server.knowledge.app import vector_index_state
+from server.knowledge.app import chunk_writes, vector_index_state
 from server.knowledge.domain.vector_index import DROP_PENDING, RESET_ERASURE
 from server.knowledge.store import vector_index as vector_index_repo
 from tests.integration._chunk_vectors import COUNT_BY_NAMESPACE_AND_USER, INSERT_VECTORS, vectors
@@ -205,6 +206,25 @@ async def test_a_namespace_erasure_deletes_its_index_state_and_no_other() -> Non
     await steps.drop_partitions_by_namespace(org, "team")
     assert await ledger_steps.delete_chunk_vector_state_by_namespace(org, "team") == 1
     assert await ledger_steps.delete_chunk_vector_state_by_namespace(org, ["team", "gone"]) == 0
+
+
+async def test_a_write_an_erasure_overtook_empties_a_namespace_that_has_no_index() -> None:
+    """The index rows such a write put in first: a namespace with no method row loses
+    its partitions, since no build would empty them, and a namespace whose method is
+    `hnsw` keeps its rows and is asked to build its index again."""
+    org, other_org = unique_org("idx-raced"), unique_org("idx-raced-other")
+    await get_client().execute(_METHOD_HNSW, {"org": org, "ns": ["indexed"]})
+    for namespace in ("erased", "indexed"):
+        await _fill(org, namespace, "alice", 2)
+    await _fill(other_org, "erased", "alice", 1)  # the same namespace name in another org
+
+    await chunk_writes.reset_after_erasure(org, "erased")
+    await chunk_writes.reset_after_erasure(org, "indexed")
+
+    assert await _held(org) == {("indexed", "alice"): 2}
+    assert await _held(other_org) == {("erased", "alice"): 1}
+    assert await _state(org, "reset") == {("indexed", "reset"): '{"reason": "erasure"}'}
+    assert await _state(other_org) == {}
 
 
 async def test_a_partition_id_is_a_hash_whatever_the_names_hold() -> None:

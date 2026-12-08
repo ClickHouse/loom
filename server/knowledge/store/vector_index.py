@@ -1,10 +1,13 @@
 """The statements of a namespace's document vector index: its state rows in
 `loom.chunk_vector_state` and the rows a write copies into `loom.chunk_vectors`.
 
-Every state row is written by an `INSERT ... SELECT` that names `now64(3)`: the row's
-version is ClickHouse's clock, and the statement's block differs from the last one's. A
-row left to the column's default is dropped as a duplicate when the same fact is written
-twice (the table deduplicates identical inserted blocks), and a second reset must land.
+Every state row is written by an `INSERT ... SELECT` that names its version: the later
+of `now64(3)`, the clock of the replica that runs the statement, and one millisecond
+after the slot's newest row, which the statement reads with sequential consistency. A
+slot's rows therefore order as they were written, whichever replica wrote each, and the
+statement's block differs from the last one's. A row left to the column's default is
+dropped as a duplicate when the same fact is written twice (the table deduplicates
+identical inserted blocks), and a second reset must land.
 
 Every insert into `loom.chunk_vectors` carries `materialize_skip_indexes_on_insert = 0`:
 the part is written without its graph, so the statement costs what the chunk insert
@@ -17,12 +20,14 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
+from server.core.schema import vector_index_ddl
 from server.knowledge.domain.vector_index import (
     BUILD,
     DROP_PENDING,
     FILL_STARTED_AT,
     FILL_TIME_LIMIT_SECONDS,
     HNSW,
+    INDEX_COLUMNS,
     METHOD,
     RESET,
     RESET_ERASURE,
@@ -45,30 +50,45 @@ STATE = (
 )
 
 _STATE_COLUMNS = "(org, namespace, slot, value, detail, actor, written_at)"
-# A reset whose newest row is an erasure's with its partition drop to come.
-_DROP_PENDING = (
-    f"slot = '{RESET}' AND JSONExtractString(detail, 'reason') = '{RESET_ERASURE}' "
+# An erasure's reset whose partition drop is still to come, by its `detail`.
+_PENDING_DETAIL = (
+    f"JSONExtractString(detail, 'reason') = '{RESET_ERASURE}' "
     f"AND JSONExtractString(detail, 'drop') = '{DROP_PENDING}'"
 )
+# A reset whose newest row is an erasure's with its partition drop to come.
+_DROP_PENDING = f"slot = '{RESET}' AND {_PENDING_DETAIL}"
+# A reset's version, never older than the slot's newest row: `newest` is that row's
+# time, and the epoch for a namespace that holds no reset. A reset run on a replica
+# whose clock is behind the one that wrote the row before it still replaces that row.
+_NEXT_VERSION = "greatest(now64(3), newest + toIntervalMillisecond(1))"
+# The statement's read of the slot's newest row sees a row another replica wrote.
+STATE_WRITE_SETTINGS: dict[str, Any] = {"select_sequential_consistency": 1}
 # One row for each namespace. Only an erasure's own request (it carries `drop`) is
 # written over a drop that is still to come: that erasure writes a later reset, and its
 # resume finds the namespace by the row left here.
 WRITE_RESET = (
     f"INSERT INTO loom.chunk_vector_state {_STATE_COLUMNS} "
-    f"SELECT {{org:String}}, ns, '{RESET}', '', {{detail:String}}, {{actor:String}}, now64(3) "
-    "FROM (SELECT arrayJoin({ns:Array(String)}) AS ns) "
-    "WHERE JSONHas({detail:String}, 'drop') OR ns NOT IN ("
-    "SELECT namespace FROM loom.chunk_vector_state FINAL "
-    f"WHERE org = {{org:String}} AND {_DROP_PENDING})"
+    f"SELECT {{org:String}}, ns, '{RESET}', '', {{detail:String}}, {{actor:String}}, "
+    f"{_NEXT_VERSION} "
+    "FROM (SELECT arrayJoin({ns:Array(String)}) AS ns) AS asked LEFT JOIN ("
+    f"SELECT namespace, written_at AS newest, {_PENDING_DETAIL} AS pending "
+    "FROM loom.chunk_vector_state FINAL "
+    f"WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}} AND slot = '{RESET}'"
+    ") AS held ON held.namespace = asked.ns "
+    "WHERE JSONHas({detail:String}, 'drop') OR NOT pending"
 )
 # Every namespace of the deployment whose method is `hnsw`: an embedding rebuild
 # replaces every index at once. Not over a drop that is still to come, as above.
 WRITE_RESET_EVERY_INDEX = (
     f"INSERT INTO loom.chunk_vector_state {_STATE_COLUMNS} "
-    f"SELECT org, namespace, '{RESET}', '', {{detail:String}}, {{actor:String}}, now64(3) "
-    f"FROM loom.chunk_vector_state FINAL WHERE slot = '{METHOD}' AND value = '{HNSW}' "
-    "AND (org, namespace) NOT IN ("
-    f"SELECT org, namespace FROM loom.chunk_vector_state FINAL WHERE {_DROP_PENDING})"
+    f"SELECT indexed.org, indexed.namespace, '{RESET}', '', {{detail:String}}, "
+    f"{{actor:String}}, {_NEXT_VERSION} "
+    "FROM (SELECT org, namespace FROM loom.chunk_vector_state FINAL "
+    f"WHERE slot = '{METHOD}' AND value = '{HNSW}') AS indexed LEFT JOIN ("
+    f"SELECT org, namespace, written_at AS newest, {_PENDING_DETAIL} AS pending "
+    f"FROM loom.chunk_vector_state FINAL WHERE slot = '{RESET}'"
+    ") AS held ON held.org = indexed.org AND held.namespace = indexed.namespace "
+    "WHERE NOT pending"
 )
 
 # The namespaces of the org whose newest reset is an erasure's with its drop to come.
@@ -91,12 +111,10 @@ FILL_WAIT = (
     f"WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}} AND slot = '{BUILD}'"
 )
 
-_INDEX_COLUMNS = (
-    "(org, namespace, embedding_model, source_uri, chunk_idx, doc_version, "
-    "agent, user_id, session_id, embedding)"
-)
-# Rows of the index's model and width only: ClickHouse refuses a whole insert that
-# carries a vector of another width.
+_INDEX_COLUMNS = f"({', '.join(INDEX_COLUMNS)})"
+# Rows of another model, or of another width than the index's, get no index row: a
+# partition holds one model, and a part that holds a vector of another width cannot be
+# merged into a part with a graph.
 _INDEXABLE = (
     "embedding_model = {model:String} AND embedding_dim = {dim:UInt16} "
     "AND length(embedding) = {dim:UInt16}"
@@ -134,6 +152,16 @@ async def read_state(org: str, *, ch: _CHClient | None = None) -> list[dict[str,
     return await (ch or _default_client()).query_all(STATE, params={"org": org})
 
 
+async def declared_width(*, ch: _CHClient | None = None) -> int:
+    """The vector width the index of `loom.chunk_vectors` is declared for; 0 when the
+    table holds no such index."""
+    row = await (ch or _default_client()).query_one(
+        vector_index_ddl.DECLARED,
+        {"table": vector_index_ddl.INDEX_TABLE, "name": vector_index_ddl.INDEX_NAME},
+    )
+    return vector_index_ddl.declared_width(str(row["type_full"])) if row else 0
+
+
 async def write_reset(
     org: str,
     namespaces: Sequence[str],
@@ -142,19 +170,22 @@ async def write_reset(
     actor: str,
     ch: _CHClient | None = None,
 ) -> None:
-    """One `reset` row for each namespace, at ClickHouse's clock."""
+    """One `reset` row for each namespace, newer than the reset the namespace holds."""
     if not namespaces:
         return
     await (ch or _default_client()).execute(
         WRITE_RESET,
         params={"org": org, "ns": list(namespaces), "detail": detail, "actor": actor},
+        settings=STATE_WRITE_SETTINGS,
     )
 
 
 async def write_reset_every_index(*, detail: str, actor: str, ch: _CHClient | None = None) -> None:
     """One `reset` row for every namespace of the deployment whose method is `hnsw`."""
     await (ch or _default_client()).execute(
-        WRITE_RESET_EVERY_INDEX, params={"detail": detail, "actor": actor}
+        WRITE_RESET_EVERY_INDEX,
+        params={"detail": detail, "actor": actor},
+        settings=STATE_WRITE_SETTINGS,
     )
 
 
