@@ -786,8 +786,10 @@ Change the value on the deployment's own counts, which the worker logs each pass
 #### Removing an assigned source
 
 `knowledge.source.remove` (`loom knowledge source remove`) takes an assigned source and
-its copies out of the namespace. Only the subject that assigned it, or a platform
-administrator on its own token, removes it; anyone else, the namespace's administrator
+its copies out of the namespace. Only the subject that assigned it, or a token that
+wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)),
+removes it; anyone else, the namespace's administrator
 included, is answered `SOURCE_MANAGED_BY_REGISTRANT` (403).
 
 ```bash
@@ -2221,6 +2223,13 @@ acceptance through `memory.proposal_decide` send the kept tokens through this ch
 again, as `recheck` with `ref.sha256`, under the token of the caller who reads the
 proposal: every count a reader is served is a fresh check for that reader, held to the
 bounds above.
+
+A correction's change plan keeps its citations the same way: when the plan is submitted
+each quote is checked under the author's token, and the plan stores a reference to each
+cited revision with the tokens of the quotes that were found, never the quoted text. A
+citation that cannot be checked refuses the plan. Each reader of the plan gets the
+verdicts their own token computes, and for a found quote the passage around it
+([corrections](../architecture/corrections.md#change-plans)).
 
 ## Inspecting a namespace's documents
 

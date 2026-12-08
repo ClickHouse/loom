@@ -429,16 +429,16 @@ async def _screen_tool_call(
     if tool_name == _LOOM_SEARCH_TOOL_NAME and req_ns:
         args.pop("namespace", None)
         req_ns = None
-    from server.auth.authz import may_act_in_org
+    from server.auth.authz import may_act_in_org, with_unwielded_note
 
-    # The one cross-org rule (a platform admin may act in any org).
+    # The one cross-org rule (a token that wields platform_admin acts in any org).
     if req_org and not may_act_in_org(auth, req_org):
         # result-with-isError, not a JSON-RPC error frame (clients
         # drop conversation state on those) — so the agent reads
         # the message and can recover. Ledgered in the token's org, never
         # the one the call named.
         _ledger_refusal(tool_name, auth, error_code="ORG_MISMATCH", consumer=consumer)
-        msg = f"token org {auth.org!r} != request org {req_org!r}"
+        msg = with_unwielded_note(f"token org {auth.org!r} != request org {req_org!r}", auth)
         return _ok(
             req.get("id"),
             {

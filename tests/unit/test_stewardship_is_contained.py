@@ -16,12 +16,16 @@ _NAMES_THE_TABLE = {
     "erasure/store/census.py",
     "erasure/store/steps_ledgers.py",
 }
-# The modules that import a stewardship module: the group's own, and the registry that
-# lists its ops.
+# The modules that import a stewardship module: the group's own, the registry that
+# lists its ops, the reminder, which counts the items that wait and writes a task, and
+# `curator.status`, which reports the same counts to a namespace admin.
 _IMPORTS_STEWARDSHIP = {
     "memory/api/models_stewardship.py",
     "memory/api/ops_stewardship.py",
+    "memory/app/curator_status.py",
+    "memory/app/reminders.py",
     "memory/app/stewardship.py",
+    "memory/domain/reminders.py",
     "operations/registry.py",
 }
 _IMPORT = re.compile(

@@ -1632,7 +1632,7 @@ async def test_a_call_without_a_key_never_commits_under_the_previous_calls_key()
     from server.transport import gates
 
     idempotency._bound.set(("o", "the previous call's key", 1))
-    op = SimpleNamespace(idempotent=True, read_only=False)
+    op = SimpleNamespace(idempotent=True, read_only=False, replays=True)  # all but the key
     replay = await gates.idempotency_check(op, None, None, "", object())
     assert replay.scope is None
     assert idempotency.bound_key() is None

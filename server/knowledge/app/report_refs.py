@@ -112,12 +112,8 @@ async def revisions_now(
     gate = asyncio.Semaphore(READS_AT_ONCE)
 
     async def reports(ids: list[str]) -> dict[str, int]:
-        rows = await reports_store.latest_many(org, namespace, ids)
-        return {
-            f"report:{r['report_id']}": int(r["version"])
-            for r in rows
-            if _reads_report(r, admin=admin, person=person)
-        }
+        found = await readable_reports(org, namespace, ids, admin=admin, person=person)
+        return {f"report:{ident}": int(r["version"]) for ident, r in found.items()}
 
     async def memories(ids: list[str]) -> dict[str, int]:
         from server.memory.app.handlers import live_versions_by_ids
@@ -157,10 +153,15 @@ async def read_each(
     """One entry per reference in `refs`, in order: None for a record that is absent or
     that this caller may not read, never told apart. `scope` holds the org, the namespace
     and the identity tuple; `admin` is whether the caller administers the namespace;
-    `person` is the caller's folded person; '' and None match no filer."""
-    return list(
-        await asyncio.gather(*(_read(scope, ref, admin=admin, person=person) for ref in refs))
-    )
+    `person` is the caller's folded person; '' and None match no filer. At most
+    `READS_AT_ONCE` reads are open."""
+    gate = asyncio.Semaphore(READS_AT_ONCE)
+
+    async def one(ref: str) -> RefRead | None:
+        async with gate:
+            return await _read(scope, ref, admin=admin, person=person)
+
+    return list(await asyncio.gather(*(one(ref) for ref in refs)))
 
 
 async def readable(
@@ -232,6 +233,15 @@ def _reads_report(row: dict[str, Any], *, admin: bool, person: str | None) -> bo
     person stands behind is no report's filer: with auth off the caller reads as an
     admin."""
     return admin or (bool(person) and row["reporter"] == person)
+
+
+async def readable_reports(
+    org: str, namespace: str, report_ids: list[str], *, admin: bool, person: str | None
+) -> dict[str, dict[str, Any]]:
+    """The reports among `report_ids` the caller reads, each as it is stored, by id, from
+    one statement; one that is absent and one the caller may not read are both left out."""
+    rows = await reports_store.latest_many(org, namespace, report_ids)
+    return {str(r["report_id"]): r for r in rows if _reads_report(r, admin=admin, person=person)}
 
 
 async def _read_report(

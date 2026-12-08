@@ -109,6 +109,20 @@ The first refusal ends the call.
    `BLACKLISTED`, see [refusal](./conflicts-and-refusal.md#refusal-the-blacklist)).
 4. **Content-hash precondition.** `if_match_sha256` (409 `PRECONDITION_FAILED`).
 5. **Conflict verdict** against active peers of the same type.
+6. **Required regression suite**, at the commit. New text under a key a
+   [required suite](../regression-suites.md#require-passing-results) covers needs
+   satisfied checks for that exact text (409 `CHECKS_REQUIRED`); a write that stores no
+   new text (a pin of the same value, a tag, a delete) is not held. When the suites
+   cannot be read, a write of new text answers 503 `BACKEND_UNAVAILABLE`.
+
+`CHECKS_REQUIRED` names the content hash of the refused text in `detail.held` and in its
+message. There are two ways through:
+
+- A pipeline whose token is an administrator of the namespace sends the write, reads the
+  hash from the refusal, runs the suite's cases for the text, records the outcomes with
+  `knowledge.suites.submit_results` under that hash, and sends the same write again.
+- A writer without that role hands the text and the hash to an administrator of the
+  namespace, who records the results; the writer then sends the same write again.
 
 Every write that creates or changes memory leaves one hash-only row in the audit log (key,
 id, content hash, actor, source class, verdict; never the value). See
@@ -389,10 +403,14 @@ hash comes with its value from `memory.get_by_id`.
 
 The listing starts from the newest proposal. `order="oldest"`
 (`loom call memory.proposals order=oldest`) starts it from the proposal that waited longest,
-by when each was first written, so `limit` and the scan cap (`memory_proposals_scan_cap`)
-keep the oldest rows in place of the newest. `total` and `count_only` answer the same number
-in either order. A server a release behind lists the newest first and names `order` in
-`ignored_args`.
+so `limit` and the scan cap (`memory_proposals_scan_cap`) keep the oldest rows in place of
+the newest. Both orders go by when each proposal was first written, to the second. Within
+one second they go by each row's last write, in the direction of the order, then by id, in
+one id order for both, so the same rows list in the same order every time. A later write
+moves a row among those of its second, and it can be Loom's own: entity extraction rewrites
+a batch of rows at one version, and those rows then go by id. `total` and `count_only`
+answer the same number in either order. A server a release behind lists the newest first,
+with no set order within one second, and names `order` in `ignored_args`.
 
 Each listed proposal carries `advice` and `advice_reasons`. `advice` is `ready` with
 `accept` emptied by a blocker; `reject` comes only from the policy's fail limit, and no
@@ -440,9 +458,10 @@ checks `satisfied` for the exact text the proposal stores, at the suite's curren
 revision. A key that lacks them answers `checks_required` and stays pending; the other
 keys of the call are decided. The check is the last of an acceptance's refusals, a
 rejection reads no checks, and an acceptance whose checks cannot be read fails with a
-5xx and decides nothing. It holds an acceptance and nothing else: a direct write to the
-key, a definition draft approved in the review queue and a promotion are not checked.
-Neither is a proposal under a key outside the suite's selection.
+5xx and decides nothing. A direct write of new text to the key and a draft approved in
+the review queue meet the same condition at their commit
+([the checks, in order](#the-checks-in-order)); a promotion to shared memory is not
+checked, and neither is a write under a key outside the suite's selection.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
@@ -563,6 +582,24 @@ proposal that cites nothing, a rejection and a key left undecided carry `null`.
 The counts inform the reviewer and change nothing else: not `advice`, not the order of
 the listing, and no decision. `found` says the words are in the cited text, not that
 they support the proposal. An accepted proposal keeps its grade and its references.
+
+### A correction plan beside proposals
+
+A proposal adds a fact under a key that holds none. A change to a fact that is already
+served goes through a [correction](../../architecture/corrections.md): a host
+investigates the doubtful fact and submits a change plan, each item a `revise` of one
+row at the version it read or an `add` under a free key, with the citations and reports
+it rests on. Nothing in a plan is served. An admin who did not prepare the plan
+[accepts it by its hash](../../architecture/corrections.md#accepting-a-plan), under the
+reviewer rule of a proposal, and each item is then published as that reviewer's own
+`memory.set`.
+
+The published row keeps the target row's identity and key. Its `actor` is the reviewer,
+its `source_class` is `derived`, its `source_trace` is
+`correction:<correction_id>:<item>`, its `source_resource_id` is the first cited
+document, and its grade is `cited` with the item's references as evidence. A `revise`
+keeps the row's tags, entities, confidence, pin and validity. A plan whose target or
+cited document changed since it was written is refused as stale and publishes nothing.
 
 ### Deciding proposals from a script
 
@@ -834,6 +871,8 @@ pin: 1
   Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it (5): deploy-checklist  fix with memory.pin
 unpin: 1
   Pinned, with no use labelled in 30 days: spring-sale-banner  fix with memory.unpin
+stewardship: nothing waits
+reminders: off
 `loom curator status --namespace support --json` prints each write's arguments.
 ```
 

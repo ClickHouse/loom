@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 437
+      OP_COUNT = 446
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -147,13 +147,21 @@ module ClickHouse
         "inbox.register" => OpSpec.new("inbox.register", "inbox", "register", true, false, "admin", "experimental", %w[org namespace agent inbox owner_agent description posters accept_disclosure default_lease_seconds max_attempts max_defers triage_escalate_after_seconds webhook_url webhook_secret_ref if_match_version].freeze, %w[org namespace inbox owner_agent].freeze),
         "insights.catalog" => OpSpec.new("insights.catalog", "insights", "catalog", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "insights.query" => OpSpec.new("insights.query", "insights", "query", true, true, "viewer", "experimental", %w[org namespace sql limit].freeze, %w[org namespace sql].freeze),
+        "instance.bundle.get_part" => OpSpec.new("instance.bundle.get_part", "instance", "bundle_get_part", true, false, "platform_admin", "experimental", %w[transfer_id seq].freeze, %w[transfer_id seq].freeze),
+        "instance.bundle.put_part" => OpSpec.new("instance.bundle.put_part", "instance", "bundle_put_part", true, false, "platform_admin", "experimental", %w[transfer_id seq data_b64 last sha256].freeze, %w[seq data_b64].freeze),
+        "instance.export" => OpSpec.new("instance.export", "instance", "export", false, false, "platform_admin", "experimental", %w[orgs namespaces].freeze, %w[orgs].freeze),
+        "instance.import" => OpSpec.new("instance.import", "instance", "import", false, false, "platform_admin", "experimental", %w[bundle_id map_yaml apply expect_plan].freeze, %w[bundle_id].freeze),
+        "instance.transfer.delete" => OpSpec.new("instance.transfer.delete", "instance", "transfer_delete", true, false, "platform_admin", "experimental", %w[transfer_id].freeze, %w[transfer_id].freeze),
+        "instance.transfer.get" => OpSpec.new("instance.transfer.get", "instance", "transfer_get", true, false, "platform_admin", "experimental", %w[transfer_id].freeze, %w[transfer_id].freeze),
+        "instance.transfer.list" => OpSpec.new("instance.transfer.list", "instance", "transfer_list", true, false, "platform_admin", "experimental", %w[limit].freeze, [].freeze),
         "knowledge.add" => OpSpec.new("knowledge.add", "knowledge", "add", true, false, "writer", "stable", %w[org namespace source_uri content title description tags metadata source_link source_modified_at original_bytes_b64 original_filename blob_content_type agent session_id source_class].freeze, %w[org namespace source_uri content].freeze),
         "knowledge.bulk_add" => OpSpec.new("knowledge.bulk_add", "knowledge", "bulk_add", true, false, "writer", "stable", %w[org namespace entries agent session_id source_class replace].freeze, %w[org namespace entries].freeze),
         "knowledge.bulk_delete" => OpSpec.new("knowledge.bulk_delete", "knowledge", "bulk_delete", true, false, "writer", "experimental", %w[org namespace source_uris].freeze, %w[org namespace source_uris].freeze),
         "knowledge.citations.check" => OpSpec.new("knowledge.citations.check", "knowledge", "citations_check", true, true, "viewer", "experimental", %w[org namespace citations].freeze, %w[org namespace citations].freeze),
+        "knowledge.corrections.apply" => OpSpec.new("knowledge.corrections.apply", "knowledge", "corrections_apply", true, false, "admin", "experimental", %w[org namespace correction_id approved_sha256].freeze, %w[org namespace correction_id approved_sha256].freeze),
         "knowledge.corrections.cancel" => OpSpec.new("knowledge.corrections.cancel", "knowledge", "corrections_cancel", true, false, "writer", "experimental", %w[org namespace correction_id reason].freeze, %w[org namespace correction_id reason].freeze),
         "knowledge.corrections.checkpoint" => OpSpec.new("knowledge.corrections.checkpoint", "knowledge", "corrections_checkpoint", true, false, "writer", "experimental", %w[org namespace correction_id stage outcome reason inspected external outputs cost].freeze, %w[org namespace correction_id stage outcome].freeze),
-        "knowledge.corrections.close" => OpSpec.new("knowledge.corrections.close", "knowledge", "corrections_close", true, false, "writer", "experimental", %w[org namespace correction_id result reason].freeze, %w[org namespace correction_id result reason].freeze),
+        "knowledge.corrections.close" => OpSpec.new("knowledge.corrections.close", "knowledge", "corrections_close", true, false, "writer", "experimental", %w[org namespace correction_id result reason plan].freeze, %w[org namespace correction_id result reason].freeze),
         "knowledge.corrections.get" => OpSpec.new("knowledge.corrections.get", "knowledge", "corrections_get", true, false, "writer", "experimental", %w[org namespace correction_id].freeze, %w[org namespace correction_id].freeze),
         "knowledge.corrections.list" => OpSpec.new("knowledge.corrections.list", "knowledge", "corrections_list", true, false, "writer", "experimental", %w[org namespace states plan_states interrupted report_id limit cursor].freeze, %w[org namespace].freeze),
         "knowledge.corrections.open" => OpSpec.new("knowledge.corrections.open", "knowledge", "corrections_open", true, false, "writer", "experimental", %w[org namespace agent user_id session_id inputs limits run_id].freeze, %w[org namespace inputs].freeze),
@@ -235,6 +243,7 @@ module ClickHouse
         "memory.brief" => OpSpec.new("memory.brief", "memory", "brief", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id query top_k tags].freeze, %w[org namespace agent query].freeze),
         "memory.bulk_get" => OpSpec.new("memory.bulk_get", "memory", "bulk_get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_keys fields known_as_of as_of stated_dates_only].freeze, %w[org namespace agent memory_keys].freeze),
         "memory.bulk_set" => OpSpec.new("memory.bulk_set", "memory", "bulk_set", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id entries contextualize detect_updates].freeze, %w[org namespace agent entries].freeze),
+        "memory.changes" => OpSpec.new("memory.changes", "memory", "changes", true, true, "viewer", "experimental", %w[org namespace since until agent user_id session_id kinds limit cursor].freeze, %w[org namespace since].freeze),
         "memory.clear" => OpSpec.new("memory.clear", "memory", "clear", true, false, "admin", "stable", %w[org namespace user_id agent confirm_subject].freeze, %w[org namespace confirm_subject].freeze),
         "memory.consolidate" => OpSpec.new("memory.consolidate", "memory", "consolidate", false, false, "writer", "stable", %w[org namespace agent user_id session_id run_id limit similarity_threshold min_age_seconds dry_run].freeze, %w[org namespace agent].freeze),
         "memory.copy_rule.delete" => OpSpec.new("memory.copy_rule.delete", "memory", "copy_rule_delete", true, false, "writer", "experimental", %w[org namespace rule_id].freeze, %w[org namespace rule_id].freeze),
@@ -263,7 +272,7 @@ module ClickHouse
         "memory.get" => OpSpec.new("memory.get", "memory", "get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_key if_version include_recall_breakdown known_as_of as_of version stated_dates_only fields follow].freeze, %w[org namespace agent memory_key].freeze),
         "memory.get_by_id" => OpSpec.new("memory.get_by_id", "memory", "get_by_id", true, true, "viewer", "stable", %w[org memory_id known_as_of as_of stated_dates_only omit_high_value].freeze, %w[org memory_id].freeze),
         "memory.health" => OpSpec.new("memory.health", "memory", "health", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id silent_after_days top_k].freeze, %w[org namespace].freeze),
-        "memory.history" => OpSpec.new("memory.history", "memory", "history", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id memory_key limit].freeze, %w[org namespace agent memory_key].freeze),
+        "memory.history" => OpSpec.new("memory.history", "memory", "history", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id memory_key limit since until cursor].freeze, %w[org namespace agent memory_key].freeze),
         "memory.import" => OpSpec.new("memory.import", "memory", "import", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id entries dry_run].freeze, %w[org namespace agent entries].freeze),
         "memory.import_curated" => OpSpec.new("memory.import_curated", "memory", "import_curated", false, false, "writer", "experimental", %w[org namespace content source_uri heading_level extra_tags].freeze, %w[org namespace content].freeze),
         "memory.import_evidence" => OpSpec.new("memory.import_evidence", "memory", "import_evidence", false, false, "writer", "stable", %w[org namespace agent user_id chunks digests source_trace].freeze, %w[org namespace agent].freeze),
@@ -342,7 +351,7 @@ module ClickHouse
         "namespace.taxonomy" => OpSpec.new("namespace.taxonomy", "namespace", "taxonomy", true, true, "viewer", "stable", %w[org namespace top_n_tags top_n_entities top_n_communities].freeze, %w[org namespace].freeze),
         "namespace.tune" => OpSpec.new("namespace.tune", "namespace", "tune", true, true, "viewer", "experimental", %w[org namespace window_seconds sample_limit min_rows max_category_proposals].freeze, %w[org namespace].freeze),
         "namespace.validate" => OpSpec.new("namespace.validate", "namespace", "validate", true, true, "viewer", "stable", %w[org namespace sample_limit conflict_age_seconds confidence_floor embed_grace_seconds strict keys].freeze, %w[org namespace].freeze),
-        "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[org namespace window_days limit].freeze, %w[org namespace].freeze),
+        "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[org namespace window_days limit kinds].freeze, %w[org namespace].freeze),
         "observe.crystallize" => OpSpec.new("observe.crystallize", "observe", "crystallize", true, false, "writer", "stable", %w[org namespace agent user_id session_id max_observations].freeze, %w[org namespace agent].freeze),
         "observe.record" => OpSpec.new("observe.record", "observe", "record", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id tool_name tool_input tool_output file_paths error tags observation_date action_type metadata observed_at].freeze, %w[org namespace agent tool_name].freeze),
         "ops.capabilities" => OpSpec.new("ops.capabilities", "ops", "capabilities", true, true, "viewer", "stable", %w[org consumer].freeze, [].freeze),
@@ -1379,6 +1388,57 @@ module ClickHouse
         end
       end
 
+      # The `instance.*` operations.
+      class InstanceOps < OpGroup
+        # `instance.bundle.get_part` (platform_admin, writes, Idempotency-Key, experimental).
+        # One part of a stored bundle's tar, base64 (platform admin).
+        # Required: transfer_id, seq.
+        def bundle_get_part(body = nil, request_options: nil, **fields)
+          call_op("instance.bundle.get_part", body, fields, request_options)
+        end
+
+        # `instance.bundle.put_part` (platform_admin, writes, Idempotency-Key, experimental).
+        # Store one part of an uploaded bundle's tar; the last queues its check (platform admin).
+        # Required: seq, data_b64.
+        def bundle_put_part(body = nil, request_options: nil, **fields)
+          call_op("instance.bundle.put_part", body, fields, request_options)
+        end
+
+        # `instance.export` (platform_admin, writes, experimental).
+        # Queue an export of whole orgs into a bundle the server stores (platform admin).
+        # Required: orgs.
+        def export(body = nil, request_options: nil, **fields)
+          call_op("instance.export", body, fields, request_options)
+        end
+
+        # `instance.import` (platform_admin, writes, experimental).
+        # Queue an import of a stored bundle: a plan, or the reviewed plan written (platform admin).
+        # Required: bundle_id.
+        def import(body = nil, request_options: nil, **fields)
+          call_op("instance.import", body, fields, request_options)
+        end
+
+        # `instance.transfer.delete` (platform_admin, writes, Idempotency-Key, experimental).
+        # Drop an instance transfer's stored bundle, map and result (platform admin).
+        # Required: transfer_id.
+        def transfer_delete(body = nil, request_options: nil, **fields)
+          call_op("instance.transfer.delete", body, fields, request_options)
+        end
+
+        # `instance.transfer.get` (platform_admin, writes, Idempotency-Key, experimental).
+        # One instance transfer, with its map and result (platform admin).
+        # Required: transfer_id.
+        def transfer_get(body = nil, request_options: nil, **fields)
+          call_op("instance.transfer.get", body, fields, request_options)
+        end
+
+        # `instance.transfer.list` (platform_admin, writes, Idempotency-Key, experimental).
+        # The newest instance transfers first, without maps or results (platform admin).
+        def transfer_list(body = nil, request_options: nil, **fields)
+          call_op("instance.transfer.list", body, fields, request_options)
+        end
+      end
+
       # The `knowledge.*` operations.
       class KnowledgeOps < OpGroup
         # `knowledge.add` (writer, writes, Idempotency-Key).
@@ -1408,8 +1468,15 @@ module ClickHouse
           call_op("knowledge.citations.check", body, fields, request_options)
         end
 
+        # `knowledge.corrections.apply` (admin, writes, Idempotency-Key, experimental).
+        # Accept a change plan by its hash: each item is published as your own memory write,
+        # Required: org, namespace, correction_id, approved_sha256.
+        def corrections_apply(body = nil, request_options: nil, **fields)
+          call_op("knowledge.corrections.apply", body, fields, request_options)
+        end
+
         # `knowledge.corrections.cancel` (writer, writes, Idempotency-Key, experimental).
-        # End an open correction, as its opener or an admin of the namespace; anyone else is
+        # End an open correction, or reject the change plan of a closed one, with a reason.
         # Required: org, namespace, correction_id, reason.
         def corrections_cancel(body = nil, request_options: nil, **fields)
           call_op("knowledge.corrections.cancel", body, fields, request_options)
@@ -1423,7 +1490,7 @@ module ClickHouse
         end
 
         # `knowledge.corrections.close` (writer, writes, Idempotency-Key, experimental).
-        # End an open correction you opened with a result. Closing a correction again with
+        # End an open correction you opened with a result. `awaiting_review` takes `plan`,
         # Required: org, namespace, correction_id, result, reason.
         def corrections_close(body = nil, request_options: nil, **fields)
           call_op("knowledge.corrections.close", body, fields, request_options)
@@ -1992,6 +2059,13 @@ module ClickHouse
         # Required: org, namespace, agent, entries.
         def bulk_set(body = nil, request_options: nil, **fields)
           call_op("memory.bulk_set", body, fields, request_options)
+        end
+
+        # `memory.changes` (viewer, read-only, experimental).
+        # List the keys of a namespace that changed between two record times, how each
+        # Required: org, namespace, since.
+        def changes(body = nil, request_options: nil, **fields)
+          call_op("memory.changes", body, fields, request_options)
         end
 
         # `memory.clear` (admin, writes, Idempotency-Key).
@@ -2713,7 +2787,7 @@ module ClickHouse
         end
 
         # `namespace.worklist` (viewer, read-only, experimental).
-        # The live memories of one namespace that wait for a person's decision, by kind,
+        # List what waits for a person's decision in one namespace, by kind.
         # Required: org, namespace.
         def worklist(body = nil, request_options: nil, **fields)
           call_op("namespace.worklist", body, fields, request_options)
@@ -3486,6 +3560,7 @@ module ClickHouse
         "help" => HelpOps,
         "inbox" => InboxOps,
         "insights" => InsightsOps,
+        "instance" => InstanceOps,
         "knowledge" => KnowledgeOps,
         "learnings" => LearningsOps,
         "memory" => MemoryOps,
@@ -3603,6 +3678,10 @@ module ClickHouse
 
         def insights
           op_group("insights")
+        end
+
+        def instance
+          op_group("instance")
         end
 
         def knowledge

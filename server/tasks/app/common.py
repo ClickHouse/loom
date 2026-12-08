@@ -381,6 +381,7 @@ async def _record(
     reason: str = "",
     note: str = "",
     patch: dict[str, Any] | None = None,
+    source_class: str = "",
     **changes: Any,
 ) -> tuple[TaskRow, int]:
     """Apply ``changes`` as a new version row and log the transition. Returns
@@ -398,6 +399,7 @@ async def _record(
         reason=reason,
         note=note,
         patch=patch,
+        source_class=source_class,
     )
     return row, seq
 
@@ -432,29 +434,33 @@ async def _log_transition(
     reason: str = "",
     note: str = "",
     patch: dict[str, Any] | None = None,
+    source_class: str = "",
 ) -> None:
-    """The event for the move from ``task`` to the inserted ``row``, and the wakeups."""
-    await repo.insert_event(
-        {
-            "org": row["org"],
-            "inbox": row["inbox"],
-            "namespace": row["namespace"],
-            "task_id": row["task_id"],
-            "seq": seq,
-            "event": event,
-            "from_status": str(task.get("status") or ""),
-            "to_status": str(row["status"]),
-            "actor": actor,
-            "agent": agent,
-            "from_subject": row.get("from_subject") or "",
-            "fence": int(row.get("fence") or 0),
-            "version": seq,
-            "reason": reason,
-            "patch": json.dumps(patch or {}, sort_keys=True, default=str),
-            "note": note,
-            "ts": datetime.fromtimestamp(seq / 1_000_000, UTC).replace(tzinfo=None),
-        }
-    )
+    """The event for the move from ``task`` to the inserted ``row``, and the wakeups.
+    ``source_class`` is set by a write Loom itself makes; a caller's transition leaves
+    the column at its default."""
+    event_row: TaskEventRow = {
+        "org": row["org"],
+        "inbox": row["inbox"],
+        "namespace": row["namespace"],
+        "task_id": row["task_id"],
+        "seq": seq,
+        "event": event,
+        "from_status": str(task.get("status") or ""),
+        "to_status": str(row["status"]),
+        "actor": actor,
+        "agent": agent,
+        "from_subject": row.get("from_subject") or "",
+        "fence": int(row.get("fence") or 0),
+        "version": seq,
+        "reason": reason,
+        "patch": json.dumps(patch or {}, sort_keys=True, default=str),
+        "note": note,
+        "ts": datetime.fromtimestamp(seq / 1_000_000, UTC).replace(tzinfo=None),
+    }
+    if source_class:
+        event_row["source_class"] = source_class
+    await repo.insert_event(event_row)
     task_wakeups.notify(
         task_wakeups.inbox_key(row["org"], row["inbox"]),
         task_wakeups.poster_key(row["org"], row.get("from_subject") or ""),

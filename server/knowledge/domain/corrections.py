@@ -36,8 +36,13 @@ RESUMED_PLAN_STATES: frozenset[str] = frozenset({"awaiting_review", "partly_appl
 
 # The review calls a caller may make on a correction, by state: op's last word -> the
 # states it is offered in. Whoever reads a correction, its opener or an admin of the
-# namespace, may make each one.
-_REVIEW_ACTIONS: dict[str, frozenset[str]] = {"cancel": frozenset({"open"})}
+# namespace, may make each one. `cancel` is also offered on a closed correction whose
+# plan is in one of `RESUMED_PLAN_STATES`: there it rejects the plan. `apply` accepts
+# such a plan and is offered in no other state, and only to a caller who may accept it.
+_REVIEW_ACTIONS: dict[str, frozenset[str]] = {
+    "cancel": frozenset({"open"}),
+    "apply": frozenset(),
+}
 # The host's own steps, in the same form. The opener alone makes them, and a result is
 # final: a closed or cancelled correction takes neither.
 _HOST_STEPS: dict[str, frozenset[str]] = {
@@ -46,7 +51,8 @@ _HOST_STEPS: dict[str, frozenset[str]] = {
 }
 
 STAGE_NAME_PATTERN = r"^[A-Za-z0-9._:-]{1,64}$"
-# The results a host closes a correction with; none of them needs a change plan.
+# The results a host closes a correction with and no change plan; a correction that
+# ends in a plan is closed `awaiting_review` (`correction_plan.RESULT`).
 RESULTS: tuple[str, ...] = ("no_correction_needed", "evidence_unavailable", "budget_exhausted")
 MAX_OUTPUTS = 10  # not a setting: the bound of one stage's output references
 MAX_LABEL_CHARS = 200  # not a setting: an external source's name, not its text
@@ -70,11 +76,13 @@ ID_PATTERN = r"^cor-[0-9a-f]{20}-[0-9]{2}$"
 
 class CorrectionRefused(ValueError):
     """The request breaks a correction rule; the message says which. `reason` is the
-    refusal's code, '' when the message alone says it."""
+    refusal's code, '' when the message alone says it. `item` is the name of the plan
+    item the refusal is about, '' when it is about none."""
 
-    def __init__(self, message: str, *, reason: str = "") -> None:
+    def __init__(self, message: str, *, reason: str = "", item: str = "") -> None:
         super().__init__(message)
         self.reason = reason
+        self.item = item
 
 
 def writer_lease_name(org: str) -> str:
@@ -104,16 +112,18 @@ def check_inputs(refs: list[str]) -> None:
     if len(set(refs)) != len(refs):
         raise CorrectionRefused("an input is named twice")
     for ref in refs:
-        _check_ref(ref, "input")
+        check_ref(ref, "input")
 
 
-def _check_ref(ref: str, what: str) -> None:
+def check_ref(ref: str, what: str) -> None:
+    """Refuses `ref` unless it is a reference of one of the six kinds; `what` names it
+    in the refusal."""
     kind, ident = split_ref(ref)
     if kind not in KINDS or not ident or len(ident) > MAX_REF_CHARS:
         raise CorrectionRefused(
             f"{what} {ref[:40]!r} is not <kind>:<identifier> with kind one of {', '.join(KINDS)}"
         )
-    if kind == "memory" and not _is_uuid(ident):
+    if kind == "memory" and not is_uuid(ident):
         raise CorrectionRefused(f"{what} {ref[:60]!r} names no memory id")
     if kind == "report" and len(ident) > MAX_REPORT_ID_CHARS:
         raise CorrectionRefused(f"{what} {ref[:40]!r} names no report id")
@@ -128,9 +138,9 @@ def check_stage_refs(inspected: list[str], outputs: list[str]) -> None:
     if len(outputs) > MAX_OUTPUTS:
         raise CorrectionRefused(f"a stage names at most {MAX_OUTPUTS} outputs")
     for ref in inspected:
-        _check_ref(ref, "inspected reference")
+        check_ref(ref, "inspected reference")
     for ref in outputs:
-        _check_ref(ref, "output")
+        check_ref(ref, "output")
 
 
 _REVISION_SUFFIX = re.compile(r"(.+)@([0-9]{1,20})", re.DOTALL)
@@ -177,7 +187,7 @@ def stripped_address(address: str) -> str:
     return urlunsplit((scheme, netloc, parts.path, "", ""))
 
 
-def _is_uuid(ident: str) -> bool:
+def is_uuid(ident: str) -> bool:
     try:
         return str(uuid.UUID(ident)) == ident
     except ValueError:
@@ -231,12 +241,29 @@ def interrupted(state: str, updated_at: datetime, max_idle_s: int, now: datetime
     return state == "open" and (now - updated_at).total_seconds() > max_idle_s
 
 
-def actions(row: dict[str, Any]) -> tuple[list[str], dict[str, str]]:
+def decidable(row: dict[str, Any]) -> bool:
+    """Whether the correction's plan still takes a reviewer's decision."""
+    return row.get("plan_state", "") in RESUMED_PLAN_STATES
+
+
+def actions(row: dict[str, Any], accept_refusal: str = "") -> tuple[list[str], dict[str, str]]:
     """(the review calls offered on the correction now, the reason code of each one that
     is not), each named by its op's last word. A host's own steps are never listed: they
-    are the opener's while the correction is open."""
-    offered = [name for name, states in _REVIEW_ACTIONS.items() if row["state"] in states]
+    are the opener's while the correction is open. `apply` is offered while the plan
+    takes a decision and `accept_refusal`, the reason this caller may not accept it, is
+    empty; that reason is served otherwise, and `state` for a plan that takes none."""
+    plan_open = decidable(row)
+    accepts = plan_open and not accept_refusal
+    offered = [
+        name
+        for name, states in _REVIEW_ACTIONS.items()
+        if row["state"] in states
+        or (name == "cancel" and plan_open)
+        or (name == "apply" and accepts)
+    ]
     refused = {name: "state" for name in _REVIEW_ACTIONS if name not in offered}
+    if plan_open and accept_refusal:
+        refused["apply"] = accept_refusal
     return offered, refused
 
 
@@ -317,13 +344,14 @@ def with_stage(row: dict[str, Any], stage: dict[str, Any]) -> dict[str, Any]:
     return changed
 
 
-def takes_result(row: dict[str, Any], result: str) -> bool:
+def takes_result(row: dict[str, Any], result: str, *, same_plan: bool = True) -> bool:
     """Whether the correction is closed with `result` now. False when it is closed with
     that result already: a retry is answered. Refuses (`state`) a correction closed
-    with another result and a cancelled one: a result is final."""
+    with another result and a cancelled one: a result is final. `same_plan` is whether
+    a close that carries a plan carries the stored one: another plan is another result."""
     if row["state"] in _HOST_STEPS["close"]:
         return True
-    if row["state"] == "closed" and row["result"] == result:
+    if row["state"] == "closed" and row["result"] == result and same_plan:
         return False
     raise CorrectionRefused(f"a {row['state']} correction takes no result", reason="state")
 

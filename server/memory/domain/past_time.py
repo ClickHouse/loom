@@ -109,6 +109,21 @@ def world_start(row: HeldVersion) -> tuple[datetime, StartBasis]:
     return as_aware_utc(row.created_at), "first_write"
 
 
+def is_correction(source_trace: str) -> bool:
+    """Whether a version is a bounded correction: its `source_trace` starts `amend:`."""
+    return source_trace.startswith(_CORRECTION)
+
+
+def retirement_time(version: int, invalid_at: datetime | None) -> datetime | None:
+    """When the retirement a version records took effect; None when it records none.
+    A retirement is dated at or after its own stamp. A later write of a retired key
+    carries the key's `invalid_at` forward, older than the write's stamp: that write
+    records no retirement."""
+    if invalid_at is None or _second_ns(invalid_at) + _SECOND_NS <= version:
+        return None
+    return as_aware_utc(invalid_at)
+
+
 def _counts(row: HeldVersion, record_ns: int) -> bool:
     """A version counts at K once it is stamped and, for a retirement, once it happened.
     A judged retirement is stamped one above the version it retires, whenever it is
@@ -220,7 +235,7 @@ def decide[R: HeldVersion](
     for row in live:
         start = world_start(row)[0]
         end = None if row.valid_to is None else as_aware_utc(row.valid_to)
-        if row.source_trace.startswith(_CORRECTION):
+        if is_correction(row.source_trace):
             if end is not None and start <= asked < end:
                 return state(row, last_delete)
             continue
@@ -263,3 +278,47 @@ def list_served_statuses(
     if not include_proposed:
         hidden.add("proposed")
     return tuple(s for s in _STATUSES if s not in hidden)
+
+
+ChangeKind = Literal["added", "revised", "retired", "deleted", "restored"]
+CHANGE_KINDS: tuple[ChangeKind, ...] = ("added", "revised", "retired", "deleted", "restored")
+# The statuses of a version that is in force: `change_kind` and its statement both take
+# this set.
+CHANGE_LIVE_STATUSES = ("active", "conflicted")
+
+
+def change_kind(
+    *,
+    before_status: str | None,
+    before_deleted: bool,
+    after_status: str,
+    after_deleted: bool,
+    deleted_between: bool,
+) -> ChangeKind:
+    """How a key changed between two record times, from its newest counted version at
+    each. `before_status` is None for a key with no counted version at the earlier
+    time; `deleted_between` says a delete newer than the before version counts at the
+    later time. A version is live when it is not a delete and its status is `active`
+    or `conflicted`. The first test that holds decides:
+
+    1. the after version is a delete: `deleted`, also for a key written and deleted
+       between the two times;
+    2. no counted version at the earlier time: `added`;
+    3. the after version is live and the before version is a delete, or a delete lies
+       between them: `restored`;
+    4. the after version is live and the before version is not: `added`;
+    5. the before version is live and the after version is not: `retired`;
+    6. otherwise `revised`."""
+    if after_deleted:
+        return "deleted"
+    if before_status is None:
+        return "added"
+    after_live = after_status in CHANGE_LIVE_STATUSES
+    before_live = not before_deleted and before_status in CHANGE_LIVE_STATUSES
+    if after_live and (before_deleted or deleted_between):
+        return "restored"
+    if after_live and not before_live:
+        return "added"
+    if before_live and not after_live:
+        return "retired"
+    return "revised"

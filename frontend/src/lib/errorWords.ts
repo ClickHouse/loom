@@ -49,6 +49,7 @@ export const ERROR_CODE_PREFIXES: Record<string, string> = {
   UNSUPPORTED_FILE: "Loom can't read this file type:",
   IDEMPOTENT_CONFLICT: "This request key was already used for a different request:",
   BLACKLISTED: "Blocked by a privacy filter:",
+  CHECKS_REQUIRED: "Held by a required regression suite:",
   BLOB_GONE: "The original file is no longer stored, so it can't be downloaded or extracted:",
   RATE_LIMITED: "Over a limit for now:",
   OVERLOADED: "Loom is busy right now:",

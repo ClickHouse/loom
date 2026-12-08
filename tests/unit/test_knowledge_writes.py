@@ -314,3 +314,38 @@ def test_a_native_source_document_carries_its_link_and_date(
     # A copy whose turn names the link itself keeps the one it named.
     named = _synced(monkeypatch, opaque, extra_metadata={"source_link": ""})
     assert named["source_link"] == ""
+
+
+def test_an_erased_documents_write_requests_an_index_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write whose document an erasure removed deletes its chunks, and its index
+    rows went in first: the namespace's index is asked to be built again, after the
+    delete, so the write's vectors do not outlive the erasure there. Fails when the
+    request is missing or is made for a write that failed for another reason."""
+    from server.knowledge.app import chunk_writes
+    from server.knowledge.store.pg_documents import DocumentErased
+
+    done: list[tuple[str, ...]] = []
+
+    async def delete_versions(org: str, namespace: str, own: Any) -> None:
+        done.append(("delete", org, namespace))
+
+    async def retire_versions(org: str, namespace: str, own: Any, **kw: Any) -> None:
+        done.append(("retire", org, namespace))
+
+    async def reset_after_erasure(org: str, namespace: str) -> None:
+        done.append(("reset", org, namespace))
+
+    monkeypatch.setattr(knowledge_repo, "delete_versions", delete_versions)
+    monkeypatch.setattr(knowledge_repo, "retire_versions", retire_versions)
+    monkeypatch.setattr(chunk_writes, "reset_after_erasure", reset_after_erasure)
+    own, now = [("doc://a", 7)], datetime(2026, 1, 1)
+
+    asyncio.run(kh._drop_own_chunks("o", "docs", own, DocumentErased(), now, "m"))
+    assert done == [("delete", "o", "docs"), ("reset", "o", "docs"), ("retire", "o", "docs")]
+
+    # any other refusal retires the chunks and requests nothing
+    del done[:]
+    asyncio.run(kh._drop_own_chunks("o", "docs", own, RuntimeError("no"), now, "m"))
+    assert done == [("retire", "o", "docs")]

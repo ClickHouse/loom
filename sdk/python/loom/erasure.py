@@ -16,11 +16,6 @@ if TYPE_CHECKING:
 
 
 class ErasureClient:
-    # Erasure runs inline server-side and can take 30-90s; raise the
-    # client timeout above the default so the common path returns the
-    # actual outcome instead of a misleading ReadTimeout.
-    _ERASURE_TIMEOUT_S = 120.0
-
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
@@ -40,11 +35,7 @@ class ErasureClient:
             "requester": requester,
             "urgency": urgency,
         }
-        return await self._agent.transport.post(
-            "/v1/erasure.request",
-            payload,
-            timeout_s=self._ERASURE_TIMEOUT_S,
-        )
+        return await self._agent.transport.post("/v1/erasure.request", payload)
 
     async def request_user_id(
         self,
@@ -105,7 +96,6 @@ class ErasureClient:
                 "include_tombstoned": include_tombstoned,
                 "section_limit": section_limit,
             },
-            timeout_s=self._ERASURE_TIMEOUT_S,
         )
 
     async def export_user_id(
