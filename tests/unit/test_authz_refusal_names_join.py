@@ -44,7 +44,7 @@ NO_WRITE_HOW = (
 # A write that is not a member's own needs a maintainer's grant, which a reader's join does not give.
 MAINTAINER_HINT = (
     " This is a repository namespace: unless it is closed, ask its maintainers for maintainer "
-    "access from the dashboard's Repositories page or with namespace.join and role admin."
+    "access with namespace.join and role admin."
 )
 # A delegated token is admitted through its creator, whose join is the remedy: a reader's, or
 # where only a maintainer's grant admits the call, a request for maintainer access.
@@ -54,8 +54,7 @@ CREATOR_JOIN = (
 )
 CREATOR_ASK = (
     "unless it is closed, the account that created this token can ask its maintainers for "
-    "maintainer access from the dashboard's Repositories page or with namespace.join and role "
-    "admin."
+    "maintainer access with namespace.join and role admin."
 )
 # The grant read the plane fixture replaces, for a test that reads through inheritance.
 _LOOKUP_GRANT = authz._lookup_grant
@@ -494,46 +493,93 @@ async def test_flat_viewer_refused_on_a_repository_names_the_join(plane) -> None
 
 
 _UNCOVERED = f"principal 'someone@x' cannot access {ORG}/{CODE_NS} (JWT namespaces + no grant)."
+_CAPPED_WRITE = (
+    f"this token's claim on {ORG}/{CODE_NS} goes no further than the grant held there, which "
+    "does not allow WRITER. An admin of the namespace can raise the grant."
+)
+# A flat token that names the repository, whose write claim leaves it out.
+_NO_WRITE_CLAIM = AuthInfo(
+    subject="someone@x",
+    org=ORG,
+    namespaces=(CODE_NS,),
+    write_namespaces=("personal",),
+    roles=(Role.VIEWER,),
+    is_service_account=False,
+)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("auth", "member_op", "said"),
+    ("auth", "member_op", "said", "reader_admits"),
     [
-        pytest.param(_flat_viewer(), False, f"{_UNCOVERED}{MAINTAINER_HINT}", id="uncovered"),
+        pytest.param(
+            _flat_viewer(), False, f"{_UNCOVERED}{MAINTAINER_HINT}", False, id="uncovered"
+        ),
         pytest.param(
             _flat_viewer(),
             True,
-            f"{_UNCOVERED}{MAINTAINER_HINT}",
+            f"{_UNCOVERED}{authz._JOIN_HINT}",
+            True,
             id="uncovered-member-write",
         ),
         pytest.param(
             _flat_viewer(CODE_NS),
             True,
-            f"this token's claim on {ORG}/{CODE_NS} goes no further than the grant held there, "
-            "which does not allow WRITER. An admin of the namespace can raise the grant."
-            f"{authz._JOIN_HINT}",
+            f"{_CAPPED_WRITE}{authz._JOIN_HINT}",
+            True,
             id="capped-member-write",
+        ),
+        pytest.param(
+            _NO_WRITE_CLAIM,
+            True,
+            f"{_CAPPED_WRITE}{MAINTAINER_HINT}",
+            False,
+            id="capped-member-write-outside-the-write-claim",
         ),
     ],
 )
 async def test_a_write_on_a_repository_names_the_grant_that_admits_it(
-    plane, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, member_op: bool, said: str
+    plane,
+    monkeypatch: pytest.MonkeyPatch,
+    auth: AuthInfo,
+    member_op: bool,
+    said: str,
+    reader_admits: bool,
 ) -> None:
-    """A reader's join admits a member's own write only where the token's claim reaches the
-    repository (`member_writes`); any other write needs a maintainer's grant, so the refusal
-    names a request for maintainer access."""
+    """A reader's join admits a member's own write wherever the token itself may write there
+    (`write_ceiling`): a primary flat token's role holds anywhere unless its write claim
+    leaves the repository out. Any other write needs a maintainer's grant, so the refusal
+    names a request for maintainer access. A reader's grant then admits the call exactly
+    where the hint named the join."""
+    joined = False
 
     async def _cap(auth: AuthInfo, org: str, ns: str) -> int | None:
-        return 0 if auth.namespaces == (CODE_NS,) else None
+        if CODE_NS not in auth.namespaces:
+            return None
+        return grant_rank("viewer") if joined else 0
 
-    monkeypatch.setattr(authz, "claim_cap", _cap)
-    with pytest.raises(PermissionError) as ei:
+    async def _grant(*_a: object) -> Role | None:
+        return Role.VIEWER if joined else None
+
+    async def _call() -> None:
         if member_op:
             await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
         else:
             await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=CODE_NS)
+
+    monkeypatch.setattr(authz, "claim_cap", _cap)
+    monkeypatch.setattr(authz, "_lookup_grant", _grant)
+    with pytest.raises(PermissionError) as ei:
+        await _call()
     assert str(ei.value) == said
+
+    joined = True
+    if reader_admits:
+        await _call()
+        assert member_writes.admitted_as_code_member()
+    else:
+        with pytest.raises(PermissionError):
+            await _call()
 
 
 @pytest.mark.asyncio

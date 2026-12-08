@@ -449,10 +449,13 @@ def _claims_refusal(
     # Be specific so the failing gate is visible to debug clients. A caller holding a grant
     # there is a member already, so these refusals do not tell them to join: their remedy is
     # a raised grant, which an admin gives directly or by approving their request for it.
-    # A reader's join admits a read, and a member's own write where the claim reaches the
-    # repository (`member_writes`); any other call needs a maintainer's grant.
+    # A reader's join admits a read, and a member's own write the token itself may make there
+    # (`member_writes` checks `write_ceiling`); any other call needs a maintainer's grant.
+    from server.auth.delegation import write_ceiling
+
     is_read = required_role.value <= Role.VIEWER.value
-    join = _JOIN_HINT if is_read or member_write else _MAINTAINER_HINT
+    reader = is_read or (member_write and write_ceiling(auth, org, namespace) is not None)
+    join = _JOIN_HINT if reader else _MAINTAINER_HINT
     if capped:
         # The grant step above admits on the grant alone, so raising it is the whole remedy.
         return _refused(
@@ -472,15 +475,14 @@ def _claims_refusal(
             f"grant, which does not allow {required_role.name}. {_RAISE_GRANT}"
         )
     if not covered:
-        # An end user's grant comes from an admin: the join ops are not open to it. The member
-        # rule refuses a claim that leaves the repository out: a reader's join admits a read.
+        # An end user's grant comes from an admin: the join ops are not open to it.
         return _refused(
             f"principal {auth.subject!r} cannot access {org}/{namespace} "
             f"(JWT namespaces + no grant)",
             org,
             namespace,
             offer_join=not principal_id(auth.subject, USER),
-            hint=_JOIN_HINT if is_read else _MAINTAINER_HINT,
+            hint=join,
         )
     # No live grant is held here, and a claim that names the namespace has no row there (`cap`
     # is None). A `*` claim's subject may hold a pending request or a revoked grant there,
@@ -877,7 +879,9 @@ def _scoped_refusal(
             org,
             namespace,
             offer_join=live is None and own.value >= required_role.value,
-            hint=_JOIN_HINT if required_role.value <= Role.VIEWER.value else _MAINTAINER_HINT,
+            # Reached on a repository above viewer only (`_code_namespace_read`), and not for a
+            # member's write, which the branch above takes.
+            hint=_MAINTAINER_HINT,
         )
     if own is None and auth.effective_role(org, namespace) is not None:
         member_repo = member_write and _is_code_namespace(org, namespace)
@@ -1088,9 +1092,11 @@ _JOIN_HINT = (
     " This is a repository namespace: join it from the dashboard's Repositories page, "
     "or call code.repos to see what you can join."
 )
+# The request is named as namespace.join, which replaces a request waiting there: the
+# dashboard offers it only with none waiting, and on a repository's primary branch.
 _MAINTAINER_HINT = (
     " This is a repository namespace: unless it is closed, ask its maintainers for maintainer "
-    "access from the dashboard's Repositories page or with namespace.join and role admin."
+    "access with namespace.join and role admin."
 )
 
 
@@ -1101,8 +1107,7 @@ def _creator_join_hint(reader: bool) -> str:
     how = (
         "join it from the dashboard's Repositories page or with namespace.join and role viewer"
         if reader
-        else "ask its maintainers for maintainer access from the dashboard's Repositories page "
-        "or with namespace.join and role admin"
+        else "ask its maintainers for maintainer access with namespace.join and role admin"
     )
     return (
         " This is a repository namespace: unless it is closed, the account that created this "
