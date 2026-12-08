@@ -409,14 +409,18 @@ async def test_directory_state_reads_the_callers_grants_in_any_case(monkeypatch)
     }
 
 
+DOCS = "code-clickhouse-docs"  # an entry the inheriting account holds no row on
+
+
 def _wire_inheriting_account(
     monkeypatch, *, map_fails: bool = False, account_fails: bool = False
 ) -> list[str]:
     """Configured entries and a fake directory for an inheriting account `sa:bot` whose
     row lives in ORG and whose creator `ann` holds viewer on every ORG entry. The account
-    holds a writer grant on BRANCH and a request on MASTER; PRIVATE's directory row and the
-    classification snapshot (on `snap`) restrict. With `account_fails`, the account-row
-    read itself fails. Returns the orgs the account row is read in."""
+    holds a writer grant on BRANCH, a request on MASTER and nothing on DOCS; PRIVATE's
+    directory row and the classification snapshot (on `snap`) restrict. With
+    `account_fails`, the account-row read itself fails. Returns the orgs the account row
+    is read in."""
     import server.code.domain.index.repos as repos
     import server.core.ch as ch_mod
     import server.core.grant_cache as grant_cache
@@ -428,7 +432,7 @@ def _wire_inheriting_account(
     monkeypatch.setattr(
         repos,
         "configured_repos",
-        lambda: [_cfg(MASTER), _cfg(BRANCH), _cfg(PRIVATE), _cfg(snap), other],
+        lambda: [_cfg(MASTER), _cfg(BRANCH), _cfg(DOCS), _cfg(PRIVATE), _cfg(snap), other],
     )
     monkeypatch.setattr(nc, "is_restricted_cached", lambda org, ns: ns == snap)
     row = {"visibility": "private", "requires_approval": 1, "kind": "code"}
@@ -455,7 +459,7 @@ def _wire_inheriting_account(
         if map_fails:
             raise RuntimeError("grants table unreachable")
         # "code-other" here is a namespace of ORG named like the other org's entry.
-        ranks = dict.fromkeys([MASTER, BRANCH, PRIVATE, snap, "code-other"], 1)
+        ranks = dict.fromkeys([MASTER, BRANCH, DOCS, PRIVATE, snap, "code-other"], 1)
         return grant_cache.GrantMap(ranks=ranks if (org, subject) == (ORG, "ann") else {})
 
     async def _unreadable(org: str, *_a: Any, **_k: Any) -> None:
@@ -506,26 +510,26 @@ async def test_directory_state_reads_an_inheriting_account_through_its_creator(
     monkeypatch, token_kw: dict[str, str], asked_orgs: list[str], inherited: bool
 ) -> None:
     """A service account that inherits its creator's grants holds the creator's live role
-    on an entry where it holds no grant of its own, a request of its own included, as the
-    gate's grant read (`authz._lookup_grant`) gives it, and its own where it holds one; not
-    on a repository its directory row or the classification snapshot restricts, where the
-    gate reads no inheritance, nor on another org's entry from a same-named namespace of
-    its own org. It reads the account row in each entry's org, as the gate does, so an
-    org-wide (`*`) token inherits too. The gate, handed that role, admits a token whose
-    claim leaves the repository out. A delegated token reads as its creator, whose gate
-    reads no inheritance (`authz._check_delegated`), so it gains nothing more."""
+    on an entry where it holds no active grant of its own, a request of its own included,
+    as the gate's grant read (`authz._lookup_grant`) gives it, and its own where it holds
+    one; not on a repository its directory row or the classification snapshot restricts,
+    where the gate reads no inheritance, nor on another org's entry from a same-named
+    namespace of its own org. Its standing stays its own rows. It reads the account row in
+    each entry's org, as the gate does, so an org-wide (`*`) token inherits too. The gate,
+    handed that role, admits a token whose claim leaves the repository out. A delegated
+    token reads as its creator, whose gate reads no inheritance (`authz._check_delegated`),
+    so it gains nothing more."""
     asked = _wire_inheriting_account(monkeypatch)
     token = _sa_token(**token_kw)
     state = await repos_mod._repo_directory_state(token)
     assert asked == asked_orgs
     assert state.roles == {
         (ORG, BRANCH): "writer",
-        **({(ORG, MASTER): "viewer"} if inherited else {}),
+        **({(ORG, MASTER): "viewer", (ORG, DOCS): "viewer"} if inherited else {}),
     }
-    assert state.standing == {
-        (ORG, BRANCH): "member",
-        (ORG, MASTER): "member" if inherited else "pending",
-    }
+    # The standing stays the account's own rows: a `member` status on DOCS would read in
+    # the dashboard as a row of its own, capping a token that names it.
+    assert state.standing == {(ORG, BRANCH): "member", (ORG, MASTER): "pending"}
     if not inherited:
         return
 

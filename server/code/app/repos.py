@@ -291,11 +291,11 @@ _KeySet = set[tuple[str, str]]
 
 class _DirectoryState(NamedTuple):
     """The listing's one directory read, per configured (org, namespace): the resolved join
-    policy, the directory row's kind, the caller's standing (`member` or `pending`; absent,
-    none), the caller's role as the listing read it (`_known_grant_kw`), the entries that
-    HAVE an active admin (None when any directory read but the account row's failed, which
-    the caller renders as "maintained"), and the entries whose directory row says
-    `restricted` (`_is_restricted` reads the entry too)."""
+    policy, the directory row's kind, the caller's standing from its own rows (`member` or
+    `pending`; absent, none), the caller's role as the listing read it (`_known_grant_kw`),
+    the entries that HAVE an active admin (None when any directory read but the account
+    row's failed, which the caller renders as "maintained"), and the entries whose
+    directory row says `restricted` (`_is_restricted` reads the entry too)."""
 
     policies: _Keyed
     kinds: _Keyed
@@ -451,7 +451,7 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
             # One person may hold rows under several spellings. As the gate's own read
             # (`authz.grant_role_for`), the active row whose role ranks highest by its exact
             # name counts, read as `authz.grant_role` reads it; any grant outranks a request.
-            # Only `active` grants and `pending` requests count (`LIVE_GRANT`).
+            # Of the unrevoked rows, only `active` grants and `pending` requests count.
             ranks: dict[tuple[str, str], int] = {}
             for g in grants:
                 key = (str(g["org"]), str(g["namespace"]))
@@ -468,7 +468,7 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
             # A delegated token reads as its creator already, whose gate reads no further
             # inheritance (`authz._check_delegated`).
             if org and not str(getattr(auth, "creator", "") or ""):
-                await _read_inherited(org, subject, keys, restricted_rows, roles, standing)
+                roles.update(await _inherited_roles(org, subject, keys, roles, restricted_rows))
         # Set only once the grants are read: a non-None `maintained` tells the
         # gate the listing read them, so a failed read must leave it None and
         # the gate reads each grant for itself.
@@ -478,22 +478,24 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     return _DirectoryState(policies, kinds, standing, roles, maintained, frozenset(restricted_rows))
 
 
-async def _read_inherited(
+async def _inherited_roles(
     org: str,
     subject: str,
     keys: list[tuple[str, str]],
+    own: Collection[tuple[str, str]],
     restricted_rows: _KeySet,
-    roles: _Keyed,
-    standing: _Keyed,
-) -> None:
-    """Fill `roles` and `standing` for each entry the token's `org` reaches (every
-    configured org for an org-wide `*` token) where a service account that inherits its
-    creator's grants (`service_accounts.inheriting_creator`) holds no active grant of its
-    own, from the creator's live one. As the gate (`authz._lookup_grant`), it reads the
-    account row in the entry's org; as the other listings' gate (`CachedGate`), it reads
-    the creator's cached grant map, where the gate's own read (`grant_role_for`) reads the
-    creator's grant row fresh. Not on a restricted entry (`_is_restricted`), whose check
-    reads no inheritance (`authz._check_restricted`)."""
+) -> _Keyed:
+    """The role a service account that inherits its creator's grants
+    (`service_accounts.inheriting_creator`) holds through its creator's live grant on each
+    entry the token's `org` reaches (every configured org for an org-wide `*` token) and
+    not in `own`, the entries where it holds an active grant of its own. As the gate
+    (`authz._lookup_grant`), it reads the account row in the entry's org; as the other
+    listings' gate (`CachedGate`), it reads the creator's cached grant map, where the
+    gate's own read (`grant_role_for`) reads the creator's grant row fresh. Not on a
+    restricted entry (`_is_restricted`), whose check reads no inheritance
+    (`authz._check_restricted`). The caller's standing is left to its own rows: the
+    dashboard reads a `member` or `pending` status as a row of the subject's, which caps
+    a token naming the namespace, as `authz.claim_cap` does."""
     from server.auth.service_accounts import inheriting_creator
     from server.core import grant_cache
 
@@ -501,16 +503,18 @@ async def _read_inherited(
     # account rows are read together.
     orgs = sorted({k[0] for k in keys if org in ("*", k[0])})
     creators = await asyncio.gather(*(inheriting_creator(o, subject) for o in orgs))
-    found = [(o, c) for o, c in zip(orgs, creators, strict=True) if c is not None]
-    maps = await asyncio.gather(*(grant_cache.grant_map(o, c) for o, c in found))
-    for (entry_org, _), creator_grants in zip(found, maps, strict=True):
-        for key in keys:
-            if key[0] != entry_org or key in roles or _is_restricted(restricted_rows, *key):
-                continue
-            role = rank_role(creator_grants.rank(key[1]) or 0)
-            if role is not None:
-                roles[key] = role.name.lower()
-                standing[key] = "member"
+    found = {o: c for o, c in zip(orgs, creators, strict=True) if c is not None}
+    creator_maps = await asyncio.gather(*(grant_cache.grant_map(o, c) for o, c in found.items()))
+    maps = dict(zip(found, creator_maps, strict=True))
+    inherited: _Keyed = {}
+    for key in keys:
+        creator_grants = maps.get(key[0])
+        if creator_grants is None or key in own or _is_restricted(restricted_rows, *key):
+            continue
+        role = rank_role(creator_grants.rank(key[1]) or 0)
+        if role is not None:
+            inherited[key] = role.name.lower()
+    return inherited
 
 
 async def _maintained_entries(ch: Any, keys: list[tuple[str, str]]) -> _KeySet:
