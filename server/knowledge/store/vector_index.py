@@ -317,12 +317,15 @@ CANDIDATES = (
 )
 # The build's own reads search for a vector the index stores, named by its key. The
 # statement takes the vector itself, as a scalar subquery ClickHouse evaluates before
-# it reads the graph, so no vector passes through the process. A key that left the
-# index since it was sampled fails the statement.
+# it reads the graph, so no vector passes through the process. The subquery is an
+# aggregate, so it has a value on a table that holds no such row and ClickHouse can
+# analyze the statement there: an empty vector. A key that left the index since it was
+# sampled therefore fails the statement at the first row it compares: a stored vector
+# and an empty one differ in size.
 _OF_KEY = "({of_uri:String}, {of_idx:UInt32}, {of_v:UInt64})"
 _STORED_VECTOR = (
-    "(SELECT CAST(embedding AS Array(Float32)) FROM loom.chunk_vectors "
-    f"WHERE {_OF_INDEX} AND ({_KEY}) = {_OF_KEY} LIMIT 1)"
+    "(SELECT any(CAST(embedding AS Array(Float32))) FROM loom.chunk_vectors "
+    f"WHERE {_OF_INDEX} AND ({_KEY}) = {_OF_KEY})"
 )
 # The candidate statement with the stored vector as its reference.
 CANDIDATES_OF_STORED = f"WITH {_STORED_VECTOR} AS q {CANDIDATES.replace(_REFERENCE, 'q')}"

@@ -1326,9 +1326,14 @@ def test_the_nearest_keys_are_the_live_candidates_each_once_without_the_own_chun
     assert [(r["source_uri"], r["doc_version"], r["retired"]) for r in sent] == [
         (r["source_uri"], r["doc_version"], r["retired"]) for r in flagged
     ]
-    # A key the index does not hold fails the statement: there is no vector to search.
-    with pytest.raises(AssertionError, match="Scalar subquery returned empty result"):
-        ch.run(repo.NEAREST_KEYS, **asked, of_uri="doc://gone", of_idx=0, of_v=1, c=160, k=20)
+    # A key the index does not hold fails the statement: its vector reads as an empty
+    # one, which no stored vector can be compared with.
+    gone = {"of_uri": "doc://gone", "of_idx": 0, "of_v": 1, "c": 160, "k": 20}
+    with pytest.raises(AssertionError, match="must have equal sizes"):
+        ch.run(repo.NEAREST_KEYS, **asked, **gone)
+    # With no row to compare, the statement is sound and returns nothing: ClickHouse
+    # analyzes it on a table that holds no row of the key.
+    assert ch.run(repo.NEAREST_KEYS, **{**asked, "ns": "none", "idx": ["none"]}, **gone) == []
     # So a check reads how many of the keys it kept the namespace's index holds: a key
     # in two rows once, and not one of another namespace, model or version.
     kept = [("doc://a", 0, 1), ("doc://c", 0, 1), ("doc://c", 0, 2), ("doc://other", 0, 1)]
@@ -1456,7 +1461,8 @@ def test_the_recall_check_filters_the_rows_the_candidate_statement_returned() ->
     assert after_scope == "ORDER BY distance ASC LIMIT {c:UInt32}"
     # The build's read is that statement with a stored vector as its reference, taken
     # by a scalar subquery: the text after the reference is the candidate statement's.
-    head, reference = "WITH (SELECT CAST(embedding AS Array(Float32)) ", "{q:Array(Float32)}"
+    # The subquery is an aggregate, which has a value where no row holds the key.
+    head, reference = "WITH (SELECT any(CAST(embedding AS Array(Float32))) ", "{q:Array(Float32)}"
     assert repo.CANDIDATES_OF_STORED.startswith(head)
     assert repo.CANDIDATES_OF_STORED.endswith(") AS q " + repo.CANDIDATES.replace(reference, "q"))
     assert reference not in repo.NEAREST_KEYS and reference not in repo.EXACT_NEIGHBOURS
