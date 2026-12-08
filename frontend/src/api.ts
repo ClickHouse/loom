@@ -620,6 +620,9 @@ export interface Coverage {
   complete: boolean;
   /** The kinds the answer speaks for: memory alone on a read of content. */
   kinds?: CoverageKind[];
+  /** What in the answer is today's and not of the time asked: `ranking`, `vectors` and
+   *  `access` on a search. Naming them leaves `complete` as it is. */
+  todays?: string[];
   gaps: CoverageGap[];
   /** The block in one line. */
   summary: string;

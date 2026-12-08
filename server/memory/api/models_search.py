@@ -13,9 +13,11 @@ from pydantic import (
     model_validator,
 )
 
+from server.core.past_time import Coverage
 from server.memory.api.models_common import MemoryType, _Identity
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState, compared
+from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import ChunkRef
 from server.memory.domain.use_guidance import UseGuidance
@@ -445,14 +447,18 @@ class MemorySearchInput(BaseModel):
     # on deep/quality calls or a weak-result fallback. An explicit True opts in;
     # hyde=False forces vector-only.
     hyde: bool = True
-    # As-of replay filter (coalesce(valid_at, created_at) <= as_of), denormalized
-    # onto memory_embeddings so vector_search applies it without joining loom.memory.
+    # Record time: search the text that was recorded at that instant, from the version
+    # history of the addressed namespace, with a `coverage` block. None = what is held now.
+    known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # World time: among the versions held at `known_as_of` (now when it is not sent),
+    # keep the hits whose content held on that date. None = no world-time question.
     as_of: datetime | None = None
-    # Which time axis `as_of` replays: "valid_time" (default; what was true as of
-    # then) or "knowledge_time" (what loom had learned by then — created_at only,
-    # ignoring valid_at; the incremental-ingest knowledge cutoff). No effect when
-    # as_of is unset.
+    # "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with
+    # `known_as_of` (422 AS_OF_AMBIGUOUS). No effect when `as_of` is unset.
     as_of_basis: Literal["valid_time", "knowledge_time"] = "valid_time"
+    # With a time field: drop a hit whose world start was not stated by its writer (the
+    # coverage counts it). Refused without a time field.
+    stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Internal: 1 inside a pass memory.search re-entered itself (the iterative retry, a
     # read-your-writes re-read after the first pass); such a pass never re-enters again.
     _pass_depth: int = 0
@@ -496,6 +502,20 @@ _USAGE_FIELDS: tuple[str, ...] = (
     "evidence_count",
     "acted_count",
     "pinned",
+)
+
+
+# The hit fields only a search at another time carries.
+_PAST_TIME_HIT_FIELDS: tuple[str, ...] = (
+    "matched_on",
+    "recorded_at",
+    "actor",
+    "valid_from",
+    "valid_to",
+    "valid_basis",
+    "since",
+    "status_dated",
+    "withheld",
 )
 
 
@@ -544,6 +564,10 @@ class _MemorySearchHit(BaseModel):
         # The successor rides only on a superseded hit.
         for name in ("superseded_by", "superseded_at"):
             if getattr(self, name, None) is None:
+                data.pop(name, None)
+        # What a hit of a search at another time says about the version it serves.
+        if self.matched_on is None:
+            for name in _PAST_TIME_HIT_FIELDS:
                 data.pop(name, None)
         # The fields the handler elided for this response
         # (`explanation` / `score_components` above the excerpt k without
@@ -688,9 +712,33 @@ class _MemorySearchHit(BaseModel):
     status: str = ""
     # On a `status='superseded'` hit served under
     # `include_superseded`, the successor's memory_key (its id when that row
-    # is gone) and the retirement instant. Off the wire otherwise.
+    # is gone) and the retirement instant. Off the wire otherwise. On a hit of a
+    # search at another time, `superseded_at` is when the key's next version was
+    # committed.
     superseded_by: str | None = None
     superseded_at: str | None = None
+    # The fields below ride only on a hit of a search at another time, where
+    # `version`, `status` and `source_class` describe the version served.
+    # How the version was found: by its stored `vector` (text unchanged since) or by
+    # the `words` of its text.
+    matched_on: Literal["vector", "words"] | None = None
+    # When the version served was committed.
+    recorded_at: datetime | None = None
+    # Who wrote the version served.
+    actor: str | None = None
+    # When the version's content starts to hold, and when it ends (null = open).
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    # Where `valid_from` came from: `stated` by the writer, the time the text is
+    # `anchor`ed to, or the key's `first_write`.
+    valid_basis: StartBasis | None = None
+    # `current` when the key's newest version has this content and status, else
+    # `changed`.
+    since: Literal["current", "changed"] | None = None
+    # False when the time the version's status took effect is not recorded.
+    status_dated: bool | None = None
+    # `refused` when the version's text matches a deletion: the hit carries no text.
+    withheld: Literal["refused"] | None = None
     version: int = 0
     # Exact decimal revision. Unknown revisions have no wire value or schema default.
     version_text: str = Field(default="", json_schema_extra=_omit_schema_default)
@@ -766,6 +814,9 @@ class MemorySearchOutput(BaseModel):
         data: dict[str, Any] = handler(self)
         if self.reinforcement is None:
             data.pop("reinforcement", None)
+        # `coverage` only on an answer to a request that sent a time field.
+        if self.coverage is None:
+            data.pop("coverage", None)
         return data
 
     @model_validator(mode="after")
@@ -778,6 +829,9 @@ class MemorySearchOutput(BaseModel):
     # The served hits in rank order, with the rows of `kinds_first` ahead on the first page;
     # empty when nothing passed the noise floor.
     results: list[_MemorySearchHit]
+    # What an answer for another time covers and what it may leave out; only on an
+    # answer to a request that sent a time field.
+    coverage: Coverage | None = None
     # What the search compared, of the `results` this output was built with: no code
     # for an `unlinked` hit, and for any other `code_state` the repository as indexed,
     # not the caller's checkout. '' when no hit names code.

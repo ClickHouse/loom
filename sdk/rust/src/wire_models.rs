@@ -2325,6 +2325,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
 /// Each operation whose answer carries the coverage block: the request fields
 /// that ask it for another time, and the answer field that holds the block.
 pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
+    ("memory.ask", &["known_as_of", "as_of"], "coverage"),
     ("memory.bulk_get", &["known_as_of", "as_of"], "coverage"),
     (
         "memory.get",
@@ -2333,11 +2334,13 @@ pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
     ),
     ("memory.get_by_id", &["known_as_of", "as_of"], "coverage"),
     ("memory.list", &["known_as_of", "as_of"], "coverage"),
+    ("memory.search", &["known_as_of", "as_of"], "coverage"),
     (
         "namespace.history_coverage",
         &["known_as_of", "as_of"],
         "coverage",
     ),
+    ("search.query", &["known_as_of", "as_of"], "coverage"),
 ];
 
 pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
@@ -4747,6 +4750,42 @@ impl MemoryGetInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySearchHitMatchedOn {
+    #[serde(rename = "vector")]
+    Vector,
+    #[serde(rename = "words")]
+    Words,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySearchHitValidBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "anchor")]
+    Anchor,
+    #[serde(rename = "first_write")]
+    FirstWrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySearchHitSince {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "changed")]
+    Changed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySearchHitWithheld {
+    #[serde(rename = "refused")]
+    Refused,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySearchHit {
@@ -4801,6 +4840,24 @@ pub struct MemorySearchHit {
     pub superseded_by: Option<String>,
     #[serde(default = "default_memory_search_hit_superseded_at")]
     pub superseded_at: Option<String>,
+    #[serde(default = "default_memory_search_hit_matched_on")]
+    pub matched_on: Option<MemorySearchHitMatchedOn>,
+    #[serde(default = "default_memory_search_hit_recorded_at")]
+    pub recorded_at: Option<String>,
+    #[serde(default = "default_memory_search_hit_actor")]
+    pub actor: Option<String>,
+    #[serde(default = "default_memory_search_hit_valid_from")]
+    pub valid_from: Option<String>,
+    #[serde(default = "default_memory_search_hit_valid_to")]
+    pub valid_to: Option<String>,
+    #[serde(default = "default_memory_search_hit_valid_basis")]
+    pub valid_basis: Option<MemorySearchHitValidBasis>,
+    #[serde(default = "default_memory_search_hit_since")]
+    pub since: Option<MemorySearchHitSince>,
+    #[serde(default = "default_memory_search_hit_status_dated")]
+    pub status_dated: Option<bool>,
+    #[serde(default = "default_memory_search_hit_withheld")]
+    pub withheld: Option<MemorySearchHitWithheld>,
     #[serde(default = "default_memory_search_hit_version")]
     pub version: u64,
     #[serde(default)]
@@ -4849,6 +4906,8 @@ pub struct MemorySearchHit {
 #[non_exhaustive]
 pub struct MemorySearchOutput {
     pub results: Vec<MemorySearchHit>,
+    #[serde(default = "default_memory_search_output_coverage")]
+    pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_search_output_code_note")]
     pub code_note: String,
     #[serde(default = "default_memory_search_output_reader_block")]
@@ -5539,6 +5598,12 @@ pub struct MemorySearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub known_as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub as_of: Option<Option<String>>,
     #[serde(
         default,
@@ -5546,6 +5611,12 @@ pub struct MemorySearchInput {
         deserialize_with = "present_value"
     )]
     pub as_of_basis: Option<MemorySearchInputAsOfBasis>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub stated_dates_only: Option<bool>,
 }
 impl MemorySearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -5625,8 +5696,10 @@ impl MemorySearchInput {
             rerank: None,
             retrieval_budget: None,
             hyde: None,
+            known_as_of: None,
             as_of: None,
             as_of_basis: None,
+            stated_dates_only: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -6046,6 +6119,14 @@ impl MemorySearchInput {
         self.hyde = Some(hyde);
         self
     }
+    pub fn known_as_of(mut self, known_as_of: impl Into<String>) -> Self {
+        self.known_as_of = Some(Some(known_as_of.into()));
+        self
+    }
+    pub fn known_as_of_null(mut self) -> Self {
+        self.known_as_of = Some(None);
+        self
+    }
     pub fn as_of(mut self, as_of: impl Into<String>) -> Self {
         self.as_of = Some(Some(as_of.into()));
         self
@@ -6056,6 +6137,10 @@ impl MemorySearchInput {
     }
     pub fn as_of_basis(mut self, as_of_basis: MemorySearchInputAsOfBasis) -> Self {
         self.as_of_basis = Some(as_of_basis);
+        self
+    }
+    pub fn stated_dates_only(mut self, stated_dates_only: bool) -> Self {
+        self.stated_dates_only = Some(stated_dates_only);
         self
     }
     pub async fn send(
@@ -38329,6 +38414,8 @@ pub enum MemoryAskOutputDeepFirst {
 pub struct MemoryAskOutput {
     #[serde(default = "default_memory_ask_output_answer")]
     pub answer: String,
+    #[serde(default = "default_memory_ask_output_coverage")]
+    pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_ask_output_source")]
     pub source: MemoryAskOutputSource,
     #[serde(default = "default_memory_ask_output_abstain")]
@@ -38810,6 +38897,12 @@ pub struct MemoryAskInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub known_as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub as_of: Option<Option<String>>,
     #[serde(
         default,
@@ -38817,6 +38910,12 @@ pub struct MemoryAskInput {
         deserialize_with = "present_value"
     )]
     pub as_of_basis: Option<MemoryAskInputAsOfBasis>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub stated_dates_only: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -38997,8 +39096,10 @@ impl MemoryAskInput {
             summary_cap: None,
             rrf_adaptive_lexical: None,
             personalization: None,
+            known_as_of: None,
             as_of: None,
             as_of_basis: None,
+            stated_dates_only: None,
             include_superseded: None,
             precedents: None,
             llm_cache: None,
@@ -39162,6 +39263,14 @@ impl MemoryAskInput {
         self.personalization = Some(personalization);
         self
     }
+    pub fn known_as_of(mut self, known_as_of: impl Into<String>) -> Self {
+        self.known_as_of = Some(Some(known_as_of.into()));
+        self
+    }
+    pub fn known_as_of_null(mut self) -> Self {
+        self.known_as_of = Some(None);
+        self
+    }
     pub fn as_of(mut self, as_of: impl Into<String>) -> Self {
         self.as_of = Some(Some(as_of.into()));
         self
@@ -39172,6 +39281,10 @@ impl MemoryAskInput {
     }
     pub fn as_of_basis(mut self, as_of_basis: MemoryAskInputAsOfBasis) -> Self {
         self.as_of_basis = Some(as_of_basis);
+        self
+    }
+    pub fn stated_dates_only(mut self, stated_dates_only: bool) -> Self {
+        self.stated_dates_only = Some(stated_dates_only);
         self
     }
     pub fn include_superseded(mut self, include_superseded: bool) -> Self {
@@ -51048,6 +51161,12 @@ pub struct MemorySearchTraceInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub known_as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub as_of: Option<Option<String>>,
     #[serde(
         default,
@@ -51055,6 +51174,12 @@ pub struct MemorySearchTraceInput {
         deserialize_with = "present_value"
     )]
     pub as_of_basis: Option<MemorySearchTraceInputAsOfBasis>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub stated_dates_only: Option<bool>,
 }
 impl MemorySearchTraceInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -51134,8 +51259,10 @@ impl MemorySearchTraceInput {
             rerank: None,
             retrieval_budget: None,
             hyde: None,
+            known_as_of: None,
             as_of: None,
             as_of_basis: None,
+            stated_dates_only: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -51564,6 +51691,14 @@ impl MemorySearchTraceInput {
         self.hyde = Some(hyde);
         self
     }
+    pub fn known_as_of(mut self, known_as_of: impl Into<String>) -> Self {
+        self.known_as_of = Some(Some(known_as_of.into()));
+        self
+    }
+    pub fn known_as_of_null(mut self) -> Self {
+        self.known_as_of = Some(None);
+        self
+    }
     pub fn as_of(mut self, as_of: impl Into<String>) -> Self {
         self.as_of = Some(Some(as_of.into()));
         self
@@ -51574,6 +51709,10 @@ impl MemorySearchTraceInput {
     }
     pub fn as_of_basis(mut self, as_of_basis: MemorySearchTraceInputAsOfBasis) -> Self {
         self.as_of_basis = Some(as_of_basis);
+        self
+    }
+    pub fn stated_dates_only(mut self, stated_dates_only: bool) -> Self {
+        self.stated_dates_only = Some(stated_dates_only);
         self
     }
     pub async fn send(
@@ -64864,6 +65003,8 @@ pub struct LiveSearchResults {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SearchOutput {
+    #[serde(default = "default_search_output_coverage")]
+    pub coverage: Option<Coverage>,
     #[serde(default = "default_search_output_tracker")]
     pub tracker: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_search_output_live")]
@@ -64968,9 +65109,21 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub namespace_scope: Option<SearchInputNamespaceScope>,
+    pub namespace_scope: Option<Option<SearchInputNamespaceScope>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub known_as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub as_of: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -65013,6 +65166,8 @@ impl SearchInput {
             tags: None,
             kinds_first: None,
             namespace_scope: None,
+            known_as_of: None,
+            as_of: None,
             recipe: None,
             bodies: None,
             explain: None,
@@ -65045,7 +65200,27 @@ impl SearchInput {
         self
     }
     pub fn namespace_scope(mut self, namespace_scope: SearchInputNamespaceScope) -> Self {
-        self.namespace_scope = Some(namespace_scope);
+        self.namespace_scope = Some(Some(namespace_scope));
+        self
+    }
+    pub fn namespace_scope_null(mut self) -> Self {
+        self.namespace_scope = Some(None);
+        self
+    }
+    pub fn known_as_of(mut self, known_as_of: impl Into<String>) -> Self {
+        self.known_as_of = Some(Some(known_as_of.into()));
+        self
+    }
+    pub fn known_as_of_null(mut self) -> Self {
+        self.known_as_of = Some(None);
+        self
+    }
+    pub fn as_of(mut self, as_of: impl Into<String>) -> Self {
+        self.as_of = Some(Some(as_of.into()));
+        self
+    }
+    pub fn as_of_null(mut self) -> Self {
+        self.as_of = Some(None);
         self
     }
     pub fn recipe(mut self, recipe: SearchInputRecipe) -> Self {
@@ -73589,6 +73764,33 @@ fn default_memory_search_hit_superseded_by() -> Option<String> {
 fn default_memory_search_hit_superseded_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_search_hit_matched_on() -> Option<MemorySearchHitMatchedOn> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_recorded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_actor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_valid_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_valid_to() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_valid_basis() -> Option<MemorySearchHitValidBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_since() -> Option<MemorySearchHitSince> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_status_dated() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_withheld() -> Option<MemorySearchHitWithheld> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_search_hit_version() -> u64 {
     serde_json::from_str("0").expect("schema default")
 }
@@ -73647,6 +73849,9 @@ fn default_memory_search_hit_score_components() -> std::collections::HashMap<Str
     serde_json::from_str("{}").expect("schema default")
 }
 fn default_memory_search_hit_resolved_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_search_output_code_note() -> String {
@@ -78496,6 +78701,9 @@ fn default_memory_apply_output_rows() -> Vec<ApplyRow> {
 fn default_memory_ask_output_answer() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_ask_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_ask_output_source() -> MemoryAskOutputSource {
     serde_json::from_str("\"synthesized\"").expect("schema default")
 }
@@ -81778,6 +81986,9 @@ fn default_run_revision_runs_output_revisions_total() -> Option<Integer> {
 }
 fn default_run_revision_runs_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_search_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_search_output_tracker() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")

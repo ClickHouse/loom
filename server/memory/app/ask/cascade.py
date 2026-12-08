@@ -60,7 +60,6 @@ def _route_tier(
     llm_cheap: Any,
     llm_mid: Any,
     hedge_ident: str,
-    as_of: Any,
     budget_ratio: float,
     route_prior: str | None,
     route_prior_max_cheap: float | None,
@@ -97,7 +96,6 @@ def _route_tier(
                     len(str(getattr(m, "content_excerpt", "") or "")) for m in run.memories
                 )
                 // 4,
-                as_of=as_of is not None,
                 budget_ratio=float(budget_ratio or 0.0),
                 query=run.query_text,
             ),
@@ -271,7 +269,6 @@ async def _first_answer(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, ll
                 run.memories,
                 reader.answer_chars,
                 hedge_ident=reader.hedge_ident,
-                as_of=reader.as_of,
                 stage="ask_synthesize_strong",
                 recent_block=reader.recent_block,
                 presupposition=reader.presupposition,
@@ -385,7 +382,6 @@ async def _deep_answer(
                 run.memories + extra,
                 reader.answer_chars,
                 hedge_ident=reader.hedge_ident,
-                as_of=reader.as_of,
                 stage="ask_synthesize_deep",
                 recent_block=reader.recent_block,
                 presupposition=reader.presupposition,

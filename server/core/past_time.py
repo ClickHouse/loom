@@ -281,10 +281,12 @@ def summary_sentence(
     kinds: list[KindCoverage],
     gaps: list[Gap],
     todays: list[str],
+    searched: bool = False,
 ) -> str:
     """The coverage block as one line: the question, whether the answer is complete,
     the level of each further kind a read of the past reads, what is today's, and the
-    two sentences every answer about the past ends with."""
+    two sentences every answer about the past ends with. `searched` (a search, which
+    reads one namespace where today's may read several) says so after naming it."""
     first = kinds[0] if kinds else None
     subject = (first.kind if first else "memory").capitalize()
     recorded = f"as recorded at {_stamp(known_as_of)}"
@@ -302,6 +304,8 @@ def summary_sentence(
     # An answer that names no namespace (an id that resolves to none) names none here.
     where = f" in namespace {namespace}" if namespace else ""
     parts = [f"{lead}{where}: {state}"]
+    if searched:
+        parts.append("Only this namespace was searched.")
     parts += [
         f"{k.kind.capitalize()}: {k.level.replace('_', ' ')}."
         for k in kinds[1:]
@@ -325,8 +329,9 @@ def build_coverage(
     todays: list[str],
     retention_days: int | None,
     valid_basis: ValidBasis | None = None,
+    searched: bool = False,
 ) -> Coverage:
-    """The coverage block of an answer read at `instants`."""
+    """The coverage block of an answer read at `instants`; `searched` for a search's."""
     known_as_of = bound_time(instants.record_ns)
     return Coverage(
         clock=instants.clock,
@@ -349,5 +354,6 @@ def build_coverage(
             kinds=kinds,
             gaps=gaps,
             todays=todays,
+            searched=searched,
         ),
     )
