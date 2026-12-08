@@ -73,9 +73,9 @@ DECISION_RECORD = 8  # a deleted decision's record to retire, once its delete is
 OLD_VECTORS = 16  # the vectors of the version a revision that is not embedded replaced
 SEARCHED = MEMORY_ROW | SEARCH_DOC  # the targets a search reads
 
-# The deliveries still owed and not parked, on alias `d`: the predicate of the partial
+# The deliveries not settled and not parked, on alias `d`: the predicate of the partial
 # index memory_deliveries_owed, which a read can use only when it spells this out.
-_OWED = "NOT d.settled AND d.lease_until <> 'infinity'"
+_UNSETTLED_UNPARKED = "NOT d.settled AND d.lease_until <> 'infinity'"
 
 # The lease token a delivery is written with: the committing writer's own.
 COMMIT_TOKEN = 1
@@ -336,7 +336,7 @@ async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
         "SELECT g.org, g.scope, g.generation, "
         "(SELECT min(d.seq) - 1 FROM loom.memory_deliveries d "
         " WHERE d.org = g.org AND d.namespace = g.scope "
-        f" AND {_OWED} AND d.targets & {SEARCHED} <> 0) "
+        f" AND {_UNSETTLED_UNPARKED} AND d.targets & {SEARCHED} <> 0) "
         "AS published "
         "FROM loom.scope_generations g "
         "WHERE (g.org, g.scope) IN (SELECT * FROM unnest($1::text[], $2::text[]))",
@@ -388,7 +388,7 @@ async def search_backlog(org: str, namespace: str, through: int, owed: int = SEA
         await pg.fetchval(
             "SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries d "
             "WHERE d.org = $1 AND d.namespace = $2 AND d.seq <= $3 "
-            f"AND {_OWED} AND d.targets & $4 <> 0)",
+            f"AND {_UNSETTLED_UNPARKED} AND d.targets & $4 <> 0)",
             org,
             namespace,
             through,
@@ -456,7 +456,8 @@ async def unsearchable_through(
         "SELECT g.scope, g.generation FROM loom.scope_generations g "
         f"WHERE g.org = $1{scoped} AND EXISTS ("
         "  SELECT 1 FROM loom.memory_deliveries d "
-        f"  WHERE d.org = g.org AND d.namespace = g.scope AND {_OWED} AND d.targets & $2 <> 0)",
+        "  WHERE d.org = g.org AND d.namespace = g.scope "
+        f"  AND {_UNSETTLED_UNPARKED} AND d.targets & $2 <> 0)",
         *args,
     )
     return {r["scope"]: int(r["generation"]) for r in rows}
@@ -2288,7 +2289,7 @@ async def unpublished_keepers(
         "r.memory_id::text AS memory_id "
         "FROM loom.memory_deliveries d JOIN loom.memory_revisions r USING (org, namespace, seq) "
         "WHERE d.org = $1 AND d.namespace = $2 "
-        f"AND {_OWED} AND d.targets & $6 <> 0 "
+        f"AND {_UNSETTLED_UNPARKED} AND d.targets & $6 <> 0 "
         f"AND r.user_id = $4 AND {_meta('agent', 'r')} = $3 AND r.content_sha256 = ANY($5::text[])"
         f"{scoped}",
         *args,

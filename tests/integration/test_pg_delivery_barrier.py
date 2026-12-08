@@ -1,8 +1,5 @@
-"""A search's barrier, an admission's watermark and backlog reads and a bulk write's
-dedup read of the memory deliveries, on a Postgres database of the test's own: they
-answer from the deliveries still owed and not parked, through their index, the barrier
-stops at a listed namespace's first owed delivery, and a boot refuses an index of that name
-with another predicate."""
+"""The reads of the owed memory deliveries and their partial index, on a Postgres database
+of the test's own."""
 
 from __future__ import annotations
 

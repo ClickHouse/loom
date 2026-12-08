@@ -22,12 +22,17 @@ def test_the_online_index_declaration_has_one_exact_target() -> None:
     assert pg_online_index.parse("CREATE TABLE loom.t (id int);") is None
 
 
-# A partial index on a text column and a bigint one, which takes no collation.
-PARTIAL = """-- loom:online-index loom.d_owed ON loom.d (org, seq) WHERE NOT settled AND n <> 'x'::text
-CREATE INDEX CONCURRENTLY d_owed ON loom.d
-USING btree (org COLLATE "C", seq)
-WHERE NOT settled AND n <> 'x'::text;
-"""
+def _partial(predicate: str) -> str:
+    """A partial index on a text column and a bigint one, which takes no collation."""
+    return (
+        f"-- loom:online-index loom.d_owed ON loom.d (org, seq) WHERE {predicate}\n"
+        "CREATE INDEX CONCURRENTLY d_owed ON loom.d\n"
+        'USING btree (org COLLATE "C", seq)\n'
+        f"WHERE {predicate};\n"
+    )
+
+
+PARTIAL = _partial("NOT settled AND n <> 'x'::text")
 
 
 def test_a_partial_index_declares_its_predicate() -> None:
@@ -48,14 +53,20 @@ def test_a_partial_index_declares_its_predicate() -> None:
         PARTIAL.replace("'x'::text\n", "'y'::text\n", 1),
         PARTIAL.replace("\nWHERE NOT settled AND n <> 'x'::text", ""),
         PARTIAL.replace(" WHERE NOT settled AND n <> 'x'::text\n", "\n", 1),
-        PARTIAL.replace("'x'::text;", "'x'::text; SELECT 1;"),
-        PARTIAL.replace("'x'::text;", "'x'::text -- c\n;"),
-        PARTIAL.replace("n <> 'x'::text;", 'n <> "x";'),
     ],
 )
 def test_a_predicate_other_than_its_declaration_is_refused(sql: str) -> None:
     with pytest.raises(ValueError, match="online.index"):
         pg_online_index.parse(sql)
+
+
+# The predicate is sent as text with no arguments, over the simple query protocol, which
+# runs several statements: a `;`, a comment or a quoted name is refused even when the
+# declaration and the statement agree.
+@pytest.mark.parametrize("predicate", ["NOT settled; SELECT 1", "NOT settled -- c", 'n <> "x"'])
+def test_a_predicate_holds_no_semicolon_comment_or_double_quote(predicate: str) -> None:
+    with pytest.raises(ValueError, match="online.index"):
+        pg_online_index.parse(_partial(predicate))
 
 
 @pytest.mark.parametrize(
