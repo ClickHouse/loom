@@ -194,7 +194,10 @@ def test_a_batch_reads_each_names_calls():
 class _TwoTierRepo:
     """A Python callee the compiler tier names with the `()` placeholder under its own
     id; the parser tier's row of it has the parameters. `fail` makes the parser read
-    raise; `own_callees` and `library` set the callee edges the read returns."""
+    raise. The callee read returns, in the store's order, `own_callees` compiler rows,
+    `library` compiler rows to library calls, `copies` (the parser's rows at the first
+    library sites the compiler bound) and `parser_only` (own callees only the parser
+    resolved)."""
 
     def __init__(
         self,

@@ -776,9 +776,9 @@ def _budget_definitions(units: list[Any], token_budget: int) -> tuple[list[Any],
 
 
 def _attach_calls(budgeted: list[Any], calls: dict[str, Any]) -> int:
-    """Put an edit read's calls on the definition served first (the only one: they are
-    read for one declaration) and answer their tokens. An edit read takes no
-    `token_budget`, so nothing is cut for them."""
+    """Put an edit read's calls on the definition served first (they are read for one
+    declaration, whose tiers can be served as several rows) and answer their tokens.
+    An edit read takes no `token_budget`, so nothing is cut for them."""
     from server.code.domain.units import estimate_json_tokens
 
     if not (budgeted and calls):
