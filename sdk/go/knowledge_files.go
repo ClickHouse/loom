@@ -356,6 +356,11 @@ func (c *clientTransport) fileOnce(
 		readLimit = fileResponseMaxBytes
 	}
 	raw, readErr := readFileResponse(resp, readLimit)
+	// Download 2xx bodies are document bytes, including rejected or incomplete responses.
+	if op == "knowledge.download" && resp.StatusCode >= 200 && resp.StatusCode < 300 &&
+		(readErr != nil || resp.StatusCode != success) {
+		raw = nil
+	}
 	if readErr != nil {
 		e := fileReadError(op, resp, requestID, raw, readErr)
 		return nil, nil, e
@@ -419,9 +424,6 @@ func fileReadError(op string, resp *http.Response, requestID string, raw []byte,
 	e.Code = "NETWORK"
 	e.Category = CategoryDependency
 	e.Message = cause.Error()
-	if op == "knowledge.download" && resp.StatusCode == http.StatusOK {
-		raw = nil
-	}
 	if text := snippet(raw, 500); text != "" {
 		e.Message += ": " + text
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -827,47 +828,67 @@ func TestKnowledgeDownloadRetryableFailures(t *testing.T) {
 }
 
 func TestKnowledgeDownloadReadErrorsOmitContent(t *testing.T) {
-	const content = "private document contents"
-	for _, pathAPI := range []bool{false, true} {
-		name := "bytes"
-		if pathAPI {
-			name = "path"
+	const marker = "private document contents"
+	for _, status := range []int{200, 201, 206, 299} {
+		for _, truncated := range []bool{false, true} {
+			if status == 200 && !truncated {
+				continue
+			}
+			for _, content := range []string{marker, `{"message":"` + marker + `","code":"PRIVATE"}`} {
+				t.Run(fmt.Sprintf("%d/truncated=%t/json=%t", status, truncated, strings.HasPrefix(content, "{")), func(t *testing.T) {
+					for _, pathAPI := range []bool{false, true} {
+						name := "bytes"
+						if pathAPI {
+							name = "path"
+						}
+						t.Run(name, func(t *testing.T) {
+							server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+								length := len(content)
+								if truncated {
+									length++
+								}
+								w.Header().Set("Content-Length", strconv.Itoa(length))
+								w.Header().Set("X-Request-Id", "partial-source")
+								w.WriteHeader(status)
+								_, _ = io.WriteString(w, content)
+							}))
+							defer server.Close()
+							ctx, capture := WithResponseMetadata(context.Background())
+							client := fileClient(server)
+							var err error
+							if pathAPI {
+								path := uploadTestFile(t, "saved.pdf", []byte("old"))
+								err = client.Knowledge.Download(ctx, "repo://manual.pdf", path)
+								data, readErr := os.ReadFile(path)
+								if readErr != nil || string(data) != "old" {
+									t.Fatalf("destination changed: %q err=%v", data, readErr)
+								}
+								assertNoDownloadTemps(t, filepath.Dir(path))
+							} else {
+								var data []byte
+								data, err = client.Knowledge.DownloadBytes(ctx, "repo://manual.pdf")
+								if data != nil {
+									t.Fatalf("partial download returned bytes: %q", data)
+								}
+							}
+							var e *Error
+							if !errors.As(err, &e) || e.Status != status || e.RequestID != "partial-source" ||
+								capture.Snapshot() != nil {
+								t.Fatalf("partial download: %v metadata=%+v", err, capture.Snapshot())
+							}
+							if truncated && (!errors.Is(err, io.ErrUnexpectedEOF) || e.Code != "NETWORK" ||
+								e.Retryable != (status == 200)) {
+								t.Fatalf("read failure classification: %v", err)
+							}
+							if strings.Contains(e.Message, marker) || strings.Contains(err.Error(), marker) ||
+								e.Code == "PRIVATE" {
+								t.Fatalf("download contents exposed in error: %v", err)
+							}
+						})
+					}
+				})
+			}
 		}
-		t.Run(name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Length", strconv.Itoa(len(content)+1))
-				w.Header().Set("X-Request-Id", "partial-source")
-				_, _ = io.WriteString(w, content)
-			}))
-			defer server.Close()
-			ctx, capture := WithResponseMetadata(context.Background())
-			client := fileClient(server)
-			var err error
-			if pathAPI {
-				path := uploadTestFile(t, "saved.pdf", []byte("old"))
-				err = client.Knowledge.Download(ctx, "repo://manual.pdf", path)
-				data, readErr := os.ReadFile(path)
-				if readErr != nil || string(data) != "old" {
-					t.Fatalf("destination changed: %q err=%v", data, readErr)
-				}
-				assertNoDownloadTemps(t, filepath.Dir(path))
-			} else {
-				var data []byte
-				data, err = client.Knowledge.DownloadBytes(ctx, "repo://manual.pdf")
-				if data != nil {
-					t.Fatalf("partial download returned bytes: %q", data)
-				}
-			}
-			var e *Error
-			if !errors.As(err, &e) || !errors.Is(err, io.ErrUnexpectedEOF) ||
-				e.Status != 200 || e.Code != "NETWORK" || e.RequestID != "partial-source" ||
-				!e.Retryable || capture.Snapshot() != nil {
-				t.Fatalf("partial download: %v metadata=%+v", err, capture.Snapshot())
-			}
-			if strings.Contains(e.Message, content) || strings.Contains(err.Error(), content) {
-				t.Fatalf("download contents exposed in error: %v", err)
-			}
-		})
 	}
 }
 
