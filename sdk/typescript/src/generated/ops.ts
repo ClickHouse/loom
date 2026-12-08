@@ -10401,7 +10401,7 @@ export interface StoredFindingDay {
   day: string; // date
   /** When the pass started its reports. */
   computed_at: string; // date-time
-  /** False when the pass skipped a rule or a report. */
+  /** False when the pass skipped a rule or a report. A skipped key of `not_shown` does not count: a day that skipped only such keys is complete. */
   complete: boolean;
   /** Each key counted above zero, to its count at the report's default inputs. A key of `codes` that is neither here nor in `not_run` counted zero on this day. */
   counts: Record<string, number>;

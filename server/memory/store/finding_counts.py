@@ -66,14 +66,16 @@ RETENTION_DAYS = 400
 # list it; the hidden keys leave every map and list before a day is compared. A key rose
 # when both days counted it under one rule version and the later count is higher; its
 # rule changed when both counted it under different versions. A key a map lacks reads as
-# version 0. `not_run` holds the keys an answered day counted that this day did not. The
-# day before `since` is read as the oldest answered day's comparison base and is not
-# answered. The (org, namespace) prefix of the sort key with a day bound: one row a day.
+# version 0. `not_run` holds the keys an answered day counted that this day did not. A
+# day whose every skipped rule is hidden is complete for the read: an incomplete day
+# that names no rule would tell the caller a hidden kind was skipped. The day before
+# `since` is read as the oldest answered day's comparison base and is not answered. The
+# (org, namespace) prefix of the sort key with a day bound: one row a day.
 _STORED_DAYS_SQL = """
     SELECT day, computed_at, complete, counts, ran, severity, rule_versions, rules_skipped,
            rose, rule_changed, not_run, not_shown
     FROM (
-        SELECT day, computed_at, complete, seen_skipped AS rules_skipped,
+        SELECT day, computed_at, whole AS complete, seen_skipped AS rules_skipped,
                mapFilter((k, n) -> n > 0, seen) AS counts,
                arraySort(mapKeys(seen)) AS ran,
                seen_severity AS severity, seen_versions AS rule_versions,
@@ -94,11 +96,12 @@ _STORED_DAYS_SQL = """
         FROM (
             WITH k -> ({narrow:Bool} AND startsWith(k, 'worklist.')
                        AND NOT has({shown:Array(String)}, k)) AS hidden
-            SELECT day, computed_at, complete,
+            SELECT day, computed_at,
                    mapFilter((k, n) -> NOT hidden(k), counts) AS seen,
                    mapFilter((k, v) -> NOT hidden(k), severity) AS seen_severity,
                    mapFilter((k, v) -> NOT hidden(k), rule_versions) AS seen_versions,
                    arrayFilter(k -> NOT hidden(k), rules_skipped) AS seen_skipped,
+                   complete OR (notEmpty(rules_skipped) AND empty(seen_skipped)) AS whole,
                    arrayFilter(
                        k -> hidden(k),
                        arrayDistinct(arrayConcat(mapKeys(counts), rules_run, rules_skipped))
@@ -129,8 +132,8 @@ async def stored_days(
     keys; `rules_skipped`; and against the stored day before it, whatever the gap,
     `rose` and `rule_changed`. `not_run` are the keys another answered day counted and
     this one did not. With `shown_worklist`, a worklist kind's key outside it is in no
-    map or list, and `not_shown` names every such key the days read held; with None
-    every key is shown."""
+    map or list, a day that skipped only such keys is `complete`, and `not_shown` names
+    every such key the days read held; with None every key is shown."""
     return await get_client().query_all(
         _STORED_DAYS_SQL,
         params={

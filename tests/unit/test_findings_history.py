@@ -345,6 +345,48 @@ async def test_a_viewer_gets_no_count_of_an_admin_kind_and_the_kind_is_named(
 
 
 @needs_clickhouse
+async def test_a_day_whose_only_skipped_rule_is_not_shown_is_complete_for_the_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a day is answered incomplete with no skipped rule named, which tells a
+    caller that a kind it is not shown was skipped that day; or when a day that skipped
+    a rule the caller is shown is answered complete."""
+    monkeypatch.setattr(worklist, "KINDS", (*worklist.KINDS, ADMIN_KIND))
+    rows = [
+        _stored(0, {"audit.a": 1}, skipped=(SEALED,)),
+        _stored(1, {"audit.a": 1}, skipped=(SEALED, "audit.c")),
+        _stored(2, {"audit.a": 1}),
+    ]
+    for role in ("viewer", "writer"):
+        out = await _read(monkeypatch, rows, role=role)
+        assert [(d.rules_skipped, d.complete) for d in out.days] == [
+            ([], True),
+            (["audit.c"], False),
+            ([], True),
+        ]
+        assert out.not_shown == [SEALED]
+    admin = await _read(monkeypatch, rows, role="admin")
+    assert [(d.rules_skipped, d.complete) for d in admin.days] == [
+        ([SEALED], False),
+        ([SEALED, "audit.c"], False),
+        ([], True),
+    ]
+
+
+@needs_clickhouse
+async def test_the_stored_complete_is_answered_where_no_skipped_rule_is_hidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `complete` is derived from the skipped rules for a row that hides
+    none: a row stored incomplete with no rule named stays incomplete for every role."""
+    stored = _stored(0, {"audit.a": 1}).replace('"complete": 1', '"complete": 0')
+    assert stored.count('"complete": 0') == 1
+    for role in ("viewer", "admin"):
+        out = await _read(monkeypatch, [stored], role=role)
+        assert [(d.rules_skipped, d.complete) for d in out.days] == [([], False)]
+
+
+@needs_clickhouse
 async def test_a_worklist_kind_this_build_does_not_know_is_shown_to_an_admin_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -64,7 +64,12 @@ class StoredFindingDay(BaseModel):
 
     day: date = Field(description="The UTC date the pass started.")
     computed_at: datetime = Field(description="When the pass started its reports.")
-    complete: bool = Field(description="False when the pass skipped a rule or a report.")
+    complete: bool = Field(
+        description=(
+            "False when the pass skipped a rule or a report. A skipped key of `not_shown` "
+            "does not count: a day that skipped only such keys is complete."
+        )
+    )
     counts: dict[str, int] = Field(
         description=(
             "Each key counted above zero, to its count at the report's default inputs. A "
