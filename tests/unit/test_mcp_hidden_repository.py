@@ -417,12 +417,14 @@ def test_a_branch_name_is_refused_as_the_servers_when_a_read_failed_over_http(
     assert getattr(refused.value, "unverified", False), "the refusal is the server's"
 
 
-@pytest.mark.parametrize("failed", FAILED_READS)
+@pytest.mark.parametrize("failed", ["directory row", "standing"])
 def test_a_branch_name_no_other_repository_takes_answers_as_a_missing_one_when_a_read_failed(
     world: _World, monkeypatch: pytest.MonkeyPatch, failed: str
 ) -> None:
-    """With no other repository of the name, kept from it or told of it, the answer is the
-    one a missing name gets: no read decides it, so none that fails can change it."""
+    """A stranger, whose `kept_from` read of the directory row or of their rows would
+    fail: with no other repository of the name, kept from it or told of it, the answer
+    is the one a missing name gets, so no read decides it and none that fails can change
+    it."""
     from server.transport import mcp_auth
 
     down, named = FAILED_READS[failed]

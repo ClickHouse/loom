@@ -144,10 +144,10 @@ async def resolve_branch(
 
     `hidden(namespace)` is `kept_from` for the caller, `(hidden, unverified)`: a
     repository the caller reads no branch of and is kept from on every entry takes no
-    part, and the name is matched again without it, as if it were not configured. That
-    is read for only where another repository would match: with none, both answers are
-    None. Only on reads that all ran: where one failed, the name is refused as
-    unverified, never resolved to another repository."""
+    part, and the name is matched again without it, as if it were not configured.
+    `hidden` is read only where another repository would take the name; with none, the
+    answer is None either way. Only on reads that all ran: where one failed, the name is
+    refused as unverified, never resolved to another repository."""
     from server.code.domain.index.repos import RegistryUnread, repo_for_namespace
     from server.core.errors import UnknownBranchError
 

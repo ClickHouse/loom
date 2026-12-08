@@ -334,8 +334,9 @@ What a client gets with and without a plugin is in
   That is the answer a name that does not exist gets, except for a token whose claim
   covers every namespace or names it: such a token is not refused on a name that does
   not exist, so its call runs on that name and nothing is resolved. While a read that
-  decides whether the caller is told of it fails, a name it shares with a readable
-  repository is refused instead of resolved, and the refusal is the server's failure.
+  decides whether the caller is told of it fails, a name or branch spelling that
+  another configured repository could take, readable or not, is refused as the
+  server's failure instead of answered as it would be without it.
   A call acting in no org, or in one the token may not act in (a plane's org, when the
   call names none), resolves nothing and suggests nothing: every name it gives is
   refused on the name as given. Over HTTP a namespace is taken as given, but for a branch spelled
