@@ -466,7 +466,13 @@ async def test_the_request_kept_beside_an_open_viewer_join_waits_for_the_admins(
         "pending_since": datetime(2026, 1, 2, 3, 4, 5),
     }
     assert granted_at >= before and version > 1
-    (row,) = await grants_repo.pending_for_admins("clickhouse", ["ann"], ch=ch)  # type: ignore[arg-type]
+    (row,), _ = await grants_repo.pending_to_decide(
+        "clickhouse",
+        ["ann"],
+        without_admin=False,
+        claim=[],
+        ch=ch,  # type: ignore[arg-type]
+    )
     assert (row.subject, row.role, row.status, row.pending_role) == (
         "alice",
         "viewer",
@@ -525,6 +531,30 @@ async def test_a_restricted_namespace_with_no_admin_refuses_a_request_no_one_cou
     monkeypatch.setattr(grants_repo, "find_any_grant", _held)
     with pytest.raises(PreconditionFailedError) as refused:
         await ns.handle_namespace_join(_join("admin" if kind == "code" else "writer"))
+    assert refused.value.extra["reason"] == "no_admin"
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_repository_its_config_restricts_refuses_a_request_with_no_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The join reads the gate's two inputs: a repository whose config says restricted
+    while its directory row still says standard is refused as a restricted one, since no
+    org authority could decide the request either."""
+    import server.identity.app.namespace_membership as ns
+    from server.core.errors import PreconditionFailedError
+    from server.identity.store import grants as grants_repo
+
+    ch = _wire(monkeypatch, _row(kind="code", join_policy="approval", classification="standard"))
+
+    async def _none(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", _none)
+    monkeypatch.setattr(ns, "config_classification", lambda *_: "restricted")
+    with pytest.raises(PreconditionFailedError) as refused:
+        await ns.handle_namespace_join(_join("admin"))
     assert refused.value.extra["reason"] == "no_admin"
     assert ch.inserted == []
 

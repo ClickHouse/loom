@@ -7,7 +7,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.auth.grant_claims import admins_change, grant_change, group_change
 from server.core import grant_cache
@@ -31,6 +31,9 @@ from server.identity.domain.grants import GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
 from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
 
 log = logging.getLogger(__name__)
 
@@ -338,35 +341,44 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
     return GrantsListOutput(rows=entries, next_cursor=next_cursor, truncated=truncated)
 
 
+# The bell reads windows of at least this many rows.
+_WINDOW = 500
+# ponytail: at most 4 windows (2,000 rows) a poll; a longer backlog of requests the gate
+# refuses this caller hides older ones until it shrinks. Pre-filter that refusal in the
+# statement, as the claim and the restricted mark are, if one ever grows that long.
+_MAX_WINDOWS = 4
+
+
 async def handle_grants_pending_for_me(
     input: GrantsPendingForMeInput,
 ) -> GrantsPendingForMeOutput:
-    """Every pending request the caller can decide: those in the namespaces they
-    administer and, for an org admin, those on a namespace with no admin.
+    """Every pending request the caller can decide, newest first: those in the
+    namespaces they administer and, for an org admin on a token with no per-namespace
+    roles, those on a namespace with no admin where the gate admits them as its admin.
 
-    One statement reads the first; only an org admin pays for the second
-    (`_decidable_without_admin`). The caller is the request's principal (all spellings);
-    their own requests are not approvals."""
+    One statement reads both (`grants_repo.pending_to_decide`). The caller is the
+    request's principal (all spellings); their own requests are not approvals."""
     from server.auth.aliases import subject_aliases
     from server.auth.context import current_auth
 
     auth = current_auth()
     subject = str(getattr(auth, "subject", "") or "")
-    if not subject:
+    if auth is None or not subject:
         return GrantsPendingForMeOutput(rows=[])
     subjects = await subject_aliases(input.org, subject)
-    rows = await grants_repo.pending_for_admins(input.org, subjects, limit=input.limit)
-    entries = [_pending_entry(r, has_admin=True) for r in rows]
-    if auth is not None and auth.has_role(Role.ORG_ADMIN) and not auth.has_ns_roles():
-        unowned = await _decidable_without_admin(input.org, subjects, limit=input.limit)
-        if unowned:
-            entries += [_pending_entry(r, has_admin=False) for r in unowned]
-            entries.sort(key=lambda e: e.pending_since or datetime.min, reverse=True)
-            entries = entries[: input.limit]
-    return GrantsPendingForMeOutput(rows=entries)
+    org_admin = auth.has_role(Role.ORG_ADMIN) and not auth.has_ns_roles()
+    claim = _claim_names(auth) if org_admin else None
+    rows = await _decidable(
+        input.org,
+        subjects,
+        without_admin=claim is not None,
+        claim=claim or [],
+        limit=input.limit,
+    )
+    return GrantsPendingForMeOutput(rows=[_pending_entry(r) for r in rows])
 
 
-def _pending_entry(r: PendingGrant, *, has_admin: bool) -> _PendingForMeEntry:
+def _pending_entry(r: PendingGrant) -> _PendingForMeEntry:
     return _PendingForMeEntry(
         namespace=r.namespace,
         kind=r.kind,
@@ -374,34 +386,55 @@ def _pending_entry(r: PendingGrant, *, has_admin: bool) -> _PendingForMeEntry:
         current_role=r.role,
         requested_role=r.pending_role or r.role,
         pending_since=r.pending_since or r.granted_at,
-        has_admin=has_admin,
+        has_admin=r.has_admin,
     )
 
 
-async def _decidable_without_admin(
-    org: str, subjects: list[str], *, limit: int
+def _claim_names(auth: AuthInfo) -> list[str] | None:
+    """The namespaces a flat token's claim names at admin, as the gate's `can_write`
+    reads it (`write_namespaces`, else `namespaces`); empty for a claim of `*` or a
+    platform admin, whose own authority reaches past the claim; None for a claim of no
+    namespace, which admits nothing. The statement then reads no namespace the gate
+    would refuse for the claim alone."""
+    from server.auth.authz import is_own_platform_admin
+
+    names = list(auth.write_namespaces or auth.namespaces)
+    if "*" in names or is_own_platform_admin(auth):
+        return []
+    return names or None
+
+
+async def _decidable(
+    org: str, subjects: list[str], *, without_admin: bool, claim: list[str], limit: int
 ) -> list[PendingGrant]:
-    """The requests on namespaces with no admin that the caller may decide. With no
-    namespace admin, they wait on the org's admins, whom `namespace.adopt` also admits.
-    Each namespace is kept only where the gate admits the caller as its admin, the check
-    `grants.approve` makes, so a restricted namespace, which no org authority reaches,
-    is never named to them. The gate runs after the read, so windows of `limit` rows are
-    read until `limit` pass or the rows run out: refused rows never hide older ones."""
+    """The requests the caller decides. One on a namespace with no admin waits on the
+    org's admins, whom `namespace.adopt` also admits: it is kept only where the gate
+    admits the caller as the namespace's admin, the check `grants.approve` makes, so a
+    restricted namespace, which no org authority reaches, is never named to them. The
+    gate runs after the read, so windows are read until `limit` rows pass, the rows run
+    out or `_MAX_WINDOWS` were read."""
     from server.auth import authz
 
     admitted: dict[str, bool] = {}
     kept: list[PendingGrant] = []
-    offset = 0
-    while True:
-        rows = await grants_repo.pending_without_admin(org, subjects, limit=limit, offset=offset)
+    after: grants_repo.PendingCursor | None = None
+    for _ in range(_MAX_WINDOWS):
+        rows, after = await grants_repo.pending_to_decide(
+            org,
+            subjects,
+            without_admin=without_admin,
+            claim=claim,
+            after=after,
+            limit=max(limit, _WINDOW),
+        )
         for r in rows:
-            if r.namespace not in admitted:
+            if not r.has_admin and r.namespace not in admitted:
                 admitted[r.namespace] = await authz.row_in_scope(org, r.namespace, Role.ADMIN)
-            if admitted[r.namespace]:
+            if r.has_admin or admitted[r.namespace]:
                 kept.append(r)
-        if len(kept) >= limit or len(rows) < limit:
-            return kept[:limit]
-        offset += limit
+        if len(kept) >= limit or after is None:
+            break
+    return kept[:limit]
 
 
 async def _live_grant_rows(

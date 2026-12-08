@@ -6,8 +6,9 @@ namespace admin can decide a request there. The request waits on the org's admin
 `grants.pending_for_me` lists it to an org admin of the same org, marked
 `has_admin: false`, and their `grants.approve` takes it. A namespace with an admin keeps
 its requests with that admin, as before, and an org admin of another org sees nothing.
-A restricted namespace, which no org authority reaches, refuses a request while it has
-no admin.
+A revoked admin grant is no admin, and a namespace restricted or deactivated since a
+request leaves the list. A restricted namespace, which no org authority reaches, refuses
+a request while it has no admin.
 """
 
 from __future__ import annotations
@@ -88,6 +89,16 @@ def _waiting(base: str, token: str, ns: str, *, org: str = ORG) -> list[dict[str
     return [r for r in out.json()["rows"] if r["namespace"] == ns]
 
 
+def _rewrite_directory_row(ch_client: Any, ns: str, replace: str) -> None:
+    """An operator's change to `ns`'s directory row (`replace`, a `REPLACE` item), written
+    as a later version of it."""
+    ch_client.command(
+        f"INSERT INTO loom.namespaces SELECT * REPLACE ({replace}, updated_at + 1 AS updated_at)"
+        " FROM loom.namespaces FINAL WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": ORG, "ns": ns},
+    )
+
+
 def _request(base: str, subject: str, ns: str) -> str:
     """`subject`'s writer request on `ns`, which leaves them no access while it waits;
     returns their token."""
@@ -99,13 +110,22 @@ def _request(base: str, subject: str, ns: str) -> str:
     return token
 
 
-def test_a_request_on_a_namespace_with_no_admin_waits_on_the_org_admin(base: str) -> None:
+def test_a_request_on_a_namespace_with_no_admin_waits_on_the_org_admin(
+    base: str, ch_client: Any
+) -> None:
     ns = f"na-{uuid.uuid4().hex[:8]}"
     # Registered by its first write: an owner row, and no grant at all.
     assert _writes(base, _token("sa:harness", ["*"]), ns) == 200
     bob = _request(base, "bob", ns)
     listed = _call(base, "grants.list", _org_admin(), namespace=ns).json()["rows"]
     assert [(r["subject"], r["status"]) for r in listed] == [("bob", "pending")]
+    # An admin whose grant was revoked, as an erasure leaves one, is no admin.
+    ch_client.command(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_at,"
+        " granted_by, revoked_at, version, status) VALUES"
+        " ({org:String}, {ns:String}, 'erased', 'admin', now(), 'o', now(), 1, 'active')",
+        parameters={"org": ORG, "ns": ns},
+    )
 
     # The org's admin is shown it; a writer of the org and an org admin of another org
     # are not.
@@ -145,13 +165,7 @@ def test_a_restricted_namespace_with_no_admin_refuses_a_request(base: str, ch_cl
         base, "grants.approve", _org_admin(), namespace=ns, subject="bob", decision="approve"
     )
     assert approved.status_code == 200, approved.text
-    # The operator's mark, a later version of the directory row.
-    ch_client.command(
-        "INSERT INTO loom.namespaces SELECT * REPLACE "
-        "('restricted' AS classification, updated_at + 1 AS updated_at) "
-        "FROM loom.namespaces FINAL WHERE org = {org:String} AND namespace = {ns:String}",
-        parameters={"org": ORG, "ns": ns},
-    )
+    _rewrite_directory_row(ch_client, ns, "'restricted' AS classification")
 
     refused = _call(base, "namespace.join", bob, namespace=ns, role="writer")
     assert refused.status_code == 409, refused.text
@@ -191,6 +205,25 @@ def test_a_restricted_namespace_with_no_admin_refuses_a_request(base: str, ch_cl
         parameters={"org": ORG, "ns": ns},
     ).result_rows
     assert held == [("viewer", "active", None)]
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["'restricted' AS classification", "false AS active"],
+    ids=["restricted", "deactivated"],
+)
+def test_a_namespace_restricted_or_deactivated_since_the_request_leaves_the_list(
+    base: str, ch_client: Any, change: str
+) -> None:
+    """The org admin's list reads the directory row as it is now: a request waiting on a
+    namespace with no admin leaves the list once the namespace is restricted, which no org
+    authority reaches, or deactivated."""
+    ns = f"rd-{uuid.uuid4().hex[:8]}"
+    assert _writes(base, _token("sa:harness", ["*"]), ns) == 200
+    _request(base, "bob", ns)
+    assert [r["subject"] for r in _waiting(base, _org_admin(), ns)] == ["bob"]
+    _rewrite_directory_row(ch_client, ns, change)
+    assert _waiting(base, _org_admin(), ns) == []
 
 
 def test_a_namespace_with_an_admin_keeps_its_requests_with_its_admin(base: str) -> None:

@@ -111,7 +111,11 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
     # except a restricted repository whose rule resolves to approval, which a person may find
     # and ask for; to a caller with no grant or request there, any other one answers as an
     # absent name does.
-    restricted = str(row.get("classification") or "") == RESTRICTED
+    # The gate's two inputs: the repository config, and the directory row read just now.
+    restricted = (
+        str(row.get("classification") or "") == RESTRICTED
+        or config_classification(input.org, input.namespace) == RESTRICTED
+    )
     hidden = restricted and not _jp.listed_when_restricted(kind, policy)
     if (decision == "closed" or hidden) and existing is None:
         # A closed namespace is joined by an admin's grant only; to a caller with no grant or
@@ -176,8 +180,9 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
             from server.core.errors import PreconditionFailedError
 
             raise PreconditionFailedError(
-                f"{input.namespace!r} is restricted and has no admin, so no one could approve "
-                "a request there; ask again once it has one",
+                f"{input.namespace!r} has no admin yet (for a repository, a maintainer), and "
+                "as it is restricted no one else can approve a request; ask again once it "
+                "has one",
                 reason="no_admin",
             )
         # No active grant → status='pending' row (zero access until an

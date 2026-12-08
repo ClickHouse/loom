@@ -10,6 +10,7 @@ import pytest
 import server.identity.app.grants as grants_mod
 from server.auth.authz import row_in_scope as _REAL_ROW_IN_SCOPE
 from server.auth.jwt import AuthInfo
+from server.identity.api.models_grants import GrantsPendingForMeInput
 from server.identity.domain.grants import PendingGrant
 from server.identity.store import grants as grants_repo
 from server.operations.base import Role
@@ -17,58 +18,168 @@ from server.operations.base import Role
 ORG = "clickhouse"
 
 
-@pytest.mark.asyncio
-async def test_pending_for_me_reads_one_query_scoped_by_the_callers_aliases(monkeypatch) -> None:
+def _request(
+    namespace: str, subject: str, at: datetime, *, has_admin: bool = False
+) -> PendingGrant:
+    return PendingGrant.from_row(
+        {
+            "namespace": namespace,
+            "kind": "memory",
+            "subject": subject,
+            "role": "writer",
+            "status": "pending",
+            "pending_role": None,
+            "pending_since": at,
+            "granted_at": at,
+            "has_admin": has_admin,
+        }
+    )
+
+
+# The caller's own admin queue: one request on `team`.
+_TEAM = _request("team", "carol", datetime(2026, 9, 18, 11), has_admin=True)
+
+
+class _Store:
+    """`pending_to_decide` over `rows` as the statement answers it: the requests in the
+    caller's own namespaces and, with `without_admin`, the others within `claim`, newest
+    first, a window at a time. Records each call."""
+
+    def __init__(self, rows: list[PendingGrant]) -> None:
+        self.rows = rows
+        self.calls: list[dict[str, Any]] = []
+
+    @staticmethod
+    def _key(r: PendingGrant) -> tuple[int, str, str]:
+        at = r.pending_since or r.granted_at
+        assert at is not None
+        return (int(at.timestamp()), r.namespace, r.subject)
+
+    async def __call__(
+        self,
+        org: str,
+        subjects: list[str],
+        *,
+        without_admin: bool,
+        claim: list[str],
+        after: tuple[int, str, str] | None = None,
+        limit: int = 500,
+        ch: Any = None,
+    ) -> tuple[list[PendingGrant], tuple[int, str, str] | None]:
+        self.calls.append(
+            {"subjects": subjects, "without_admin": without_admin, "claim": claim, "after": after}
+        )
+        listed = sorted(
+            (
+                r
+                for r in self.rows
+                if r.has_admin or (without_admin and (not claim or r.namespace in claim))
+            ),
+            key=self._key,
+            reverse=True,
+        )
+        if after is not None:
+            listed = [r for r in listed if self._key(r) < after]
+        window = listed[:limit]
+        return window, (self._key(window[-1]) if len(window) == limit else None)
+
+
+def _wire(
+    monkeypatch: pytest.MonkeyPatch,
+    auth: AuthInfo,
+    rows: list[PendingGrant],
+    *,
+    admitted: set[str],
+) -> tuple[_Store, list[tuple[str, str, Role]]]:
+    """The store answers from `rows`; the gate admits the caller as admin on `admitted`.
+    Returns the store and the gate checks made."""
     import server.auth.aliases as aliases
+    import server.auth.authz as authz
     import server.auth.context as ctx
-    from server.identity.api.models_grants import GrantsPendingForMeInput
 
-    calls: list[tuple[str, list[str], int]] = []
-
-    async def _pending(org: str, subjects: list[str], *, limit: int = 500, ch: Any = None):
-        calls.append((org, subjects, limit))
-        rows = [
-            {
-                "namespace": "code-private",
-                "kind": "code",
-                "subject": "bob",
-                "role": "viewer",
-                "status": "pending",
-                "pending_role": None,
-                "pending_since": datetime(2026, 9, 18, 12),
-                "granted_at": datetime(2026, 9, 18, 12),
-            },
-            {
-                "namespace": "team",
-                "kind": "memory",
-                "subject": "carol",
-                "role": "viewer",
-                "status": "active",
-                "pending_role": "writer",
-                "pending_since": None,
-                "granted_at": datetime(2026, 9, 18, 11),
-            },
-        ]
-        return [PendingGrant.from_row(r) for r in rows]
+    checked: list[tuple[str, str, Role]] = []
+    store = _Store(rows)
 
     async def _aliases(org: str, subject: str, *, ch: Any = None) -> list[str]:
         return [subject, subject + "@x"]
 
-    monkeypatch.setattr(grants_repo, "pending_for_admins", _pending)
+    async def _in_scope(org: str, namespace: str, role: Role = Role.VIEWER, **_: Any) -> bool:
+        checked.append((org, namespace, role))
+        return namespace in admitted
+
+    monkeypatch.setattr(grants_repo, "pending_to_decide", store)
     monkeypatch.setattr(aliases, "subject_aliases", _aliases)
-    monkeypatch.setattr(
-        ctx,
-        "current_auth",
-        lambda: AuthInfo(
-            subject="alice",
-            org=ORG,
-            namespaces=("*",),
-            roles=(Role.ADMIN,),
-            is_service_account=False,
-        ),
+    monkeypatch.setattr(authz, "row_in_scope", _in_scope)
+    monkeypatch.setattr(ctx, "current_auth", lambda: auth)
+    return store, checked
+
+
+def _token(**kw: Any) -> AuthInfo:
+    return AuthInfo(
+        **{
+            "subject": "boss",
+            "org": ORG,
+            "namespaces": ("*",),
+            "roles": (Role.ORG_ADMIN,),
+            "is_service_account": False,
+            **kw,
+        }
+    )
+
+
+def _real_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate itself decides, with no grant held and no org-readable code namespace."""
+    import server.auth.authz as authz
+
+    async def _no_grant(*_: Any) -> None:
+        return None
+
+    async def _not_code(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(authz, "row_in_scope", _REAL_ROW_IN_SCOPE)
+    monkeypatch.setattr(authz, "_lookup_grant", _no_grant)
+    monkeypatch.setattr(authz, "is_org_readable_code_namespace", _not_code)
+
+
+@pytest.mark.asyncio
+async def test_pending_for_me_reads_one_statement_scoped_by_the_callers_aliases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    join = PendingGrant.from_row(
+        {
+            "namespace": "code-private",
+            "kind": "code",
+            "subject": "bob",
+            "role": "viewer",
+            "status": "pending",
+            "pending_role": None,
+            "pending_since": datetime(2026, 9, 18, 12),
+            "granted_at": datetime(2026, 9, 18, 12),
+            "has_admin": True,
+        }
+    )
+    elevation = PendingGrant.from_row(
+        {
+            "namespace": "team",
+            "kind": "memory",
+            "subject": "carol",
+            "role": "viewer",
+            "status": "active",
+            "pending_role": "writer",
+            "pending_since": None,
+            "granted_at": datetime(2026, 9, 18, 11),
+            "has_admin": True,
+        }
+    )
+    store, checked = _wire(
+        monkeypatch, _token(subject="alice", roles=(Role.ADMIN,)), [join, elevation], admitted=set()
     )
     out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
-    assert calls == [(ORG, ["alice", "alice@x"], 500)]
+    assert store.calls == [
+        {"subjects": ["alice", "alice@x"], "without_admin": False, "claim": [], "after": None}
+    ]
+    assert checked == []
     rows = {r.namespace: r for r in out.rows}
     # a join request: role IS the request
     assert (
@@ -82,90 +193,19 @@ async def test_pending_for_me_reads_one_query_scoped_by_the_callers_aliases(monk
     assert rows["team"].pending_since == datetime(2026, 9, 18, 11)
 
 
-def _request(namespace: str, subject: str, at: datetime) -> PendingGrant:
-    return PendingGrant.from_row(
-        {
-            "namespace": namespace,
-            "kind": "memory",
-            "subject": subject,
-            "role": "writer",
-            "status": "pending",
-            "pending_role": None,
-            "pending_since": at,
-            "granted_at": at,
-        }
-    )
-
-
-def _wire_queues(
-    monkeypatch: pytest.MonkeyPatch,
-    auth: AuthInfo,
-    *,
-    unowned: list[PendingGrant],
-    admitted: set[str],
-    windows: list[int] | None = None,
-) -> list[tuple[str, str, Role]]:
-    """The caller's own admin queue holds one request on `team`; `unowned` are the
-    requests on namespaces with no admin; the gate admits the caller as admin on
-    `admitted`. Returns the gate checks made; `windows` gets the offset of each read."""
-    import server.auth.aliases as aliases
-    import server.auth.authz as authz
-    import server.auth.context as ctx
-
-    checked: list[tuple[str, str, Role]] = []
-    windows = windows if windows is not None else []
-
-    async def _pending(org: str, subjects: list[str], *, limit: int = 500, ch: Any = None):
-        return [_request("team", "carol", datetime(2026, 9, 18, 11))]
-
-    async def _unowned(
-        org: str, subjects: list[str], *, limit: int = 500, offset: int = 0, ch: Any = None
-    ):
-        assert subjects == [auth.subject]
-        windows.append(offset)
-        return unowned[offset : offset + limit]
-
-    async def _aliases(org: str, subject: str, *, ch: Any = None) -> list[str]:
-        return [subject]
-
-    async def _in_scope(org: str, namespace: str, role: Role = Role.VIEWER, **_: Any) -> bool:
-        checked.append((org, namespace, role))
-        return namespace in admitted
-
-    monkeypatch.setattr(grants_repo, "pending_for_admins", _pending)
-    monkeypatch.setattr(grants_repo, "pending_without_admin", _unowned)
-    monkeypatch.setattr(aliases, "subject_aliases", _aliases)
-    monkeypatch.setattr(authz, "row_in_scope", _in_scope)
-    monkeypatch.setattr(ctx, "current_auth", lambda: auth)
-    return checked
-
-
-def _org_admin(**kw: Any) -> AuthInfo:
-    return AuthInfo(
-        **{
-            "subject": "boss",
-            "org": ORG,
-            "namespaces": ("*",),
-            "roles": (Role.ORG_ADMIN,),
-            "is_service_account": False,
-            **kw,
-        }
-    )
-
-
 @pytest.mark.asyncio
 async def test_an_org_admin_is_shown_the_requests_on_a_namespace_with_no_admin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A request on a namespace no one administers waits on the org's admins: each one the
     gate admits as an admin of that namespace, where `grants.approve` will take their
-    decision. A namespace the gate refuses them (a restricted one) is not listed."""
-    from server.identity.api.models_grants import GrantsPendingForMeInput
-
-    checked = _wire_queues(
+    decision. A namespace the gate refuses them is not listed, and their own namespaces'
+    requests take no gate check."""
+    _, checked = _wire(
         monkeypatch,
-        _org_admin(),
-        unowned=[
+        _token(),
+        [
+            _TEAM,
             _request("orphan", "bob", datetime(2026, 9, 18, 12)),
             _request("hidden", "dan", datetime(2026, 9, 18, 13)),
             _request("orphan", "eve", datetime(2026, 9, 18, 10)),
@@ -192,68 +232,29 @@ async def test_the_gate_keeps_a_restricted_namespace_with_no_admin_off_an_org_ad
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No org authority reaches a restricted namespace, so the real gate leaves its request
-    off the list: to an org admin who may not know the name, it would confirm it."""
-    import server.auth.authz as authz
+    off the list (the statement leaves out what the directory restricts; the repository
+    config restricts too): to an org admin who may not know the name, it would confirm
+    it."""
     import server.identity.app.namespace_classification as nc
-    from server.identity.api.models_grants import GrantsPendingForMeInput
 
-    async def _no_grant(*_: Any) -> None:
-        return None
-
-    async def _not_code(*_: Any) -> bool:
-        return False
-
-    _wire_queues(
+    _wire(
         monkeypatch,
-        _org_admin(),
-        unowned=[
+        _token(),
+        [
+            _TEAM,
             _request("secret", "dan", datetime(2026, 9, 18, 13)),
             _request("orphan", "bob", datetime(2026, 9, 18, 12)),
         ],
         admitted=set(),
     )
-    monkeypatch.setattr(authz, "row_in_scope", _REAL_ROW_IN_SCOPE)
-    monkeypatch.setattr(authz, "_lookup_grant", _no_grant)
-    monkeypatch.setattr(authz, "is_org_readable_code_namespace", _not_code)
+    _real_gate(monkeypatch)
     nc.reset()
     nc._cache[ORG] = (1e12, frozenset({"secret"}))
     try:
         out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
     finally:
         nc.reset()
-    assert [(r.namespace, r.has_admin) for r in out.rows] == [
-        ("orphan", False),
-        ("team", True),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_refused_rows_filling_the_first_window_do_not_hide_older_ones(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The gate runs after the read, so a first window of refused rows is followed by the
-    next one until `limit` rows pass, each namespace checked once."""
-    from server.identity.api.models_grants import GrantsPendingForMeInput
-
-    windows: list[int] = []
-    checked = _wire_queues(
-        monkeypatch,
-        _org_admin(),
-        unowned=[
-            _request("hidden", "dan", datetime(2026, 9, 18, 14)),
-            _request("hidden", "fay", datetime(2026, 9, 18, 13)),
-            _request("hidden", "gus", datetime(2026, 9, 18, 12, 30)),
-            _request("orphan", "bob", datetime(2026, 9, 18, 12)),
-            _request("orphan", "eve", datetime(2026, 9, 18, 10)),
-        ],
-        admitted={"orphan"},
-        windows=windows,
-    )
-    out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG, limit=2))
-    assert [(r.namespace, r.subject) for r in out.rows] == [("orphan", "bob"), ("team", "carol")]
-    # Three refused rows fill the first window and half the second.
-    assert windows == [0, 2, 4]
-    assert sorted(checked) == [(ORG, "hidden", Role.ADMIN), (ORG, "orphan", Role.ADMIN)]
+    assert [(r.namespace, r.has_admin) for r in out.rows] == [("orphan", False), ("team", True)]
 
 
 @pytest.mark.asyncio
@@ -263,37 +264,22 @@ async def test_a_platform_admin_is_shown_the_requests_but_not_a_repositorys(
     """A platform admin passes `org_admin` in any org, and the real gate admits them as an
     admin of any namespace of it but a repository, which their authority does not
     administer: a repository's request stays off their list."""
-    import server.auth.authz as authz
     from server.auth.directory import directory
-    from server.identity.api.models_grants import GrantsPendingForMeInput
-
-    async def _no_grant(*_: Any) -> None:
-        return None
-
-    async def _not_code(*_: Any) -> bool:
-        return False
 
     async def _is_repository(org: str, namespace: str) -> bool:
         return namespace == "repo"
 
-    _wire_queues(
+    _wire(
         monkeypatch,
-        AuthInfo(
-            subject="ops",
-            org="home",
-            namespaces=("*",),
-            roles=(Role.PLATFORM_ADMIN,),
-            is_service_account=False,
-        ),
-        unowned=[
+        _token(subject="ops", org="home", roles=(Role.PLATFORM_ADMIN,)),
+        [
+            _TEAM,
             _request("repo", "dan", datetime(2026, 9, 18, 13)),
             _request("orphan", "bob", datetime(2026, 9, 18, 12)),
         ],
         admitted=set(),
     )
-    monkeypatch.setattr(authz, "row_in_scope", _REAL_ROW_IN_SCOPE)
-    monkeypatch.setattr(authz, "_lookup_grant", _no_grant)
-    monkeypatch.setattr(authz, "is_org_readable_code_namespace", _not_code)
+    _real_gate(monkeypatch)
     monkeypatch.setattr(directory(), "is_repository", _is_repository)
     out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
     assert [(r.namespace, r.subject, r.has_admin) for r in out.rows] == [
@@ -303,39 +289,156 @@ async def test_a_platform_admin_is_shown_the_requests_but_not_a_repositorys(
 
 
 @pytest.mark.asyncio
+async def test_refused_rows_filling_the_first_window_do_not_hide_older_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gate runs after the read, so a window of refused rows is followed by the next,
+    each starting after the last row read, until `limit` rows pass; each namespace is
+    checked once."""
+    monkeypatch.setattr(grants_mod, "_WINDOW", 2)
+    dan, fay, gus = (
+        _request("hidden", s, datetime(2026, 9, 18, h, m))
+        for s, h, m in (("dan", 14, 0), ("fay", 13, 0), ("gus", 12, 30))
+    )
+    bob = _request("orphan", "bob", datetime(2026, 9, 18, 12))
+    store, checked = _wire(
+        monkeypatch,
+        _token(),
+        [dan, fay, gus, bob, _TEAM, _request("orphan", "eve", datetime(2026, 9, 18, 10))],
+        admitted={"orphan"},
+    )
+    out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG, limit=2))
+    assert [(r.namespace, r.subject) for r in out.rows] == [("orphan", "bob"), ("team", "carol")]
+    # Three refused rows fill the first window and half the second.
+    assert [c["after"] for c in store.calls] == [None, _Store._key(fay), _Store._key(bob)]
+    assert sorted(checked) == [(ORG, "hidden", Role.ADMIN), (ORG, "orphan", Role.ADMIN)]
+
+
+@pytest.mark.asyncio
+async def test_a_poll_reads_at_most_four_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The windows a poll reads are capped: past them, a longer backlog of refused rows
+    hides an older request until it shrinks."""
+    monkeypatch.setattr(grants_mod, "_WINDOW", 1)
+    refused = [
+        _request("hidden", f"u{i}", datetime(2026, 9, 18, 14, i))
+        for i in range(grants_mod._MAX_WINDOWS)
+    ]
+    store, _ = _wire(
+        monkeypatch,
+        _token(),
+        [*refused, _request("orphan", "bob", datetime(2026, 9, 18, 12))],
+        admitted={"orphan"},
+    )
+    out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG, limit=1))
+    assert out.rows == []
+    assert len(store.calls) == grants_mod._MAX_WINDOWS
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "auth",
+    ("auth", "without_admin", "claim"),
     [
-        # A namespace admin everywhere by claim is not an org admin.
-        AuthInfo(
-            subject="boss",
-            org=ORG,
-            namespaces=("*",),
-            roles=(Role.ADMIN,),
-            is_service_account=False,
-        ),
-        # A scoped token carries no org authority, whatever its flat roles.
-        _org_admin(ns_roles=(("team", "admin"),)),
+        # An org admin reads the namespaces with no admin within the names its claim gives,
+        # its writable set first, as the gate's can_write does; all of them for `*`.
+        (_token(namespaces=("a", "b")), True, ["a", "b"]),
+        (_token(namespaces=("a",), write_namespaces=("b",)), True, ["b"]),
+        (_token(), True, []),
+        # A platform admin's own authority reaches past its claim.
+        (_token(org="home", namespaces=("a",), roles=(Role.PLATFORM_ADMIN,)), True, []),
+        # A claim of no namespace admits nothing; a namespace admin everywhere by claim is
+        # not an org admin; a scoped token carries no org authority, whatever its roles.
+        (_token(namespaces=()), False, []),
+        (_token(roles=(Role.ADMIN,)), False, []),
+        (_token(ns_roles=(("team", "admin"),)), False, []),
     ],
 )
-async def test_anyone_else_reads_only_the_namespaces_they_administer(
-    monkeypatch: pytest.MonkeyPatch, auth: AuthInfo
+async def test_the_statement_reads_what_the_claim_leaves_the_gate_to_admit(
+    monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, without_admin: bool, claim: list[str]
 ) -> None:
-    from server.identity.api.models_grants import GrantsPendingForMeInput
-
-    async def _unread(*_: Any, **__: Any) -> list[PendingGrant]:
-        raise AssertionError("only an org admin reads the namespaces with no admin")
-
-    _wire_queues(monkeypatch, auth, unowned=[], admitted=set())
-    monkeypatch.setattr(grants_repo, "pending_without_admin", _unread)
+    store, _ = _wire(monkeypatch, auth, [_TEAM], admitted=set())
     out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
-    assert [(r.namespace, r.subject, r.has_admin) for r in out.rows] == [("team", "carol", True)]
+    assert [(c["without_admin"], c["claim"]) for c in store.calls] == [(without_admin, claim)]
+    assert [(r.namespace, r.has_admin) for r in out.rows] == [("team", True)]
+
+
+@pytest.mark.asyncio
+async def test_the_statement_on_clickhouse_local() -> None:
+    """The one pass on real SQL. `boss` administers `own`, so its requests (a join and an
+    elevation) carry `has_admin`. With `without_admin` it adds the requests on namespaces
+    with no live admin (`orphan`'s admin grant is revoked), within the claim, never on a
+    directory row that is restricted, inactive or missing, never boss's own request, and
+    never on a namespace someone else administers. A full window's cursor starts the next
+    after its last row."""
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    directory = [
+        ("own", 1, "standard"),
+        ("orphan", 1, "standard"),
+        ("adminned", 1, "standard"),
+        ("other", 1, "standard"),
+        ("secret", 1, "restricted"),
+        ("gone", 0, "standard"),
+    ]
+    admin, pending = "'active', NULL, NULL", "'pending', NULL"
+    grants = [
+        ("own", "boss", "admin", "08:00", "NULL", admin),
+        ("own", "req", "writer", "09:00", "NULL", f"{pending}, '2026-09-18 09:00:00'"),
+        ("own", "hal", "viewer", "07:00", "NULL", "'active', 'writer', '2026-09-18 10:00:00'"),
+        ("orphan", "old", "admin", "06:00", "'2026-09-18 07:00:00'", admin),
+        ("orphan", "bob", "writer", "12:00", "NULL", f"{pending}, '2026-09-18 12:00:00'"),
+        ("orphan", "boss", "writer", "13:00", "NULL", f"{pending}, '2026-09-18 13:00:00'"),
+        ("adminned", "ann", "admin", "08:00", "NULL", admin),
+        ("adminned", "carol", "writer", "11:00", "NULL", f"{pending}, '2026-09-18 11:00:00'"),
+        ("other", "fay", "writer", "11:30", "NULL", f"{pending}, '2026-09-18 11:30:00'"),
+        ("secret", "dan", "writer", "14:00", "NULL", f"{pending}, '2026-09-18 14:00:00'"),
+        ("gone", "eve", "writer", "15:00", "NULL", f"{pending}, '2026-09-18 15:00:00'"),
+        ("nodir", "gus", "writer", "16:00", "NULL", f"{pending}, '2026-09-18 16:00:00'"),
+    ]
+    ch = LocalCH(
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        "INSERT INTO loom.namespaces (org, namespace, kind, active, classification, created_at,"
+        " updated_at) VALUES "
+        + ", ".join(
+            f"('{ORG}', '{n}', 'memory', {a}, '{c}', now(), now())" for n, a, c in directory
+        ),
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_at,"
+        " granted_by, revoked_at, version, status, pending_role, pending_since) VALUES "
+        + ", ".join(
+            f"('{ORG}', '{n}', '{s}', '{r}', '2026-09-18 {t}:00', 'o', {rev}, 1, {rest})"
+            for n, s, r, t, rev, rest in grants
+        ),
+    )
+
+    async def read(without_admin: bool, claim: list[str]) -> list[tuple[str, str, bool]]:
+        rows, cursor = await grants_repo.pending_to_decide(
+            ORG, ["boss"], without_admin=without_admin, claim=claim, ch=ch
+        )
+        assert cursor is None
+        return [(r.namespace, r.subject, r.has_admin) for r in rows]
+
+    own = [("own", "hal", True), ("own", "req", True)]
+    assert await read(False, []) == own
+    assert await read(True, []) == [("orphan", "bob", False), ("other", "fay", False), *own]
+    assert await read(True, ["orphan"]) == [("orphan", "bob", False), *own]
+
+    paged: list[tuple[str, str]] = []
+    after: grants_repo.PendingCursor | None = None
+    for _ in range(6):
+        rows, after = await grants_repo.pending_to_decide(
+            ORG, ["boss"], without_admin=True, claim=[], after=after, limit=1, ch=ch
+        )
+        paged += [(r.namespace, r.subject) for r in rows]
+        if after is None:
+            break
+    assert paged == [("orphan", "bob"), ("other", "fay"), ("own", "hal"), ("own", "req")]
 
 
 @pytest.mark.asyncio
 async def test_pending_for_me_without_a_principal_is_empty(monkeypatch) -> None:
     import server.auth.context as ctx
-    from server.identity.api.models_grants import GrantsPendingForMeInput
 
     monkeypatch.setattr(ctx, "current_auth", lambda: None)
     out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))

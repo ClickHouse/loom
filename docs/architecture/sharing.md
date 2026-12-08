@@ -266,13 +266,17 @@ dashboard. A request that reads the mail limits answers once its emails are sent
 A namespace with no live admin grant (registered by a first write, which writes no grant,
 or left by an erased account's revoked grants) has no admin to decide a request. Its
 requests wait on the org's admins, the principals who can already adopt it
-(`/v1/admin/namespace.adopt`): `grants.pending_for_me` reads them in a second statement,
-run only for a caller holding `org_admin` (a platform admin too) on a flat token, and keeps
-those on the namespaces where the gate admits the caller at admin, the same check
-`grants.approve` makes, once per namespace. So every row listed is one its reader can
-decide, and the rows say `has_admin: false`. The gate keeps out another org's admins and
-every restricted namespace, which no org authority reaches, so the list never names one to
-an org admin who may not know of it. With no one able to decide it, `namespace.join` refuses
+(`/v1/admin/namespace.adopt`). `grants.pending_for_me` reads them in the same statement as
+the requests in the namespaces the caller administers, one pass over the org's grants that
+counts each namespace's live admins, when the caller holds `org_admin` (a platform admin
+too) on a token with no per-namespace roles. The statement leaves out the namespaces the
+directory restricts and, for a claim that names namespaces, those it does not name; the
+handler then keeps a request only where the gate admits the caller at admin, the same
+check `grants.approve` makes, once per namespace. So every row listed is one its reader
+can decide, and these rows say `has_admin: false`. Rows the gate refuses are skipped by
+reading further windows of at least 500 rows, at most four a poll. The gate keeps out
+another org's admins and every restricted namespace, which no org authority reaches, so
+the list never names one to an org admin who may not know of it. With no one able to decide it, `namespace.join` refuses
 a request on a restricted namespace with no admin (409, `reason: "no_admin"`) instead of
 filing it. The caller already knows the name there: they hold a grant or request on it, or
 it is a listed repository, whose listing already says it has no maintainer. No one is

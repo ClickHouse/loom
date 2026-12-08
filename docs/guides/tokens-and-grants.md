@@ -485,8 +485,8 @@ first four are emailed. A namespace can have no admin: one registered by its fir
 harness or bot writing to a new name), or one whose last admin's grants were revoked when
 their account was erased. A request there waits on the org's admins instead, who can adopt the
 namespace (`POST /v1/admin/namespace.adopt`): `grants.pending_for_me` lists it, marked
-`has_admin: false`, to a caller holding `org_admin` in the org (or `platform_admin`) whom
-the gate admits as an admin of that namespace, and their `grants.approve` decides it. An
+`has_admin: false`, to a caller holding `org_admin` in the org (or `platform_admin`), on a
+token with no per-namespace roles, whom the gate admits as an admin of that namespace, and their `grants.approve` decides it. An
 org admin's token admits them where its claim covers the namespace (`*` covers every one);
 a platform admin's own authority covers every namespace but a repository. Nobody is emailed:
 `org_admin` is a token's role, not an account with an address. No org authority reaches a
