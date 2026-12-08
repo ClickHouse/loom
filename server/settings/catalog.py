@@ -702,7 +702,7 @@ class AuthSettings(BaseModel):
     policy_cache_ttl_seconds: int = 30
     # Seconds before a process recounts a namespace's live rows (a breadth fraction's
     # denominator); the old count is served up to twice this while the recount runs.
-    policy_count_ttl_seconds: Annotated[int, LIVE] = Field(default=30, gt=0)
+    policy_namespace_rows_ttl_seconds: Annotated[int, LIVE] = Field(default=30, gt=0)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.

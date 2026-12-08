@@ -149,6 +149,25 @@ def test_summary_sql_merges_the_breadth_states():
     assert "{org:String}" in led.SUMMARY_SQL and "{ns:String}" in led.SUMMARY_SQL
 
 
+async def test_summarize_returns_the_rows_and_the_live_row_count(monkeypatch):
+    import server.core.ch as ch_mod
+
+    summary = [{"actor": "sa:shop-bot", "agent": "a", "distinct_keys": 3, "calls": 4}]
+    counts = []
+
+    class FakeClient:
+        async def query_all(self, sql, params=None):
+            return summary
+
+        async def query_one(self, sql, params=None):
+            counts.append(params)
+            return {"n": 7}
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: FakeClient())
+    assert await led.summarize("acme", "shop") == (summary, 7)
+    assert counts == [{"org": "acme", "ns": "shop"}]
+
+
 def test_schema_has_the_ledger_the_writer_fills():
     ledger = ddl(led.TABLE.removeprefix("loom."))
     breadth = ddl(led.BREADTH_TABLE.removeprefix("loom."))

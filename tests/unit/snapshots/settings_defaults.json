@@ -1152,7 +1152,7 @@
  "pg_statement_timeout_ms": 5000,
  "platform_admins": "",
  "policy_cache_ttl_seconds": 30,
- "policy_count_ttl_seconds": 30,
+ "policy_namespace_rows_ttl_seconds": 30,
  "policy_max_window_seconds": 86400,
  "policy_mode": "off",
  "procedure_strike_limit": 3,

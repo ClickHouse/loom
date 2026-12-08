@@ -233,7 +233,7 @@ async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
     from server.settings import settings
 
     key = (org, namespace)
-    ttl = float(settings.policy_count_ttl_seconds)
+    ttl = float(settings.policy_namespace_rows_ttl_seconds)
     now = time.monotonic()
     counted_at, rows = _row_counts.get(key, (-math.inf, 0))
     age = now - counted_at

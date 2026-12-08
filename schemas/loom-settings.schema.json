@@ -6594,12 +6594,6 @@
           "type": "integer",
           "description": "Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule change within it."
         },
-        "policy_count_ttl_seconds": {
-          "default": 30,
-          "exclusiveMinimum": 0,
-          "type": "integer",
-          "description": "Seconds before a process recounts a namespace's live rows (a breadth fraction's denominator); the old count is served up to twice this while the recount runs."
-        },
         "policy_max_window_seconds": {
           "default": 86400,
           "type": "integer",
@@ -6614,6 +6608,12 @@
           ],
           "type": "string",
           "description": "History policy over the agent trace: \"off\" reads/writes nothing; \"shadow\" records verdicts in loom.policy_decisions without blocking; \"enforce\" denies (403 POLICY_FORBIDDEN) and records them too. In enforce, writes fail closed on evaluation errors; reads never do."
+        },
+        "policy_namespace_rows_ttl_seconds": {
+          "default": 30,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Seconds before a process recounts a namespace's live rows (a breadth fraction's denominator); the old count is served up to twice this while the recount runs."
         },
         "procedure_strike_limit": {
           "default": 3,

@@ -59,7 +59,7 @@ def clock(monkeypatch):
 
     pol._row_counts.clear()
     pol._count_tasks.clear()
-    monkeypatch.setattr(settings, "policy_count_ttl_seconds", 30)
+    monkeypatch.setattr(settings, "policy_namespace_rows_ttl_seconds", 30)
     c = ManualClock(t=1000.0)
     monkeypatch.setattr(pol.time, "monotonic", c.monotonic)
     yield c
