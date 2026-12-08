@@ -269,6 +269,23 @@ describe("ReviewQueue", () => {
     );
   });
 
+  it("loads older resolver audits when the first page has no eligible suggestions", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("a")], next_before_version: null });
+    vi.mocked(listAuditLog)
+      .mockResolvedValueOnce({ rows: [], next_cursor: "older" })
+      .mockResolvedValueOnce({ rows: [], next_cursor: null });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Load older suggestions" }, WAIT));
+    await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(2), WAIT);
+    expect(vi.mocked(listAuditLog).mock.calls[1][1]).toMatchObject({ cursor: "older", limit: 500 });
+    await waitFor(
+      () => expect(screen.queryByRole("button", { name: "Load older suggestions" })).not.toBeInTheDocument(),
+      WAIT,
+    );
+  });
+
   it("accepts selected current resolver suggestions and reports partial outcomes", async () => {
     const hashA = "a".repeat(64);
     const hashB = "b".repeat(64);
@@ -377,7 +394,7 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(listConflicts).toHaveBeenCalled(), WAIT);
     await waitFor(() => expect(listAuditLog).toHaveBeenCalled(), WAIT);
     await screen.findByText("Resolver update suggestions", {}, WAIT);
-    await user.click(screen.getByRole("button", { name: "Select all eligible" }));
+    await user.click(screen.getByRole("button", { name: "Select this page" }));
     await user.click(screen.getByRole("button", { name: "Accept selected" }));
     await waitFor(() => expect(acceptResolverSuggestions).toHaveBeenCalledTimes(1), WAIT);
     expect(acceptResolverSuggestions).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" }, [
@@ -431,10 +448,7 @@ describe("ReviewQueue", () => {
     // listAuditLog returns newest first. The newer judgement favors B; the older reverse
     // direction must not make the same pair selectable a second time.
     vi.mocked(listAuditLog).mockResolvedValue({
-      rows: [
-        auditEvent("b", "a", hashB, hashA, "d".repeat(64)),
-        auditEvent("a", "b", hashA, hashB, "c".repeat(64)),
-      ],
+      rows: [auditEvent("b", "a", hashB, hashA, "d".repeat(64)), auditEvent("a", "b", hashA, hashB, "c".repeat(64))],
     });
     vi.mocked(acceptResolverSuggestions).mockResolvedValue({
       requested: 1,
@@ -448,14 +462,13 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await screen.findByText("Resolver update suggestions", {}, WAIT);
     expect(screen.getAllByRole("checkbox")).toHaveLength(1);
-    await user.click(screen.getByRole("button", { name: "Select all eligible" }));
+    await user.click(screen.getByRole("button", { name: "Select this page" }));
     await user.click(screen.getByRole("button", { name: "Accept selected" }));
     await waitFor(
       () =>
-        expect(acceptResolverSuggestions).toHaveBeenCalledWith(
-          { org: ORG, namespace: "ns-a" },
-          [{ memory_id: "b", peer_id: "a", memory_sha256: hashB, peer_sha256: hashA, suggestion_hash: "d".repeat(64) }],
-        ),
+        expect(acceptResolverSuggestions).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" }, [
+          { memory_id: "b", peer_id: "a", memory_sha256: hashB, peer_sha256: hashA, suggestion_hash: "d".repeat(64) },
+        ]),
       WAIT,
     );
     await waitFor(() => expect(screen.getByText("1 of 1 loaded")).toBeInTheDocument(), WAIT);
@@ -509,7 +522,7 @@ describe("ReviewQueue", () => {
     const user = userEvent.setup();
     render(<ReviewQueue />);
     await screen.findByText("Resolver update suggestions", {}, WAIT);
-    await user.click(screen.getByRole("button", { name: "Select all eligible" }));
+    await user.click(screen.getByRole("button", { name: "Select this page" }));
     await user.click(screen.getByRole("button", { name: "Accept selected" }));
     await waitFor(() => expect(confirmAction).toHaveBeenCalled(), WAIT);
 
@@ -568,14 +581,10 @@ describe("ReviewQueue", () => {
     const user = userEvent.setup();
     render(<ReviewQueue />);
     await screen.findByText("Resolver update suggestions", {}, WAIT);
-    await user.click(screen.getByRole("button", { name: "Select all eligible" }));
+    await user.click(screen.getByRole("button", { name: "Select this page" }));
     await user.click(screen.getByRole("button", { name: "Accept selected" }));
     await waitFor(
-      () =>
-        expect(acceptResolverSuggestions).toHaveBeenCalledWith(
-          { org: ORG, namespace: "ns-a" },
-          expect.any(Array),
-        ),
+      () => expect(acceptResolverSuggestions).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" }, expect.any(Array)),
       WAIT,
     );
 

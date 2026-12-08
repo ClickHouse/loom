@@ -520,6 +520,9 @@ function ConflictsPanel({
   const [total, setTotal] = useState<number | null>(null);
   const [backlog, setBacklog] = useState<ConflictBacklog | null>(null);
   const [resolverEvents, setResolverEvents] = useState<AuditEntry[]>([]);
+  const [resolverCursor, setResolverCursor] = useState<string | null>(null);
+  const [loadingResolver, setLoadingResolver] = useState(false);
+  const [suggestionPage, setSuggestionPage] = useState(0);
   const [bulkSelected, setBulkSelected] = useState<Set<string>>(new Set());
   const [bulkResults, setBulkResults] = useState<ResolverAcceptResult[] | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -552,6 +555,7 @@ function ConflictsPanel({
     // A decision or a Load more still out was the old queue's: its controls are free here.
     setBusy(false);
     setLoadingMore(false);
+    setLoadingResolver(false);
   }
   // The last page removes Load more, which held the focus: it goes to the first conflict
   // that page added, else the last one in the queue.
@@ -588,6 +592,8 @@ function ConflictsPanel({
       focusAdded.current = null;
       setError(null);
       setResolverEvents([]);
+      setResolverCursor(null);
+      setSuggestionPage(0);
       setBulkSelected(new Set());
       const goneHere = new Set<string>();
       readsOut.current.add(goneHere);
@@ -614,7 +620,10 @@ function ConflictsPanel({
         },
       )
         .then((r) => {
-          if (live()) setResolverEvents(r.rows || []);
+          if (live()) {
+            setResolverEvents(r.rows || []);
+            setResolverCursor(r.next_cursor ?? null);
+          }
         })
         .catch(() => {
           if (live()) setResolverEvents([]);
@@ -814,7 +823,33 @@ function ConflictsPanel({
     }
   }
   const uniqueSuggestions = [...new Map(suggestions.map((s) => [s.key, s])).values()];
-  const selectableSuggestions = uniqueSuggestions.slice(0, 100);
+  const visiblePage = Math.min(suggestionPage, Math.max(0, Math.ceil(uniqueSuggestions.length / 100) - 1));
+  const selectableSuggestions = uniqueSuggestions.slice(visiblePage * 100, (visiblePage + 1) * 100);
+
+  const loadOlderSuggestions = async () => {
+    if (!resolverCursor || loadingResolver) return;
+    const myVisit = visit.current;
+    const myQueue = queueKey;
+    setLoadingResolver(true);
+    try {
+      const page = await listAuditLog(
+        { org: identity.org, namespace: identity.namespace },
+        {
+          limit: 500,
+          event_type: "memory.conflict_resolver",
+          fields: ["ts", "event_type", "actor", "subject", "request_id", "row_hash"],
+          cursor: resolverCursor,
+        },
+      );
+      if (visit.current !== myVisit || queueNow.current !== myQueue) return;
+      setResolverEvents((events) => [...events, ...page.rows]);
+      setResolverCursor(page.next_cursor ?? null);
+    } catch (e) {
+      if (visit.current === myVisit && queueNow.current === myQueue) toastError("Couldn't load older suggestions", e);
+    } finally {
+      if (visit.current === myVisit && queueNow.current === myQueue) setLoadingResolver(false);
+    }
+  };
 
   const acceptSelected = async () => {
     if (resolveReason || busy) return;
@@ -854,11 +889,12 @@ function ConflictsPanel({
           if (winner && !winner.conflict_with?.some((peer) => !retired.has(peer))) gone.add(memory_id);
         }
         const dropped = removeResolvedRows(gone);
-        setRows((currentRows) =>
-          currentRows?.map((row) => ({
-            ...row,
-            conflict_with: (row.conflict_with ?? []).filter((peer) => !retired.has(peer)),
-          })) ?? null,
+        setRows(
+          (currentRows) =>
+            currentRows?.map((row) => ({
+              ...row,
+              conflict_with: (row.conflict_with ?? []).filter((peer) => !retired.has(peer)),
+            })) ?? null,
         );
         if (dropped > 0) decided.current = true;
         setTotal((total) => (total === null ? total : Math.max(total - dropped, 0)));
@@ -957,7 +993,7 @@ function ConflictsPanel({
               onClick={() => setBulkSelected(new Set(selectableSuggestions.map((s) => s.key)))}
               disabled={busy || !!resolveReason}
             >
-              Select all eligible
+              Select this page
             </Button>
             <Button
               type="empty"
@@ -1009,7 +1045,41 @@ function ConflictsPanel({
               </li>
             ))}
           </ul>
+          <div className="mt-3 flex gap-2">
+            <Button
+              type="secondary"
+              htmlType="button"
+              disabled={visiblePage === 0 || busy}
+              onClick={() => {
+                setSuggestionPage(visiblePage - 1);
+                setBulkSelected(new Set());
+              }}
+            >
+              Previous suggestions
+            </Button>
+            <Button
+              type="secondary"
+              htmlType="button"
+              disabled={(visiblePage + 1) * 100 >= uniqueSuggestions.length || busy}
+              onClick={() => {
+                setSuggestionPage(visiblePage + 1);
+                setBulkSelected(new Set());
+              }}
+            >
+              Next suggestions
+            </Button>
+          </div>
         </Panel>
+      )}
+      {resolverCursor && (
+        <Button
+          type="secondary"
+          htmlType="button"
+          disabled={loadingResolver}
+          onClick={() => void loadOlderSuggestions()}
+        >
+          {loadingResolver ? "Loading suggestions…" : "Load older suggestions"}
+        </Button>
       )}
       {bulkOutcome}
       <Panel>
