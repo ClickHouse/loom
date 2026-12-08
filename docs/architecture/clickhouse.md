@@ -1476,13 +1476,13 @@ The request pool is one of five gates in the client. The pool's share stands in 
 for work that fans out wider than the pool. Each of the other three keeps one kind of work
 from waiting behind requests, and requests from waiting behind it:
 
-| Gate         | Slots per process              | What waits on it                                                                           | When it is full                                                   |
-| ------------ | ------------------------------ | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| Request pool | `LOOM_CH_POOL_MAXSIZE`         | every statement not named below, for as long as it runs                                    | 503 `OVERLOADED` after `LOOM_CH_POOL_WAIT_MS`                     |
-| Pool share   | half of `LOOM_CH_POOL_MAXSIZE` | a statement of the review brief's build (`bulk_share()`), before its pool slot             | waits up to its class deadline (0: no ceiling), then the same 503 |
-| Streams      | 4 (`STREAM_SLOTS`)             | a read whose body the client pulls at its own pace (`raw_stream`), until the stream closes | the same 503                                                      |
-| Heartbeats   | 1 (`HEARTBEAT_SLOTS`)          | the instance heartbeat's statements (`heartbeat_slot()`)                                   | the same 503                                                      |
-| Proofs       | 4 (`PROOF_SLOTS`)              | a coordination session (`coordination_session`), from its entry to its exit                | the session waits, inside its caller's deadline                   |
+| Gate         | Slots per process                                                 | What waits on it                                                                           | When it is full                                                   |
+| ------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| Request pool | `LOOM_CH_POOL_MAXSIZE`                                            | every statement not named below, for as long as it runs                                    | 503 `OVERLOADED` after `LOOM_CH_POOL_WAIT_MS`                     |
+| Pool share   | half of `LOOM_CH_POOL_MAXSIZE`, at least one; none when unbounded | a statement of the review brief's build (`bulk_share()`), before its pool slot             | waits up to its class deadline (0: no ceiling), then the same 503 |
+| Streams      | 4 (`STREAM_SLOTS`)                                                | a read whose body the client pulls at its own pace (`raw_stream`), until the stream closes | the same 503                                                      |
+| Heartbeats   | 1 (`HEARTBEAT_SLOTS`)                                             | the instance heartbeat's statements (`heartbeat_slot()`)                                   | the same 503                                                      |
+| Proofs       | 4 (`PROOF_SLOTS`)                                                 | a coordination session (`coordination_session`), from its entry to its exit                | the session waits, inside its caller's deadline                   |
 
 The pool, the streams and the heartbeat share one connector with room for the three. A
 coordination session, in which a

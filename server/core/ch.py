@@ -1424,15 +1424,15 @@ class CHClient:
         _POOL_IN_USE += 1
         return True
 
-    async def _acquire_share(self, op_name: str, cls: str) -> bool:
+    async def _acquire_share(self, op_name: str, cls: str) -> asyncio.Semaphore | None:
         """Take one share slot for a statement of a `bulk_share()` block, waiting up to
-        `class_timeout_s(cls)` (0: no ceiling), or raise 503 OVERLOADED. Returns whether a
-        slot was taken (False outside a block, or when the share or the pool gate is
-        off)."""
+        `class_timeout_s(cls)` (0: no ceiling), or raise 503 OVERLOADED. Returns the share
+        the slot was taken from, or None outside a block or when the share or the pool gate
+        is off."""
         global _SHARE_IN_USE
         sem = self._share_slots
         if sem is None or not _bulk_share_var.get() or int(settings.ch_pool_wait_ms) <= 0:
-            return False
+            return None
         limit = class_timeout_s(cls)
         started = time.monotonic()
         took = await _SHARE_WAITING.acquire(sem, limit)
@@ -1447,14 +1447,13 @@ class CHClient:
             )
         _SHARE_IN_USE += 1
         request_work.note_share_held(1)
-        return True
+        return sem
 
-    def _release_share(self) -> None:
+    def _release_share(self, share: asyncio.Semaphore) -> None:
         global _SHARE_IN_USE
         _SHARE_IN_USE -= 1
         request_work.note_share_held(-1)
-        if self._share_slots is not None:
-            self._share_slots.release()
+        share.release()
 
     def _release_slot(self) -> None:
         global _POOL_IN_USE
@@ -1502,7 +1501,7 @@ class CHClient:
         claim = await self._hold_best_effort(op_name)
         session = _coordination_session.get()
         took = False
-        took_share = False
+        share: asyncio.Semaphore | None = None
         took_heartbeat = False
         if session is not None:
             session.inflight += 1
@@ -1517,8 +1516,8 @@ class CHClient:
                 # transport: its statements wait for no pool slot. A best-effort statement
                 # never waits, so it takes no share slot.
                 if claim is None:
-                    took_share = await self._acquire_share(op_name, cls)
-                took = await self._acquire_slot(op_name, retry=took_share)
+                    share = await self._acquire_share(op_name, cls)
+                took = await self._acquire_slot(op_name, retry=share is not None)
             if session is not None:
                 session.check(self)
                 result = await self._bounded(op_name, cls, fn)
@@ -1536,8 +1535,8 @@ class CHClient:
                 self._heartbeat_slots.release()
             if took:
                 self._release_slot()
-            if took_share:
-                self._release_share()
+            if share is not None:
+                self._release_share(share)
             if claim is not None:
                 claim.slots.in_use -= 1
                 claim.width.release()
