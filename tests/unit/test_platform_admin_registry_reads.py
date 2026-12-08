@@ -206,6 +206,19 @@ async def test_an_unreadable_registry_answers_the_rollup_a_retry(registry: _Regi
         await private_candidates_visible_in(ORG, NAMES)
 
 
+async def test_the_org_read_reads_no_registry_with_self_service_off(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As the point read: with self-service off the snapshot reads no registry either."""
+    from server.code.app.index import repo_registry
+
+    assert await repo_registry.registered_namespaces(ORG) == {"repo-page"}
+    assert len(registry.reads) == 1
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    assert await repo_registry.registered_namespaces(ORG) == frozenset()
+    assert len(registry.reads) == 1
+
+
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
 _COLUMNS = "org, namespace, repo, git_remote, git_branch, row_kind, active, version"
