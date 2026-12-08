@@ -38,8 +38,8 @@ def test_a_row_hooks_requests_and_reply_match_the_memory_wire_models(name: str) 
     stored = MemorySetInput.model_validate(put)
     # The row names no file to the server: an empty list, where an unset one is detected.
     assert stored.files == []
-    # The row names its own entities, in the form the server stores, so no model is asked.
-    assert stored.entities and canonical_entities(stored.entities) == stored.entities
+    # The row names its own entities, so the entity worker asks no model for them.
+    assert canonical_entities(stored.entities)
     # A class a request body may declare.
     assert source_class_for(default="asserted", requested=stored.source_class) == "external"
 

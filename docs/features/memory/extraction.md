@@ -143,7 +143,8 @@ stated in it: the tag marks a rule that `memory.for_file` prints whole and first
 files, and only a caller's tag makes a row one. A rule for a file is written with
 `memory.set` and the tag, and a tag the caller sends in the capture's `extra_tags` is
 kept. A `constraint` tag the extractor was asked for through a namespace category or the
-request's `extraction_instructions` is dropped like any other of its tags.
+request's `extraction_instructions` is dropped too: only a tag in `extra_tags` is the
+caller's.
 
 **The model calls of a session capture** are these:
 
