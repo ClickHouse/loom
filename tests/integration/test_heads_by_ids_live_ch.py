@@ -45,25 +45,24 @@ async def test_a_batch_answers_each_id_as_a_read_of_it_alone(
     revised, plain, deleted, replaced, other_session, elsewhere, taker, expired = _ids(8)
     gone = datetime(2026, 1, 2)
     rows = [
-        ("n", "-", "revised", revised, 1, None, None),
-        ("n", "-", "revised", revised, 2, None, None),
-        ("n", "-", "plain", plain, 1, None, None),
-        ("n", "-", "deleted", deleted, 1, None, None),
-        ("n", "-", "deleted", deleted, 2, gone, None),
-        ("n", "-", "taken", replaced, 1, None, None),
-        ("n", "-", "taken", taker, 2, None, None),
+        ("n", "-", "revised", revised, 1, None, None, ""),
+        ("n", "-", "revised", revised, 2, None, None, ""),
+        ("n", "-", "plain", plain, 1, None, None, ""),
+        ("n", "-", "deleted", deleted, 1, None, None, ""),
+        ("n", "-", "deleted", deleted, 2, gone, None, ""),
+        ("n", "-", "taken", replaced, 1, None, None, ""),
+        ("n", "-", "taken", taker, 2, None, None, ""),
         # The same key in another session: a row of its own.
-        ("n", "s", "plain", other_session, 3, None, None),
-        ("other", "-", "elsewhere", elsewhere, 1, None, None),
+        ("n", "s", "plain", other_session, 3, None, None, ""),
+        ("other", "-", "elsewhere", elsewhere, 1, None, None, ""),
         # Expired, and still read by id; locked, so the expiry sweep leaves it.
-        ("n", "-", "expired", expired, 1, None, gone),
+        ("n", "-", "expired", expired, 1, None, gone, "read_only"),
     ]
     ch_client.insert(
         "loom.memory",
         [
             [org, ns, "a", "-", session, key, "semantic", key, version, mid, dead, ends, lock]
-            for ns, session, key, mid, version, dead, ends in rows
-            for lock in ["read_only" if ends else ""]
+            for ns, session, key, mid, version, dead, ends, lock in rows
         ],
         column_names=_COLUMNS,
         # Every version kept apart until a merge, as separate writes are; a merge changes

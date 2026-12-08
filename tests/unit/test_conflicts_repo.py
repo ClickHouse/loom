@@ -21,7 +21,6 @@ from server.memory.store.conflicts import (
     mark_active_by_ids,
     settle,
 )
-from tests.unit.memory_store import heads_from
 
 
 class StubCH:
@@ -142,28 +141,6 @@ async def test_settle_writes_rmt_versions(
 
     ch = StubCH()
     captured: dict[str, Any] = {}
-
-    async def fake_get_by_id(mid, *, org=None, namespace=None, ch=None, scope=None):
-        return memory_repo.MemoryRow(
-            memory_id=str(mid),
-            org=org or "o",
-            namespace="ns",
-            agent="agent",
-            user_id="-",
-            session_id="-",
-            memory_key="k",
-            memory_type="semantic",
-            value="value",
-            confidence=1.0,
-            version=1,
-            pinned=False,
-            created_at=datetime(2026, 5, 17),
-            updated_at=datetime(2026, 5, 17),
-            expires_at=None,
-            source_trace=trace,
-        )
-
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(fake_get_by_id))
 
     async def fake_write_versions_by_ids(
         org, memory_ids, update, *, ch=None, namespace=None, skip=None, strong=False, **flags

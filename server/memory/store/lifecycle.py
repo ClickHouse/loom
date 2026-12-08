@@ -94,7 +94,7 @@ async def write_versions_by_ids(
     if not memory_ids:
         return 0
     ch = ch or _default_client()
-    ids = list(dict.fromkeys(mid for mid in map(str, memory_ids) if mid))
+    ids = [mid for mid in map(str, memory_ids) if mid]
     read = await heads_by_ids(org, namespace, ids, ch=ch, strong=strong)
     # Each row once, however its id is spelled; an id not found is kept, for `whole`.
     by_id: dict[str, MemoryRow | None] = {}

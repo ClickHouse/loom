@@ -466,7 +466,9 @@ async def test_rows_are_read_in_one_batch_and_written_once_each_in_order(
     async def heads_by_ids(org: str, namespace: str, ids: list[str], **kw: Any) -> Any:
         reads.append(list(ids))
         # Answered in another order: the order kept is the order given.
-        return {mid: SimpleNamespace(memory_id=mid, version=1) for mid in reversed(ids[:-1])}
+        return {
+            mid: SimpleNamespace(memory_id=mid, version=1) for mid in reversed(ids) if mid != "gone"
+        }
 
     updated: list[str] = []
 
@@ -484,7 +486,7 @@ async def test_rows_are_read_in_one_batch_and_written_once_each_in_order(
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     ids = [f"m{i}" for i in range(40)]
     n = await lifecycle.write_versions_by_ids("o", [*ids, "m3", "", "gone"], update, namespace="n")
-    assert reads == [[*ids, "gone"]]
+    assert reads == [[*ids, "m3", "gone"]]
     assert updated == ids and n == len(ids)
 
 
