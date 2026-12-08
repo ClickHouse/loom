@@ -25,14 +25,16 @@ log = logging.getLogger(__name__)
 _INSERT_BATCH = 500
 
 
-async def wait_published(org: str, namespace: str) -> None:
-    """Under Postgres, until ClickHouse holds every memory row and search document the
-    namespace committed (503 PROJECTION_BEHIND past the wait): a write answers at its
-    commit, the plan reads ClickHouse's history, and a reinstated stub takes its
-    resolver mark from the vector row it replaces (`store.conflict_marks`)."""
+async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
+    """Under Postgres, until ClickHouse holds every memory row the namespace committed,
+    and with `documents` every search document too (503 PROJECTION_BEHIND past the
+    wait): a write answers at its commit, the plan reads ClickHouse's history, and a
+    reinstated stub takes its resolver mark from the vector row it replaces
+    (`store.conflict_marks`)."""
     from server.memory.app.search import pg_validation
 
-    await pg_validation.admit(org, [namespace], owed=pg_memory.SEARCHED)
+    owed = pg_memory.SEARCHED if documents else pg_memory.MEMORY_ROW
+    await pg_validation.admit(org, [namespace], owed=owed)
 
 
 async def earliest_version(org: str, namespace: str, *, ch: Any) -> int:
@@ -158,7 +160,11 @@ async def apply_rollback(
         # resolver mark: a reinstated text that row holds keeps the row's mark, owed or
         # judged. Another text's mark does not apply to it.
         marks = await store.conflict_marks(
-            [store.identity_key(h) for h, head in reinstated if head and not h.tombstoned_at],
+            [
+                store.identity_key(h)
+                for h, head in reinstated
+                if head is not None and not h.tombstoned_at
+            ],
             model=embedder.model_name,
             ch=ch,
         )

@@ -528,9 +528,10 @@ copy that writes a live row's search document (a rollback, a restore, an Undo) w
 under its commit's lease and owes it until then, so the delivery worker builds one the
 lease or a failure cut off. A rollback sends a reinstated live row's stub with the
 publish, after the row in the flush that settles it: the embedding worker judges a stub
-by ClickHouse's head, which holds the old version until the row lands. It first waits at
-the barrier for the namespace's rows and search documents, since the stub takes the
-resolver mark of the vector row it replaces. A period digest's
+by ClickHouse's head, which holds the old version until the row lands. A rollback that
+applies first waits at the barrier for the namespace's rows and search documents, since
+the stub takes the resolver mark of the vector row it replaces; a dry run waits for the
+rows alone. A period digest's
 row, which rechecks no head, writes its document the same way
 (`lifecycle.insert_documented_versions`), and links its lineage only when the row and its
 document reached ClickHouse at its commit, where a user erasure reaches the lineage
@@ -1061,8 +1062,8 @@ so a head that moved answers 503 with the earlier batches written, which its aud
 counts. A retry plans again from the heads as they are: a key an earlier batch already
 returned to its old content is written again, as a new version of the same content.
 Under Postgres it plans from ClickHouse's history once ClickHouse holds every memory row
-the namespace committed (503 `PROJECTION_BEHIND` past the wait), so a key written just
-before is planned too, and it reads each version it reinstates from the authority's
+the namespace committed, and for a rollback that applies every search document too (503
+`PROJECTION_BEHIND` past the wait), so a key written just before is planned too, and it reads each version it reinstates from the authority's
 revisions, which a redaction scrubs before ClickHouse's copies, and its commit refuses
 (503) one a redaction scrubbed since it read it. A version held redacted comes back
 redacted, with no search document. A reinstated version is a new version of the key: a
