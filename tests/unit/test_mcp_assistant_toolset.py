@@ -860,6 +860,32 @@ def test_the_assistant_primer_renders_when_the_tokens_own_org_is_elsewhere(
     assert "name the org and the namespace on each call" in primer
 
 
+@pytest.mark.parametrize(
+    ("toolset", "schema_profile"),
+    [*((t, None) for t in MCP_TOOLSETS), ("coding", "plugin")],
+)
+def test_every_toolset_tells_a_token_whose_own_org_is_elsewhere_to_name_the_org(
+    monkeypatch: pytest.MonkeyPatch,
+    admin_of_org_elsewhere: Any,
+    toolset: str,
+    schema_profile: str | None,
+) -> None:
+    # It reads no namespace of its own org here, and may read one in an org this cell
+    # holds: never that it can read no namespace at all.
+    from server.transport import mcp_identity
+    from server.transport.mcp_schemas import PLUGIN_SCHEMA_PROFILE
+
+    monkeypatch.setattr(mcp_primer, "_caller_default_context", mcp_identity._caller_default_context)
+    profile = PLUGIN_SCHEMA_PROFILE if schema_profile else None
+    text = asyncio.run(
+        mcp_primer._initialize_instructions(
+            admin_of_org_elsewhere, toolset=toolset, schema_profile=profile
+        )
+    )
+    assert "can read no namespace of its own org `o` here" in text, text
+    assert "can read no namespace." not in text
+
+
 @pytest.mark.parametrize(("on_assistant", "run"), [(True, "chatcmpl-1"), (False, "")])
 def test_an_assistant_tool_call_is_ledgered_under_its_answer(on_assistant: bool, run: str) -> None:
     # The agent's MCP server sends the answer's id as X-Loom-Run-Id; only an assistant

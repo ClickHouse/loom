@@ -184,8 +184,14 @@ def other_orgs_note(defaults: dict[str, Any]) -> str:
 
 
 def no_default_namespace_line(defaults: dict[str, Any]) -> str:
-    """What a token with no default namespace names on its calls."""
+    """What a token with no default namespace names on its calls. One that may act in other
+    orgs and reads nothing in its own (not held here, say) names the org too."""
     readable = defaults.get("readable") or []
+    if not readable and defaults.get("crosses_orgs"):
+        return (
+            "This token has no default namespace and can read no namespace of its own org "
+            f"`{defaults['org']}` here: name the org and the namespace on each call."
+        )
     if not readable:
         return "This token has no default namespace and can read no namespace."
     names = ", ".join(f"`{ns}`" for ns in readable)

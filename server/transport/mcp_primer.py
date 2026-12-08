@@ -526,13 +526,8 @@ def _assistant_defaults(defaults: dict[str, Any] | None) -> str:
             f"default; name another to read it.{other_orgs_note(defaults)}"
         )
     readable = defaults.get("readable") or []
-    if not readable and defaults.get("crosses_orgs"):
-        return (
-            "This token has no default namespace and can read no namespace of its own org "
-            f"`{defaults['org']}` here: name the org and the namespace on each call."
-        )
     if not readable:
-        return "This token has no default namespace and can read no namespace."
+        return no_default_namespace_line(defaults)
     names = ", ".join(f"`{ns}`" for ns in readable)
     return f"This token has no default namespace: name one of {names} on each call."
 
@@ -685,7 +680,7 @@ def _plugin_instructions(
         text += (
             f" No default namespace: pass `namespace` ({names}) on memory and tracker calls."
             if names
-            else " This token can read no namespace."
+            else f" {no_default_namespace_line(defaults)}"
         )
     return name_ops_for_toolset(text, toolset, schema_profile)
 
