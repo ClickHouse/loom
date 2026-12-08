@@ -1,7 +1,8 @@
 """The statement that reduces a scope to the keys held at a record time, against the
-rule it is the SQL form of, and against the row ceiling of one request.
+rule it is the SQL form of, against the row ceiling of one request, and against the
+erasure ledger whose users it leaves out.
 
-Both tests send the statement the server sends (`store.past_time.keys_at`) from this
+Each test sends the statement the server sends (`store.past_time.keys_at`) from this
 process to the ClickHouse the run started.
 """
 
@@ -18,6 +19,7 @@ from typing import Any
 import pytest
 
 from tests.integration._resources import unique_org
+from tests.integration.test_past_time_get import _ledger_row, _ledger_version
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -33,7 +35,7 @@ _STATUSES = (
 _HISTORIES = 1_000
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # The start of a read and the ledger's clock margin, as the server binds them for the
-# erasure fence the statement applies; no test here records an erasure.
+# erasure fence the statement applies.
 _FENCE = {"since_s": int(datetime.now(UTC).timestamp()), "margin_s": 60}
 
 
@@ -87,7 +89,9 @@ def _history(rng: random.Random, start: datetime) -> list[SimpleNamespace]:
     return rows
 
 
-def _insert(ch: Any, org: str, histories: dict[str, list[SimpleNamespace]]) -> None:
+def _insert(
+    ch: Any, org: str, histories: dict[str, list[SimpleNamespace]], user_id: str = "-"
+) -> None:
     columns = [
         "org",
         "namespace",
@@ -112,10 +116,10 @@ def _insert(ch: Any, org: str, histories: dict[str, list[SimpleNamespace]]) -> N
             org,
             "twin",
             "a",
-            "-",
+            user_id,
             "-",
             key,
-            str(uuid.uuid5(uuid.NAMESPACE_URL, f"{org}/{key}")),
+            str(uuid.uuid5(uuid.NAMESPACE_URL, f"{org}/{user_id}/{key}")),
             "semantic",
             "" if r.redacted_at else f"text {r.version}",
             r.version,
@@ -305,3 +309,56 @@ async def test_a_key_whose_head_rows_differ_is_returned_for_the_caller_to_judge(
             assert differs[key] is True, (key, differs)
         else:
             assert not differs.get(key), (key, differs)
+
+
+async def test_the_keys_of_a_user_under_an_unfinished_erasure_are_not_named(
+    store_client, ch_client
+) -> None:
+    """While a `user_id` erasure is unfinished the statement names no key of that user,
+    and names them again once the erasure completed before the read's margin. An
+    erasure of another scope type whose value is a user's id leaves that user's keys
+    named. A leg that tested another scope type, or another state of the ledger, would
+    name the erased user's keys, each of which the page then reads and drops."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.domain.past_time import list_served_statuses
+    from server.memory.store.past_time import HeadFilters, ScopeQuery, keys_at
+
+    org = unique_org("past-unfenced")
+    me = {"org": org}
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=3)
+    version = _stamp(start)
+    row = SimpleNamespace(
+        version=version,
+        invalid_at=None,
+        tombstoned_at=None,
+        expires_at=None,
+        created_at=start,
+        status="active",
+        redacted_at=None,
+        redaction_reason="",
+    )
+    for user in ("erased", "kept"):
+        _insert(ch_client, org, {"k1": [row], "k2": [row]}, user_id=user)
+    query = ScopeQuery(org, "twin", "a", "*", "-", head=HeadFilters(list_served_statuses()))
+
+    async def named() -> list[tuple[str, str]]:
+        got = await keys_at(
+            query,
+            version + 999,
+            scope=WHOLE_NAMESPACE,
+            after=None,
+            limit=10,
+            **_FENCE,
+            ch=store_client,
+        )
+        return [(r.key[1], r.key[3]) for r in got]
+
+    both = [("erased", "k1"), ("erased", "k2"), ("kept", "k1"), ("kept", "k2")]
+    assert await named() == both
+    _ledger_row(ch_client, me, "namespace", "kept", "in_progress")
+    assert await named() == both
+    erasure_id = _ledger_row(ch_client, me, "user_id", "erased", "in_progress")
+    assert await named() == [("kept", "k1"), ("kept", "k2")]
+    # Completed an hour before the read started: outside the margin.
+    _ledger_version(ch_client, me, erasure_id, "user_id", "erased", "completed", 2)
+    assert await named() == both
