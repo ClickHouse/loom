@@ -1009,20 +1009,18 @@ class CachedGate:
     async def admits_without_platform_reach(self, namespace: str, required_role: Role) -> bool:
         """`admits` with platform reach removed: the gate's answer for the same token
         with `platform_admin` lowered to `writer`, the role a sign-in carries without it
-        (`login.platform_roles`), so every other rule applies as to any token. On a
-        collection, the role the person's shares give, no further than the token's own
-        claim allows (`sharing.roles`, read from the collection tree and the grant maps of
-        the person and their groups); a claim alone admits to none. Elsewhere, the
-        token's claims capped at their grants, the person's grants, and what anyone of
-        the org reads (an org-readable code namespace); the repository registry goes
-        unread. The real token's cell check runs first: the lowered token is scoped to
-        its own org (`tenancy.scoped_to`), so its own check could place an org there
-        that the real token never places. The answer of `admits` for a token that does
-        not hold the role."""
+        (`login.platform_roles`), so every other rule applies as to any token. The real
+        token's subject check and cell check run first, in the gate's order: the lowered
+        token is scoped to its own org (`tenancy.scoped_to`), so its own cell check could
+        place an org there that the real token never places."""
         if not self.auth.has_role(Role.PLATFORM_ADMIN):
             return await self.admits(namespace, required_role)
         from server.auth import tenancy
 
+        try:
+            await check_acted_for(self.auth, self.org)
+        except PermissionError:
+            return False
         await tenancy.ensure_held(self.org, self.auth)
         return await self._admits(_without_platform_admin(self.auth), namespace, required_role)
 

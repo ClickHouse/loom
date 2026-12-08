@@ -746,7 +746,7 @@ def test_a_failed_fanout_in_another_org_is_a_503_whatever_it_raised(
 
 
 def test_a_filled_default_moves_to_the_callers_home_among_its_fanout(
-    monkeypatch: pytest.MonkeyPatch,
+    _inputs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from types import SimpleNamespace
 
@@ -759,6 +759,7 @@ def test_a_filled_default_moves_to_the_callers_home_among_its_fanout(
         return SimpleNamespace(namespaces=("alice", home))
 
     monkeypatch.setattr(fanout_mod, "resolve_fanout", _fanout)
+    _grants(monkeypatch, {home: 3})  # a platform admin's own namespace is theirs by a grant
     bound = _bind(monkeypatch, "search.query", {"query": "q"}, auth)
     assert (bound["org"], bound["namespace"]) == ("o", home)
 
@@ -793,7 +794,7 @@ def test_the_primer_names_the_other_org_limit_only_to_a_caller_that_may_act_ther
     call with no token takes the default in any org, so theirs stay as they were."""
     from server.transport import mcp_identity, mcp_primer
 
-    async def _default(auth: Any, org: str) -> tuple[str, list[str]]:
+    async def _default(auth: Any, org: str, **_: Any) -> tuple[str, list[str]]:
         return "alice", []
 
     monkeypatch.setattr(mcp_identity, "default_and_readable", _default)
@@ -987,6 +988,114 @@ def test_a_platform_admins_default_places_no_org_its_cell_does_not_hold(
     _inputs["saved"] = "team"
     assert asyncio.run(home.default_and_readable(_platform_admin(), "o")) == ("", [])
     assert placed == []
+
+
+@pytest.mark.parametrize("assistant", [False, True])
+def test_a_platform_admin_whose_own_reach_opens_nothing_is_told_to_name_a_namespace(
+    _inputs, monkeypatch: pytest.MonkeyPatch, assistant: bool
+) -> None:
+    """No default and no claim to list, in an org this cell holds, where the gate admits
+    a platform admin to a namespace by name: never that the token reads none there."""
+    import dataclasses
+
+    from server.transport import mcp_identity
+
+    _grants(monkeypatch, {"team": 0})
+    _inputs["kinds"].update({"team": "memory"})
+    token = dataclasses.replace(_platform_admin(), namespaces=("team",))
+    defaults = asyncio.run(mcp_identity._caller_defaults(token, assistant=assistant))
+    assert defaults is not None and (defaults["namespace"], defaults["readable"]) == ("", [])
+    line = mcp_identity.no_default_namespace_line(defaults)
+    assert line == "This token has no default namespace: name a namespace on each call."
+
+
+def test_an_assistant_read_in_an_org_another_cell_holds_answers_no_default(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The assistant's claims are read inside `default_and_readable`'s handler, so a cell
+    check that finds the org placed elsewhere answers no default, never an error."""
+    from server.auth import authz
+    from server.core.errors import WrongCellError
+    from server.transport import mcp_identity
+
+    async def _elsewhere(self: Any, namespace: str, role: Role) -> bool:
+        raise WrongCellError("o", cell="us-1")
+
+    monkeypatch.setattr(authz.CachedGate, "admits_without_platform_reach", _elsewhere)
+    _grants(monkeypatch, {})
+    defaults = asyncio.run(mcp_identity._caller_defaults(_platform_admin(), assistant=True))
+    assert defaults is not None and (defaults["namespace"], defaults["readable"]) == ("", [])
+
+
+def test_a_platform_admins_unaddressed_search_is_addressed_where_their_own_reach_opens(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An `all_mine` search moves to the caller's own namespace among its fan-out, which
+    for a platform admin also holds names only platform reach opens: `alice`, whose grant
+    was revoked, is passed over for the default `team`, where the page park and the
+    ledger row then go."""
+    import dataclasses
+    from types import SimpleNamespace
+
+    from server.auth import fanout
+    from server.transport import mcp_call
+
+    async def _fanout(org: str, *_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(namespaces=["alice", "team"])
+
+    monkeypatch.setattr(fanout, "resolve_fanout", _fanout)
+    _grants(monkeypatch, {"alice": 0, "team": 2})
+    _inputs["kinds"].update({"team": "memory"})
+    token = dataclasses.replace(
+        _platform_admin(), subject="alice@example.com", namespaces=("alice", "team")
+    )
+    assert asyncio.run(home.default_namespace(token, "o")) == "team"
+    arguments = {"namespace_scope": "all_mine", "org": "o", "namespace": "team"}
+    asyncio.run(mcp_call._address_home(arguments, token))
+    assert arguments["namespace"] == "team"
+    member = dataclasses.replace(token, roles=(Role.WRITER,))
+    arguments = {"namespace_scope": "all_mine", "org": "o", "namespace": "team"}
+    asyncio.run(mcp_call._address_home(arguments, member))
+    # A member's fan-out lists only what the gate lets it read, so it is not asked again.
+    assert arguments["namespace"] == "alice"
+
+
+def test_a_refused_platform_admins_default_records_no_org_on_a_recording_cell(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The subject is checked before the cell, in the gate's order: a platform admin whose
+    subject SCIM deactivated has no default, and a cell recording new orgs records none."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import scim, tenancy
+    from server.core import cell, cell_router, pg
+    from server.settings import settings
+
+    recorded: list[str] = []
+
+    async def _fetchval(sql: str, org: str) -> bool | None:
+        if sql == tenancy._RECORD:
+            recorded.append(org)
+            return True
+        return None
+
+    async def _deactivated(auth: Any, *, org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(tenancy, "_held", set())
+    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    monkeypatch.setattr(cell, "mode", lambda: "recording")
+    monkeypatch.setattr(
+        cell_router, "directory_answer", AsyncMock(return_value=cell_router.ATTACHING)
+    )
+    monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(scim, "refuses_auth", _deactivated)
+    _grants(monkeypatch, {"team": 2})
+    _inputs["kinds"].update({"team": "memory"})
+    _inputs["saved"] = "team"
+    assert asyncio.run(home.default_and_readable(_platform_admin(), "o")) == ("", [])
+    assert recorded == []
 
 
 @pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])

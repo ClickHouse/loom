@@ -5,8 +5,8 @@ and the token mint names it for the token it makes (`me_service_accounts.py`), s
 module and cannot disagree. The inputs are the token's claims, the home subject's saved
 dashboard pick and live grants (`caller_defaults`), and the namespace kinds. Every
 candidate, every claim listed when there is no default, and every claim the assistant
-toolset reads from (`readable_claims`) is checked against what the gate admits this
-token without platform reach, worked out once per call (`_gate_view`).
+toolset reads from is checked against what the gate admits this token without platform
+reach, worked out once per call (`_gate_view`).
 """
 
 from __future__ import annotations
@@ -45,6 +45,20 @@ def home_namespace(accessible: list[str], subject: str, fallback: str = "") -> s
     if fallback and fallback in accessible:
         return fallback
     return accessible[0]
+
+
+async def search_home(auth: Any, org: str, fanout: list[str], default: str) -> str:
+    """Where an unaddressed `all_mine` search is addressed among its fan-out: the caller's
+    own namespace, else `default` (the one filled in), else the first (`home_namespace`).
+    A platform admin's fan-out also lists names only platform reach opens, so for one with
+    no creator a pick other than `default` stands only where the default's view of the
+    gate lets it read (`_gate_view`); else the search stays on `default`."""
+    subject = str(getattr(auth, "subject", "") or "") if auth is not None else ""
+    pick = home_namespace(fanout, subject, default)
+    if pick == default or auth is None or auth.creator or not auth.has_role(Role.PLATFORM_ADMIN):
+        return pick
+    admits, _ = await _gate_view(auth, org, home_subject(auth))
+    return pick if await admits(pick, Role.VIEWER) else default
 
 
 def _login(subject: str) -> str:
@@ -106,11 +120,18 @@ async def default_namespace(auth: Any, org: str) -> str:
     return (await default_and_readable(auth, org))[0]
 
 
-async def default_and_readable(auth: Any, org: str) -> tuple[str, list[str]]:
+async def default_and_readable(
+    auth: Any, org: str, *, assistant: bool = False
+) -> tuple[str, list[str]]:
     """The namespace a call from `auth` that names none lands in, and, when
     there is none, the named claims the gate lets it read without platform reach
     (the names such a call must pick from; [] once a default is found, as nobody
     lists them).
+
+    On the assistant toolset (`assistant`) a call that names none reads the first of
+    those claims, and the list is all of them; with none, it lands in the default: an
+    answer's token names the namespace it was minted for, and the assistant writes
+    nothing, so the first namespace the token may write is not where it reads.
 
     Single-user mode serves exactly ONE namespace (LOOM_DEFAULT_NAMESPACE): the
     SPA pins its identity to it and the boot-time bootstrap provisions only it,
@@ -136,6 +157,8 @@ async def default_and_readable(auth: Any, org: str) -> tuple[str, list[str]]:
             return (claimed[0] if claimed else settings.default_namespace), claimed
         admits, extra = await _gate_view(auth, org, home)
         named = [] if auth is None else named_claims(auth, org)
+        if assistant and (claimed := [ns for ns in named if await admits(ns, Role.VIEWER)]):
+            return claimed[0], claimed
         default = await _pick_default(auth, org, home, named, admits, extra)
         return default, [] if default else [ns for ns in named if await admits(ns, Role.VIEWER)]
     except BackendUnavailableError:
@@ -147,17 +170,6 @@ async def default_and_readable(auth: Any, org: str) -> tuple[str, list[str]]:
     except Exception:  # a bug, logged: no default, so the call names its namespace
         log.warning("no default namespace for %s in %s", home, org, exc_info=True)
         return "", []
-
-
-async def readable_claims(auth: Any, org: str) -> list[str]:
-    """The namespaces `auth` names (no `*`), in claim order, that the default's view of
-    the gate lets it read (`_gate_view`): a platform admin's are the ones their claims
-    and grants open. The assistant toolset reads from the first."""
-    named = [] if auth is None else named_claims(auth, org)
-    if not named:
-        return []
-    admits, _ = await _gate_view(auth, org, home_subject(auth))
-    return [ns for ns in named if await admits(ns, Role.VIEWER)]
 
 
 async def _pick_default(
@@ -326,6 +338,6 @@ __all__ = [
     "home_subject",
     "is_memory_home",
     "minted_home",
-    "readable_claims",
+    "search_home",
     "star_home",
 ]
