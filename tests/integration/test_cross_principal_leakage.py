@@ -856,6 +856,26 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
     )
     assert r.status_code == 200 and r.json()["correction"]["run_id"] == s.correction_run, r.text
     s.correction_id = str(r.json()["correction"]["correction_id"])
+    # It holds a stage whose reason and external label hold a nonce: a read, a
+    # checkpoint and a close as B must show neither.
+    n_stage = _canary()
+    s.nonces.append(n_stage)
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "knowledge.corrections.checkpoint",
+        {
+            "org": org,
+            "namespace": s.ns_a,
+            "correction_id": s.correction_id,
+            "stage": "read-the-run",
+            "outcome": "skipped",
+            "reason": f"nothing to read in {n_stage}",
+            "inspected": [f"run:{s.correction_run}"],
+            "external": [{"label": f"vendor page {n_stage}", "state": "unavailable"}],
+        },
+    )
+    assert r.status_code == 200 and n_stage in r.json()["correction"]["stages"][0]["reason"], r.text
     # A second correction, cancelled with a reason that holds a nonce: the listing, the
     # read and a cancel as B must show neither the reason nor that the id exists.
     n_can = _canary()
@@ -1519,10 +1539,11 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
 def test_a_correction_is_listed_read_and_cancelled_only_in_its_namespace(
     control_plane_url, seed, tokens
 ) -> None:
-    """Namespace A holds an open correction and one cancelled with a reason that holds a
-    nonce. Tenant B and a principal of another org list, read and cancel neither: aimed
-    at namespace A the gate refuses them, and aimed at their own namespace with A's id
-    the answer is the one for an id that does not exist."""
+    """Namespace A holds an open correction with a stage whose reason and external label
+    hold a nonce, and one cancelled with a reason that holds a nonce. Tenant B and a
+    principal of another org list, read, cancel, checkpoint and close neither: aimed at
+    namespace A the gate refuses them, and aimed at their own namespace with A's id the
+    answer is the one for an id that does not exist."""
     ids = (seed.correction_id, seed.cancelled_correction_id)
     here = {"org": seed.org, "namespace": seed.ns_a}
 
@@ -1536,24 +1557,28 @@ def test_a_correction_is_listed_read_and_cancelled_only_in_its_namespace(
         assert r.status_code == 200 and r.json()["found"] is True, r.text
         return dict(r.json()["correction"])
 
+    def probe(who: str, op: str, body: dict[str, Any]) -> httpx.Response:
+        """A 429 is the test's own pace on the namespace's bucket: wait and send again."""
+        for _ in range(30):
+            r = _post(control_plane_url, tokens[who], op, body)
+            if r.status_code != 429:
+                break
+            time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+        return r
+
     # The probes are not vacuous: tenant A lists both and reads the nonce.
     listed = _post(control_plane_url, tokens["a_writer"], "knowledge.corrections.list", here)
     assert listed.status_code == 200, listed.text
     assert set(ids) <= {i["correction_id"] for i in listed.json()["items"]}
     before = [read(i) for i in ids]
     assert [c["state"] for c in before] == ["open", "cancelled"]
-    assert seed.leaked(json.dumps(before[1]))
+    assert seed.leaked(json.dumps(before[1])) and seed.leaked(json.dumps(before[0]["stages"]))
     absent = f"cor-{'0' * 20}-01"
     for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
         for namespace in (seed.ns_a, seed.ns_b):
             scope = {"org": seed.org, "namespace": namespace}
             for filters in ({}, {"states": ["cancelled"]}, {"interrupted": False}):
-                r = _post(
-                    control_plane_url,
-                    tokens[who],
-                    "knowledge.corrections.list",
-                    {**scope, **filters},
-                )
+                r = probe(who, "knowledge.corrections.list", {**scope, **filters})
                 assert r.status_code in _OK_STATUSES, (who, r.text[:200])
                 assert not seed.leaked(r.text), (who, namespace)
                 if r.status_code == 200:
@@ -1561,21 +1586,35 @@ def test_a_correction_is_listed_read_and_cancelled_only_in_its_namespace(
             answers = []
             for correction_id in (*ids, absent):
                 target = {**scope, "correction_id": correction_id}
-                got = _post(control_plane_url, tokens[who], "knowledge.corrections.get", target)
+                got = probe(who, "knowledge.corrections.get", target)
                 assert got.status_code in _OK_STATUSES, (who, got.text[:200])
                 if got.status_code == 200:
                     assert got.json() == {"found": False, "correction": None}, (who, namespace)
-                cancel = _post(
-                    control_plane_url,
-                    tokens[who],
-                    "knowledge.corrections.cancel",
-                    {**target, "reason": "tenant B"},
+                cancel = probe(
+                    who, "knowledge.corrections.cancel", {**target, "reason": "tenant B"}
                 )
-                assert cancel.status_code in (403, 404), (who, cancel.text[:200])
-                for r in (got, cancel):
+                stage = probe(
+                    who,
+                    "knowledge.corrections.checkpoint",
+                    {**target, "stage": "tenant-b", "outcome": "completed"},
+                )
+                close = probe(
+                    who,
+                    "knowledge.corrections.close",
+                    {**target, "result": "no_correction_needed", "reason": "tenant B"},
+                )
+                for r in (cancel, stage, close):
+                    assert r.status_code in (403, 404), (who, r.text[:200])
+                for r in (got, cancel, stage, close):
                     assert not seed.leaked(r.text) and correction_id not in r.text, (who, namespace)
                 answers.append(
-                    (got.status_code, cancel.status_code, cancel.json()["detail"]["code"])
+                    (
+                        got.status_code,
+                        *(
+                            (r.status_code, r.json()["detail"]["code"])
+                            for r in (cancel, stage, close)
+                        ),
+                    )
                 )
             # An id that exists is answered as one that does not.
             assert len(set(answers)) == 1, (who, namespace, answers)

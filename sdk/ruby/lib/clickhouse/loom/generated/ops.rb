@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 435
+      OP_COUNT = 437
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -152,6 +152,8 @@ module ClickHouse
         "knowledge.bulk_delete" => OpSpec.new("knowledge.bulk_delete", "knowledge", "bulk_delete", true, false, "writer", "experimental", %w[org namespace source_uris].freeze, %w[org namespace source_uris].freeze),
         "knowledge.citations.check" => OpSpec.new("knowledge.citations.check", "knowledge", "citations_check", true, true, "viewer", "experimental", %w[org namespace citations].freeze, %w[org namespace citations].freeze),
         "knowledge.corrections.cancel" => OpSpec.new("knowledge.corrections.cancel", "knowledge", "corrections_cancel", true, false, "writer", "experimental", %w[org namespace correction_id reason].freeze, %w[org namespace correction_id reason].freeze),
+        "knowledge.corrections.checkpoint" => OpSpec.new("knowledge.corrections.checkpoint", "knowledge", "corrections_checkpoint", true, false, "writer", "experimental", %w[org namespace correction_id stage outcome reason inspected external outputs cost].freeze, %w[org namespace correction_id stage outcome].freeze),
+        "knowledge.corrections.close" => OpSpec.new("knowledge.corrections.close", "knowledge", "corrections_close", true, false, "writer", "experimental", %w[org namespace correction_id result reason].freeze, %w[org namespace correction_id result reason].freeze),
         "knowledge.corrections.get" => OpSpec.new("knowledge.corrections.get", "knowledge", "corrections_get", true, false, "writer", "experimental", %w[org namespace correction_id].freeze, %w[org namespace correction_id].freeze),
         "knowledge.corrections.list" => OpSpec.new("knowledge.corrections.list", "knowledge", "corrections_list", true, false, "writer", "experimental", %w[org namespace states plan_states interrupted report_id limit cursor].freeze, %w[org namespace].freeze),
         "knowledge.corrections.open" => OpSpec.new("knowledge.corrections.open", "knowledge", "corrections_open", true, false, "writer", "experimental", %w[org namespace agent user_id session_id inputs limits run_id].freeze, %w[org namespace inputs].freeze),
@@ -1410,6 +1412,20 @@ module ClickHouse
         # Required: org, namespace, correction_id, reason.
         def corrections_cancel(body = nil, request_options: nil, **fields)
           call_op("knowledge.corrections.cancel", body, fields, request_options)
+        end
+
+        # `knowledge.corrections.checkpoint` (writer, writes, Idempotency-Key, experimental).
+        # Record one stage of an open correction you opened: what it inspected, what it read
+        # Required: org, namespace, correction_id, stage, outcome.
+        def corrections_checkpoint(body = nil, request_options: nil, **fields)
+          call_op("knowledge.corrections.checkpoint", body, fields, request_options)
+        end
+
+        # `knowledge.corrections.close` (writer, writes, Idempotency-Key, experimental).
+        # End an open correction you opened with a result. Closing a correction again with
+        # Required: org, namespace, correction_id, result, reason.
+        def corrections_close(body = nil, request_options: nil, **fields)
+          call_op("knowledge.corrections.close", body, fields, request_options)
         end
 
         # `knowledge.corrections.get` (writer, writes, Idempotency-Key, experimental).

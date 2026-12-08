@@ -5,7 +5,11 @@ and failure cases run the functions in process with the caller set through the a
 both erasure steps, the twenty-first attempt, a lost reply and an erasure that lands
 between the input read and the insert. The listing and the cancel go through the server:
 who lists what, the filters and the cursor in one statement, a cancel and its repeat, a
-closed correction, a stranger, a screened reason and the canceller's erasure."""
+closed correction, a stranger, a screened reason and the canceller's erasure. The stages
+and the results go through the server too: every stored and served field, the three
+states of an inspected reference, `changed_since` after an edit, the stripped external
+address, the spend limit, a repeat, the bounds, who records and closes, and the reads a
+get issues at the reference bound."""
 
 from __future__ import annotations
 
@@ -38,6 +42,8 @@ from server.core.errors import (  # noqa: E402
 from server.erasure.store import steps_ledgers  # noqa: E402
 from server.knowledge.api.models_corrections import (  # noqa: E402
     KnowledgeCorrectionsCancelInput,
+    KnowledgeCorrectionsCheckpointInput,
+    KnowledgeCorrectionsCloseInput,
     KnowledgeCorrectionsGetInput,
     KnowledgeCorrectionsOpenInput,
 )
@@ -142,6 +148,7 @@ async def test_open_stores_every_column_and_get_reads_it_back(team: _Team) -> No
             "revision": read[ref]["revision"],
             "revision_text": str(read[ref]["revision"]),
             "sha256": read[ref]["sha256"],
+            "changed_since": False,
         }
         for ref in refs
     ]
@@ -163,6 +170,7 @@ async def test_open_stores_every_column_and_get_reads_it_back(team: _Team) -> No
         "cost_usd": 0.0,
         "limits": limits,
         "inputs": served_inputs,
+        "stages": [],
         "interrupted": False,
         "actions": ["cancel"],
         "action_reasons": {},
@@ -209,7 +217,8 @@ async def test_open_stores_every_column_and_get_reads_it_back(team: _Team) -> No
     }
     assert json.loads(row["limits"]) == {"max_stages": 5, "max_refs": 12, "max_usd": 1.5}
     assert json.loads(row["inputs"]) == [
-        {k: v for k, v in i.items() if k != "revision_text"} for i in served_inputs
+        {k: v for k, v in i.items() if k not in ("revision_text", "changed_since")}
+        for i in served_inputs
     ]
 
 
@@ -281,11 +290,13 @@ async def test_another_writer_reads_a_correction_as_missing_and_an_admin_reads_i
         "revision": 0,
         "revision_text": "0",
         "sha256": "",
+        "changed_since": None,
     }
     assert [after["inputs"][0], after["inputs"][2]] == [mine["inputs"][0], mine["inputs"][2]]
-    assert (await team.call(ann, "knowledge.corrections.get", correction_id=cid))[
-        "correction"
-    ] == mine
+    # The opener keeps the reference; whether it changed is not known for a row that is gone.
+    own = (await team.call(ann, "knowledge.corrections.get", correction_id=cid))["correction"]
+    assert own["inputs"][1] == {**mine["inputs"][1], "changed_since": None}
+    assert {**own, "inputs": mine["inputs"]} == mine
 
 
 async def test_twenty_concurrent_opens_of_one_input_set_leave_one_open_correction(
@@ -960,3 +971,692 @@ async def test_erasing_the_canceller_clears_the_name_and_the_reason(
     kept = left[-1]
     assert (kept["version"], kept["state"], kept["people"]) == (2, "cancelled", ["alice"])
     assert (kept["reason"], kept["decided_by"], kept["actor"]) == ("", "", "")
+
+
+# ---- stages and results
+
+
+async def _again(team: _Team, token: str, op: str, **body: Any) -> Any:
+    """The op's answer; a busy claim or fence asks for a retry and gets one."""
+    for _ in range(20):
+        got = await team.send(token, op, **body)
+        if got.status_code != 503:
+            break
+        await asyncio.sleep(0.5)
+    return got
+
+
+async def _stage(team: _Team, token: str, cid: str, stage: str = "read", **body: Any) -> Any:
+    """A checkpoint's answer, `completed` unless the body says otherwise."""
+    sent = {"correction_id": cid, "stage": stage, "outcome": "completed", **body}
+    return await _again(team, token, "knowledge.corrections.checkpoint", **sent)
+
+
+async def _close(team: _Team, token: str, cid: str, result: str, reason: str = WORDS) -> Any:
+    return await _again(
+        team, token, "knowledge.corrections.close", correction_id=cid, result=result, reason=reason
+    )
+
+
+async def _open_with(team: _Team, token: str, inputs: list[str], **limits: Any) -> str:
+    out = await team.call(token, "knowledge.corrections.open", inputs=inputs, limits=limits)
+    assert out["resumed"] is False
+    return str(out["correction"]["correction_id"])
+
+
+def _refused(got: Any) -> tuple[int, str, str]:
+    detail = got.json()["detail"]
+    return got.status_code, detail["code"], detail.get("reason", "")
+
+
+async def test_a_stage_stores_every_field_and_get_reads_it_back(team: _Team) -> None:
+    """A gap is an admin's reference and is read in the unit tests; every kind a writer
+    reads is inspected here."""
+    ann = team.token("ann", "writer")
+    read = await _inputs(team, ann)
+    run = await _run_ref(team, ann)
+    reflection = f"reflection:{run.partition(':')[2]}"
+    await team.call(ann, "memory.set", agent="cli", memory_key=reflection, value="It went well.")
+    lesson = await team.call(ann, "memory.get", agent="cli", memory_key=reflection)
+    read[run] = {"revision": 0, "sha256": ""}
+    read[reflection] = {
+        "revision": int(lesson["version_text"]),
+        "sha256": lesson["content_sha256"],
+    }
+    out = await team.call(
+        ann, "knowledge.corrections.open", agent="cli", inputs=[run], limits={"max_usd": 5}
+    )
+    cid = out["correction"]["correction_id"]
+    outputs = [f"memory:{uuid.uuid4()}", "document:docs/pricing-next.md"]
+    cost = {"usd": 0.42, "input_tokens": 1200, "output_tokens": 300, "model": "model-1"}
+    got = await _stage(
+        team,
+        ann,
+        cid,
+        "read.sources:1",
+        reason="  Read every source.\n",
+        inspected=list(read),
+        external=[
+            {
+                "label": "  The vendor's price page ",
+                "address": "https://vendor.example/pricing",
+                "state": "read",
+            }
+        ],
+        outputs=outputs,
+        cost=cost,
+    )
+    assert got.status_code == 200, got.text
+    correction = got.json()["correction"]
+    stored_refs = [
+        {
+            "ref": ref,
+            "kind": ref.partition(":")[0],
+            "revision": read[ref]["revision"],
+            "sha256": read[ref]["sha256"],
+            "state": "read",
+        }
+        for ref in read
+    ]
+    external = {
+        "label": "The vendor's price page",
+        "address": "https://vendor.example/pricing",
+        "state": "read",
+    }
+    (stage,) = correction["stages"]
+    assert stage == {
+        "stage": "read.sources:1",
+        "outcome": "completed",
+        "reason": "Read every source.",
+        "inspected": [
+            {**i, "revision_text": str(i["revision"]), "changed_since": False} for i in stored_refs
+        ],
+        "external": [{**external, "verified": False}],
+        "outputs": outputs,
+        "cost": {**cost, "source": "reported"},
+        "at": correction["updated_at"],
+    }
+    assert (correction["version"], correction["state"], correction["cost_usd"]) == (2, "open", 0.42)
+    assert (correction["result"], correction["reason"]) == ("", "")
+    served = await team.call(ann, "knowledge.corrections.get", correction_id=cid)
+    assert served == {"found": True, "correction": correction}
+
+    row = (await _heads(team.org, team.ns))[cid]
+    (kept,) = json.loads(row["stages"])
+    at = kept.pop("at")
+    assert kept == {
+        "stage": "read.sources:1",
+        "outcome": "completed",
+        "reason": "Read every source.",
+        "inspected": stored_refs,
+        "external": [external],
+        "outputs": outputs,
+        "cost": {**cost, "source": "reported"},
+    }
+    assert at == row["updated_at"].isoformat(timespec="milliseconds")
+    opener = f"human:{team.name('ann')}"
+    assert (row["version"], row["state"], row["cost_usd"]) == (2, "open", 0.42)
+    assert (row["actor"], row["source_class"], row["opened_by"]) == (opener, "asserted", opener)
+    assert (row["agent"], row["user_id"], row["session_id"]) == ("cli", "-", "-")
+    assert row["people"] == [team.name("ann")] and row["inputs"] == json.dumps(
+        [{"ref": run, "kind": "run", "revision": 0, "sha256": ""}]
+    )
+    # A request cannot say who measured its cost: the field is not the op's.
+    claimed = await _stage(team, ann, cid, "claimed", cost={"usd": 0.1, "source": "metered"})
+    assert claimed.status_code == 200, claimed.text
+    assert claimed.json()["correction"]["stages"][1]["cost"]["source"] == "reported"
+
+
+async def test_a_stage_keeps_the_revision_it_read_and_a_later_edit_shows_as_changed(
+    team: _Team,
+) -> None:
+    ann = team.token("ann", "writer")
+    read = await _inputs(team, ann)
+    report, memory, document = list(read)
+    run = await _run_ref(team, ann)
+    cid = await _open_with(team, ann, [document, run])
+    got = await _stage(team, ann, cid, inspected=[document, memory, report, run])
+    assert got.status_code == 200, got.text
+
+    def changed(correction: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "inputs": {i["ref"]: i["changed_since"] for i in correction["inputs"]},
+            "stage": {i["ref"]: i["changed_since"] for i in correction["stages"][0]["inspected"]},
+        }
+
+    untouched = {
+        "inputs": {document: False, run: False},
+        "stage": {document: False, memory: False, report: False, run: False},
+    }
+    assert changed(got.json()["correction"]) == untouched
+    await team.call(
+        ann, "knowledge.add", source_uri="docs/pricing:2030.md", title="Pricing", content="$20."
+    )
+    await team.call(
+        ann, "memory.set", agent="cli", memory_key="pricing/plan", value="The plan is $20."
+    )
+    after = (await team.call(ann, "knowledge.corrections.get", correction_id=cid))["correction"]
+    assert changed(after) == {
+        "inputs": {document: True, run: False},
+        "stage": {document: True, memory: True, report: False, run: False},
+    }
+    # The record keeps what the stage read.
+    kept = {i["ref"]: (i["revision"], i["sha256"]) for i in after["stages"][0]["inspected"]}
+    assert kept[document] == (read[document]["revision"], read[document]["sha256"])
+    assert kept[memory] == (read[memory]["revision"], read[memory]["sha256"])
+
+
+async def test_an_unreadable_reference_is_a_gap_without_a_hash(team: _Team) -> None:
+    ann, ben = team.token("ann", "writer"), team.token("ben", "writer")
+    bens = await team.call(
+        ben, "knowledge.reports.submit", agent="cli", kind="missing", problem="No returns policy."
+    )
+    theirs, absent = f"report:{bens['report_id']}", f"report:{'0' * 32}"
+    gone = f"memory:{uuid.uuid4()}"
+    cid = await _opened(team, ann)
+    got = await _stage(team, ann, cid, inspected=[theirs, absent, gone])
+    assert got.status_code == 200, got.text
+    gaps = got.json()["correction"]["stages"][0]["inspected"]
+    assert [g.pop("ref") for g in gaps] == [theirs, absent, gone]
+    gap = {
+        "revision": 0,
+        "revision_text": "0",
+        "sha256": "",
+        "state": "unreadable",
+        "changed_since": None,
+    }
+    assert gaps == [{"kind": "report", **gap}, {"kind": "report", **gap}, {"kind": "memory", **gap}]
+    stored = json.loads((await _heads(team.org, team.ns))[cid]["stages"])[0]["inspected"]
+    assert [(s["state"], s["revision"], s["sha256"]) for s in stored] == [("unreadable", 0, "")] * 3
+    # The filer of the report the stage could not read is not a person the row rests on.
+    assert (await _heads(team.org, team.ns))[cid]["people"] == [team.name("ann")]
+
+
+async def test_a_document_that_is_not_there_is_missing_and_a_named_older_revision_keeps_no_hash(
+    team: _Team,
+) -> None:
+    ann = team.token("ann", "writer")
+    uri = "docs/returns.md"
+    for text in ("Returns within 14 days.", "Returns within 30 days."):
+        await team.call(ann, "knowledge.add", source_uri=uri, title="Returns", content=text)
+    head = await team.call(ann, "knowledge.get", source_uri=uri)
+    older, newer = head["revision"] - 1, head["revision"] + 1
+    assert older >= 1
+    refs = [
+        "document:docs/never-written.md",
+        f"run:{uuid.uuid4().hex}",
+        f"document:{uri}@{older}",
+        f"document:{uri}@{head['revision']}",
+        f"document:{uri}@{newer}",
+        f"document:{uri}",
+    ]
+    cid = await _opened(team, ann)
+    got = await _stage(team, ann, cid, inspected=refs)
+    assert got.status_code == 200, got.text
+    found = {
+        i["ref"]: (i["state"], i["revision"], i["sha256"], i["changed_since"])
+        for i in got.json()["correction"]["stages"][0]["inspected"]
+    }
+    missing = ("missing", 0, "", None)
+    at_head = ("read", head["revision"], head["content_sha256"], False)
+    assert found == {
+        refs[0]: missing,
+        refs[1]: missing,
+        # The head has moved on from the named revision: Loom reads a document at its head.
+        refs[2]: ("read", older, "", True),
+        refs[3]: at_head,
+        refs[4]: missing,
+        refs[5]: at_head,
+    }
+
+
+async def test_an_external_address_is_stored_without_userinfo_query_or_fragment(
+    team: _Team,
+) -> None:
+    ann = team.token("ann", "writer")
+    cid = await _opened(team, ann)
+    secrets = ("pw-" + uuid.uuid4().hex, "tok-" + uuid.uuid4().hex, "frag-" + uuid.uuid4().hex)
+    address = f"https://reader:{secrets[0]}@Vendor.example:8443/a/b?token={secrets[1]}#{secrets[2]}"
+    got = await _stage(
+        team,
+        ann,
+        cid,
+        external=[
+            {"label": "The vendor's price page", "address": address, "state": "no_access"},
+            {"label": "A phone call", "state": "unavailable"},
+        ],
+    )
+    assert got.status_code == 200, got.text
+    assert got.json()["correction"]["stages"][0]["external"] == [
+        {
+            "label": "The vendor's price page",
+            "address": "https://vendor.example:8443/a/b",
+            "state": "no_access",
+            "verified": False,
+        },
+        {"label": "A phone call", "address": "", "state": "unavailable", "verified": False},
+    ]
+    # The shape of a credential with a nonce body, never a real one.
+    key = "sk-" + "proj-" + uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    refusals = {
+        "address_form": {"label": "A page", "address": "vendor.example/pricing", "state": "read"},
+        "sensitive_text": {"label": f"The page behind {key}", "state": "read"},
+    }
+    for reason, source in refusals.items():
+        refused = await _stage(team, ann, cid, f"refused-{reason}", external=[source])
+        assert _refused(refused) == (422, "VALIDATION_FAILED", reason), refused.text
+        assert key not in refused.text
+    assert refused.json()["detail"]["field"] == "external.label"
+    rows = json.dumps(await _versions(team.org, team.ns), default=str)
+    assert not [s for s in (*secrets, key, "reader:", "refused-") if s in rows]
+    assert (await _heads(team.org, team.ns))[cid]["version"] == 2
+
+
+async def test_spend_past_the_limit_closes_the_correction_as_budget_exhausted(
+    team: _Team,
+) -> None:
+    ann = team.token("ann", "writer")
+    # No limit was set: the default of 0 makes the first reported spend the last.
+    cid = await _opened(team, ann)
+    free = await _stage(team, ann, cid, "plan")
+    assert free.status_code == 200 and free.json()["correction"]["state"] == "open", free.text
+    got = await _stage(team, ann, cid, "ask-a-model", cost={"usd": 0.01, "model": "model-1"})
+    assert got.status_code == 200, got.text
+    closed = got.json()["correction"]
+    assert [s["stage"] for s in closed["stages"]] == ["plan", "ask-a-model"]
+    assert (closed["state"], closed["result"], closed["cost_usd"]) == (
+        "closed",
+        "budget_exhausted",
+        0.01,
+    )
+    assert closed["reason"] == (
+        "Reported spend is above the limit of this correction; open the next attempt with a limit."
+    )
+    assert (closed["actions"], closed["action_reasons"]) == ([], {"cancel": "state"})
+    row = (await _heads(team.org, team.ns))[cid]
+    assert (row["version"], row["state"], row["result"], row["cost_usd"]) == (
+        3,
+        "closed",
+        "budget_exhausted",
+        0.01,
+    )
+    # With a limit above the spend the correction stays open, up to the limit itself.
+    bounded = await _open_with(team, ann, [await _run_ref(team, ann)], max_usd=0.5)
+    for stage, usd, state in (
+        ("one", 0.25, "open"),
+        ("two", 0.25, "open"),
+        ("three", 0.01, "closed"),
+    ):
+        spent = await _stage(team, ann, bounded, stage, cost={"usd": usd})
+        assert spent.status_code == 200, spent.text
+        assert spent.json()["correction"]["state"] == state, stage
+    assert spent.json()["correction"]["cost_usd"] == 0.51
+
+
+async def test_a_repeated_checkpoint_writes_nothing_and_a_different_one_is_refused(
+    team: _Team,
+) -> None:
+    ann = team.token("ann", "writer")
+    run = await _run_ref(team, ann)
+    cid = await _opened(team, ann, [run])
+    body: dict[str, Any] = {
+        "outcome": "failed",
+        "reason": "The page was down.",
+        "inspected": [run],
+        "external": [
+            {"label": "The page", "address": "https://vendor.example/p?x=1", "state": "unavailable"}
+        ],
+        "outputs": [run],
+        "cost": {"usd": 0.2, "input_tokens": 5},
+    }
+    first = await _stage(team, ann, cid, "fetch", **body)
+    assert first.status_code == 200, first.text
+    # The address is compared as it was stored, so the retry sends what it sent before.
+    again = await _stage(team, ann, cid, "fetch", **body)
+    assert again.status_code == 200 and again.json() == first.json(), again.text
+    for other in (
+        {"outcome": "skipped"},
+        {"reason": "Another reason."},
+        {"inspected": []},
+        {"external": []},
+        {"outputs": []},
+        {"cost": {"usd": 0.3, "input_tokens": 5}},
+    ):
+        differs = await _stage(team, ann, cid, "fetch", **{**body, **other})
+        assert _refused(differs) == (409, "PRECONDITION_FAILED", "stage_differs"), other
+    # The spend closed the correction; its stage is still answered, and no other is taken.
+    closed = first.json()["correction"]
+    assert (closed["state"], closed["result"]) == ("closed", "budget_exhausted")
+    late = await _stage(team, ann, cid, "late")
+    assert _refused(late) == (409, "PRECONDITION_FAILED", "state")
+    assert (late.json()["detail"]["state"], late.json()["detail"]["result"]) == (
+        "closed",
+        "budget_exhausted",
+    )
+    row = (await _heads(team.org, team.ns))[cid]
+    assert (row["version"], len(json.loads(row["stages"])), row["cost_usd"]) == (2, 1, 0.2)
+
+
+def _stage_row(name: str, sources: int = 0) -> dict[str, Any]:
+    """A stored stage that cites `sources` external sources."""
+    return {
+        "stage": name,
+        "outcome": "completed",
+        "reason": "",
+        "inspected": [],
+        "external": [
+            {"label": f"source {n}", "address": "", "state": "read"} for n in range(sources)
+        ],
+        "outputs": [],
+        "cost": {
+            "usd": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "model": "",
+            "source": "reported",
+        },
+        "at": naive_utc_now().isoformat(timespec="milliseconds"),
+    }
+
+
+async def test_the_stage_and_source_limits_refuse_the_next_one(team: _Team) -> None:
+    ann = team.token("ann", "writer")
+    mine = {"opened_by": f"human:{team.name('ann')}", "people": [team.name("ann")]}
+    limits = json.dumps({"max_stages": 20, "max_refs": 50, "max_usd": 0})
+    full = _stored(
+        team.org,
+        team.ns,
+        1,
+        **mine,
+        limits=limits,
+        stages=json.dumps([_stage_row(f"stage-{n}") for n in range(20)]),
+    )
+    cited = _stored(
+        team.org, team.ns, 2, **mine, limits=limits, stages=json.dumps([_stage_row("first", 49)])
+    )
+    await _store([full, cited])
+    source = {"label": "One more", "state": "read"}
+    run = await _run_ref(team, ann)
+    # The 21st stage, and the 51st source: the 50th is taken.
+    refused = await _stage(team, ann, full["correction_id"], "stage-20")
+    assert _refused(refused) == (422, "VALIDATION_FAILED", "stages_exhausted"), refused.text
+    over = await _stage(
+        team, ann, cited["correction_id"], "second", inspected=[run], external=[source]
+    )
+    assert _refused(over) == (422, "VALIDATION_FAILED", "refs_exhausted"), over.text
+    last = await _stage(team, ann, cited["correction_id"], "second", external=[source])
+    assert last.status_code == 200, last.text
+    one_more = await _stage(team, ann, cited["correction_id"], "third", inspected=[run])
+    assert _refused(one_more) == (422, "VALIDATION_FAILED", "refs_exhausted")
+    # A correction opened with smaller limits holds to them.
+    small = await _open_with(team, ann, [run], max_stages=1, max_refs=2)
+    wide = await _stage(team, ann, small, "only", inspected=[run], external=[source, source])
+    assert _refused(wide) == (422, "VALIDATION_FAILED", "refs_exhausted")
+    assert (
+        await _stage(team, ann, small, "only", inspected=[run], external=[source])
+    ).status_code == 200
+    assert _refused(await _stage(team, ann, small, "next")) == (
+        422,
+        "VALIDATION_FAILED",
+        "stages_exhausted",
+    )
+    heads = await _heads(team.org, team.ns)
+    assert [
+        heads[c]["version"] for c in (full["correction_id"], cited["correction_id"], small)
+    ] == [
+        1,
+        2,
+        2,
+    ]
+
+
+async def test_only_the_opener_checkpoints_and_closes(team: _Team) -> None:
+    ann, ben = team.token("ann", "writer"), team.token("ben", "writer")
+    admin = team.token("mia", "admin")
+    cid = await _opened(team, ann)
+    absent = cid[:-2] + "07"
+    for send in (
+        lambda token, target: _stage(team, token, target),
+        lambda token, target: _close(team, token, target, "no_correction_needed"),
+    ):
+        theirs, missing = await send(ben, cid), await send(ben, absent)
+        assert theirs.status_code == missing.status_code == 404
+        assert theirs.json()["detail"] == missing.json()["detail"]
+        assert theirs.json()["detail"]["code"] == "RESOURCE_NOT_FOUND" and cid not in theirs.text
+        refused = await send(admin, cid)
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (403, "AUTH_INSUFFICIENT")
+        # An admin reads the correction, so an id that does not exist is said to be absent.
+        assert (await send(admin, absent)).status_code == 404
+    # The opener's stage lands beside them: the refusals stored nothing.
+    assert (await _stage(team, ann, cid)).status_code == 200
+    row = (await _heads(team.org, team.ns))[cid]
+    assert (row["version"], row["state"], len(json.loads(row["stages"]))) == (2, "open", 1)
+
+
+async def test_close_twice_with_the_same_result_answers_and_another_result_is_refused(
+    team: _Team,
+) -> None:
+    ann = team.token("ann", "writer")
+    run = await _run_ref(team, ann)
+    cid = await _opened(team, ann, [run])
+    first = await _close(team, ann, cid, "evidence_unavailable", "  The page was down.\n")
+    assert first.status_code == 200, first.text
+    closed = first.json()["correction"]
+    assert (closed["version"], closed["state"], closed["result"], closed["reason"]) == (
+        2,
+        "closed",
+        "evidence_unavailable",
+        "The page was down.",
+    )
+    assert closed["decided_by"] == "" and closed["actions"] == []
+    again = await _close(team, ann, cid, "evidence_unavailable", "Another reason.")
+    assert again.status_code == 200 and again.json() == first.json()
+    for send in (
+        _close(team, ann, cid, "no_correction_needed"),
+        _stage(team, ann, cid),
+        _cancel(team, ann, cid),
+    ):
+        refused = await send
+        assert _refused(refused) == (409, "PRECONDITION_FAILED", "state"), refused.text
+        assert refused.json()["detail"]["state"] == "closed"
+    assert (await _close(team, ann, cid, "no_correction_needed")).json()["detail"]["result"] == (
+        "evidence_unavailable"
+    )
+    row = (await _heads(team.org, team.ns))[cid]
+    opener = f"human:{team.name('ann')}"
+    assert (row["version"], row["state"], row["result"], row["reason"], row["actor"]) == (
+        2,
+        "closed",
+        "evidence_unavailable",
+        "The page was down.",
+        opener,
+    )
+    # A result the op does not take, and a reason the screen refuses.
+    other = await _opened(team, ann, [run])
+    assert other == cid[:-2] + "02"
+    for body in ({"result": "awaiting_review"}, {"result": "budget_exhausted", "reason": "  "}):
+        sent = {"result": "no_correction_needed", "reason": WORDS, **body}
+        bad = await team.send(ann, "knowledge.corrections.close", correction_id=other, **sent)
+        assert bad.status_code == 422, bad.text
+    # A cancelled correction takes no result.
+    assert (await _cancel(team, ann, other)).status_code == 200
+    late = await _close(team, ann, other, "no_correction_needed")
+    assert _refused(late) == (409, "PRECONDITION_FAILED", "state")
+    assert late.json()["detail"]["state"] == "cancelled" and "result" not in late.json()["detail"]
+
+
+async def test_a_reader_who_cannot_read_a_reference_gets_no_identifier_and_no_changed_since(
+    team: _Team,
+) -> None:
+    ann, admin = team.token("ann", "writer"), team.token("mia", "admin")
+    user = team.name("ann")
+    key = {"agent": "cli", "user_id": user, "memory_key": "notes/price"}
+    await team.call(ann, "memory.set", **key, value="I was quoted $12.")
+    fact = await team.call(ann, "memory.get", **key)
+    ref = f"memory:{fact['memory_id']}"
+    cid = await _opened(team, ann)
+    got = await _stage(team, ann, cid, inspected=[ref])
+    assert got.status_code == 200, got.text
+    (mine,) = got.json()["correction"]["stages"][0]["inspected"]
+    assert (mine["ref"], mine["state"], mine["changed_since"]) == (ref, "read", False)
+    # The row rests on the user whose fact the stage read.
+    assert user in (await _heads(team.org, team.ns))[cid]["people"]
+    await team.call(ann, "memory.delete", **key)
+    seen = (await team.call(admin, "knowledge.corrections.get", correction_id=cid))["correction"]
+    assert seen["stages"][0]["inspected"] == [
+        {
+            "ref": "",
+            "kind": "memory",
+            "revision": 0,
+            "revision_text": "0",
+            "sha256": "",
+            "state": "read",
+            "changed_since": None,
+        }
+    ]
+    assert fact["memory_id"] not in json.dumps(seen)
+    # The opener keeps what the stage read; whether it changed is not known for a row that is gone.
+    own = (await team.call(ann, "knowledge.corrections.get", correction_id=cid))["correction"]
+    assert own["stages"][0]["inspected"] == [{**mine, "changed_since": None}]
+
+
+async def test_two_checkpoints_of_different_stages_at_once_both_land(team: _Team) -> None:
+    ann = team.token("ann", "writer")
+    cid = await _open_with(team, ann, [await _run_ref(team, ann)], max_usd=10)
+    names = [f"stage-{n}" for n in range(8)]
+    answers = await asyncio.gather(
+        *(_stage(team, ann, cid, name, cost={"usd": 0.25}) for name in names)
+    )
+    assert [a.status_code for a in answers] == [200] * 8, [a.text[:200] for a in answers]
+    row = (await _heads(team.org, team.ns))[cid]
+    stages = json.loads(row["stages"])
+    assert sorted(s["stage"] for s in stages) == names
+    assert (row["version"], row["cost_usd"], row["state"]) == (9, 2.0, "open")
+
+
+@pytest.mark.usefixtures("rolled_out")
+async def test_a_checkpoint_killed_after_the_insert_is_resumed_by_its_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org = unique_org("corrk")
+    _as(monkeypatch, org, "alice", Role.WRITER)
+    ref = await _run(org)
+    cid = (await _open(org, [ref], limits={"max_usd": 1})).correction.correction_id
+    body = KnowledgeCorrectionsCheckpointInput(
+        org=org,
+        namespace=NS,
+        correction_id=cid,
+        stage="fetch",
+        outcome="completed",
+        inspected=[ref],
+        cost={"usd": 0.4},
+    )
+    insert = corrections_store.insert_version
+
+    async def lands_then_fails(row: dict[str, Any]) -> None:
+        await insert(row)
+        raise ConnectionError("the reply was lost")
+
+    monkeypatch.setattr(corrections_store, "insert_version", lands_then_fails)
+    with pytest.raises(ConnectionError):
+        await corrections_app.handle_knowledge_corrections_checkpoint(body)
+    monkeypatch.setattr(corrections_store, "insert_version", insert)
+    retry = (await corrections_app.handle_knowledge_corrections_checkpoint(body)).correction
+    assert (retry.version, [s.stage for s in retry.stages], retry.cost_usd) == (2, ["fetch"], 0.4)
+    head = (await _heads(org, NS))[cid]
+    assert (head["version"], len(json.loads(head["stages"])), head["cost_usd"]) == (2, 1, 0.4)
+
+
+async def test_get_at_the_reference_bound_issues_a_fixed_number_of_reads(team: _Team) -> None:
+    ann = team.token("ann", "writer")
+
+    def refs(n: int, tag: str) -> list[dict[str, Any]]:
+        """`n` stored references, a third of each kind the get reads in one statement."""
+        made = [
+            (f"report:{tag}{i:030x}", f"memory:{uuid.uuid4()}", f"document:docs/{tag}-{i}.md")[
+                i % 3
+            ]
+            for i in range(n)
+        ]
+        return [
+            {
+                "ref": ref,
+                "kind": ref.partition(":")[0],
+                "revision": 1,
+                "sha256": "",
+                "state": "read",
+            }
+            for ref in made
+        ]
+
+    stages = [{**_stage_row(f"stage-{n}"), "inspected": refs(10, f"s{n}")} for n in range(5)]
+    row = _stored(
+        team.org,
+        team.ns,
+        7,
+        opened_by=f"human:{team.name('ann')}",
+        people=[team.name("ann")],
+        limits=json.dumps({"max_stages": 20, "max_refs": 50, "max_usd": 0}),
+        inputs=json.dumps([{k: v for k, v in r.items() if k != "state"} for r in refs(10, "in")]),
+        stages=json.dumps(stages),
+    )
+    await _store([row])
+    # The namespace's first call also probes every table for the namespace's rows.
+    await team.call(ann, "knowledge.corrections.list")
+    got = await team.send(ann, "knowledge.corrections.get", correction_id=row["correction_id"])
+    assert got.status_code == 200, got.text
+    served = got.json()["correction"]
+    assert len(served["inputs"]) == 10
+    assert sum(len(s["inspected"]) for s in served["stages"]) == 50
+    await get_client().execute("SYSTEM FLUSH LOGS query_log")
+    logged = await get_client().query_all(
+        "SELECT arrayJoin(tables) AS read, count() AS statements FROM system.query_log"
+        " WHERE type = 'QueryFinish' AND event_date >= yesterday()"
+        " AND position(log_comment, {rid:String}) > 0 GROUP BY read",
+        params={"rid": got.headers["X-Request-Id"]},
+    )
+    statements = {str(r["read"]): int(r["statements"]) for r in logged}
+    counted = ("loom.corrections", "loom.knowledge_reports", "loom.memory", "loom.documents")
+    assert {table: statements.get(table) for table in counted} == dict.fromkeys(counted, 1)
+
+
+@pytest.mark.usefixtures("rolled_out")
+async def test_erasing_the_filer_of_an_inspected_report_removes_the_correction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org = unique_org("corri")
+    _as(monkeypatch, org, "bob", Role.WRITER)
+    report = await _report(org)
+    # An admin's stage reads bob's report: the row now rests on bob.
+    _as(monkeypatch, org, "alice", Role.ADMIN)
+    inspected = (await _open(org, [await _run(org)])).correction.correction_id
+    untouched = (await _open(org, [await _run(org)])).correction.correction_id
+    await corrections_app.handle_knowledge_corrections_checkpoint(
+        KnowledgeCorrectionsCheckpointInput(
+            org=org,
+            namespace=NS,
+            correction_id=inspected,
+            stage="read",
+            outcome="skipped",
+            reason="The report names no page.",
+            inspected=[report],
+        )
+    )
+    row = await corrections_store.latest(org, NS, inspected)
+    assert row is not None and row["people"] == ["alice", "bob"]
+    await corrections_app.handle_knowledge_corrections_close(
+        KnowledgeCorrectionsCloseInput(
+            org=org,
+            namespace=NS,
+            correction_id=inspected,
+            result="evidence_unavailable",
+            reason=WORDS,
+        )
+    )
+    await steps_ledgers.delete_corrections_by_user(org, ["bob"])
+    left = await _versions(org, NS)
+    # The version stored before the stage names nothing of bob and goes with the rest:
+    # a closed correction never reads as open again.
+    assert {r["correction_id"] for r in left} == {untouched}
+    kept = json.dumps(left, default=str)
+    assert "bob" not in kept and report.partition(":")[2] not in kept
