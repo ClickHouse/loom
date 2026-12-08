@@ -25,7 +25,7 @@ async def ch() -> Any:
     await client.disconnect()
 
 
-def _trust() -> machines.Machine:
+def _row(**changed: Any) -> Any:
     return {
         "name": f"fleet{uuid.uuid4().hex[:6]}",
         "org": unique_org("agents"),
@@ -38,12 +38,21 @@ def _trust() -> machines.Machine:
         "jwks_uri": "",
         "max_token_s": 3600,
         "max_agents": 1000,
+        "max_access_token_s": machines.TOKEN_TTL,
         "platform_admin": False,
+        **changed,
     }
 
 
+async def _trust(**changed: Any) -> machines.Machine:
+    """A trust, saved: `ensure_namespace` reads it again under its claim before it writes."""
+    m = _row(**changed)
+    await machines.save(m, by="it")
+    return m
+
+
 async def test_two_first_exchanges_make_one_namespace(ch: Any) -> None:
-    m = _trust()
+    m = await _trust()
     made = await asyncio.gather(*(agents.ensure_namespace(m, "a1") for _ in range(3)))
     assert set(made) == {f"{m['name']}-a1"}
     with own_write_reads():
@@ -60,7 +69,7 @@ async def test_two_first_exchanges_make_one_namespace(ch: Any) -> None:
 async def test_a_namespace_someone_else_made_is_not_reached(ch: Any) -> None:
     from server.auth.self_signup import provision_account
 
-    m = _trust()
+    m = await _trust()
     await provision_account(
         org=m["org"], namespace=f"{m['name']}-a1", subject="lee", contact_email="lee@acme.io"
     )
@@ -73,7 +82,7 @@ async def test_a_lookup_over_its_budget_does_not_stop_the_agent(ch: Any) -> None
     latency budget, writes this row under the name."""
     from server.observability import events_stream
 
-    m = _trust()
+    m = await _trust()
     ns = f"{m['name']}-a1"
     reading = events_stream.to_event(
         events_stream.BUDGET_VIOLATION_KIND,
@@ -122,7 +131,7 @@ async def test_data_or_a_run_under_the_name_with_no_row_stops_the_agent(
 ) -> None:
     from server.observability import events_stream
 
-    m = _trust()
+    m = await _trust()
     ns = f"{m['name']}-a1"
     await ch.insert(
         table, [{"org": m["org"], "namespace": ns, **row}], settings=dict(events_stream.COMMITTED)
@@ -134,7 +143,7 @@ async def test_data_or_a_run_under_the_name_with_no_row_stops_the_agent(
 async def test_a_released_namespace_is_dropped_from_the_bots_naming_it(ch: Any) -> None:
     org, name = unique_org("agents"), f"bot{uuid.uuid4().hex[:6]}"
     bot: machines.Machine = {
-        **_trust(),
+        **_row(),
         "name": name,
         "org": org,
         "ns_roles": [("team-a", "writer"), ("team-b", "viewer")],
@@ -150,7 +159,7 @@ async def test_a_released_namespace_is_dropped_from_the_bots_naming_it(ch: Any) 
 async def test_an_agent_is_never_a_sign_in_and_owns_its_namespace(ch: Any) -> None:
     from server.auth.login import resolve_identity_for_email
 
-    m = _trust()
+    m = await _trust()
     ns = await agents.ensure_namespace(m, "a1")
     with own_write_reads():
         grants = await ch.query_all(
@@ -164,7 +173,7 @@ async def test_an_agent_is_never_a_sign_in_and_owns_its_namespace(ch: Any) -> No
 
 
 async def test_two_new_agents_at_once_stay_within_the_trusts_limit(ch: Any) -> None:
-    m = {**_trust(), "max_agents": 1}
+    m = await _trust(max_agents=1)
     outcomes = await asyncio.gather(
         agents.ensure_namespace(m, "a1"),
         agents.ensure_namespace(m, "a2"),
@@ -215,7 +224,7 @@ async def test_an_agent_reads_what_another_lent_it_until_it_is_taken_back(ch: An
     from server.identity.store import grants as grants_repo
     from server.operations.base import Role
 
-    m = _trust()
+    m = await _trust()
     a1 = await agents.ensure_namespace(m, "a1")
     a2 = await agents.ensure_namespace(m, "a2")
 
@@ -278,7 +287,7 @@ async def test_an_agent_neither_lowers_nor_takes_back_an_admins_grant(ch: Any) -
     from server.identity.app.grants import handle_grants_create
     from server.identity.store import grants as grants_repo
 
-    m = _trust()
+    m = await _trust()
     a1 = await agents.ensure_namespace(m, "a1")
     a2 = agents.subject(m["name"], "a2")
     await handle_grants_create(
@@ -330,7 +339,7 @@ async def test_a_share_never_takes_over_an_admins_lower_grant(ch: Any) -> None:
     from server.identity.app.grants import handle_grants_create
     from server.identity.store import grants as grants_repo
 
-    m = _trust()
+    m = await _trust()
     a1 = await agents.ensure_namespace(m, "a1")
     a2 = agents.subject(m["name"], "a2")
     await handle_grants_create(
@@ -386,7 +395,7 @@ async def test_an_agent_settles_conflicts_in_its_own_namespace_only(ch: Any) -> 
     from server.memory.app.write import handle_memory_set
     from server.operations.registry import OPERATIONS_BY_NAME
 
-    m = _trust()
+    m = await _trust()
     org = m["org"]
     a1 = await agents.ensure_namespace(m, "a1")
     a2 = await agents.ensure_namespace(m, "a2")
@@ -489,7 +498,7 @@ async def test_the_owning_agent_records_no_decision_that_two_definitions_both_ap
     from server.memory.store import conflicts as conflicts_repo
     from server.operations.registry import OPERATIONS_BY_NAME
 
-    m = _trust()
+    m = await _trust()
     org = m["org"]
     a1 = await agents.ensure_namespace(m, "a1")
     who = agents.subject(m["name"], "a1")

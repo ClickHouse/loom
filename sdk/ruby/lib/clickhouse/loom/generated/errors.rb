@@ -440,7 +440,7 @@ module ClickHouse
       CODE = "GATEWAY_REQUIRED"
     end
 
-    # `GRANT_BUSY`: HTTP 503. 503 — another change to the same grant held it past the wait.
+    # `GRANT_BUSY`: HTTP 503. 503 — the call lost a race on a row it changes: another change held the grant, account or bot past the wait, changed it after the call read it, or moved the bot to another org; send it again.
     class GrantBusy < Error
       CODE = "GRANT_BUSY"
     end

@@ -17,7 +17,7 @@ then the names of the tokens its former holder made (parent before child,
 `hand_down_lineage`); then an address's sign-up claim (`self_signup.email_claim`);
 then an org's collection tree or a SCIM group; then a subject's repository claim
 (`maintainers.repo_change`), the repository's admins and the namespaces'
-admins, or the trusts; then a bot or a grant (several sorted by namespace).
+admins, or the trusts; then a bot; then a grant (several sorted by namespace).
 Taken the other way round, two changes wait each other out and both answer
 503. An invitation's claim (`invite_change`) is held alone: accepting spends the
 link under it and grants after leaving it.
