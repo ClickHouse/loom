@@ -4,6 +4,7 @@
 import type { MouseEvent } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Link } from "@clickhouse/click-ui/Link";
+import { docsUrl } from "../lib/docsLinks";
 import { ApiError } from "../lib/errors";
 import { fmtInt } from "../lib/format";
 import { isModifiedClick } from "../lib/graphLink";
@@ -12,6 +13,7 @@ import { navigationHref, useStore } from "../lib/state";
 import { checksWords } from "../views/admin/ProposalChecksCell";
 import { CopyButton } from "./CopyButton";
 import { Alert } from "./ui/Alert";
+import { ExternalLink } from "./ui/ExternalLink";
 
 /** The first key a refusal holds, as `server/core/errors.py::ChecksRequiredError` serves it. */
 export interface SuiteHold {
@@ -102,7 +104,8 @@ export function SuiteHoldNotice({
             </p>
           )}
           {admin ? (
-            <p className="m-0">
+            // A div: Click UI draws the external link's icon as one.
+            <div>
               Record passing results for this hash from a runner, then {retry} again.{" "}
               <Link
                 href={navigationHref("admin:suites", { suite })}
@@ -114,8 +117,11 @@ export function SuiteHoldNotice({
                 }}
               >
                 Open suite {suite}
-              </Link>
-            </p>
+              </Link>{" "}
+              <ExternalLink href={docsUrl("features/regression-suites.md", "record-results-from-a-runner")} size="sm">
+                How a runner records results
+              </ExternalLink>
+            </div>
           ) : (
             <p className="m-0">
               An administrator of the namespace records passing results for this hash. Then {retry} again.

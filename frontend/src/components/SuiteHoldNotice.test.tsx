@@ -83,6 +83,9 @@ describe("SuiteHoldNotice", () => {
       "Record passing results for this hash from a runner, then restore again.",
     );
     expect(await axeViolations(container)).toEqual([]);
+    expect(screen.getByRole("link", { name: /How a runner records results/ }).getAttribute("href")).toContain(
+      "record-results-from-a-runner",
+    );
     const link = screen.getByRole("link", { name: "Open suite finance-terms" });
     expect(link.getAttribute("href")).toContain("suite=finance-terms");
     await userEvent.click(link);

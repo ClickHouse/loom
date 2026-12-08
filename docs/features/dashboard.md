@@ -124,9 +124,10 @@ notice names the held key, the suite and its revision, the state of the suite's 
 for that text, and the **Content hash** results are recorded under, with **Copy hash**.
 For a memory in the namespace the page shows, an administrator of that namespace reads
 there to record passing results for the hash from a runner
-(`knowledge.suites.submit_results`) and gets a link to the suite's page; anyone else,
-and anyone reading a memory from another namespace, reads that an administrator records
-them. A token narrowed below the namespace is shown no state, and a refusal that serves
+(`knowledge.suites.submit_results`) and gets a link to the suite's page and one to
+[how a runner records results](regression-suites.md#record-results-from-a-runner);
+anyone else, and anyone reading a memory from another namespace, reads that an
+administrator records them. A token narrowed below the namespace is shown no state, and a refusal that serves
 no hash shows the server's sentence, which names the read that answers the hash. The
 notice stays until the edit closes, a later attempt succeeds or fails for another
 reason, or the drawer moves to another memory. See
