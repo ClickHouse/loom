@@ -521,7 +521,7 @@ OPERATIONS: list[Operation] = [
     # Org-level: the listing that says what a person may join cannot itself be
     # gated on the first code namespace — without org-readable widening that
     # would 403 every principal who has not joined the trunk. The handler
-    # authorizes each entry and lists the rest request-only.
+    # authorizes each entry and lists the rest request-only or not at all.
     Operation(
         name="code.repos",
         input_model=CodeReposInput,

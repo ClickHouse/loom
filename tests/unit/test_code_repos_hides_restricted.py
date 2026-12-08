@@ -344,7 +344,7 @@ async def test_a_refused_entry_stays_listed_to_its_members_and_requesters(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rule", ["open", "approval"])
-async def test_a_row_restricted_since_the_classification_snapshot_is_hidden(
+async def test_a_row_restricted_since_the_classification_snapshot_decides_as_the_join_does(
     plane, monkeypatch, rule: str
 ) -> None:
     """A directory row the listing reads as restricted decides, though the process's

@@ -195,6 +195,37 @@ async def test_failed_grants_read_fails_open_to_maintained(plane) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_failed_maintainers_read_leaves_no_rule(monkeypatch) -> None:
+    """The maintainers read leaves with the rules' read: where it fails, the directory
+    state holds no rule, so the gate lists no request-only row, as after a failed rules
+    read, and leaves each grant read to itself."""
+    import server.code.domain.index.repos as repos
+    import server.core.ch as ch_mod
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            row = {"visibility": "private", "requires_approval": 1, "kind": "code"}
+            return [
+                {
+                    **row,
+                    "org": ORG,
+                    "namespace": MASTER,
+                    "join_policy": "approval",
+                    "classification": "standard",
+                }
+            ]
+
+    async def _fails(*_a: object) -> set[tuple[str, str]]:
+        raise RuntimeError("maintainers read failed")
+
+    monkeypatch.setattr(repos, "configured_repos", lambda: [_cfg(MASTER)])
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    monkeypatch.setattr(repos_mod, "_maintained_entries", _fails)
+    state = await repos_mod._repo_directory_state(None)
+    assert (state.policies, state.kinds, state.maintained) == ({}, {}, None)
+
+
+@pytest.mark.asyncio
 async def test_directory_state_reads_no_deleted_namespace(monkeypatch) -> None:
     """A namespace deleted from the directory (a newer version with `active` false over
     its active row) has no rule and no kind there, as the join and namespace.browse read
