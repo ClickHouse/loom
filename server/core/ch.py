@@ -1269,7 +1269,8 @@ class CHClient:
         self._connection_config = configuration
         self._disconnecting = False
         # Shared work: it fills process-wide state, and a reconnect may run inside a
-        # statement that holds a share slot, which the probe must not wait on.
+        # statement that holds a share slot or a best-effort claim's width slot, which the
+        # probe must not wait on.
         with shared_work():
             await _probe_vector_state(self)
 

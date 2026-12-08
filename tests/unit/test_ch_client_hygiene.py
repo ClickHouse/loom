@@ -732,10 +732,12 @@ async def test_a_share_holder_tries_its_pool_wait_once_more(
     fake = _FakeAsync(plan={"SELECT slow": [first, first, second, second]})
     c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=200, ch_timeout_read_s=30.0)
     waits: list[float] = []  # when each pool wait started
+    bounds: list[float] = []  # and how long it may wait
     real_acquire = ch_mod._POOL_WAITING.acquire
 
     async def _counted(sem: asyncio.Semaphore, timeout_s: float) -> bool:
         waits.append(time.perf_counter())
+        bounds.append(timeout_s)
         if len(waits) == 2 and not first.is_set():
             first.set()  # the first holders end before the second wait starts
             await asyncio.gather(*holders)
@@ -747,7 +749,7 @@ async def test_a_share_holder_tries_its_pool_wait_once_more(
         holders = [asyncio.create_task(c.query_all("SELECT slow")) for _ in range(2)]
         await asyncio.sleep(0.02)
         monkeypatch.setattr(ch_mod._POOL_WAITING, "acquire", _counted)
-        await asyncio.wait_for(_in_share(c, "SELECT after"), timeout=2.0)
+        await asyncio.wait_for(_in_share(c, "SELECT after"), timeout=10.0)
         assert len(waits) == 2
         assert waits[1] - waits[0] >= 0.29  # the pool wait, then the retry-after
         await asyncio.gather(*holders)
@@ -756,14 +758,34 @@ async def test_a_share_holder_tries_its_pool_wait_once_more(
         holders = [asyncio.create_task(c.query_all("SELECT slow")) for _ in range(2)]
         await asyncio.sleep(0.02)
         waits.clear()
+        bounds.clear()
         with pytest.raises(OverloadedError):
-            await asyncio.wait_for(_in_share(c, "SELECT refused"), timeout=2.0)
-        assert len(waits) == 2  # once more, not again and again
+            await asyncio.wait_for(_in_share(c, "SELECT refused"), timeout=10.0)
+        assert bounds == [0.2, 0.2]  # once more, as long as the first, not again and again
         second.set()
         await asyncio.gather(*holders)
     assert ch_mod.pool_reading()["overloaded_total"] == refused + 1
     assert bag.ch_refused == 1
     assert ch_mod.pool_reading()["share_in_use"] == 0
+
+
+def _reconnects_with(monkeypatch: pytest.MonkeyPatch, c: Any, probe: Any) -> None:
+    """Make `c` reconnect through the real `connect()`, onto a new fake driver each time,
+    with `probe` as its vector probe."""
+
+    async def _driver(_configuration: Any, *, connector_limit: int) -> _FakeAsync:
+        nf = _FakeAsync(gen=len(c.fakes))
+        c.fakes.append(nf)
+        return nf
+
+    async def _nothing(_client: Any) -> None:
+        return None
+
+    monkeypatch.setattr(c, "connect", ch_mod.CHClient.connect.__get__(c))
+    monkeypatch.setattr(ch_mod, "_make_driver", _driver)
+    monkeypatch.setattr(ch_mod, "connection_kwargs", dict)
+    monkeypatch.setattr(ch_mod, "_turn_off_unsafe_condition_cache", _nothing)
+    monkeypatch.setattr(ch_mod, "_probe_vector_state", probe)
 
 
 async def test_a_reconnect_inside_a_full_share_completes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -777,26 +799,13 @@ async def test_a_reconnect_inside_a_full_share_completes(monkeypatch: pytest.Mon
             await asyncio.sleep(0.02)
             raise OperationalError(_NET)
 
-    fake = _DropsBoth()
-    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
-    monkeypatch.setattr(c, "connect", ch_mod.CHClient.connect.__get__(c))
-
-    async def _driver(_configuration: Any, *, connector_limit: int) -> _FakeAsync:
-        nf = _FakeAsync(gen=len(c.fakes))
-        c.fakes.append(nf)
-        return nf
-
-    async def _nothing(_client: Any) -> None:
-        return None
+    c = _client(monkeypatch, _DropsBoth(), ch_pool_maxsize=4, ch_pool_wait_ms=500)
 
     async def _probe(client: Any) -> None:
         assert c._share_slots.locked()  # both share slots are held by the probe's callers
         await client.query_all("SELECT probe")
 
-    monkeypatch.setattr(ch_mod, "_make_driver", _driver)
-    monkeypatch.setattr(ch_mod, "connection_kwargs", dict)
-    monkeypatch.setattr(ch_mod, "_turn_off_unsafe_condition_cache", _nothing)
-    monkeypatch.setattr(ch_mod, "_probe_vector_state", _probe)
+    _reconnects_with(monkeypatch, c, _probe)
     out = await asyncio.wait_for(
         asyncio.gather(_in_share(c, "SELECT x 1"), _in_share(c, "SELECT x 2")), timeout=2.0
     )
@@ -816,25 +825,13 @@ async def test_a_reconnect_inside_a_best_effort_claim_completes(
             raise OperationalError(_NET)
 
     c = _client(monkeypatch, _Drops(), ch_pool_maxsize=4, ch_pool_wait_ms=500)
-    monkeypatch.setattr(c, "connect", ch_mod.CHClient.connect.__get__(c))
-
-    async def _driver(_configuration: Any, *, connector_limit: int) -> _FakeAsync:
-        nf = _FakeAsync(gen=len(c.fakes))
-        c.fakes.append(nf)
-        return nf
-
-    async def _nothing(_client: Any) -> None:
-        return None
+    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=8), asyncio.Semaphore(1))
 
     async def _probe(client: Any) -> None:
         assert claim.width.locked()  # the probe's caller holds the claim's only width slot
         await client.query_all("SELECT probe")
 
-    monkeypatch.setattr(ch_mod, "_make_driver", _driver)
-    monkeypatch.setattr(ch_mod, "connection_kwargs", dict)
-    monkeypatch.setattr(ch_mod, "_turn_off_unsafe_condition_cache", _nothing)
-    monkeypatch.setattr(ch_mod, "_probe_vector_state", _probe)
-    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=8), asyncio.Semaphore(1))
+    _reconnects_with(monkeypatch, c, _probe)
     with ch_mod.best_effort(claim):
         await asyncio.wait_for(c.query_all("SELECT lead"), timeout=2.0)
     assert c.generation == 1
@@ -864,7 +861,7 @@ async def test_a_share_wait_past_the_class_deadline_is_refused_and_counted(
     with request_work.bind(bag):  # the queued statement's wait alone
         t0 = time.perf_counter()
         with pytest.raises(OverloadedError) as ei:
-            await asyncio.wait_for(_in_share(c, "SELECT queued"), timeout=2.0)
+            await asyncio.wait_for(_in_share(c, "SELECT queued"), timeout=10.0)
         waited = time.perf_counter() - t0
     done.set()
     await asyncio.wait_for(asyncio.gather(*ahead), timeout=2.0)

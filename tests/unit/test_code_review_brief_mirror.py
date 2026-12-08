@@ -1098,8 +1098,8 @@ async def test_a_rebuild_with_an_overloaded_note_and_no_refusal_of_its_own_write
 async def test_a_refusal_the_notes_do_not_name_writes_no_marker(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A refusal counted on the request whose note is not kept (past the note cap) keeps the
-    marker off as well."""
+    """A refusal counted on the request that no note names (a fail-open read past the note
+    cap, for one) keeps the marker off as well."""
     from server.core import request_work
 
     repo = demo["repo"]

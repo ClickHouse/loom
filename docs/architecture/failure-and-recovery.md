@@ -55,9 +55,11 @@ keeps the write to one round trip.
 
 ## Backpressure
 
-No request waits unboundedly on a shared resource:
+No request waits unboundedly on a shared resource unless a setting turns its bound off:
 
-- **ClickHouse pool:** a bounded wait, then `OVERLOADED` ([ClickHouse client](#clickhouse-client)).
+- **ClickHouse pool:** a bounded wait, then `OVERLOADED`
+  ([ClickHouse client](#clickhouse-client)); a review brief's statement first waits for the
+  pool's share up to its class deadline, with no ceiling when that deadline is 0.
 - **Document bucket:** 8 transfers and 4 streams per process, each a bounded wait
   (`LOOM_CH_POOL_WAIT_MS`), then `OVERLOADED`; listings and deletes (erasure, the sweep)
   wait for one of 4 slots of their own.
