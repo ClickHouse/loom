@@ -104,6 +104,7 @@ def _landed(queue: _Queue) -> None:
 
 
 def _retired(queue: _Queue) -> None:
+    """Polls with a sleep: an async test runs it in a thread, off the shared loop."""
     wait_until(lambda: not _served(queue)["found"], description="the retirement to be read")
 
 
@@ -111,8 +112,9 @@ async def _retire(org: str, key: str) -> None:
     """Tombstone `key` as an expiry does, so `memory.restore` can serve it again.
 
     A test awaits this on the loop the tests share: the store client and the Postgres
-    pool belong to the loop that opened them, and an earlier test may have left one
-    open there. Its waits run in a thread, so they do not sleep on that loop."""
+    pool belong to the loop that opened them. On a loop of its own, the pool it opened
+    could not be closed while the shared loop held one, and stayed registered, so
+    every later close in the process was refused."""
     if pg.enabled():
         await pg.open_pool()
     try:
