@@ -994,21 +994,7 @@ def _check_server(args: argparse.Namespace) -> None:
         print(f"  ! {warning}", file=sys.stderr)
 
 
-def _unfenced(apply: Callable[[], int]) -> int:
-    return apply()
-
-
-def main(
-    argv: list[str] | None = None,
-    *,
-    check_server: bool = True,
-    fence: Callable[[Callable[[], int]], int] = _unfenced,
-) -> int:
-    """The `loom migrate` command. `check_server=False` for the server's boot,
-    which ran the ClickHouse preflight before its first connect. `fence` runs the
-    apply of pending files (`loom migrate`'s provider fence; a boot fences before)."""
-    from server.settings import settings
-
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1038,7 +1024,25 @@ def main(
         default=str(MIGRATIONS_DIR),
         help="Directory containing NNN_*.sql files (default: this checkout's journal)",
     )
-    args = p.parse_args(argv)
+    return p.parse_args(argv)
+
+
+def _unfenced(apply: Callable[[], int]) -> int:
+    return apply()
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    check_server: bool = True,
+    fence: Callable[[Callable[[], int]], int] = _unfenced,
+) -> int:
+    """The `loom migrate` command. `check_server=False` for the server's boot,
+    which ran the ClickHouse preflight before its first connect. `fence` runs the
+    apply of pending files (`loom migrate`'s provider fence; a boot fences before)."""
+    from server.settings import settings
+
+    args = _parse_args(argv)
 
     mig_dir = Path(args.migrations_dir)
     if not mig_dir.is_dir():
@@ -1090,6 +1094,14 @@ def main(
     # The ledger is classified against every file; the target limits only what runs.
     runnable = files if args.target is None else through_target(files, args.target)
     to_apply = [f for f in runnable if f.name not in applied]
+    replicated = False
+    if not args.dry_run:
+        try:
+            replicated = ledger_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree)
+        except ValueError as e:
+            print(f"  ✗ {e}", file=sys.stderr)
+            return 1
+
     if not to_apply:
         print(f"  ✓ no pending migrations ({len(applied)} already applied)")
         return 0 if (report.clean or not args.strict or not args.dry_run) else 1
@@ -1111,14 +1123,7 @@ def main(
     # The apply path is serialised across containers by the KeeperMap lock; the file lock in
     # server/main.py stays the intra-container fast path.
     try:
-        return fence(
-            lambda: _apply_under_lease(
-                ch,
-                files,
-                to_apply,
-                replicated=ledger_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree),
-            )
-        )
+        return fence(lambda: _apply_under_lease(ch, files, to_apply, replicated=replicated))
     except KeeperRequired as e:
         print(f"  ✗ {e}", file=sys.stderr)
         return 1
