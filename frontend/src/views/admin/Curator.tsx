@@ -7,6 +7,7 @@ import { getMemoryById, isPassRun, listRunsPage, PASS_AGENT } from "../../api";
 import {
   curatorStatus,
   type CuratorBudget,
+  type CuratorDrafts,
   type CuratorFinding,
   type CuratorFindings,
   type CuratorLastPass,
@@ -249,6 +250,47 @@ function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
   );
 }
 
+/** The curator's drafted answers that wait for review, against the most that may, each
+ *  with the way to its review in the Learnings tab. */
+function DraftedAnswersCard({ drafts }: { drafts: CuratorDrafts }) {
+  const navigate = useStore((s) => s.navigate);
+  return (
+    <Card title="Drafted answers">
+      {drafts.unavailable ? (
+        <Line>The drafted answers could not be read just now.</Line>
+      ) : drafts.open === 0 && drafts.items.length === 0 ? (
+        <Line>No drafts waiting</Line>
+      ) : (
+        <div className="space-y-2">
+          <Line>
+            {fmtInt(drafts.open)} of {fmtInt(drafts.cap)} waiting for review. The curator drafts no further answer while{" "}
+            {fmtInt(drafts.cap)} wait.
+          </Line>
+          <ul className="m-0 list-none space-y-1 p-0">
+            {drafts.items.map((draft) => (
+              <li key={draft.candidate_id} className="min-w-0">
+                <Link
+                  component="button"
+                  type="button"
+                  size="sm"
+                  weight="mono"
+                  className="min-w-0 max-w-full break-all text-left"
+                  aria-label={`Review the draft ${draft.memory_key}`}
+                  onClick={() =>
+                    navigate("admin:review_queue", { query: { tab: "learnings", candidate: draft.candidate_id } })
+                  }
+                >
+                  {draft.memory_key}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Card>
+  );
+}
+
 /** Why the stewardship counts are missing, by the server's code. */
 const COUNTS_UNAVAILABLE: Record<string, string> = {
   too_large: "Counts are not available: the namespace holds more items under stewardship than one read counts.",
@@ -469,7 +511,8 @@ function FindingsCard({
 
 /**
  * Curator: what in the namespace needs a person, one card per section of the report: the
- * proposal queue in counts, the items under stewardship in counts with the weekly reminder,
+ * proposal queue in counts, the drafted answers that wait for review, each with the way to
+ * its review, the items under stewardship in counts with the weekly reminder,
  * the facts that need a second look, the facts out of date, the startup budget, and the
  * facts to pin or unpin. A finding's key opens the fact in the
  * memory drawer, where it is edited, pinned or unpinned; the panel writes nothing.
@@ -586,6 +629,7 @@ export function CuratorPanel() {
     <div ref={nav} className="space-y-4">
       <ScheduledPass status={status} />
       {status.proposals && <ProposalsCard proposals={status.proposals} />}
+      {status.drafts && <DraftedAnswersCard drafts={status.drafts} />}
       {status.stewardship && <StewardshipCard section={status.stewardship} />}
       <FindingsCard title="Needs a second look" section={status.flagged} {...list} />
       <FindingsCard title="Out of date" section={status.stale} {...list} />

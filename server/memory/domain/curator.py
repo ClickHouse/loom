@@ -20,12 +20,23 @@ SECTIONS: tuple[Section, ...] = get_args(Section)
 # What `curator.status` computes: the sections a pass counts, the model's opinions on the
 # pending proposals, which a pass stores and never counts, the namespace's daily cost
 # cap with the curator's share of it, and the items under stewardship by state with the
-# inbox of the weekly reminder, which no pass counts.
+# inbox of the weekly reminder, which no pass counts, and the drafted answers that wait
+# for review, each beside the question it answers and the passage it quotes.
 OPINIONS = "opinions"
 BUDGET = "budget"
 STEWARDSHIP = "stewardship"
+DRAFTS = "drafts"
 StatusSection = Literal[
-    "proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions", "budget", "stewardship"
+    "proposals",
+    "flagged",
+    "stale",
+    "primer",
+    "pin",
+    "unpin",
+    "opinions",
+    "budget",
+    "stewardship",
+    "drafts",
 ]
 STATUS_SECTIONS: tuple[StatusSection, ...] = get_args(StatusSection)
 
@@ -365,6 +376,10 @@ DRAFT_QUOTE_MAX_CHARS = 300  # not a setting: the prompt and the docs state it
 DRAFT_VALUE_MAX_CHARS = 600  # not a setting: the prompt and the docs state it
 # What a reviewer reads beside a draft: the same sentence on every one.
 DRAFT_RATIONALE = "Drafted from a shared document; requires admin review."
+# Whether the question a draft answers is still one `knowledge.gaps.list` shows: the
+# question's text is served only while it is.
+DRAFT_QUESTION_CURRENT = "current"
+DRAFT_QUESTION_EXPIRED = "expired"
 
 
 def question_facts(metadata: Mapping[str, object]) -> dict[str, int]:

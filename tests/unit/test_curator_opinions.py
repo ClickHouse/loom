@@ -990,5 +990,6 @@ def test_the_scope_sentence_is_on_every_surface_that_sets_the_mode() -> None:
         codes.OPINIONS,
         codes.BUDGET,
         codes.STEWARDSHIP,
+        codes.DRAFTS,
     )
     assert str(codes.OPINION_TEXT_MAX) == "2000"

@@ -7,14 +7,16 @@ pass, how many repeated questions that pass gave each code and what the curator 
 needs there; the opinions a pass in `assist` mode stored
 on the pending proposals; the namespace's daily cost cap with the curator's share of
 it; and the items under stewardship by state, with the inbox of the weekly reminder and
-the newest reminder posted there. The operation stores nothing and calls no model."""
+the newest reminder posted there; and the curator's drafted answers that wait for review,
+each with the question it answers and the passage it quotes. The operation stores nothing
+and calls no model."""
 
 from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
 from server.identity.api.models_namespace_tune import TuneApply
-from server.memory.domain.curator import State, StatusSection
+from server.memory.domain.curator import DRAFT_OPEN_MAX, State, StatusSection
 
 
 class CuratorStatusInput(BaseModel):
@@ -23,14 +25,17 @@ class CuratorStatusInput(BaseModel):
     facts to pin or unpin, whether the curator's scheduled pass runs there and what it
     still needs, the opinions a pass in `assist` mode stored on whether each pending
     proposal fits the namespace's guide, the daily cost cap with the curator's share
-    of it, and the items under stewardship by state with the weekly reminder's inbox.
+    of it, the items under stewardship by state with the weekly reminder's inbox, and
+    the curator's drafted answers that wait for review, each with the question it
+    answers and the passage it quotes.
     Read-only, for a namespace admin: nothing is changed, no model is called, and
     each finding names the write that applies it for a person to run."""
 
     org: str
     namespace: str
     # The sections to compute: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`,
-    # `opinions`, `budget`, `stewardship`; empty (the default) computes all of them.
+    # `opinions`, `budget`, `stewardship`, `drafts`; empty (the default) computes all of
+    # them.
     sections: list[StatusSection] = Field(default_factory=list)
     # Findings returned per section, 1 to 50 (default 20).
     limit: int = Field(default=20, ge=1, le=50)
@@ -38,6 +43,9 @@ class CuratorStatusInput(BaseModel):
     # of them that has an opinion, whatever `limit` is. Empty (the default) returns the
     # opinions on the newest proposals, `limit` of them.
     memory_ids: list[str] = Field(default_factory=list, max_length=100)
+    # The review candidates the `drafts` section lists, at most 100: those of them that
+    # are drafted answers waiting for review. Empty (the default) lists every one.
+    candidate_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
 class CuratorProposals(BaseModel):
@@ -239,6 +247,75 @@ class CuratorStewardship(BaseModel):
     unavailable: str = ""
 
 
+class CuratorDraftEvidence(BaseModel):
+    """Whether the quotes a draft rests on stand in the document revision it cites,
+    checked on this call under the caller's token, as `knowledge.citations.check`
+    decides it. `found` says the quoted words are in the cited text, not that they
+    support the draft."""
+
+    # `found` when every quote stands in the cited text; `not_in_cited_revision` when
+    # one was compared and does not; `unchecked` when one was not compared.
+    verdict: str
+    # Why, for a verdict other than `found`: a reason of `knowledge.citations.check`,
+    # such as `superseded` for a document that changed since the draft, `missing` for
+    # one that is gone or a draft that holds no quote to check, and `unreadable` for
+    # one the caller may not read. "" with `found`.
+    reason: str = ""
+    # With `found`: the document's text around the quotes, in the form quotes are
+    # compared in; excerpts that do not touch are set apart by an empty line. Plain
+    # text, never markup. Empty with any other verdict.
+    passage: str = ""
+    # With `found`: each quote's [start, end] in code points of `passage`, in order;
+    # quotes that overlap are one span.
+    quote_spans: list[list[int]] = Field(default_factory=list)
+
+
+class CuratorDraft(BaseModel):
+    """One drafted answer that waits for review: the candidate `learnings.list` serves
+    with its text, here beside what a reviewer checks it against."""
+
+    # The candidate's id, the one `learnings.review` decides it by.
+    candidate_id: str
+    # The key an accepted draft is stored under.
+    memory_key: str
+    # The server's hash of the draft's text, the one `learnings.list` serves: a
+    # reviewer approves the text they read by echoing it as `approved_sha256`.
+    content_sha256: str
+    # The question the draft answers; null when `question_state` is `expired`.
+    question: str | None = None
+    # `current` while `knowledge.gaps.list` shows the question; `expired` once it does
+    # not: the question left the namespace's gaps, or the gaps are not shown.
+    question_state: str
+    # The address and the revision of the shared document the draft cites.
+    source_uri: str = ""
+    revision: int = 0
+    # Who wrote the cited revision, the class of its content and when it was written,
+    # in UTC to the millisecond; "" and null unless the check compared that revision's
+    # text.
+    source_actor: str = ""
+    source_class: str = ""
+    source_ingested_at: str | None = None
+    # The pass that drafted the answer, as `run.get` serves it.
+    run_id: str = ""
+    evidence: CuratorDraftEvidence
+
+
+class CuratorDrafts(BaseModel):
+    """The curator's drafted answers of the namespace that wait for review."""
+
+    # How many wait, counted up to `cap`.
+    open: int = 0
+    # The most that may wait: a pass drafts no answer while this many do.
+    cap: int = DRAFT_OPEN_MAX
+    # The drafts that wait, newest first, at most `cap`; those named by
+    # `candidate_ids` when the call names any.
+    items: list[CuratorDraft] = Field(default_factory=list)
+    # `unreadable` when a read of the section failed: no draft is listed and `open` is
+    # 0, not computed, and the answer says so in `degraded`. "" when the section was
+    # computed.
+    unavailable: str = ""
+
+
 class CuratorQuestionCount(BaseModel):
     """How many of the questions people keep asking a pass decided one way."""
 
@@ -348,3 +425,7 @@ class CuratorStatusOutput(BaseModel):
     # The items under stewardship by state, the inbox of the namespace's weekly reminder
     # and the newest reminder posted there.
     stewardship: CuratorStewardship | None = None
+    # The curator's drafted answers that wait for review, each with the question it
+    # answers and whether its quotes still stand in the document it cites, with the
+    # passage around them.
+    drafts: CuratorDrafts | None = None

@@ -2959,9 +2959,10 @@ export interface CostSummaryOutput {
 export interface CuratorStatusInput {
   org: string;
   namespace: string;
-  sections?: Array<"proposals" | "flagged" | "stale" | "primer" | "pin" | "unpin" | "opinions" | "budget" | "stewardship">;
+  sections?: Array<"proposals" | "flagged" | "stale" | "primer" | "pin" | "unpin" | "opinions" | "budget" | "stewardship" | "drafts">;
   limit?: number;
   memory_ids?: string[];
+  candidate_ids?: string[];
 }
 
 export interface CuratorLastPass {
@@ -3080,6 +3081,35 @@ export interface CuratorLastReminder {
   created_at: string;
 }
 
+export interface CuratorDrafts {
+  open?: number;
+  cap?: number;
+  items?: CuratorDraft[];
+  unavailable?: string;
+}
+
+export interface CuratorDraft {
+  candidate_id: string;
+  memory_key: string;
+  content_sha256: string;
+  question?: string | null;
+  question_state: string;
+  source_uri?: string;
+  revision?: number;
+  source_actor?: string;
+  source_class?: string;
+  source_ingested_at?: string | null;
+  run_id?: string;
+  evidence: CuratorDraftEvidence;
+}
+
+export interface CuratorDraftEvidence {
+  verdict: string;
+  reason?: string;
+  passage?: string;
+  quote_spans?: number[][];
+}
+
 export interface CuratorStatusOutput {
   mode?: string;
   state?: "off" | "deployment_off" | "waiting" | "ok" | "failed" | "overdue" | null;
@@ -3095,6 +3125,7 @@ export interface CuratorStatusOutput {
   opinions?: CuratorOpinions | null;
   budget?: CuratorBudget | null;
   stewardship?: CuratorStewardship | null;
+  drafts?: CuratorDrafts | null;
 }
 
 export interface DecisionChainInput {

@@ -21976,6 +21976,55 @@ pub struct CuratorStewardship {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CuratorDraftEvidence {
+    pub verdict: String,
+    #[serde(default = "default_curator_draft_evidence_reason")]
+    pub reason: String,
+    #[serde(default = "default_curator_draft_evidence_passage")]
+    pub passage: String,
+    #[serde(default = "default_curator_draft_evidence_quote_spans")]
+    pub quote_spans: Vec<Vec<Integer>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorDraft {
+    pub candidate_id: String,
+    pub memory_key: String,
+    pub content_sha256: String,
+    #[serde(default = "default_curator_draft_question")]
+    pub question: Option<String>,
+    pub question_state: String,
+    #[serde(default = "default_curator_draft_source_uri")]
+    pub source_uri: String,
+    #[serde(default = "default_curator_draft_revision")]
+    pub revision: Integer,
+    #[serde(default = "default_curator_draft_source_actor")]
+    pub source_actor: String,
+    #[serde(default = "default_curator_draft_source_class")]
+    pub source_class: String,
+    #[serde(default = "default_curator_draft_source_ingested_at")]
+    pub source_ingested_at: Option<String>,
+    #[serde(default = "default_curator_draft_run_id")]
+    pub run_id: String,
+    pub evidence: CuratorDraftEvidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorDrafts {
+    #[serde(default = "default_curator_drafts_open")]
+    pub open: Integer,
+    #[serde(default = "default_curator_drafts_cap")]
+    pub cap: Integer,
+    #[serde(default = "default_curator_drafts_items")]
+    pub items: Vec<CuratorDraft>,
+    #[serde(default = "default_curator_drafts_unavailable")]
+    pub unavailable: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CuratorStatusOutput {
     #[serde(default = "default_curator_status_output_mode")]
     pub mode: String,
@@ -22005,6 +22054,8 @@ pub struct CuratorStatusOutput {
     pub budget: Option<CuratorBudget>,
     #[serde(default = "default_curator_status_output_stewardship")]
     pub stewardship: Option<CuratorStewardship>,
+    #[serde(default = "default_curator_status_output_drafts")]
+    pub drafts: Option<CuratorDrafts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22028,6 +22079,8 @@ pub enum CuratorStatusInputSectionsItem {
     Budget,
     #[serde(rename = "stewardship")]
     Stewardship,
+    #[serde(rename = "drafts")]
+    Drafts,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -22063,6 +22116,12 @@ pub struct CuratorStatusInput {
         deserialize_with = "present_value"
     )]
     pub memory_ids: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub candidate_ids: Option<Vec<String>>,
 }
 impl Default for CuratorStatusInput {
     fn default() -> Self {
@@ -22077,6 +22136,7 @@ impl CuratorStatusInput {
             sections: None,
             limit: None,
             memory_ids: None,
+            candidate_ids: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -22097,6 +22157,13 @@ impl CuratorStatusInput {
     }
     pub fn memory_ids(mut self, memory_ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.memory_ids = Some(memory_ids.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn candidate_ids(
+        mut self,
+        candidate_ids: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.candidate_ids = Some(candidate_ids.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -75896,6 +75963,51 @@ fn default_curator_stewardship_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_curator_status_output_stewardship() -> Option<CuratorStewardship> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_drafts_open() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_drafts_cap() -> Integer {
+    serde_json::from_str("20").expect("schema default")
+}
+fn default_curator_draft_question() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_draft_source_uri() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_draft_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_draft_source_actor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_draft_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_draft_source_ingested_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_draft_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_draft_evidence_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_draft_evidence_passage() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_draft_evidence_quote_spans() -> Vec<Vec<Integer>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_curator_drafts_items() -> Vec<CuratorDraft> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_curator_drafts_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_status_output_drafts() -> Option<CuratorDrafts> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_decision_row_category() -> String {

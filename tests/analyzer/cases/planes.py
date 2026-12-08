@@ -1487,6 +1487,11 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await gaps.gap_for_draft(ORG, NS, "gap")
     await gaps.draft_queries(ORG, NS, ["revenue"], 3)
+    # The drafts section of `curator.status`: the questions still kept, then the
+    # drafts that wait, all of them and those a call names.
+    await gaps.gap_heads(ORG, NS, ["gap"])
+    await learnings.pending_curator_drafts(ORG, NS, limit=20, ch=ch)
+    await learnings.pending_curator_drafts(ORG, NS, limit=20, candidate_ids=[_UUID], ch=ch)
     await query_history.find(ORG, NS, "metrics", ch=ch)
     await query_history.list_sources(ORG, NS, 10, ch=ch)
     await query_history.active_after(_UUID, 10)
