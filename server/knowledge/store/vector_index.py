@@ -321,22 +321,27 @@ _STORED_VECTOR = (
 )
 # The candidate statement with the stored vector as its reference.
 CANDIDATES_OF_STORED = f"WITH {_STORED_VECTOR} AS q {CANDIDATES.replace(_REFERENCE, 'q')}"
-# What a reader keeps of those candidates: the nearest `k` keys, each once, without the
-# retired versions and without the chunk the vector came from. The candidate statement
-# is the subquery: ClickHouse reads the graph for the inner `LIMIT` and filters the
-# rows it returned, so a retired row still takes one of the candidates. Chunks at one
-# distance (one text under many addresses) order by key, as the exact scan orders them.
+# What a reader keeps of those candidates: the nearest `k` keys, each once and with its
+# distance, without the retired versions and without the chunk the vector came from.
+# The candidate statement is the subquery: ClickHouse reads the graph for the inner
+# `LIMIT` and filters the rows it returned, so a retired row still takes one of the
+# candidates. Chunks at one distance (one text under many addresses) order by key, as
+# the exact scan orders them. That orders the candidates the graph returned: of more
+# such chunks than candidates it returns some, and the scan names others, so the recall
+# check compares the distances as well (`neighbours_found`).
 NEAREST_KEYS = (
-    f"SELECT {_KEY} FROM ({CANDIDATES_OF_STORED}) WHERE NOT retired "
+    f"SELECT {_KEY}, distance FROM ({CANDIDATES_OF_STORED}) WHERE NOT retired "
     f"AND ({_KEY}) != {_OF_KEY} "
     f"ORDER BY distance ASC, {_KEY} LIMIT 1 BY {_KEY} LIMIT {{k:UInt32}}"
 )
 # The nearest live chunks of that vector by the exact scan of `loom.chunks`, without
-# codes, the chunk the vector came from left out: what the recall check compares with.
+# codes, each with its distance, the chunk the vector came from left out: what the
+# recall check compares with.
 EXACT_NEIGHBOURS = (
-    f"SELECT {_KEY} FROM loom.chunks WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+    f"SELECT {_KEY}, cosineDistance(embedding, {_STORED_VECTOR}) AS distance "
+    "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
     f"AND {_INDEXABLE} AND {_LIVE} AND ({_KEY}) != {_OF_KEY} "
-    f"ORDER BY cosineDistance(embedding, {_STORED_VECTOR}) ASC, {_KEY} LIMIT {{k:UInt32}}"
+    f"ORDER BY distance ASC, {_KEY} LIMIT {{k:UInt32}}"
 )
 # The namespaces that hold a row of the index table and no `method` row, read from the
 # table's partition metadata.
@@ -658,6 +663,11 @@ def _key(row: dict[str, Any]) -> tuple[str, int, int]:
     return str(row["source_uri"]), int(row["chunk_idx"]), int(row["doc_version"])
 
 
+def _distances(rows: list[dict[str, Any]]) -> dict[tuple[str, int, int], float]:
+    """Each row's key with its distance, in the rows' order."""
+    return {_key(r): float(r["distance"]) for r in rows}
+
+
 def _search_settings(candidate_list: int, seconds: int) -> dict[str, Any]:
     """What a read through the index's graph is sent with."""
     return {
@@ -716,17 +726,17 @@ async def nearest_keys(
     seconds: int,
     keys: int,
     ch: _CHClient | None = None,
-) -> list[tuple[str, int, int]]:
+) -> dict[tuple[str, int, int], float]:
     """The nearest `keys` keys among the `count` candidates of the stored vector of the
-    key `of` in the namespace's index, nearest first and each once, without the retired
-    versions and without the chunk `of`."""
+    key `of` in the namespace's index, each once with its distance and nearest first,
+    without the retired versions and without the chunk `of`."""
     with statement_timeout(seconds):
         rows = await (ch or _default_client()).query_all(
             NEAREST_KEYS,
             params={**_stored_params(org, namespace, model, of, count), "k": keys},
             settings=_search_settings(candidate_list, seconds),
         )
-    return [_key(r) for r in rows]
+    return _distances(rows)
 
 
 async def exact_neighbours(
@@ -738,9 +748,10 @@ async def exact_neighbours(
     of: tuple[str, int, int],
     count: int,
     ch: _CHClient | None = None,
-) -> list[tuple[str, int, int]]:
+) -> dict[tuple[str, int, int], float]:
     """The keys of the `count` live chunks nearest to the stored vector of the key `of`
-    by the exact scan, without the chunk `of`."""
+    by the exact scan, each with its distance and nearest first, without the chunk
+    `of`."""
     rows = await (ch or _default_client()).query_all(
         EXACT_NEIGHBOURS,
         params={
@@ -754,7 +765,7 @@ async def exact_neighbours(
             "k": count,
         },
     )
-    return [_key(r) for r in rows]
+    return _distances(rows)
 
 
 async def orphans(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:

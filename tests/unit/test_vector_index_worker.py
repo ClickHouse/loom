@@ -222,18 +222,20 @@ class _CH:
             )
             if self.after_search:
                 self.after_search()
-            return [
-                {"source_uri": u, "chunk_idx": i, "doc_version": v}
-                for u, i, v in [k for k in kept if k != own][: p["k"]]
-            ]
+            return [self._neighbour(scope, k) for k in [k for k in kept if k != own][: p["k"]]]
         if sql == repo.EXACT_NEIGHBOURS:
             own = (p["of_uri"], p["of_idx"], p["of_v"])
             live = sorted(k for k, alive in self.chunks.get(scope, {}).items() if alive)
-            return [
-                {"source_uri": u, "chunk_idx": i, "doc_version": v}
-                for u, i, v in [k for k in live if k != own][: p["k"]]
-            ]
+            return [self._neighbour(scope, k) for k in [k for k in live if k != own][: p["k"]]]
         raise AssertionError(f"a read the build should not issue: {sql}")
+
+    def _neighbour(self, scope: tuple[str, str], key: tuple[str, int, int]) -> dict[str, Any]:
+        """A key with its distance from a sampled vector: the farther along the keys,
+        the farther, and the same in the candidates and in the exact scan."""
+        keys = sorted({*self.index.get(scope, []), *self.chunks.get(scope, {})})
+        u, i, v = key
+        distance = keys.index(key) / 1000
+        return {"source_uri": u, "chunk_idx": i, "doc_version": v, "distance": distance}
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
         p = dict(params or {})
@@ -766,11 +768,33 @@ async def test_a_stopped_pass_writes_no_stamp_and_drops_nothing(ch: _CH, left: s
 
 
 def test_recall_is_the_share_of_the_exact_neighbours_found() -> None:
-    assert vi.neighbours_found([1, 2, 3], [1, 2, 9]) == (2, 3)
-    assert vi.neighbours_found([4], [4, 5]) == (1, 2)
-    assert vi.neighbours_found([], []) == (0, 0)
+    assert vi.neighbours_found({1: 0.1, 2: 0.2, 3: 0.4}, {1: 0.1, 2: 0.2, 9: 0.3}) == (2, 3)
+    assert vi.neighbours_found({4: 0.1}, {4: 0.1, 5: 0.2}) == (1, 2)
+    assert vi.neighbours_found({}, {}) == (0, 0)
+    assert vi.neighbours_found({}, {1: 0.1}) == (0, 1)
     assert vi.recall(3, 5) == 3 / 5
     assert vi.recall(0, 0) == 1.0
+
+
+def test_a_found_key_as_near_as_the_farthest_exact_neighbour_stands_for_one() -> None:
+    """Chunks at one distance tie, and which of them the graph returns and the exact
+    scan names is each statement's own choice once there are more of them than a read
+    has candidates. A found key at the distance of the farthest exact neighbour is as
+    good a neighbour as the one the scan named."""
+    # More copies of one vector than candidates: no found key is one the scan named.
+    copies = {f"copy-{n}": 0.0 for n in range(10)}
+    others = {f"copy-{n}": 0.0 for n in range(500, 520)}
+    assert vi.neighbours_found(others, copies) == (10, 10)
+    assert vi.neighbours_found(dict(list(others.items())[:4]), copies) == (4, 10)
+    # A nearer exact neighbour is found by its key alone: the ties stand for the
+    # exact neighbours at their own distance, not for one the index missed.
+    exact = {"near": 0.1, "tie-1": 0.5, "tie-2": 0.5}
+    ties = {"tie-7": 0.5, "tie-8": 0.5, "tie-9": 0.5}
+    assert vi.neighbours_found(ties, exact) == (2, 3)
+    assert vi.neighbours_found({"near": 0.1, **ties}, exact) == (3, 3)
+    assert vi.neighbours_found({"near": 0.1, "tie-1": 0.5, "far": 0.6}, exact) == (2, 3)
+    # A key farther than every exact neighbour stands for none.
+    assert vi.neighbours_found({"far": 0.6, "farther": 0.9}, exact) == (0, 3)
 
 
 async def test_a_ready_build_is_vouched_for_each_pass(ch: _CH) -> None:
@@ -1255,10 +1279,51 @@ def test_chunks_of_one_vector_order_by_key_in_the_index_and_in_the_exact_scan(
         others = [uri for uri in uris if uri != own]
         assert [r["source_uri"] for r in exact] == others[:10]
         assert [r["source_uri"] for r in kept] == others[:20]
+        # Both statements return the distance, and it is the same number in both.
+        assert {float(r["distance"]) for r in kept} == {float(r["distance"]) for r in exact}
+    assert repo.NEAREST_KEYS.startswith("SELECT source_uri, chunk_idx, doc_version, distance FROM ")
     assert repo.NEAREST_KEYS.endswith(
         "ORDER BY distance ASC, source_uri, chunk_idx, doc_version "
         "LIMIT 1 BY source_uri, chunk_idx, doc_version LIMIT {k:UInt32}"
     )
+    assert repo.EXACT_NEIGHBOURS.endswith(
+        "ORDER BY distance ASC, source_uri, chunk_idx, doc_version LIMIT {k:UInt32}"
+    )
+
+
+@needs_clickhouse
+def test_more_copies_of_one_vector_than_candidates_still_find_every_neighbour(
+    tmp_path: Path,
+) -> None:
+    """One text under thirty addresses, read with twelve candidates: which twelve of
+    the thirty the read returns is ClickHouse's choice, and the exact scan names the
+    ten smallest keys of them all. The kept keys are at the exact neighbours' distance,
+    so the check counts every neighbour found, whichever copies came back."""
+    ch = _Local(tmp_path, "chunks", "chunk_supersessions", "chunk_vectors")
+    scope = {"org": "o", "ns": "docs", "model": "m"}
+    # Two parts, the larger addresses first: the read does not meet the keys in order.
+    for first in (15, 0):
+        ch.run(
+            "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, "
+            "embedding_model, embedding_dim, embedding, doc_version) SELECT 'o', 'docs', "
+            "concat('doc://copy/', leftPad(toString(number + {first:UInt32}), 2, '0')), 0, "
+            f"'text', 'm', 3072, {VECTOR}, 1 FROM numbers(15)",
+            first=first,
+        )
+        ch.run(repo.FILL, **scope, dim=3072, after="", upto="doc://z", rows=100)
+    uris = [f"doc://copy/{n:02d}" for n in range(30)]
+
+    def keyed(rows: list[dict[str, Any]]) -> dict[tuple[str, int, int], float]:
+        return {repo._key(r): float(r["distance"]) for r in rows}
+
+    for own in (uris[0], uris[17], uris[29]):
+        of = {"of_uri": own, "of_idx": 0, "of_v": 1}
+        kept = keyed(ch.run(repo.NEAREST_KEYS, **scope, idx=["docs"], **of, c=12, k=20))
+        exact = keyed(ch.run(repo.EXACT_NEIGHBOURS, **scope, dim=3072, **of, k=10))
+        assert [key[0] for key in exact] == [uri for uri in uris if uri != own][:10]
+        # Twelve candidates, the vector's own chunk among them or not.
+        assert len(kept) in (11, 12) and (own, 0, 1) not in kept
+        assert vi.neighbours_found(kept, exact) == (10, 10)
 
 
 def test_the_recall_check_filters_the_rows_the_candidate_statement_returned() -> None:

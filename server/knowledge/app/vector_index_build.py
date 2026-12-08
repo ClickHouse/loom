@@ -386,9 +386,11 @@ async def _recall(turn: _Turn) -> float | None:
     nearest keys among its candidates against the exact scan of `loom.chunks`, the
     vector's own chunk left out of both. A search takes spare keys beyond its page,
     which the rows whose chunk is gone use up, so an exact neighbour is found when it
-    is among them. None when the pass's budget ran out between two vectors: the
-    detail holds how many were searched and what they found, and the next pass goes on
-    from there. The sample is the same while the index holds the same keys."""
+    is among them. Chunks at one distance tie, so a kept key as near as the farthest
+    exact neighbour counts as one found (`vi.neighbours_found`). None when the pass's
+    budget ran out between two vectors: the detail holds how many were searched and
+    what they found, and the next pass goes on from there. The sample is the same
+    while the index holds the same keys."""
     env, d = turn.env, turn.detail
     org, namespace = turn.scope
     at, hits, wanted = (int(n) for n in d.pop(_RECALL, None) or (0, 0, 0))
@@ -514,8 +516,9 @@ async def run_once() -> dict[str, int]:
     indexed = [s for s in states if s.method == vi.HNSW]
     if indexed:
         env = await read_pass(states)
-        # The indexes a search trusts first: vouching is a few small statements, and
-        # a search stops trusting an index whose stamp is ten minutes old.
+        # The indexes a search trusts first: a build's or a stale index's walk may use
+        # the pass's budget, and a search stops trusting an index whose stamp is ten
+        # minutes old.
         for state in sorted(indexed, key=lambda s: not (s.build == vi.READY and _fresh(s))):
             try:
                 outcome[await advance(state, env)] += 1

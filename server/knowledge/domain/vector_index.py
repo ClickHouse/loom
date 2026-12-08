@@ -198,11 +198,22 @@ def index_state(row: Mapping[str, Any]) -> IndexState:
     )
 
 
-def neighbours_found(found: Iterable[Any], exact: Iterable[Any]) -> tuple[int, int]:
+def neighbours_found(found: Mapping[Any, float], exact: Mapping[Any, float]) -> tuple[int, int]:
     """How many of one vector's exact neighbours the index returned, and how many
-    exact neighbours it has: `found` and `exact` are chunk keys."""
-    want = set(exact)
-    return len(want & set(found)), len(want)
+    exact neighbours it has: `found` and `exact` map chunk keys to their distance from
+    the vector. An exact neighbour nearer than the farthest of them is found by its
+    key. The chunks at that farthest distance tie for the places left (one text under
+    many addresses), and of more of them than a read has candidates the graph returns
+    some and the exact scan names others: any other found key that is no farther than
+    that distance takes one of those places."""
+    if not exact:
+        return 0, 0
+    edge = max(exact.values())
+    nearer = {key for key, distance in exact.items() if distance < edge}
+    tied = sum(
+        key in exact or distance <= edge for key, distance in found.items() if key not in nearer
+    )
+    return len(nearer & found.keys()) + min(len(exact) - len(nearer), tied), len(exact)
 
 
 def recall(hits: int, wanted: int) -> float:

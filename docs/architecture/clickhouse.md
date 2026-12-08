@@ -793,25 +793,28 @@ and whose chunk row after it. An index is whole only once those chunks have been
 into it.
 
 **A reset, not a row delete, is how an erasure reaches the index.** The
-`chunk_vectors.drop` step of a user erasure, for each namespace it drops, writes a
-`reset`, waits until no statement that copies chunks into the index can still commit,
-drops the partitions and writes a second `reset`. Such a fill statement is stopped
+`chunk_vectors.drop` step of a user erasure waits until no statement that copies chunks
+into the index and may have read the user's chunks can still commit. Then, for each
+namespace it drops, it writes a `reset`, drops the partitions and writes a second
+`reset`. Such a fill statement is stopped
 after 100 s, and a `build` row records when the last one started (`fill_started_at` in
 its `detail`, stamped before the statement begins), so the wait is what is left of
 120 s since then, computed by ClickHouse from
 its own clock, and nothing when no `build` row holds a fill start of the last two
-minutes. A fill statement that read a chunk before the erasure reached `chunks`
-therefore cannot commit after the drop, and a build that overlapped the drop names an
-older `reset` than the newest. The step finds its namespaces by the user's rows in the
+minutes. The step finds its namespaces by the user's rows in the
 index, and a fill statement in flight may have read the user's chunks into a namespace
-whose index holds none of them yet. So before that read the step waits the same way on
-the fill starts of every namespace of the org: a statement that began before the
+whose index holds none of them yet. So the wait is on the fill starts of every
+namespace of the org, before that read: a statement that began before the
 erasure reached `chunks` has then committed and its namespace is found, and one that
-began later copies no chunk of the user. The first `reset` says the drop is to come and
+began later copies no chunk of the user. That is the step's one wait, 120 s at most. A
+fill statement that commits after the drop holds no vector of the user, and a build that
+overlapped the drop names an older `reset` than the newest, so it starts again from an
+empty partition. The first `reset` says the drop is to come and
 the second that it is done: a saga that stopped between them finds the namespace by the
 first when it resumes. No other request is written over a drop that is to come: the
 statement leaves the namespace out, since the erasure's second `reset` is later than
-any it would have written. A namespace erasure waits and drops the same way and then
+any it would have written. A namespace erasure waits what is left of 120 s since the
+last fill start of its own namespaces, drops their partitions and then
 deletes the namespace's state rows. A write, a move or a restore that an erasure
 overtook deletes or retires its chunks and then reads the state again, not from its
 cache, because its index rows went in first. Where the namespace's method is `hnsw` it
@@ -881,7 +884,11 @@ process runs the next pass:
    reads: of each vector's 160 candidates it keeps the 20 nearest keys that are not
    retired. Chunks at one distance from the vector, as the copies of one text under
    many addresses are, order by key in the candidates and in the exact scan, so a tie
-   is broken the same way in both. A pass whose budget runs out between two sampled
+   is broken the same way in both. Of more such chunks than a read has candidates the
+   graph returns some and the exact scan names others, so the check compares the
+   distances as well: an exact neighbour nearer than the farthest of them is found by
+   its key, and any other kept key that is no farther than the farthest counts for one
+   of the neighbours at that distance. A pass whose budget runs out between two sampled
    vectors writes how many it searched and what they found, and the next pass goes on
    from there. A `failed` build is left as it is until a newer `reset`.
 

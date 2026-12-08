@@ -7,9 +7,9 @@ A defect these fail on: a build that never reaches `ready`, a live chunk with no
 row, a key the index holds twice, a retired or deleted chunk's vector copied by a
 build, an audit that leaves a chunk a write skipped out of the index or does not count
 it, dead rows past their bound that start no build, a stale index that retired
-copies of one vector fail or build again, a stamp written for an index that was not
-checked, a partition left after the method is turned off, and a statement ClickHouse
-refuses.
+copies of one vector fail or build again, live copies of one vector that fail a sound
+index, a stamp written for an index that was not checked, a partition left after the
+method is turned off, and a statement ClickHouse refuses.
 
 The method row is written straight into `loom.chunk_vector_state` and the chunks into
 `loom.chunks`: no op sets the method. Each test drives its own namespace's turns, so
@@ -100,6 +100,15 @@ _INSERT_HOT_INDEX_ROWS = (
     "doc_version, agent, user_id, session_id, embedding) "
     "SELECT {org:String}, {ns:String}, {model:String}, {uri:String}, number % 10, "
     f"intDiv(number, 10), 'writer', 'u-1', 's-1', {_HOT_VECTOR} {_HOT_ROWS}"
+)
+# `n` live chunks under `n` addresses that hold one vector: one text in many documents.
+_INSERT_COPIES = (
+    "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, "
+    "embedding_model, embedding_dim, embedding, doc_version, agent, user_id, session_id) "
+    "SELECT {org:String}, {ns:String}, concat('doc://copy/', leftPad(toString(number), 3, '0')), "
+    "0, 'the same text', {model:String}, {dim:UInt16}, "
+    "arrayMap(i -> toFloat32(cityHash64(i, 'copy') % 2000) / 1000 - 1, range({dim:UInt16})), "
+    "1, 'writer', 'u-1', 's-1' FROM numbers({n:UInt32})"
 )
 
 
@@ -327,7 +336,7 @@ async def test_a_stale_index_that_retired_copies_crowd_catches_up_and_is_ready()
     asked.update(candidate_list=vi.SEARCH_CANDIDATE_LIST, seconds=vi.VERIFY_READ_SECONDS)
     crowd = await repo.candidates_of_stored(ns.org, ns.ns, **asked)
     assert len(crowd) == vi.CANDIDATE_COUNT and all(c["retired"] for c in crowd)
-    assert await repo.nearest_keys(ns.org, ns.ns, **asked, keys=20) == []
+    assert await repo.nearest_keys(ns.org, ns.ns, **asked, keys=20) == {}
 
     await ns.found_stale()
     again = await ns.until_ready()
@@ -351,15 +360,7 @@ async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_ch
     ns = _Namespace("idx-copies")
     await ns.add_documents("a", 20)
     width = await repo.declared_width()
-    await get_client().execute(
-        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, "
-        "embedding_model, embedding_dim, embedding, doc_version, agent, user_id, session_id) "
-        "SELECT {org:String}, {ns:String}, concat('doc://copy/', leftPad(toString(number), 3, '0')), "
-        "0, 'the same text', {model:String}, {dim:UInt16}, "
-        "arrayMap(i -> toFloat32(cityHash64(i, 'copy') % 2000) / 1000 - 1, range({dim:UInt16})), "
-        "1, 'writer', 'u-1', 's-1' FROM numbers(60)",
-        {**ns.params, "dim": width},
-    )
+    await get_client().execute(_INSERT_COPIES, {**ns.params, "dim": width, "n": 60})
     await ns.set_method(vi.HNSW)
 
     state = await ns.until_ready()
@@ -380,8 +381,44 @@ async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_ch
         keys=20,
     )
     exact = await repo.exact_neighbours(ns.org, ns.ns, **asked, dim=width, count=10)
-    assert exact == [(f"doc://copy/{n:03d}", 0, 1) for n in range(10)]
-    assert found == [(f"doc://copy/{n:03d}", 0, 1) for n in range(20)]
+    assert list(exact) == [(f"doc://copy/{n:03d}", 0, 1) for n in range(10)]
+    assert list(found) == [(f"doc://copy/{n:03d}", 0, 1) for n in range(20)]
+
+
+async def test_more_copies_of_one_vector_than_a_read_has_candidates_do_not_fail_the_check() -> None:
+    """Two hundred live chunks hold one vector, more than the 160 candidates of a read.
+    The candidates of a copy are some of the copies, whichever ClickHouse returns, and
+    the exact scan names the ten smallest keys of them all. Every kept key is at the
+    exact neighbours' distance, so the check counts each neighbour found and the build
+    is ready."""
+    copies = vi.CANDIDATE_COUNT + 40
+    ns = _Namespace("idx-many-copies")
+    await ns.add_documents("a", 20)
+    width = await repo.declared_width()
+    await get_client().execute(_INSERT_COPIES, {**ns.params, "dim": width, "n": copies})
+    await ns.set_method(vi.HNSW)
+
+    state = await ns.until_ready()
+
+    assert state.detail["checked_recall"] == 1.0
+    assert await ns.index_is_the_live_chunks() == 20 * CHUNKS_PER_DOC + copies
+    sampled = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=vi.RECALL_SAMPLE_VECTORS)
+    of_copies = [key for key in sampled if key[0].startswith("doc://copy/")]
+    assert of_copies, "no sampled vector is a copy: the check did not see the tie"
+    asked: dict[str, Any] = {"model": MODEL, "of": of_copies[0]}
+    found = await repo.nearest_keys(
+        ns.org,
+        ns.ns,
+        **asked,
+        count=vi.CANDIDATE_COUNT,
+        candidate_list=vi.SEARCH_CANDIDATE_LIST,
+        seconds=vi.VERIFY_READ_SECONDS,
+        keys=20,
+    )
+    exact = await repo.exact_neighbours(ns.org, ns.ns, **asked, dim=width, count=10)
+    assert len(found) == 20 and all(key[0].startswith("doc://copy/") for key in found)
+    assert max(found.values()) <= max(exact.values())
+    assert vi.neighbours_found(found, exact) == (10, 10)
 
 
 async def test_turning_the_method_off_drops_the_partitions() -> None:

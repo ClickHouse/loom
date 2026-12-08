@@ -356,7 +356,9 @@ async def _step_drop_chunk_vectors_by_user(
     hold the user's vectors it waits out every fill statement of the org: one that
     read the user's chunks before `chunks.supersede` ended has then committed, so the
     namespace it filled is among them, and one that started later copies no chunk of
-    the user."""
+    the user. That is the step's one wait, a fill time limit at most: a statement
+    that commits after the drop holds no vector of the user, and the build the second
+    request starts drops what it wrote."""
     await _wait_out_fill(org, None, sleep)
     namespaces = sorted(
         {
@@ -369,7 +371,6 @@ async def _step_drop_chunk_vectors_by_user(
     await vector_index_state.request_reset(
         org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_PENDING
     )
-    await _wait_out_fill(org, namespaces, sleep)
     dropped = await chunk_vector_steps.drop_partitions_by_namespace(org, namespaces)
     await vector_index_state.request_reset(
         org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_DONE

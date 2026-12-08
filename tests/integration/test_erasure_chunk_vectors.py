@@ -166,9 +166,8 @@ async def test_a_resumed_user_erasure_finishes_a_drop_it_had_announced() -> None
 async def test_the_drop_waits_what_is_left_of_a_fill_that_started_80_seconds_ago() -> None:
     """The wait is read from the build row on ClickHouse's clock: a fill statement may
     run 120 s, so one that started 80 s ago can commit for 40 s more. The step waits
-    it out twice: before it reads which namespaces hold the user, with no reset
-    written, and before the drop, after the first reset. The sleep here passes no
-    time, so the second wait reads the same fill start."""
+    it out once, before it reads which namespaces hold the user, with no reset
+    written, and not again before the drop."""
     org = unique_org("idx-wait")
     await _fill(org, "team", "alice", 2)
     await get_client().execute(_BUILD_FILLING, {"org": org, "ns": "team", "ago": 80})
@@ -183,8 +182,8 @@ async def test_the_drop_waits_what_is_left_of_a_fill_that_started_80_seconds_ago
         slept.append(seconds)
 
     assert await saga_steps._step_drop_chunk_vectors_by_user(org, "alice", sleep=sleep) == 2
-    assert len(slept) == 2 and all(30.0 <= s <= 40.0 for s in slept)
-    assert resets == [{}, {("team", "reset"): _PENDING}]
+    assert len(slept) == 1 and 30.0 <= slept[0] <= 40.0
+    assert resets == [{}]
     assert await _held(org) == {}
     assert await _state(org, "reset") == {("team", "reset"): _DONE}
 
