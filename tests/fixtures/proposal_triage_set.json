@@ -226,13 +226,14 @@
     },
     {
       "key": "graded_outside_scope",
-      "about": "A proposal filed under one user, with graded runs under no user: a token narrowed to that user lists the proposal with no graded count.",
+      "about": "A proposal filed under one user, of a key a required suite covers, with graded runs under no user: a token narrowed to that user lists the proposal with no graded count and no suite state.",
       "seed": [
+        { "require": "laptops", "as": "triage_bot" },
         { "propose": "Laptops are replaced every four years", "user_id": "user-n" },
         { "graded": "pass", "runs": 2 }
       ],
       "listed": {
-        "reviewer": { "advice": "accept", "reasons": ["policy_ready"] },
+        "reviewer": { "advice": "", "reasons": ["policy_ready", "checks_required"] },
         "narrowed": {
           "graded_passes": 0,
           "ready": "",

@@ -82,12 +82,13 @@ refusal (`AUTH_INSUFFICIENT`).
   one agrees with a label.
 - **Latency.** No call is timed.
 
-## A server that requires a token
+## A server that leaves a case out
 
 One case of the set is a proposal written with no token, which a server that requires
-one refuses. Against such a server the run leaves that case out, prints which case it
-left out, and compares its figures with the table of the cases it ran: those are the
-figures of the set without that case, not the ones on this page.
+one refuses, and one records a contradiction by a write to ClickHouse, which the rows of
+the Postgres memory authority lack. Against such a server the run leaves that case out,
+prints which case it left out, and compares its figures with the table of the cases it
+ran: those are the figures of the set without that case, not the ones on this page.
 
 ## Related
 

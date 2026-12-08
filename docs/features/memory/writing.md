@@ -848,11 +848,11 @@ acceptance by the proposer and one by a service account (refused whole with 403
 `AUTH_INSUFFICIENT`), a value an earlier deletion refuses, a `high` row decided from the
 list and from its full read, a proposal written with no token on a server that
 requires none, an acceptance of a key a required suite covers with no results for
-its text, a proposal two graded runs relied on, a proposal filed under one user whose
-graded runs are under no user, and a proposal filed under one user that a fact under no
-user contradicts. Three decisions are corrected with ordinary writes: the writer deletes
-an accepted fact and a proposal whose value is refused (`memory.delete`), and proposes a
-rejected key again.
+its text, a proposal two graded runs relied on, a proposal filed under one user, of a
+key a required suite covers, whose graded runs are under no user, and a proposal filed
+under one user that a fact under no user contradicts. Three decisions are corrected with
+ordinary writes: the writer deletes an accepted fact and a proposal whose value is
+refused (`memory.delete`), and proposes a rejected key again.
 
 `tests/integration/test_proposal_triage_set.py` decides the set over HTTP against a
 running server, once as batches, one `memory.proposal_decide` per reviewer and decision,

@@ -1205,6 +1205,7 @@ jobs:
           tests/integration/test_read_receipts.py
           tests/integration/test_stewardship.py
           tests/integration/test_proposal_checks_requirement.py
+          tests/integration/test_proposal_triage_set.py
           tests/integration/test_documented_pending_edit_count.py
           tests/integration/test_required_suite_write_gate.py
           tests/integration/test_required_suite_batches.py

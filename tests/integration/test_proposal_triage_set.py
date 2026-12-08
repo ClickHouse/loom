@@ -36,7 +36,7 @@ from server.settings import settings
 from tests.fixtures.proposal_triage_rules import RULES, unbacked
 from tests.fixtures.proposal_triage_table import BATCH, ONE_KEY, table
 from tests.integration._eventually import wait_until
-from tests.integration._resources import ch_client_from_env, ch_target_configured, unique_org
+from tests.integration._resources import ch_client_from_env, unique_org
 
 SET: dict[str, Any] = json.loads(
     Path(__file__).parents[1].joinpath("fixtures", "proposal_triage_set.json").read_text("utf-8")
@@ -88,11 +88,6 @@ def _unmet(case: dict[str, Any]) -> str:
         return (
             "Its conflict is recorded by a write to ClickHouse, which the rows of the "
             "Postgres memory authority lack"
-        )
-    if "needs" in case and not ch_target_configured():
-        return (
-            "Its conflict is recorded by a write to ClickHouse and LOOM_CH_HOST names no "
-            "store; set it to the ClickHouse of the server under test"
         )
     return ""
 
@@ -558,6 +553,8 @@ def test_a_narrowed_token_is_served_no_evidence_outside_its_scope(
         case["key"]: step["runs"] for case in scoped for step in case["seed"] if "graded" in step
     }
     assert runs, "the graded case runs under either storage authority"
+    covered = [case["key"] for case in scoped if any("require" in s for s in case["seed"])]
+    assert covered, "a required suite covers the graded case"
     for route in routes.values():
         (own,) = [read for read in route.listings if read.who == "narrowed"]
         whole = [read for read in route.listings if read.who == "reviewer"]
@@ -571,10 +568,12 @@ def test_a_narrowed_token_is_served_no_evidence_outside_its_scope(
         # The fact is named nowhere in the answer as sent.
         for fact in route.facts.values():
             assert [words for words in fact.values() if words in own.text] == [], route.name
-        # Control: the reviewer is served the counts and the fact's id for the same
-        # proposals, so the evidence exists and the scope is what left it out.
+        # Control: the reviewer is served the counts, the suite state and the fact's id
+        # for the same proposals, so the evidence exists and the scope is what left it out.
         for key, graded in runs.items():
             assert _served(route, "reviewer", key)["graded_passes"] == graded, (route.name, key)
+        for key in covered:
+            assert _served(route, "reviewer", key)["checks"]["required"] is True, (route.name, key)
         for key, fact in route.facts.items():
             assert _served(route, "reviewer", key)["conflict_with"] == [fact["memory_id"]]
             assert any(fact["memory_id"] in read.text for read in whole), route.name

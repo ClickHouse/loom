@@ -191,11 +191,12 @@ async def test_http_mcp_and_the_python_sdk_read_one_count(queue: _Queue) -> None
     assert await queue.over_sdk(queue.whole) == WHOLE
     assert await queue.pending(queue.whole) == (WHOLE[1], WHOLE[1])
 
-    # One more pending proposal, written with no decision, so nothing drops a cached
-    # count: a fresh count holds it.
+    # One more pending proposal before each read, written with no decision, so nothing
+    # drops a cached count: a fresh count holds the row written since the count before.
     queue.row("proposed", "u2")
     assert await queue.over_http(queue.whole) == (WHOLE[0], WHOLE[1] + 1)
-    assert await queue.over_sdk(queue.whole) == (WHOLE[0], WHOLE[1] + 1)
+    queue.row("proposed", "u2")
+    assert await queue.over_sdk(queue.whole) == (WHOLE[0], WHOLE[1] + 2)
 
 
 async def test_the_command_line_prints_the_same_count(
@@ -218,7 +219,6 @@ async def test_the_command_line_prints_the_same_count(
 
     code, out, err = await loom(queue.whole, "curator", "status")
     assert code == 0, err
-    assert [line for line in out.splitlines() if line.startswith("proposals:")] != []
     assert any(line.startswith(f"proposals: {proposals} pending") for line in out.splitlines())
 
 
