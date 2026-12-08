@@ -103,6 +103,15 @@ def _landed(queue: _Queue) -> None:
     _serves(queue, stamp, FREE_KEY)
 
 
+@pytest.fixture
+async def session_loop() -> asyncio.AbstractEventLoop:
+    """The loop every async test and fixture of the session runs on, for a sync test's
+    in-process Postgres work. On a loop of its own (`asyncio.run`) that work would close
+    its pool while the session's loop may hold one, which `pg` refuses, and the pool it
+    left would hold a loop that is closed, so every later close in the process refuses."""
+    return asyncio.get_running_loop()
+
+
 async def _retire(org: str, key: str) -> None:
     """Tombstone `key` as an expiry does, so `memory.restore` can serve it again."""
     if pg.enabled():
@@ -160,13 +169,15 @@ def test_set_update_and_update_by_id_are_refused_then_written_after_results(
     _serves(queue, third)
 
 
-def test_a_restore_of_unchecked_text_is_refused(queue: _Queue) -> None:
+def test_a_restore_of_unchecked_text_is_refused(
+    queue: _Queue, session_loop: asyncio.AbstractEventLoop
+) -> None:
     """Fails when a restore of a retired key serves text the suite never checked: the
     text was written and retired before the suite was required. The retirement is the
     restorable kind; an explicit delete refuses its value for good."""
     assert _set(queue, KEY, TEXT).status_code == 200
     _serves(queue, TEXT)
-    asyncio.run(_retire(queue.org, KEY))
+    session_loop.run_until_complete(_retire(queue.org, KEY))
     wait_until(lambda: not _served(queue)["found"], description="the retirement to be read")
     queue.publish(required=True)
 
@@ -187,7 +198,7 @@ def test_a_restore_of_unchecked_text_is_refused(queue: _Queue) -> None:
     ids=["text", "object_with_a_null_field"],
 )
 def test_a_refused_restore_of_a_high_row_names_the_read_that_serves_its_hash(
-    queue: _Queue, value: Any
+    queue: _Queue, session_loop: asyncio.AbstractEventLoop, value: Any
 ) -> None:
     """Fails when the refusal of a restore of a retired `high` row serves the hash to a
     request that carried no value, or names a read that has no hash for the key: it holds
@@ -206,7 +217,7 @@ def test_a_refused_restore_of_a_high_row_names_the_read_that_serves_its_hash(
     before = wait_until(_found, max_wait=15, description="the written row to be served")
     if isinstance(value, str):
         assert before["content_sha256"] == sha256_value(value)
-    asyncio.run(_retire(queue.org, KEY))
+    session_loop.run_until_complete(_retire(queue.org, KEY))
     wait_until(lambda: not _served(queue)["found"], description="the retirement to be read")
     queue.publish(required=True)
 
