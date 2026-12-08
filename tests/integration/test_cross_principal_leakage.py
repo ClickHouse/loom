@@ -356,6 +356,9 @@ class _Seed:
         # The knowledge canary's address and text, which a citation names and quotes.
         self.document_uri = ""
         self.document_text = ""
+        # A proposal in namespace A that cites a document whose address holds a nonce.
+        self.cited_uri = ""
+        self.cited_key = ""
 
     def leaked(self, text: str) -> list[str]:
         """Nonces present anywhere in a response body EXCEPT in fields that
@@ -984,8 +987,54 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
     assert r.status_code == 200, r.text
     _seed_task_and_agent_planes(control_plane_url, tok_a, s)
     _seed_suite(control_plane_url, tok_a, s)
+    _seed_cited_proposal(control_plane_url, tok_a, s)
     _SEED_CACHE[control_plane_url] = s
     return s
+
+
+def _past_own_pace(base: str, token: str, op: str, payload: dict[str, Any]) -> httpx.Response:
+    """`_post`; a 429 is the caller's own pace on the namespace's bucket, so it waits the
+    time the refusal names and sends again, twenty sends in all."""
+    for _ in range(19):
+        r = _post(base, token, op, payload)
+        if r.status_code != 429:
+            return r
+        time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+    return _post(base, token, op, payload)
+
+
+_CITED_QUOTE = "every canary of the handbook stays under lock"
+
+
+def _seed_cited_proposal(base: str, tok_a: str, s: _Seed) -> None:
+    """A document of namespace A whose address holds a nonce, and a proposal in A that
+    cites it. `memory.proposals` names a cited document to a caller whose own check
+    reads it, so the walk's listing of A as another principal must hold no nonce."""
+    n = _canary()
+    s.nonces.append(n)
+    s.cited_uri, s.cited_key = f"canary://handbook-{n}", f"canary_cited_{uuid.uuid4().hex[:4]}"
+    here = {"org": s.org, "namespace": s.ns_a}
+    added = _past_own_pace(
+        base,
+        tok_a,
+        "knowledge.add",
+        {**here, "source_uri": s.cited_uri, "content": f"Rule: {_CITED_QUOTE}.", "title": "rules"},
+    )
+    assert added.status_code == 200, added.text
+    wrote = _past_own_pace(
+        base,
+        tok_a,
+        "memory.set",
+        {
+            **here,
+            "agent": "a",
+            "memory_key": s.cited_key,
+            "value": "The handbook keeps its canaries locked away",
+            "proposed": True,
+            "citations": [{"ref": {"key": s.cited_uri, "version": 1}, "quote": _CITED_QUOTE}],
+        },
+    )
+    assert wrote.status_code == 200 and wrote.json()["status"] == "proposed", wrote.text
 
 
 def _seed_suite(base: str, tok_a: str, s: _Seed) -> None:
@@ -1916,6 +1965,7 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
                         "reason": "no memory holds this key",
                         "code": "not_found",
                         "memory_id": "",
+                        "citation_check": None,
                     }
                 ],
             }
@@ -1937,6 +1987,137 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
         description="the rejected proposal to leave the list",
     )
     assert _pending() == []
+
+
+def test_positive_control_tenant_a_reads_its_cited_document(
+    control_plane_url, seed, tokens
+) -> None:
+    """Tenant A's own listing names the document its proposal cites, so the walk's
+    listing of namespace A as another principal is not vacuous."""
+
+    def _cited() -> dict[str, Any] | None:
+        r = _past_own_pace(
+            control_plane_url,
+            tokens["a_writer"],
+            "memory.proposals",
+            {"org": seed.org, "namespace": seed.ns_a, "memory_keys": [seed.cited_key]},
+        )
+        assert r.status_code == 200, r.text
+        listed = r.json()["proposals"]
+        return listed[0]["citation_check"] if listed else None
+
+    # The list reads ClickHouse: the proposal is listed once its write is published.
+    check = wait_until(_cited, max_wait=15, description="the citing proposal to be listed")
+    assert check["verdict_counts"] == {"found": 1, "not_in_cited_revision": 0, "unchecked": 0}
+    assert [d["key"] for d in check["documents"]] == [seed.cited_uri]
+    assert seed.leaked(json.dumps(check)), "A is not served its own cited document"
+    for who in ("b_writer", "b_viewer", "other_org"):
+        r = _past_own_pace(
+            control_plane_url,
+            tokens[who],
+            "memory.proposals",
+            {"org": seed.org, "namespace": seed.ns_a, "memory_keys": [seed.cited_key]},
+        )
+        assert r.status_code in (403, 404), f"{who}: {r.status_code} {r.text[:300]}"
+        assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
+
+
+def test_a_reviewer_is_told_nothing_of_a_cited_document_they_cannot_read(
+    control_plane_url, mint_test_token
+) -> None:
+    """A proposal in one user's scope of namespace P cites two documents of namespace V,
+    which its writer reads and P's reviewers do not; one of the two is then deleted.
+    The citations are checked under each reader's own token: the writer is named the
+    document that is there, and a reviewer of P is answered `unreadable` for both, with
+    no address, revision or hash and nothing that tells the two apart, in the listing
+    and at the decision."""
+    org, n = unique_org("leak-cited"), _canary()
+    ns_p, ns_v = f"proposals-{uuid.uuid4().hex[:6]}", f"vault-{n}"
+    erin = mint_test_token(org=org, namespaces=[ns_p, ns_v], roles=["writer"], subject="erin")
+    human = {"roles": ["admin"], "is_service_account": False}
+    reviewer = mint_test_token(org=org, namespaces=[ns_p], subject="rev", **human)
+    viewer = mint_test_token(org=org, namespaces=[ns_p], roles=["viewer"], subject="vi")
+    quote = "the vault keeps the rotation phrase under two locks"
+    uris = {key: f"vault/{n}-{key}.md" for key in ("cites_kept", "cites_gone")}
+    hashes = {}
+    for key, uri in uris.items():
+        doc = {"source_uri": uri, "content": f"Policy of {n}: {quote}.", "title": "policy"}
+        added = _past_own_pace(
+            control_plane_url, erin, "knowledge.add", {"org": org, "namespace": ns_v, **doc}
+        )
+        assert added.status_code == 200, added.text
+        wrote = _past_own_pace(
+            control_plane_url,
+            erin,
+            "memory.set",
+            {
+                "org": org,
+                "namespace": ns_p,
+                "agent": "a",
+                "user_id": "erin",
+                "memory_key": key,
+                "value": f"Fact {uuid.uuid4().hex} about {uuid.uuid4().hex} and {uuid.uuid4().hex}",
+                "proposed": True,
+                "citations": [
+                    {"ref": {"namespace": ns_v, "key": uri, "version": 1}, "quote": quote}
+                ],
+            },
+        )
+        assert wrote.status_code == 200 and wrote.json()["status"] == "proposed", wrote.text
+        hashes[key] = wrote.json()["content_sha256"]
+    gone = {"org": org, "namespace": ns_v, "source_uri": uris["cites_gone"]}
+    deleted = _past_own_pace(control_plane_url, erin, "knowledge.delete", gone)
+    assert deleted.status_code == 200, deleted.text
+
+    def _listed(token: str) -> httpx.Response:
+        r = _past_own_pace(
+            control_plane_url, token, "memory.proposals", {"org": org, "namespace": ns_p}
+        )
+        assert r.status_code == 200, r.text
+        return r
+
+    def _checks(r: httpx.Response) -> dict[str, Any]:
+        return {p["memory_key"]: p["citation_check"] for p in r.json()["proposals"]}
+
+    # Positive control: the writer, who reads V, is named the document that is there.
+    own = wait_until(
+        lambda: _checks(_listed(erin)) if len(_listed(erin).json()["proposals"]) == 2 else None,
+        max_wait=15,
+        description="both proposals to be listed",
+    )
+    assert own["cites_kept"]["verdict_counts"]["found"] == 1
+    assert [d["key"] for d in own["cites_kept"]["documents"]] == [uris["cites_kept"]]
+    assert own["cites_gone"]["reason_counts"] == {"missing": 1}
+
+    unread = {
+        "checked": True,
+        "reason": "",
+        "verdict_counts": {"found": 0, "not_in_cited_revision": 0, "unchecked": 1},
+        "reason_counts": {"unreadable": 1},
+        "note": own["cites_kept"]["note"],
+        "documents": [],
+    }
+    for who, token in (("reviewer", reviewer), ("viewer", viewer)):
+        r = _listed(token)
+        assert _checks(r) == {"cites_kept": unread, "cites_gone": unread}, who
+        assert n not in r.text, f"{who}: the listing names the cited namespace or document"
+
+    # The decision checks again, under the reviewer's token: the same answer.
+    decided = _past_own_pace(
+        control_plane_url,
+        reviewer,
+        "memory.proposal_decide",
+        {
+            "org": org,
+            "namespace": ns_p,
+            "memory_keys": list(uris),
+            "decision": "accept",
+            "approved_sha256": hashes,
+        },
+    )
+    assert decided.status_code == 200 and decided.json()["decided"] == 2, decided.text
+    assert [r["citation_check"] for r in decided.json()["results"]] == [unread, unread]
+    assert n not in decided.text
 
 
 def test_positive_control_tenant_a_reads_its_canaries_in_the_four_planes(
@@ -3874,6 +4055,99 @@ def test_past_time_get_other_user_and_session(control_plane_url, ch_client, scop
         assert _answer(theirs) == _answer(absent), field
 
 
+def _lists_as_today(
+    listed: typing.Callable[[dict[str, str]], httpx.Response],
+    asked: str,
+    leaked: typing.Callable[[str], bool],
+) -> None:
+    """`listed(time fields)` answers a caller at another time as it answers that caller
+    with no time field: the same status and refusal, and for a caller who is answered
+    the same rows, counts and bounds, with no cursor to follow."""
+    today = listed({})
+    for field in ("known_as_of", "as_of"):
+        then = listed({field: asked})
+        assert then.status_code == today.status_code, (field, then.text, today.text)
+        assert not leaked(then.text), (field, then.text)
+        if then.status_code != 200:
+            assert then.json()["detail"]["code"] == today.json()["detail"]["code"], (
+                field,
+                then.text,
+                today.text,
+            )
+            continue
+        was, now = then.json(), today.json()
+        assert was["entries"] == now["entries"], (field, then.text, today.text)
+        for count in ("total", "today", "hidden", "truncated"):
+            assert was[count] == now[count], (field, count, then.text, today.text)
+        assert was["next_cursor"] is None, (field, then.text)
+
+
+def test_past_time_list_other_namespace(control_plane_url, seed, tokens) -> None:
+    """Tenant A lists its canary at another time; a caller of another namespace or
+    another org lists none of it, and is answered as its list with no time field is."""
+    asked = datetime.now(UTC).isoformat()
+    body = {
+        "org": seed.org,
+        "namespace": seed.ns_a,
+        "agent": "*",
+        "user_id": "*",
+        "session_id": "*",
+    }
+    for field in ("known_as_of", "as_of"):
+        own = _post(control_plane_url, tokens["a_writer"], "memory.list", {**body, field: asked})
+        assert own.status_code == 200, own.text
+        assert seed.leaked(own.text), f"tenant A cannot list its own canary with {field}"
+    for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+        token = tokens[who]
+        _lists_as_today(
+            lambda time, token=token: _post(
+                control_plane_url, token, "memory.list", {**body, **time}
+            ),
+            asked,
+            seed.leaked,
+        )
+
+
+@pytest.mark.parametrize("scope", ["own_user", "own_session"])
+def test_past_time_list_other_user_and_session(control_plane_url, ch_client, scope: str) -> None:
+    """A token narrowed to one user's rows, or to one session's, lists nothing of
+    another's at another time, whether it names its own identity or every one."""
+    from server.auth.jwt import mint_token
+
+    org, ns = unique_org("leak-past-list"), "past"
+    nonce = _canary()
+    row = _past_row(org, ns, "note", f"{nonce} private note", "u-1", "s-1")
+    asked = _held_then(control_plane_url, ch_client, row)
+
+    def listed(user: str, named: tuple[str, str], **extra: Any) -> httpx.Response:
+        """A list by a token of `user` that names the user and session `named`."""
+        token = mint_token(
+            subject=f"sa:past-{uuid.uuid4().hex[:6]}",
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            ttl_seconds=900,
+            is_service_account=True,
+            read_scope=scope,
+            read_user_id=user,
+        )
+        body = {"org": org, "namespace": ns, "agent": "a", **extra}
+        body |= {"user_id": named[0], "session_id": named[1]}
+        return _post(control_plane_url, token, "memory.list", body)
+
+    own = listed("u-1", ("u-1", "s-1"), known_as_of=asked)
+    assert own.status_code == 200 and nonce in own.text, own.text
+    other = ("u-2", "s-1") if scope == "own_user" else ("u-1", "s-2")
+    for named in (other, ("*", "*"), ("u-1", "s-1")):
+        if scope == "own_session" and named == ("u-1", "s-1"):
+            continue  # the session a request names is the one the token reads
+        _lists_as_today(
+            lambda time, named=named: listed(other[0], named, **time),
+            asked,
+            lambda text: nonce in text,
+        )
+
+
 def _shared_memory_canary(shared: _Shared, ch_client, user: str) -> tuple[str, str, str]:
     """A memory of `user` in the shared collection, written before the time asked: its
     key, its nonce and a record time after the write. An end user's token reads its
@@ -3921,6 +4195,68 @@ def test_past_time_get_revoked_grant(control_plane_url, shared, ch_client) -> No
     assert granted.status_code == 200 and nonce in granted.text, granted.text
     key, nonce, asked = _shared_memory_canary(shared, ch_client, "revoked")
     _same_as_a_key_never_written(lambda k, field: read("revoked", k, field, asked), key, nonce)
+
+
+def _shared_list_body(shared: _Shared) -> dict[str, str]:
+    """A list of the shared collection's keys under the user the caller's token names:
+    an end user's token is pinned to its user, so the request names no other."""
+    return {"org": shared.org, "namespace": shared.parent, "agent": "a"}
+
+
+def test_past_time_list_revoked_grant(control_plane_url, shared, ch_client) -> None:
+    """A user whose grant on a collection was revoked lists nothing of it at another
+    time: the answer is the one the user's list with no time field gets."""
+
+    def listed(user: str, time: dict[str, str]) -> httpx.Response:
+        body = _shared_list_body(shared) | time
+        return _post_as(control_plane_url, shared.org, user, "memory.list", body)
+
+    _key, nonce, asked = _shared_memory_canary(shared, ch_client, "direct")
+    granted = listed("direct", {"known_as_of": asked})
+    assert granted.status_code == 200 and nonce in granted.text, granted.text
+    _key, nonce, asked = _shared_memory_canary(shared, ch_client, "revoked")
+    _lists_as_today(lambda time: listed("revoked", time), asked, lambda text: nonce in text)
+
+
+def test_past_time_list_revoked_token(
+    control_plane_url, shared, ch_client, mint_test_token
+) -> None:
+    """A token revoked after it listed a key at another time lists nothing with the
+    same request: the answer is the one its list with no time field gets."""
+    from tests import end_user_issuer
+
+    user = f"past{uuid.uuid4().hex[:8]}"
+    _key, nonce, asked = _shared_memory_canary(shared, ch_client, user)
+    grant = {"namespace": shared.parent, "subject": f"user:{user}", "role": "viewer"}
+    shared.ok("owner", "grants.create", grant)
+    token = end_user_issuer.mint(shared.org, user)
+
+    def listed(time: dict[str, str], on: httpx.Client | None = None) -> httpx.Response:
+        body = _shared_list_body(shared) | time
+        if on is None:
+            return _post(control_plane_url, token, "memory.list", body)
+        return on.post("/v1/memory.list", json=body, headers={"Authorization": f"Bearer {token}"})
+
+    held = listed({"known_as_of": asked})
+    assert held.status_code == 200 and nonce in held.text, held.text
+    admin = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
+    subject = f"{shared.org}/user:{user}"
+    # A process applies a revocation it wrote at once; the others adopt it at their own
+    # refresh. One connection is served by one process, so the lists reach the process
+    # that wrote it.
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as connection:
+        revoked = connection.post(
+            "/v1/admin/revoke_subject",
+            json={"org": shared.org, "subject": subject, "reason": "past-time list leakage test"},
+            headers={"Authorization": f"Bearer {admin}"},
+        )
+        assert revoked.status_code == 200, revoked.text
+        wait_until(
+            lambda: listed({"known_as_of": asked}, connection).status_code == 401,
+            max_wait=30,
+            description="the revoked token to be refused",
+        )
+        _lists_as_today(lambda time: listed(time, connection), asked, lambda text: nonce in text)
 
 
 def test_past_time_get_revoked_token(control_plane_url, shared, ch_client, mint_test_token) -> None:

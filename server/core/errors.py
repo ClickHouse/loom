@@ -545,7 +545,9 @@ class BackendUnavailableError(LoomServerError):
     60 s either way), or a credit retraction's mutation check or a session-protection
     proof that was not read asks for 5 s. A knowledge report or a correction answers it
     when the directory that names the token's person could not be read, or when its
-    write fence stayed contended: resend the same call.
+    write fence stayed contended: resend the same call. A list at another time answers
+    it when each of its three readings of a page met an erasure the reading before it
+    lacked: resend once the erasures have landed.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

@@ -85,8 +85,8 @@ from server.knowledge.domain.search_order import UNSCORED_SOURCE  # noqa: E402
 CH_IMAGE = os.environ.get("LOOM_CLICKHOUSE_IMAGE", "clickhouse/clickhouse-server:26.10.4.207")
 CH_PASSWORD = "loomdev"
 JWT_SECRET = "mixed-version-gate-secret-" + "0" * 32
-# How long the carrying processes may take to acknowledge a new column
-# (server/core/rmt_carry.py `ACK_WAIT_S`).
+# How long the carrying processes may take to acknowledge a change of loom.memory's
+# columns (server/core/rmt_carry.py `ACK_WAIT_S`).
 CARRY_ACK_WAIT_S = 120.0
 # The N+1 bundle: one line more in the entry module changes its hashed name.
 NEXT_BUNDLE_LINE = '\nconsole.debug("mixed-version gate: the N+1 bundle");\n'
@@ -424,6 +424,7 @@ class Scenario:
         ids = self.memories_read_across()
         self.absence_precondition_across()
         self.past_time_get_across()
+        self.past_time_list_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
@@ -483,6 +484,34 @@ class Scenario:
             old.get("value") == "by N" and "verdict" not in old,
             "N-1 serves today's row for a read at another time, with no coverage",
         )
+
+    def past_time_list_across(self) -> None:
+        """A list at another time on each build. N answers from the version history with
+        a `coverage` block. A base build that lists only today's rows refuses
+        `known_as_of` or names it in `ignored_args`, and answers `as_of` with no
+        `coverage`, which is how a caller tells that the time asked was not answered."""
+        asked = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        for field in ("known_as_of", "as_of"):
+            body = {**self.ident, field: asked}
+            new = self.call("N", "memory.list", body)
+            self.check(
+                isinstance(new.get("coverage"), dict),
+                f"N answers a list with {field} with a coverage block",
+            )
+            try:
+                old = self.call("N-1", "memory.list", body)
+            except AssertionError as refusal:
+                self.check(
+                    field == "known_as_of" and "PAST_TIME_UNSUPPORTED" in str(refusal),
+                    f"N-1 refuses a list with {field} only as a time field it cannot read",
+                )
+                continue
+            if "coverage" in old:
+                continue
+            self.check(
+                field == "as_of" or field in (old.get("ignored_args") or []),
+                f"N-1 answers a list with {field} with no coverage, or names the field",
+            )
 
     def live_selection_across(self) -> None:
         """A `knowledge.search` naming one absent source: a build that knows the field
@@ -965,7 +994,12 @@ class Scenario:
             self.call(label, "memory.update_by_id", tags)
             probe = sql(self.ch_port, f"SELECT gate_probe FROM loom.memory FINAL WHERE {where}")
             self.check(probe == "kept", f"{label}'s version write keeps a column it does not know")
+        # The drop adds no ledger row, so a build sees it only by loom.memory's metadata
+        # time, which counts whole seconds: the drop lands in a later second than the add.
+        time.sleep(1)
         sql(self.ch_port, "ALTER TABLE loom.memory DROP COLUMN gate_probe")
+        # A build names the column in its next version write until it reads its lists again.
+        self.await_carry_acks()
 
     def await_carry_acks(self) -> None:
         """Every live `loom.carry_acks` row has loom.memory's current columns
@@ -988,7 +1022,7 @@ class Scenario:
             if not behind:
                 return
             if time.monotonic() > deadline:
-                raise RuntimeError(f"carrying processes never acknowledged the column: {behind}")
+                raise RuntimeError(f"carrying processes never acknowledged the columns: {behind}")
             time.sleep(0.5)
 
     def newer_ledger_warns(self) -> None:

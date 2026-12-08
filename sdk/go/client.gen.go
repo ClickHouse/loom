@@ -206,6 +206,9 @@ type CitationRef = wire.CitationRef
 // CitedChunk is a model used by Loom operations.
 type CitedChunk = wire.CitedChunk
 
+// CitedDocument is a model used by Loom operations.
+type CitedDocument = wire.CitedDocument
+
 // CodeAskInput is the request to code.ask.
 type CodeAskInput = wire.CodeAskInput
 
@@ -3091,6 +3094,9 @@ type ProposalAdviceReason = wire.ProposalAdviceReason
 
 // ProposalChecks is a model used by Loom operations.
 type ProposalChecks = wire.ProposalChecks
+
+// ProposalCitationCheck is a model used by Loom operations.
+type ProposalCitationCheck = wire.ProposalCitationCheck
 
 // ProposalPolicy is a model used by Loom operations.
 type ProposalPolicy = wire.ProposalPolicy
@@ -10677,4 +10683,5 @@ var pastTimeOperations = map[string]pastTimeOperation{
 	"memory.bulk_get":  {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.get":       {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},
 	"memory.get_by_id": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.list":      {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 }

@@ -641,6 +641,16 @@ type CitedChunk struct {
 	Locator   Optional[map[string]json.RawMessage] `json:"locator,omitempty"`
 }
 
+// CitedDocument is a model used by Loom operations.
+type CitedDocument struct {
+	Namespace string  `json:"namespace"`
+	Key       string  `json:"key"`
+	Revision  int64   `json:"revision"`
+	Verdict   string  `json:"verdict"`
+	Reason    *string `json:"reason,omitempty"`
+	Missed    *int64  `json:"missed,omitempty"`
+}
+
 // CodeAskInput is the request to code.ask.
 type CodeAskInput struct {
 	Org         *string         `json:"org,omitempty"`
@@ -9099,34 +9109,47 @@ type MemoryLinkOutput struct {
 
 // MemoryListEntry is a model used by Loom operations.
 type MemoryListEntry struct {
-	MemoryKey      *string          `json:"memory_key,omitempty"`
-	MemoryType     *string          `json:"memory_type,omitempty"`
-	Confidence     *float64         `json:"confidence,omitempty"`
-	Version        *int64           `json:"version,omitempty"`
-	VersionText    *string          `json:"version_text,omitempty"`
-	SourceTrace    *string          `json:"source_trace,omitempty"`
-	CreatedAt      *string          `json:"created_at,omitempty"`
-	UpdatedAt      Optional[string] `json:"updated_at,omitempty"`
-	ExpiresAt      Optional[string] `json:"expires_at,omitempty"`
-	ValidAt        Optional[string] `json:"valid_at,omitempty"`
-	TombstonedAt   Optional[string] `json:"tombstoned_at,omitempty"`
-	Status         *string          `json:"status,omitempty"`
-	Pinned         *bool            `json:"pinned,omitempty"`
-	VerifiedBy     *string          `json:"verified_by,omitempty"`
-	Verification   *string          `json:"verification,omitempty"`
-	EvidenceCount  *int64           `json:"evidence_count,omitempty"`
-	RecallCount    *int64           `json:"recall_count,omitempty"`
-	LastRecalledAt Optional[string] `json:"last_recalled_at,omitempty"`
-	Tags           *[]string        `json:"tags,omitempty"`
-	Entities       *[]string        `json:"entities,omitempty"`
-	Agent          *string          `json:"agent,omitempty"`
-	UserID         *string          `json:"user_id,omitempty"`
-	SessionID      *string          `json:"session_id,omitempty"`
-	Value          json.RawMessage  `json:"value,omitempty"`
-	ValueTruncated *bool            `json:"value_truncated,omitempty"`
-	ContentSHA256  *string          `json:"content_sha256,omitempty"`
-	CharLimit      Optional[int64]  `json:"char_limit,omitempty"`
-	Sensitivity    *string          `json:"sensitivity,omitempty"`
+	Verdict         Optional[string] `json:"verdict,omitempty"`
+	RecordedAt      Optional[string] `json:"recorded_at,omitempty"`
+	ValidFrom       Optional[string] `json:"valid_from,omitempty"`
+	ValidBasis      Optional[string] `json:"valid_basis,omitempty"`
+	Since           Optional[string] `json:"since,omitempty"`
+	SupersededAt    Optional[string] `json:"superseded_at,omitempty"`
+	StatusDated     Optional[bool]   `json:"status_dated,omitempty"`
+	RedactedAt      Optional[string] `json:"redacted_at,omitempty"`
+	RedactionReason Optional[string] `json:"redaction_reason,omitempty"`
+	Withheld        Optional[string] `json:"withheld,omitempty"`
+	MemoryKey       *string          `json:"memory_key,omitempty"`
+	MemoryType      *string          `json:"memory_type,omitempty"`
+	Confidence      *float64         `json:"confidence,omitempty"`
+	Version         *int64           `json:"version,omitempty"`
+	VersionText     *string          `json:"version_text,omitempty"`
+	SourceTrace     *string          `json:"source_trace,omitempty"`
+	CreatedAt       *string          `json:"created_at,omitempty"`
+	UpdatedAt       Optional[string] `json:"updated_at,omitempty"`
+	ExpiresAt       Optional[string] `json:"expires_at,omitempty"`
+	ValidAt         Optional[string] `json:"valid_at,omitempty"`
+	TombstonedAt    Optional[string] `json:"tombstoned_at,omitempty"`
+	Status          *string          `json:"status,omitempty"`
+	Pinned          *bool            `json:"pinned,omitempty"`
+	VerifiedBy      *string          `json:"verified_by,omitempty"`
+	Verification    *string          `json:"verification,omitempty"`
+	EvidenceCount   *int64           `json:"evidence_count,omitempty"`
+	RecallCount     *int64           `json:"recall_count,omitempty"`
+	LastRecalledAt  Optional[string] `json:"last_recalled_at,omitempty"`
+	Tags            *[]string        `json:"tags,omitempty"`
+	Entities        *[]string        `json:"entities,omitempty"`
+	Agent           *string          `json:"agent,omitempty"`
+	UserID          *string          `json:"user_id,omitempty"`
+	SessionID       *string          `json:"session_id,omitempty"`
+	Value           json.RawMessage  `json:"value,omitempty"`
+	ValueTruncated  *bool            `json:"value_truncated,omitempty"`
+	ContentSHA256   *string          `json:"content_sha256,omitempty"`
+	CharLimit       Optional[int64]  `json:"char_limit,omitempty"`
+	Sensitivity     *string          `json:"sensitivity,omitempty"`
+	Actor           *string          `json:"actor,omitempty"`
+	SourceClass     *string          `json:"source_class,omitempty"`
+	ValidTo         Optional[string] `json:"valid_to,omitempty"`
 }
 
 // MemoryListInput is the request to memory.list.
@@ -9151,6 +9174,9 @@ type MemoryListInput struct {
 	IncludeSuperseded *bool                      `json:"include_superseded,omitempty"`
 	IncludeProposed   *bool                      `json:"include_proposed,omitempty"`
 	AsOf              Optional[string]           `json:"as_of,omitempty"`
+	KnownAsOf         Optional[string]           `json:"known_as_of,omitempty"`
+	StatedDatesOnly   *bool                      `json:"stated_dates_only,omitempty"`
+	Cursor            Optional[string]           `json:"cursor,omitempty"`
 	Tags              *[]string                  `json:"tags,omitempty"`
 	TagsEvery         *bool                      `json:"tags_every,omitempty"`
 	Contains          Optional[string]           `json:"contains,omitempty"`
@@ -9175,6 +9201,8 @@ type MemoryListOutput struct {
 	Unchanged        *bool              `json:"unchanged,omitempty"`
 	Hidden           *int64             `json:"hidden,omitempty"`
 	HiddenHint       *string            `json:"hidden_hint,omitempty"`
+	Coverage         Optional[Coverage] `json:"coverage,omitempty"`
+	NextCursor       Optional[string]   `json:"next_cursor,omitempty"`
 }
 
 // MemoryLockInput is the request to memory.lock.
@@ -9381,28 +9409,29 @@ type MemoryPromoteOutput struct {
 
 // MemoryProposal is a model used by Loom operations.
 type MemoryProposal struct {
-	MemoryKey     string                   `json:"memory_key"`
-	MemoryID      string                   `json:"memory_id"`
-	ContentSHA256 *string                  `json:"content_sha256,omitempty"`
-	Agent         *string                  `json:"agent,omitempty"`
-	Actor         *string                  `json:"actor,omitempty"`
-	MemoryType    *string                  `json:"memory_type,omitempty"`
-	ValuePreview  *string                  `json:"value_preview,omitempty"`
-	Sensitivity   *string                  `json:"sensitivity,omitempty"`
-	Tags          *[]string                `json:"tags,omitempty"`
-	CreatedAt     *string                  `json:"created_at,omitempty"`
-	GradedPasses  *int64                   `json:"graded_passes,omitempty"`
-	GradedFails   *int64                   `json:"graded_fails,omitempty"`
-	LastGradedAt  *string                  `json:"last_graded_at,omitempty"`
-	UsedCount     *int64                   `json:"used_count,omitempty"`
-	HarmCount     *int64                   `json:"harm_count,omitempty"`
-	Ready         *string                  `json:"ready,omitempty"`
-	ConflictWith  *[]string                `json:"conflict_with,omitempty"`
-	Advice        *string                  `json:"advice,omitempty"`
-	AdviceReasons *[]ProposalAdviceReason  `json:"advice_reasons,omitempty"`
-	Checks        Optional[ProposalChecks] `json:"checks,omitempty"`
-	CopiedFrom    *string                  `json:"copied_from,omitempty"`
-	CopyRule      *string                  `json:"copy_rule,omitempty"`
+	MemoryKey     string                          `json:"memory_key"`
+	MemoryID      string                          `json:"memory_id"`
+	ContentSHA256 *string                         `json:"content_sha256,omitempty"`
+	Agent         *string                         `json:"agent,omitempty"`
+	Actor         *string                         `json:"actor,omitempty"`
+	MemoryType    *string                         `json:"memory_type,omitempty"`
+	ValuePreview  *string                         `json:"value_preview,omitempty"`
+	Sensitivity   *string                         `json:"sensitivity,omitempty"`
+	Tags          *[]string                       `json:"tags,omitempty"`
+	CreatedAt     *string                         `json:"created_at,omitempty"`
+	GradedPasses  *int64                          `json:"graded_passes,omitempty"`
+	GradedFails   *int64                          `json:"graded_fails,omitempty"`
+	LastGradedAt  *string                         `json:"last_graded_at,omitempty"`
+	UsedCount     *int64                          `json:"used_count,omitempty"`
+	HarmCount     *int64                          `json:"harm_count,omitempty"`
+	Ready         *string                         `json:"ready,omitempty"`
+	ConflictWith  *[]string                       `json:"conflict_with,omitempty"`
+	Advice        *string                         `json:"advice,omitempty"`
+	AdviceReasons *[]ProposalAdviceReason         `json:"advice_reasons,omitempty"`
+	Checks        Optional[ProposalChecks]        `json:"checks,omitempty"`
+	CopiedFrom    *string                         `json:"copied_from,omitempty"`
+	CopyRule      *string                         `json:"copy_rule,omitempty"`
+	CitationCheck Optional[ProposalCitationCheck] `json:"citation_check,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
@@ -9427,12 +9456,13 @@ type MemoryProposalDecideOutput struct {
 
 // MemoryProposalDecision is a model used by Loom operations.
 type MemoryProposalDecision struct {
-	MemoryKey string  `json:"memory_key"`
-	Decided   bool    `json:"decided"`
-	Status    *string `json:"status,omitempty"`
-	Reason    *string `json:"reason,omitempty"`
-	Code      *string `json:"code,omitempty"`
-	MemoryID  *string `json:"memory_id,omitempty"`
+	MemoryKey     string                          `json:"memory_key"`
+	Decided       bool                            `json:"decided"`
+	Status        *string                         `json:"status,omitempty"`
+	Reason        *string                         `json:"reason,omitempty"`
+	Code          *string                         `json:"code,omitempty"`
+	MemoryID      *string                         `json:"memory_id,omitempty"`
+	CitationCheck Optional[ProposalCitationCheck] `json:"citation_check,omitempty"`
 }
 
 // MemoryProposalsInput is the request to memory.proposals.
@@ -10272,6 +10302,7 @@ type MemorySetInput struct {
 	Sensitivity      *string            `json:"sensitivity,omitempty"`
 	DryRun           *bool              `json:"dry_run,omitempty"`
 	Proposed         *bool              `json:"proposed,omitempty"`
+	Citations        *[]Citation        `json:"citations,omitempty"`
 }
 
 // MemorySetOutput is the response from memory.set.
@@ -12625,6 +12656,16 @@ type ProposalChecks struct {
 	Failed      int64  `json:"failed"`
 	Unavailable int64  `json:"unavailable"`
 	Required    *bool  `json:"required,omitempty"`
+}
+
+// ProposalCitationCheck is a model used by Loom operations.
+type ProposalCitationCheck struct {
+	Checked       bool              `json:"checked"`
+	Reason        *string           `json:"reason,omitempty"`
+	VerdictCounts *map[string]int64 `json:"verdict_counts,omitempty"`
+	ReasonCounts  *map[string]int64 `json:"reason_counts,omitempty"`
+	Note          *string           `json:"note,omitempty"`
+	Documents     *[]CitedDocument  `json:"documents,omitempty"`
 }
 
 // ProposalPolicy is a model used by Loom operations.
