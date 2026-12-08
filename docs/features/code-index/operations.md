@@ -239,21 +239,22 @@ none of the definition's leads. `test_link_state` is `executed` or
 `unlinked` is not proof that no test runs it.
 
 A name that resolves to one declaration also carries the calls around it, so a
-signature change and the body's contracts need no `code.callers` or `code.symbol`
-call. `callers` is the compact block `uses_brief` gives `code.symbol` (`count`,
-`files`, at most eight `top` sites, `truncated`, `epistemic`) without the call
-sites in test paths, which `examples` serves. A hub, with a fan-in at or above
-`LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` or more call sites than one read takes, answers
-`{count_floor, skipped: "hub"}` instead; `code.callers` lists them. `callees`
-lists at most eight functions the repository defines that the body calls, in call
-order, each with its `name`, `signature` and the call site's `path` and `line`;
-`callees_truncated` says the body calls more. For a type, `callers` lists the
-lines that name it and there are no `callees`. An overload, a name with several
-definitions and the members a file clue matched carry neither. Each is read
-beside the body under its own `LOOM_CODE_ENRICH_TIMEOUT_S` bound and counted in
-`tokens_returned`; a read that fails or runs past the bound leaves its key out
-and is named in `degraded`. A recursive call is listed in `callers`, as a call
-site into the definition, and left out of `callees`.
+signature change and the body's contracts need no `code.callers` or
+`code.symbol` call. `callers` is the compact block `uses_brief` gives
+`code.symbol` (`count`, `files`, at most eight `top` sites, `truncated`,
+`epistemic`) without the call sites in test paths, which `examples` serves. A
+hub, with a fan-in at or above `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` or more call
+sites than one read takes, answers `{count_floor, skipped: "hub"}` instead;
+`code.callers` lists them. `callees` lists at most eight functions the
+repository defines that the body calls, in call order, each with its `name`,
+`signature` and the call site's `path` and `line`; `callees_truncated` says the
+body calls more. A type carries neither: the lines that name it are a grep of
+the whole index, which `code.symbol` lists for one type. An overload, a name
+with several definitions and several members a file clue matched carry neither.
+Each is read beside the body under its own `LOOM_CODE_ENRICH_TIMEOUT_S` bound
+and counted in `tokens_returned`; a read that fails or runs past the bound
+leaves its key out and is named in `degraded`. A recursive call is listed in
+`callers`, as a call site into the definition, and left out of `callees`.
 
 `at_commit` reads the `path:line` and `path:symbol` names of `code.edit_context`
 at an older commit, such as a merged PR's merge commit, and answers them at the

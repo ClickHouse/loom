@@ -309,3 +309,57 @@ def test_a_slow_callee_read_keeps_the_callers(monkeypatch):
     (unit,) = out.definitions
     assert unit.callers["count"] == 2 and unit.callees == []
     assert any("enrichment_skipped" in n for n in notes), notes
+
+
+@pytest.mark.asyncio
+async def test_a_capped_read_stays_a_hub_and_its_floor_counts_production_sites():
+    from server.code.app import symbol_uses
+
+    prod = [
+        _edge(f"m{i}", f"pkg.app::main{i}", "get-x", "pkg.a.x::Reader::get", f"pkg/m{i}.py", 3)
+        for i in range(symbol_uses.READ_CAP - 100)
+    ]
+    tests = [
+        _edge(f"t{i}", f"tests.t::test{i}", "get-x", "pkg.a.x::Reader::get", f"tests/t{i}.py", 3)
+        for i in range(100)
+    ]
+    repo = CallsRepo([GET_IN_X], [*prod, *tests])
+    block, _ = await symbol_uses.uses_brief(repo, "o", "n", [GET_IN_X], production_only=True)
+    assert block["skipped"] == "hub" and block["count_floor"] == len(prod)
+
+
+@pytest.mark.asyncio
+async def test_a_types_callers_are_the_production_lines_that_name_it():
+    from server.code.app import symbol_uses
+
+    lines = [
+        {"path": "pkg/app.py", "line": 4, "text": "r = Reader()", "symbol": "pkg.app::main"},
+        {"path": "tests/test_x.py", "line": 9, "text": "Reader()", "symbol": "tests::t"},
+    ]
+
+    async def mentions(repo, org, ns, rows):
+        return lines, False, ""
+
+    reader = {**edit_row("Reader", "pkg.a.x::Reader", "pkg/a/x.py"), "kind": "class"}
+    block, _ = await symbol_uses.uses_brief(
+        CallsRepo([reader], []), "o", "n", [reader], mention_leg=mentions, production_only=True
+    )
+    assert [(s["path"], s["line"], s["tier"]) for s in block["top"]] == [
+        ("pkg/app.py", 4, "mention")
+    ]
+
+
+def test_a_callers_read_that_failed_leaves_the_key_off_the_wire():
+    repo = CallsRepo([GET_IN_X, PARSE], [*INTO_GET, *OUT_OF_GET], fail="callers")
+    (unit,) = run_edit_context(repo, name="pkg/a/x.py:get").definitions
+    wire = unit.model_dump()
+    assert unit.callers == {} and "callers" not in wire and wire["callees"]
+
+
+@pytest.mark.asyncio
+async def test_an_edit_read_of_a_type_reads_no_calls():
+    from server.code.app.symbol.edit_calls import edit_calls
+
+    reader = {**edit_row("Reader", "pkg.a.x::Reader", "pkg/a/x.py"), "kind": "class"}
+    repo = CallsRepo([reader], [*INTO_GET, *OUT_OF_GET], fail="callers")
+    assert await edit_calls(repo, "o", "n", [reader]) == {}

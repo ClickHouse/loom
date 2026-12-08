@@ -19,16 +19,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.code.app import symbol_uses
 from server.code.app.enrich import bounded
 from server.code.app.own_callees import own_callees
 from server.code.app.symbol.resolve import walk_ids
-from server.code.app.symbol.uses import _mention_leg
 from server.code.domain.units import readable_signature, symbol_signature
 from server.code.store.index import CodeRepo
 from server.observability import degradations
+
+if TYPE_CHECKING:
+    from server.code.domain.units import CodeUnit
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +57,10 @@ async def edit_calls(
     """`{callers, callees, callees_truncated}` for the one declaration in `head`, each
     left out when its read did not answer or ran past `code_enrich_timeout_s` (each read
     has its own bound, so a slow one keeps the other); {} for anything else."""
-    if not one_declaration(head):
+    # A type's callers are the lines that name it, a chunk grep of the whole namespace
+    # (about 90 MB read a type): a diff's batch would pay it per class it touches, so
+    # `code.symbol`'s `uses_brief` lists them, one type at a time.
+    if not one_declaration(head) or symbol_uses.is_type(head):
         return {}
     callers, callees = await asyncio.gather(
         bounded(_callers(repo, org, ns, head), None),
@@ -72,9 +77,7 @@ async def edit_calls(
 async def _callers(
     repo: CodeRepo, org: str, ns: str, head: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
-    block, _stats = await symbol_uses.uses_brief(
-        repo, org, ns, head, mention_leg=_mention_leg, production_only=True
-    )
+    block, _stats = await symbol_uses.uses_brief(repo, org, ns, head, production_only=True)
     # a block with a `note` is a read that gave no sites; `uses_brief` noted why
     return None if "note" in block else block
 
@@ -82,10 +85,7 @@ async def _callers(
 async def _callees(
     repo: CodeRepo, org: str, ns: str, head: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], bool] | None:
-    """(callees in call order, truncated), or None when a read failed. A type has none:
-    its methods are definitions of their own."""
-    if symbol_uses.is_type(head):
-        return [], False
+    """(callees in call order, truncated), or None when a read failed."""
     ids = list(dict.fromkeys(sid for r in head if r.get("symbol_id") for sid in walk_ids(r)))
     own = {str(r.get("qualified_name") or "") for r in head}
     try:
@@ -113,12 +113,12 @@ async def _callees(
         return None
     signatures: dict[str, str] = {}
     for d in definitions:
-        for sid in walk_ids(d):
-            if sig := symbol_signature(d):
-                signatures.setdefault(sid, sig)
+        if sig := symbol_signature(d):
+            signatures.setdefault(str(d["symbol_id"]), sig)
     missing = [d for d in definitions if str(d["symbol_id"]) not in signatures]
     if missing:
-        await _parser_signatures(repo, org, ns, missing, signatures)
+        # its own bound: a slow signature read keeps the callees, without signatures
+        await bounded(_parser_signatures(repo, org, ns, missing, signatures), None)
     callees = [
         {
             "name": str(r["to_qualified_name"]),
@@ -162,7 +162,7 @@ async def _parser_signatures(
                 break
 
 
-def merge_calls(target: Any, repeated: Any) -> None:
+def merge_calls(target: CodeUnit, repeated: CodeUnit) -> None:
     """Keep the calls blocks from either spelling of one definition in a batch."""
     if not target.callers and repeated.callers:
         target.callers = repeated.callers
