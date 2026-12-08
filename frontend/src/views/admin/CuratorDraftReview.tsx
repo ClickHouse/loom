@@ -15,6 +15,9 @@ const NO_QUESTION = "The question is no longer kept";
 export const DRAFT_CHANGED = "The draft changed since its evidence was read. Close and open it again.";
 /** Why Reject is unavailable until a reason is given. */
 export const DRAFT_REJECT_NEEDS_REASON = "Give a reason for rejecting a curator draft.";
+/** Why a draft drawn without its review cannot be accepted: the acceptance names the text
+ *  a reviewer read beside its evidence, and the report that holds the evidence is not here. */
+export const DRAFT_NOT_READ = "The evidence of this curator draft has not been read, so it cannot be accepted here.";
 /** The server's refusal of a reviewer who is no person signed in under their own name. */
 export const DRAFT_NEEDS_PERSON = "A human administrator must review the draft.";
 

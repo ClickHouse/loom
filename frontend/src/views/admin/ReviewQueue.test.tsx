@@ -2809,6 +2809,21 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
     expect(screen.queryByRole("button", { name: "curator/gap/3f9a1c20b7d4" })).toBeNull();
   }, 20_000);
 
+  // Fails when a draft whose report was not read offers a Promote that sends no hash, which
+  // the server refuses.
+  it("offers no acceptance of a draft whose evidence was not read", async () => {
+    const { user } = await open(null);
+    const promote = await screen.findByRole("button", { name: "Promote" }, WAIT);
+    expect(promote).toHaveAttribute("aria-disabled", "true");
+    expect(promote).toHaveAccessibleDescription(
+      "The evidence of this curator draft has not been read, so it cannot be accepted here.",
+    );
+    await user.click(promote);
+    expect(reviewLearning).not.toHaveBeenCalled();
+    // A rejection sends no hash, so it stays.
+    expect(screen.getByRole("button", { name: "Reject" })).not.toHaveAttribute("aria-disabled");
+  }, 20_000);
+
   // Fails when the quote is not the marked text, when the passage's markup is drawn as
   // elements or its link can be followed, or when a question that is no longer kept shows
   // stale text.

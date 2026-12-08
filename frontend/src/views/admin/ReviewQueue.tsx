@@ -33,7 +33,7 @@ import {
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { CuratorPanel } from "./Curator";
-import { CuratorDraftPanel, DRAFT_NEEDS_PERSON } from "./CuratorDraftReview";
+import { CuratorDraftPanel, DRAFT_NEEDS_PERSON, DRAFT_NOT_READ } from "./CuratorDraftReview";
 import { DefinitionsPanel } from "./Definitions";
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
@@ -1231,7 +1231,8 @@ function LearningsPanel({
                           Reject
                         </Button>
                       </Unavailable>
-                      <Unavailable reason={reviewReason}>
+                      {/* A draft is accepted by the hash of the text read in its review. */}
+                      <Unavailable reason={reviewReason ?? (isCuratorDraft(r) ? DRAFT_NOT_READ : null)}>
                         <Button
                           type="secondary"
                           htmlType="button"

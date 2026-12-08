@@ -733,7 +733,7 @@ The **Learnings** tab of the **Review queue** reads the [`drafts`](#drafts) sect
 - A `not_in_cited_revision` verdict and an `unchecked` one with the reason `missing` read "The evidence is gone" and tell the reviewer to reject. `superseded` reads that the document changed since the draft. Any other `unchecked` shows the check's reason code.
 - **Accept** sends the `content_sha256` the list served as `approved_sha256`. It is unavailable when the section's hash differs from the list's, which means the text changed between the two reads, and for a caller who is not signed in as a person.
 - **Reject** needs a reason, which the review records. The field says that a rejection cannot be undone, and no second dialog asks.
-- A draft the section did not list is drawn as any other candidate, with no review to open, and so is every draft when the call fails or against a server on a build without the section.
+- A draft the section did not list is drawn as any other candidate, with no review to open, and so is every draft while the call runs, when it fails and against a server on a build without the section. **Promote** on such a row is unavailable, with the reason that the draft's evidence has not been read: an acceptance sends the hash of the text read in the review. **Reject** stays.
 
 ### The fact
 
