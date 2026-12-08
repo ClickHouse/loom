@@ -271,6 +271,10 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   differs: land its namespace as a created one, which keeps it. The reason recorded for
   an expiry is not carried. Admission may decline a memory (a pinned peer, or a
   restatement it folds into a row): the receipt counts it as `memories_not_admitted`.
+  A memory whose key a
+  [required regression suite](../architecture/regression-suites.md#a-batch-write) of the
+  target covers is not written until the suite holds passing results for its text: the
+  receipt counts it apart, as `memories_checks_required`.
   Under the Postgres authority a `memory.bulk_set` call that commits but whose
   publication to ClickHouse is owed is left to the delivery worker, and the run goes on:
   the receipt counts its entries as `memories_publication_pending`, as admission's
