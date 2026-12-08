@@ -346,8 +346,8 @@ async def test_a_row_restricted_since_the_classification_snapshot_is_hidden(
     plane, monkeypatch
 ) -> None:
     """A directory row the listing reads as restricted decides, though the process's
-    classification snapshot (refreshed every 30 s, perhaps from another replica's
-    earlier pass) still says standard: its `open` rule lists it to no stranger, as the
+    classification snapshot, refreshed every 30 s, still says standard (another replica's
+    pass may have narrowed the row since): its `open` rule lists it to no stranger, as the
     join refuses one there, and a requester sees its row labelled restricted."""
     from server.code.api.models_repos import CodeReposInput
 
