@@ -371,6 +371,18 @@ both build on the same version; the second is told to retry (503). Each version 
 inserted synchronously and every read, the queue included, uses
 `select_sequential_consistency`, so the next read on any replica sees it.
 
+Server code outside the report ops that needs a namespace's open reports reads them
+through two functions of `server/knowledge/app/report_counts.py` and issues no statement
+of its own. Erasure is the one other reader and writer of the table (below).
+`open_report_counts` answers a namespace's open reports by kind and when the oldest was
+filed, in one statement. `reported_targets` answers the memory rows and documents with an
+open `incorrect` or `outdated` report, most reported first, up to a cap, and says when
+more exist. Open is `open`, `taken` or `needs_evidence` (`OPEN_STATES` in
+`server/knowledge/domain/reports.py`). Both read with `FINAL` and sequential consistency,
+answer no word of a report and no address of a mirrored copy, and raise when the read
+fails. Each reads the namespace's range of the sort key, closed reports included, so its
+cost follows the reports the namespace holds, not the reports that are open.
+
 A resolution is four columns, written together by a resolve and cleared together by a
 reopen. `resolution_revision` holds the target's corrected revision for a report about a
 target, and the revision the server read at the reference for a report with no target.
