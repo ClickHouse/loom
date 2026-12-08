@@ -113,9 +113,26 @@ def test_a_definition_carries_its_production_callers_and_own_callees():
     ], "a recursive call is not a callee"
     assert not unit.callees_truncated
     assert [e["path"] for e in unit.examples] == ["tests/test_x.py"]
-    assert out.tokens_returned >= 1
     wire = unit.model_dump()
     assert "callers" in wire and "callees_truncated" not in wire
+
+
+def test_the_calls_blocks_are_counted_in_tokens_returned(monkeypatch):
+    from server.code.app.symbol import symbol as handler
+    from server.code.domain.units import estimate_json_tokens
+
+    repo = CallsRepo([GET_IN_X, PARSE], [*INTO_GET, *OUT_OF_GET])
+    out = run_edit_context(repo, name="pkg/a/x.py:get")
+    (unit,) = out.definitions
+    calls = {"callers": unit.callers, "callees": unit.callees, "callees_truncated": False}
+
+    async def no_calls(*_args: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(handler, "edit_calls", no_calls)
+    bare = run_edit_context(repo, name="pkg/a/x.py:get")
+    assert not bare.definitions[0].callers
+    assert out.tokens_returned - bare.tokens_returned == estimate_json_tokens(calls)
 
 
 def _callers_of_get(paths: list[str]) -> list[dict[str, Any]]:
