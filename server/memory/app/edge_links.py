@@ -211,11 +211,8 @@ async def _drop_links_of(
         for memory_id, sha, a, b in drop
         if memory_id in high and not {a, b} <= high[memory_id]
     ]
-    # One statement for the values of these links, not one per batch of links. Of the
-    # links read it matches `deleted` and no other: a link outside `drop` is of a pair
-    # in `keep`, and one whose row names it now is of a pair in `high`. A link written
-    # to one of these values since the first read goes with them unless one of the two
-    # lists names its pair; a later value's links are not matched.
+    # Of the links read this matches `deleted` and no other: a link outside `drop` is of
+    # a pair in `keep`, and one its row names now is of a pair in `high`.
     await edge_row_links.delete_links_outside(
         ch,
         org=input.org,

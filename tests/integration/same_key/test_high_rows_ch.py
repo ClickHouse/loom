@@ -1107,11 +1107,13 @@ async def test_a_bulk_making_hundreds_of_rows_high_drops_every_mined_link(
 async def test_the_drops_delete_takes_only_the_links_its_rows_do_not_name(ch, org) -> None:
     """The delete of a drop names values and the entities their rows keep. Fails when it
     takes a link of a pair the row named at either read, a link of another value of the
-    row, a link of a row outside the drop, or a link in another namespace or org."""
+    row, a link of a row outside the drop, or a link in another namespace or org, and
+    when the entities of one dropped row keep or take a link of another."""
     from server.memory.store import edge_row_links
     from tests.integration._resources import unique_org
 
     dropped, other = str(uuid.uuid4()), str(uuid.uuid4())
+    second = str(uuid.uuid4())
     sha, later = "a" * 64, "b" * 64
     in_drop = {"org": org, "namespace": NS, "memory_id": dropped, "content_sha256": sha}
 
@@ -1125,20 +1127,22 @@ async def test_the_drops_delete_takes_only_the_links_its_rows_do_not_name(ch, or
         link("carol", "dave", memory_id=other),  # a row outside the drop
         link("carol", "dave", namespace="elsewhere"),
         link("carol", "dave", org=unique_org("same-key")),
+        link("carol", "dave", memory_id=second),  # the second dropped row names this pair
     ]
     gone = [
         link("alice", "carol"),
         link("bob", "erin"),  # each entity named, by a different read
         link("carol", "dave"),
+        link("alice", "bob", memory_id=second),  # named by the first dropped row only
     ]
     await ch.insert("loom.entity_edge_rows", kept + gone)
     await edge_row_links.delete_links_outside(
         ch,
         org=org,
         namespace=NS,
-        values=[(dropped, sha)],
-        kept={dropped: {"alice", "bob"}},
-        named={dropped: {"alice", "erin"}},
+        values=[(dropped, sha), (second, sha)],
+        kept={dropped: {"alice", "bob"}, second: {"carol", "dave"}},
+        named={dropped: {"alice", "erin"}, second: {"carol", "dave"}},
     )
     left = await ch.query_all(
         """
