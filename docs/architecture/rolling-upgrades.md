@@ -2437,8 +2437,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      them: request it again once N serves alone
      ([schema checks](schema-checks.md#rolling-upgrades), the
      [rollback note](../operations/upgrades.md#rollback)).
-     `tests/unit/test_schema_check_set.py` checks the gate; the mixed-version gate does
-     not.
+     `tests/unit/test_schema_check_set.py` and the mixed-version gate check the refusal
+     while N-1 lacks the migration.
 
 136. **A source registered for schema checks only** (`query_log` on
      `knowledge.query_history.add` and on `loom.query_history_sources`, migration
@@ -2456,8 +2456,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      drafts from every stored registration: remove the sources registered for checks
      only before an older worker starts
      ([definition drafts](definition-drafts.md#erasure-audit-and-upgrades)).
-     `tests/unit/test_query_history_add_refusals.py` checks the gate; the mixed-version
-     gate does not.
+     `tests/unit/test_query_history_add_refusals.py` and the mixed-version gate check
+     the refusal while N-1 lacks the migration.
 
 ## What checks them
 
@@ -2482,6 +2482,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   block and no text, and a base build that has no such op answers 404;
   `memory.history` with `since` and `until` lists the period's revisions on this build,
   and a base build that does not read the two fields names them in `ignored_args`;
+- while a base build without the migration serves, this build refuses
+  `knowledge.schema_checks.set`, and `knowledge.query_history.add` with `query_log`
+  false, with a 503 and a 30-second retry, and the base build answers
+  `knowledge.schema_checks.set` as 404 (rules 135 and 136);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

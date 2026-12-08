@@ -14,6 +14,10 @@ Then it writes from each build and reads from the other, and checks:
   and a base build that has no such op answers 404; `memory.history` with `since`
   and `until` lists the period's revisions on N, and a base build that does not
   read the two fields names them in `ignored_args`;
+- while N-1 serves, N refuses `knowledge.schema_checks.set`, and
+  `knowledge.query_history.add` with `query_log` false, with a 503 and a 30-second
+  retry, and N-1 answers `knowledge.schema_checks.set` as 404 (each skipped where
+  N-1 carries the migration N waits for);
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -430,6 +434,7 @@ class Scenario:
         self.past_time_get_across()
         self.past_time_list_across()
         self.memory_changes_across()
+        self.schema_checks_wait_for_the_fleet()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
@@ -554,6 +559,49 @@ class Scenario:
         self.check(
             bool(old.get("rows")) and ({"since", "until"} <= ignored or not ignored),
             "N-1 lists the key's history, and names since and until when it does not read them",
+        )
+
+    def refusal(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, Any]:
+        """The status `build` answers `op` with, and the `retry_after_s` of its refusal."""
+        r = httpx.post(
+            f"{self.builds[build].url}/v1/{op}",
+            json=body,
+            headers={"Authorization": f"Bearer {self.token}"},
+            timeout=CALL_TIMEOUT_S,
+        )
+        with contextlib.suppress(ValueError, AttributeError):
+            return r.status_code, r.json()["detail"].get("retry_after_s")
+        return r.status_code, None
+
+    def schema_checks_wait_for_the_fleet(self) -> None:
+        """What N refuses while a replica of N-1 serves. N-1's erasure has no step for
+        a schema check, and its worker drafts from a source registered for schema
+        checks only, so N answers both writes 503 with a 30-second retry, before it
+        writes a row or contacts the source. N-1 answers the op it does not have as
+        404. A base build that carries the migration N waits for is no such replica."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        detach = {**scope, "target_kind": "memory", "target_key": "facts/N", "objects": []}
+        if any(migrations.glob("*_knowledge_schema_checks.sql")):
+            print("  skip  knowledge.schema_checks.set: N-1 has the schema-check table")
+        else:
+            self.check(
+                self.refusal("N", "knowledge.schema_checks.set", detach) == (503, 30),
+                "N refuses a schema check with a 503 and a 30-second retry while N-1 serves",
+            )
+            self.check(
+                self.refusal("N-1", "knowledge.schema_checks.set", detach)[0] == 404,
+                "N-1 answers a schema check it does not have as 404",
+            )
+        if any(migrations.glob("*_query_history_sources_query_log.sql")):
+            print("  skip  knowledge.query_history.add: N-1 knows a source for checks only")
+            return
+        source = {"name": "gate", "host": "source.invalid", "user": "reader", "password": "-"}
+        add = {**scope, **source, "databases": ["sales"], "query_log": False}
+        self.check(
+            self.refusal("N", "knowledge.query_history.add", add) == (503, 30),
+            "N refuses a source for schema checks only with a 503 and a 30-second retry "
+            "while N-1 serves",
         )
 
     def live_selection_across(self) -> None:
