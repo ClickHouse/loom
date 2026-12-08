@@ -744,7 +744,7 @@ async def test_a_drifted_merged_brief_with_no_placement_mark_is_rebuilt_once(
 
 
 @pytest.mark.asyncio
-async def test_a_merged_brief_with_regressions_and_no_history_mark_is_rebuilt_once(
+async def test_a_merged_brief_with_regressions_or_a_cut_history_and_no_ranking_mark_is_rebuilt_once(
     demo: dict[str, Any],
 ) -> None:
     """A merged brief of this payload version stored with history verdict `regressions`
@@ -796,7 +796,7 @@ async def test_a_merged_brief_with_regressions_and_no_history_mark_is_rebuilt_on
     }
     out, notes = await _read()
     assert out.source == "built_from_mirror" and len(repo.inserted) == 2
-    repo.stored = repo.inserted[-1][1][0]  # once: the rebuilt brief keeps its cut and is served
+    repo.stored = repo.inserted[-1][1][0]  # once: the rebuilt brief, marked, is served
     again, notes = await _read()
     assert again.source == "precomputed" and len(repo.inserted) == 2
 
