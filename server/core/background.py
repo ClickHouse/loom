@@ -11,8 +11,8 @@ request's `log_comment`, request id and auth context.
 task started this way belongs to the process, not to the request that
 happened to start it. A deferred task keeps the request's context but not
 its ClickHouse best-effort block (`server.core.ch.shared_context`): it
-outlives the block, so it takes neither the block's share of the pool nor
-its deadline.
+outlives the block, so it takes neither the block's pool slots nor its
+deadline.
 
 The event loop keeps only a weak reference to a task, so a fire-and-forget
 task nobody holds can be collected mid-flight. `TaskSet.spawn` holds each task

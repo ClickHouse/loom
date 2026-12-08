@@ -123,9 +123,13 @@ async def test_a_session_inside_a_share_takes_no_share_slot(client: Any) -> None
     """Fails when a session's statement waits on the review brief's share: it holds a
     proof slot, so it would hold up every request waiting for that proof."""
     client._share_slots = asyncio.Semaphore(0)  # a share that never frees
-    with ch.bulk_share():
+
+    async def _session() -> None:
         async with client.coordination_session():
-            await asyncio.wait_for(client.query_one("SELECT 2"), timeout=1.0)
+            await client.query_one("SELECT 2")
+
+    with ch.bulk_share():
+        await asyncio.wait_for(_session(), timeout=1.0)
     assert [sql for sql, _, _ in client.proofs[0].calls] == ["SELECT 2"]
     await client.disconnect()
 

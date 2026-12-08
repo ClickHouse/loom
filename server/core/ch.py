@@ -531,9 +531,9 @@ _POOL_IN_USE = 0
 _SHARE_IN_USE = 0
 _POOL_TIMEOUTS_TOTAL = 0
 _OVERLOADED_LOG_EVERY_S = 5.0
-# The Retry-After of a refused statement, and how long a share statement backs off
-# before its second pool wait.
-_POOL_RETRY_AFTER_S = 1  # not a setting: the Retry-After every OVERLOADED answer names
+# A share holder backs off this long before its second pool wait, as a client would.
+# not a setting: the Retry-After of a pool or share refusal, which clients pace by
+_POOL_RETRY_AFTER_S = 1
 
 
 class _Refusals:
@@ -621,7 +621,7 @@ def heartbeat_slot() -> Iterator[None]:
 
 class BusyError(OverloadedError):
     """A best-effort statement was refused before it was sent (`best_effort()`): its kind
-    already held its share of the pool, or the pool had no slot free at once."""
+    already held all of its slots, or the pool had no slot free at once."""
 
 
 # The bound of a best-effort statement sent once its block's deadline has passed.
@@ -639,7 +639,7 @@ class BestEffortSlots:
 
 @dataclass
 class BestEffortClaim:
-    """One best-effort task's share of its kind's slots.
+    """One best-effort task's claim on its kind's slots.
 
     - `deadline` (a `time.monotonic()` instant, 0 = none): each statement is bounded on
       the server and in the client by what is left of it, so work cut at its caller's wall
@@ -1264,8 +1264,8 @@ class CHClient:
         self._client = client
         self._connection_config = configuration
         self._disconnecting = False
-        # Shared work: a reconnect runs this probe inside a statement that holds a share
-        # slot, so a probe waiting on the share could wait on its own caller.
+        # Shared work: it fills process-wide state, and a reconnect may run inside a
+        # statement that holds a share slot, which the probe must not wait on.
         with shared_work():
             await _probe_vector_state(self)
 
@@ -1396,7 +1396,7 @@ class CHClient:
 
     async def _acquire_slot(self, op_name: str, *, retry: bool = False) -> bool:
         """Take one pool slot or raise 503 OVERLOADED after `ch_pool_wait_ms`; with
-        `retry` (a share holder), wait once more after `_POOL_RETRY_AFTER_S` first.
+        `retry` (a share holder), a second wait after `_POOL_RETRY_AFTER_S` before refusing.
         Returns whether a slot was taken (False when the gate is off)."""
         global _POOL_IN_USE
         sem = self._slots
@@ -1405,8 +1405,8 @@ class CHClient:
             return False
         took = await _POOL_WAITING.acquire(sem, wait_ms / 1000.0)
         if not took and retry:
-            # Back off as a client does after a 503, out of the queue, so the request
-            # statements queued behind it are not held up by a brief's.
+            # Back off as a client does after a 503, out of the queue, so the requests
+            # waiting behind it go first.
             await asyncio.sleep(_POOL_RETRY_AFTER_S)
             took = await _POOL_WAITING.acquire(sem, wait_ms / 1000.0)
         if not took:

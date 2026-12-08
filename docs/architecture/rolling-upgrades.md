@@ -1775,8 +1775,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      re-extraction is rule 4's. A build that cannot store its brief writes the old one again
      with `rebuilt_for` set to its version, with the replaced row's `version` column plus
      one, so any build stored later replaces it, and neither build tries that row again
-     until a higher version serves, whatever made the build fail, except an `OVERLOADED`
-     refusal; a row whose marker could not be written is built again by the next read. N
+     until a higher version serves, whatever made the build fail, with one exception in N; a
+     row whose marker could not be written is built again by the next read. The exception: N
      writes no marker for a build refused with `OVERLOADED`, and that server process serves
      the old brief for 30 seconds before a read builds it again; N builds again a marker
      whose notes name `OVERLOADED`, such as one N-1 writes for a refused build while both

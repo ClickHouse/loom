@@ -358,9 +358,8 @@ async def _rebuild(
     store: bool,
 ) -> tuple[dict[str, Any], Source]:
     """Build a stored brief again at `sha`, its row's key (an open PR's head or the merge
-    commit), when it is `_outdated`, and store it in its place, at most once per row and
-    version; docs/features/code-index/history-and-prs.md says when the stored one is served
-    instead."""
+    commit), when it is `_outdated`, and store it in its place. When the stored one is
+    served instead: docs/features/code-index/history-and-prs.md."""
     from server.code.domain.index.repos import repo_for_namespace
 
     pr_number = int(stale.get("pr_number") or 0)
@@ -441,7 +440,9 @@ async def _rebuild(
         await repo.insert_rows("code_review_briefs", [marked])
     except Exception as e:  # noqa: BLE001 — unmarked, a later read builds it again
         logger.warning(
-            "code.review_brief: rebuilt row of PR %s not read or marked: %s", pr_number, e
+            "code.review_brief: row of PR %s not read again or marked after its rebuild: %s",
+            pr_number,
+            e,
         )
     return _stale_served(stale, REBUILD_FAILED, notes)
 

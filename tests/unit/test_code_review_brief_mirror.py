@@ -1036,8 +1036,23 @@ async def test_a_rebuild_refused_by_the_pool_writes_no_marker(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("after", "served"),
+    [
+        ({"v": rb.PAYLOAD_VERSION}, []),
+        (
+            {h.REBUILT_FOR: rb.PAYLOAD_VERSION, h.REBUILD_NOTES: ["git_mirror: x"]},
+            [STALE, "git_mirror: x"],
+        ),
+        ({}, [STALE, _REFUSED]),
+    ],
+    ids=["stored-meanwhile", "marked-meanwhile", "rewritten-meanwhile"],
+)
 async def test_a_refused_rebuild_serves_what_the_row_holds_after_it(
-    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    demo: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    after: dict[str, Any],
+    served: list[str],
 ) -> None:
     """A refused rebuild reads the row again, as any unstored build does: a brief another
     replica stored meanwhile is served, a marker written meanwhile is served with its own
@@ -1046,31 +1061,18 @@ async def test_a_refused_rebuild_serves_what_the_row_holds_after_it(
 
     repo = demo["repo"]
     stale = await _stale_row(demo)
-    old = json.loads(stale["payload"])
-    fresh = {**stale, "payload": json.dumps({**old, "v": rb.PAYLOAD_VERSION})}
-    mark = {h.REBUILT_FOR: rb.PAYLOAD_VERSION, h.REBUILD_NOTES: ["git_mirror: x"]}
-    marked = {**stale, "payload": json.dumps({**old, **mark})}
-    rewritten = {**stale, "payload": json.dumps({**old, "build_ms": 4242})}
+    payload = {**json.loads(stale["payload"]), **after, "build_ms": 4242}
+    reads = iter([stale, {**stale, "payload": json.dumps(payload)}])
+
+    async def _point_read(org: str, ns: str, **kw: Any) -> dict[str, Any] | None:
+        return next(reads)
+
+    monkeypatch.setattr(repo, "review_brief", _point_read)
     _impact_refused(monkeypatch, counted=False, error=OverloadedError(_BUSY, retry_after_s=1))
-    for after in (fresh, marked, rewritten):
-        h._HELD_REBUILDS.clear()
-        reads = iter([stale, after])
-
-        async def _point_read(
-            org: str, ns: str, *, _reads: Any = reads, **kw: Any
-        ) -> dict[str, Any] | None:
-            return next(_reads)
-
-        monkeypatch.setattr(repo, "review_brief", _point_read)
-        out, notes = await _read()
-        assert out.source == "precomputed" and repo.inserted == []
-        if after is fresh:
-            assert notes == [] and "brief:v2" not in out.verdict_causes
-        elif after is marked:
-            assert notes == [STALE, "git_mirror: x"]
-        else:
-            assert notes[:2] == [STALE, _REFUSED]
-            assert out.build_ms == 4242
+    out, notes = await _read()
+    assert out.source == "precomputed" and repo.inserted == []
+    assert out.build_ms == 4242  # the row read again, not the one the rebuild started from
+    assert notes == served
 
 
 @pytest.mark.asyncio

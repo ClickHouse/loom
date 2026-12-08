@@ -164,7 +164,7 @@ def call_slots() -> int:
 
 @functools.cache
 def _slots() -> ch.BestEffortSlots:
-    """The lead's share of the pool, sized once: the pool's size is read at startup."""
+    """The lead's slots of the pool, sized once: the pool's size is read at startup."""
     return ch.BestEffortSlots(limit=lead_slots())
 
 
