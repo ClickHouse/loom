@@ -254,6 +254,24 @@ describe("ErasuresPanel", () => {
     expect(within(dialog).queryByText("Namespace")).toBeNull();
   });
 
+  it("keeps a running erasure in view when the namespace empties, and shows its refusal", async () => {
+    signIn(["org_admin"]);
+    let refuse: (e: unknown) => void = () => undefined;
+    vi.mocked(api.requestErasure).mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)));
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled());
+    // A Back to the address with no namespace picked, while the namespace's erasure runs.
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } }));
+    expect(screen.getByRole("dialog", { name: "Erase data" })).toBe(dialog);
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    act(() => refuse(new ApiError({ status: 409, message: "erasure refused", requestId: "r-2" })));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/erasure refused/);
+    expect(api.requestErasure).toHaveBeenCalledTimes(1);
+  });
+
   it("exports the scope as a JSON file and says which sections were cut", async () => {
     signIn(["admin"]);
     const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");

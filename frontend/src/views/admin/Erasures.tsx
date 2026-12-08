@@ -157,8 +157,6 @@ export function ErasuresPanel() {
       {body}
       {dialog && (
         <ScopeDialog
-          // Its scope is chosen from the namespace's: another namespace, or none, starts it over.
-          key={identity.namespace}
           mode={dialog}
           scopes={dialog === "request" ? eraseScopes : exportScopes}
           onClose={(changed) => {
@@ -258,7 +256,10 @@ function ScopeDialog({
   const identity = useIdentity();
   const namespace = identity.namespace;
   const requester = useStore((s) => s.whoami?.subject) || "dashboard";
-  const [kind, setKind] = useState<ScopeKind>(scopes[0]);
+  const [pickedKind, setPickedKind] = useState<ScopeKind>(scopes[0]);
+  // The scope still offered: a namespace that empties while the dialog is open (Back) leaves
+  // the org-wide one, and the dialog keeps its state, so a running erasure stays in view.
+  const kind = scopes.includes(pickedKind) ? pickedKind : scopes[0];
   const [userId, setUserId] = useState("");
   const [purge, setPurge] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -340,7 +341,7 @@ function ScopeDialog({
             <ChoiceGroup
               label="Scope"
               value={kind}
-              onChange={setKind}
+              onChange={setPickedKind}
               options={scopes.map((s) => ({ value: s, label: SCOPE_LABEL[s] }))}
             />
           )}
