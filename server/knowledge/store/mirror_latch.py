@@ -4,13 +4,14 @@ Requests that wait at the same time share one proof. A request joins the group w
 proof has not started, and a proof starts when it takes one of the client's proof slots:
 every statement of the proof that answers a request is sent after that request arrived.
 
-The window: the client keeps the proof that began last, running or done, except that a
-proof that begins while the kept one's `set` is still in its window leaves that one
-kept, so the heartbeat's own `ensure` holds up no request. A `recent` request takes the
-kept proof's answer, absent or set, when the latest request that proof was started for
-arrived less than `KEPT_SECONDS` before it. After `KEPT_WAIT_SECONDS` of waiting for a
-kept proof still running, it joins a proof of its own, which answers it. A refusal is
-never kept.
+The window: the client keeps the proof that began last, running or done. A proof that
+begins while the kept proof's `set` is still inside its window does not replace it. That
+proof is the heartbeat's `ensure`, and requests should not wait for its write.
+
+A `recent` request takes the kept proof's answer, absent or set, when the latest request
+that proof was started for arrived less than `KEPT_SECONDS` before it. After
+`KEPT_WAIT_SECONDS` of waiting for a kept proof still running, it joins a proof of its
+own, which answers it. A refusal is never kept.
 
 A proof that reads the latch absent sends five statements in one coordination session:
 the head (both engines, the Keeper client and the latch; it creates the session and names
@@ -185,8 +186,8 @@ def _record_failed(error: Exception) -> None:
 
 
 def _count_kept(proof: str, outcome: str) -> None:
-    """One `loom.knowledge.session_proof.kept` count for a request inside the kept
-    proof's window: that proof's outcome, or `timeout` when the request stopped waiting
+    """One `loom.knowledge.session_proof.kept` count for a request that took the kept
+    proof's answer: that proof's outcome, or `timeout` when the request stopped waiting
     for it after `KEPT_WAIT_SECONDS`. Never raises."""
     global _KEPT_ANSWERS
     try:
@@ -373,10 +374,14 @@ async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
             outcome = None
             if kept is not None:
                 outcome = await _kept_answer(kept)
-                _count_kept(proof, outcome or "timeout")
-            # No kept proof, one still running, or a kept absence, which `ensure` must
-            # still turn into the write: the request's own proof answers.
-            if outcome is None or (proof == "ensure" and outcome == "absent"):
+                # `ensure` must still turn a kept absence into the write.
+                if proof == "ensure" and outcome == "absent":
+                    outcome = None
+                else:
+                    _count_kept(proof, outcome or "timeout")
+            # No kept proof, or none whose answer this request can take: the request's
+            # own proof answers.
+            if outcome is None:
                 waited.enter(proof + ".wait")
                 outcome = await _answer(ch, proof, arrived)
             # A refusal, the kept proof's or this request's own, gets one more proof.
@@ -488,8 +493,10 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
 
 
 def _kept_set(ch: CHClient) -> bool:
-    """Whether the kept proof read the latch set and its window is still open: a proof
-    that begins then, the heartbeat's own `ensure`, leaves it kept."""
+    """Whether the kept proof read the latch set and its window is still open. A proof
+    that begins while the kept proof's `set` is still inside its window does not replace
+    it. That proof is the heartbeat's `ensure`, and requests should not wait for its
+    write."""
     kept = _kept(ch, monotonic())
     return kept is not None and kept.answer.done() and kept.answer.result() == "set"
 

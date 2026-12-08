@@ -542,9 +542,12 @@ async def test_enabled_without_recent_never_reuses_an_absence():
 
 async def test_ensure_takes_only_a_kept_set(monkeypatch):
     """Fails when `ensure` takes a kept absence as its answer: a process that must write
-    the latch would admit with the latch unwritten."""
+    the latch would admit with the latch unwritten. Fails too when the kept absence it
+    did not take is counted as a kept answer."""
     # A stopped clock: every call is inside the window.
     monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
+    counted = []
+    monkeypatch.setattr(store, "_count_kept", lambda proof, outcome: counted.append(proof))
     world = KeeperWorld()
     assert not await store.enabled(ch=world, recent=True)
     await store.ensure(ch=world, recent=True)
@@ -553,6 +556,7 @@ async def test_ensure_takes_only_a_kept_set(monkeypatch):
     await store.ensure(ch=world, recent=True)
     assert await store.enabled(ch=world, recent=True)
     assert world.counts["set"] == 1 and world.counts["barrier"] == 1 and not world.leases
+    assert counted == ["ensure", "enabled"]
 
 
 async def test_ensure_takes_no_kept_absence_while_its_own_proof_runs(monkeypatch):

@@ -23,8 +23,6 @@ from server.transport import gates
 from tests.unit.clock_fake import ManualClock
 from tests.unit.mirror_latch_fake import HeldHeads
 
-CREATE = OPERATIONS_BY_NAME["conversation.create"]
-
 
 @pytest.fixture
 def kept_clock(monkeypatch):
@@ -32,11 +30,6 @@ def kept_clock(monkeypatch):
     clock = ManualClock(t=1000)
     monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
     return clock
-
-
-@pytest.fixture
-def world(mirror_latch_world):
-    return mirror_latch_world
 
 
 # What the gate answers for a proof that was not read, on every transport.
@@ -116,12 +109,13 @@ async def test_durable_state_and_local_switch_have_one_constant_refusal(
 
 
 @pytest.mark.parametrize("switch", [False, True])
-async def test_an_unreadable_proof_is_a_retryable_503(monkeypatch, world, switch):
+async def test_an_unreadable_proof_is_a_retryable_503(monkeypatch, mirror_latch_world, switch):
     """Fails when a proof that was not read answers as a set latch, the 409 a client does
     not resend; or when it admits; or when a latch read as set stops answering that 409."""
     from server.settings import settings
 
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", switch)
+    world = mirror_latch_world
     op = OPERATIONS_BY_NAME["memory.set_from_messages"]
     for error in (
         TimeoutError("private-backend detail"),
@@ -168,12 +162,13 @@ def _behind_a_pool(world, monkeypatch, slots):
     monkeypatch.setattr(world, "execute", partial(pooled, world.execute))
 
 
-async def test_a_saturated_pool_refuses_retryably_and_admits_after(monkeypatch, world):
+async def test_a_saturated_pool_refuses_retryably_and_admits_after(monkeypatch, mirror_latch_world):
     """Fails when a first write that met a full pool is answered 409 or admitted, or when
     the same write is still refused once the pool has a slot."""
     from server.settings import settings
 
     monkeypatch.setattr(settings, "ch_pool_wait_ms", 5)
+    world = mirror_latch_world
     held = 4
     slots = asyncio.Semaphore(held)
     _behind_a_pool(world, monkeypatch, slots)
@@ -200,11 +195,12 @@ async def test_a_saturated_pool_refuses_retryably_and_admits_after(monkeypatch, 
 
 
 async def test_a_store_short_of_shared_memory_refuses_retryably_and_admits_nothing(
-    monkeypatch, world
+    monkeypatch, mirror_latch_world
 ):
     """Fails when a proof one of whose statements ClickHouse had no shared memory for is
     answered 409 or admitted. Inside the proof's coordination session that refusal is the
     driver's error, not the client's `OverloadedError`."""
+    world = mirror_latch_world
     query_one = world.query_one
     short = True
 
@@ -236,9 +232,12 @@ async def test_a_store_short_of_shared_memory_refuses_retryably_and_admits_nothi
     assert world.counts["barrier"] == 1 and not world.leases
 
 
-async def test_a_connection_lost_mid_proof_keeps_the_constant_refusal(monkeypatch, world):
+async def test_a_connection_lost_mid_proof_keeps_the_constant_refusal(
+    monkeypatch, mirror_latch_world
+):
     """Fails when a connection failure turns retryable: the store may have answered, so the
     proof refuses as a set latch does."""
+    world = mirror_latch_world
     execute = world.execute
 
     async def dropped(sql, params=None):
@@ -269,10 +268,11 @@ async def test_an_ordinary_op_never_reads_or_repairs_privacy_state(monkeypatch):
     ensure.assert_not_awaited()
 
 
-async def test_admission_reads_the_latch_once_a_window(monkeypatch, kept_clock, world):
+async def test_admission_reads_the_latch_once_a_window(monkeypatch, kept_clock, mirror_latch_world):
     """Fails when each session-content request runs a proof of its own, or when a proof
     answers a request that arrived `KEPT_SECONDS` after the latest request it answered.
     The window counts from that request's arrival, not from the proof's end."""
+    world = mirror_latch_world
 
     def entering(part):
         # Each proof takes one second from its slot to its statements.
@@ -282,54 +282,60 @@ async def test_admission_reads_the_latch_once_a_window(monkeypatch, kept_clock, 
     monkeypatch.setattr(world, "entering", entering)
     with request_declaration({"headers": []}):
         for _ in range(3):
-            await gates.session_content(CREATE, None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.calls == ["head", "barrier", "ordered", "release", "tail"]
         # The proof took one second; its window counts from its request's arrival at 1000.
         assert kept_clock.monotonic() == 1001
         # Another process sets the latch: this one admits until 1005, and then reads it.
         world.enabled = True
         kept_clock.advance(3.5)
-        await gates.session_content(CREATE, None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         kept_clock.advance(0.5)
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(CREATE, None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.counts["head"] == 2
         # The set latch answers from that proof.
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(CREATE, None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
     assert world.counts["head"] == 2 and not world.leases
 
 
-async def test_a_refused_proof_is_never_kept(kept_clock, world):
+async def test_a_refused_proof_is_never_kept(kept_clock, mirror_latch_world):
     """Fails when a proof that refused answers a later request, or when a request with a
     kept state skips the refusal of a caller that may run no proof."""
+    world = mirror_latch_world
     world.fault = "wrong_engine"
     with request_declaration({"headers": []}):
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(CREATE, None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         # The proof that distrusted the engines, and the one more the request was due.
         assert world.calls == ["head", "head"] and world.latch_proof is None
         world.fault = ""
-        await gates.session_content(CREATE, None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.counts["barrier"] == 1
         # An analyst identity or an open coordination session is refused as before.
         world.coordination_refused = lambda: True
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(CREATE, None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
     assert world.counts["head"] == 3 and not world.leases
 
 
 async def test_a_request_waiting_on_a_kept_proof_that_refuses_runs_one_proof_of_its_own(
-    monkeypatch, kept_clock, world
+    monkeypatch, kept_clock, mirror_latch_world
 ):
     """Fails when a request that took the refusal of the kept proof it waited for runs
     two proofs of its own: its refusal from that proof is its first."""
+    world = mirror_latch_world
     heads = HeldHeads(monkeypatch, world, 1)
     with request_declaration({"headers": []}):
-        first = asyncio.create_task(gates.session_content(CREATE, None))
+        first = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
         await heads.began(1)
         kept_clock.advance(0.5)
-        waiting = asyncio.create_task(gates.session_content(CREATE, None))
+        waiting = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
         await asyncio.sleep(0)
         world.fault = "wrong_engine"
         heads.releases[0].set()
@@ -340,26 +346,29 @@ async def test_a_request_waiting_on_a_kept_proof_that_refuses_runs_one_proof_of_
         assert world.counts["head"] == 2
         # Neither refusal is kept: the next request runs two proofs of its own.
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(CREATE, None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
     assert world.counts["head"] == 4 and not world.leases
 
 
 async def test_a_stalled_kept_proof_delays_a_later_request_by_the_kept_wait_only(
-    monkeypatch, kept_clock, world
+    monkeypatch, kept_clock, mirror_latch_world
 ):
     """Fails when a request that arrives while the kept proof stalls waits for it past
     `KEPT_WAIT_SECONDS`: one stalled channel would hold every request of its window to
     that proof's deadline. The request's own proof is kept from then."""
+    world = mirror_latch_world
     monkeypatch.setattr(mirror_latch, "KEPT_WAIT_SECONDS", 0.01)
     heads = HeldHeads(monkeypatch, world, 1)
     with request_declaration({"headers": []}):
-        first = asyncio.create_task(gates.session_content(CREATE, None))
+        first = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
         await heads.began(1)
         kept_clock.advance(0.5)
-        await gates.session_content(CREATE, None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.counts["head"] == 1 and not first.done()
         kept_clock.advance(0.5)
-        await gates.session_content(CREATE, None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.counts["head"] == 1
         heads.releases[0].set()
         await first
@@ -367,10 +376,11 @@ async def test_a_stalled_kept_proof_delays_a_later_request_by_the_kept_wait_only
 
 
 async def test_a_kept_wait_is_counted_and_named_in_the_refusal_after_it(
-    caplog, monkeypatch, kept_clock, world
+    caplog, monkeypatch, kept_clock, mirror_latch_world
 ):
     """Fails when a kept wait that timed out is not counted, or when a request refused
     after it logs as one that only waited for its own proof."""
+    world = mirror_latch_world
 
     class Counted:
         def __init__(self):
@@ -384,10 +394,14 @@ async def test_a_kept_wait_is_counted_and_named_in_the_refusal_after_it(
     monkeypatch.setattr(mirror_latch, "KEPT_WAIT_SECONDS", 0.01)
     heads = HeldHeads(monkeypatch, world, 2)
     with request_declaration({"headers": []}):
-        first = asyncio.create_task(gates.session_content(CREATE, None))
+        first = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
         await heads.began(1)
         kept_clock.advance(0.5)
-        waiting = asyncio.create_task(gates.session_content(CREATE, None))
+        waiting = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
         await heads.began(2)
         assert counted.added == [(1, {"outcome": "timeout", "proof": "enabled"})]
         # A disconnect ends both proofs without a decision: both requests are refused.
@@ -412,17 +426,22 @@ async def test_a_kept_wait_is_counted_and_named_in_the_refusal_after_it(
 
 
 async def test_after_the_kept_wait_only_the_requests_own_proof_answers(
-    monkeypatch, kept_clock, world
+    monkeypatch, kept_clock, mirror_latch_world
 ):
     """Fails when a request that stopped waiting for a slow kept proof takes that proof's
     absence: its own proof began later and reads a latch set in between."""
+    world = mirror_latch_world
     monkeypatch.setattr(mirror_latch, "KEPT_WAIT_SECONDS", 0.01)
     heads = HeldHeads(monkeypatch, world, 2)
     with request_declaration({"headers": []}):
-        first = asyncio.create_task(gates.session_content(CREATE, None))
+        first = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
         await heads.began(1)
         kept_clock.advance(0.5)
-        waiting = asyncio.create_task(gates.session_content(CREATE, None))
+        waiting = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
         # Its own proof began after the kept wait; the kept proof then reads an absence.
         await heads.began(2)
         heads.releases[0].set()
@@ -435,16 +454,23 @@ async def test_after_the_kept_wait_only_the_requests_own_proof_answers(
     assert world.counts["head"] == 2 and not world.leases
 
 
-async def test_a_kept_refusal_after_the_kept_wait_answers_nothing(monkeypatch, kept_clock, world):
+async def test_a_kept_refusal_after_the_kept_wait_answers_nothing(
+    monkeypatch, kept_clock, mirror_latch_world
+):
     """Fails when a request whose own proof runs takes the refusal of the kept proof: it
     would run one more proof it does not need, or be refused while its own proof admits."""
+    world = mirror_latch_world
     monkeypatch.setattr(mirror_latch, "KEPT_WAIT_SECONDS", 0.01)
     heads = HeldHeads(monkeypatch, world, 2)
     with request_declaration({"headers": []}):
-        first = asyncio.create_task(gates.session_content(CREATE, None))
+        first = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
         await heads.began(1)
         kept_clock.advance(0.5)
-        waiting = asyncio.create_task(gates.session_content(CREATE, None))
+        waiting = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
         await heads.began(2)
         world.fault = "wrong_engine"
         heads.releases[0].set()
@@ -460,17 +486,22 @@ async def test_a_kept_refusal_after_the_kept_wait_answers_nothing(monkeypatch, k
 
 
 async def test_a_disconnect_refuses_a_request_waiting_on_the_kept_proof_retryably(
-    monkeypatch, kept_clock, world
+    monkeypatch, kept_clock, mirror_latch_world
 ):
     """Fails when a request waiting on the kept proof that a disconnect cancelled starts
     a proof of its own, which the disconnecting client refuses with the 409 a client does
     not resend, where the proof's own requests answer the retryable 503."""
+    world = mirror_latch_world
     heads = HeldHeads(monkeypatch, world, 1)
     with request_declaration({"headers": []}):
-        first = asyncio.create_task(gates.session_content(CREATE, None))
+        first = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
         await heads.began(1)
         kept_clock.advance(0.5)
-        waiting = asyncio.create_task(gates.session_content(CREATE, None))
+        waiting = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
         await asyncio.sleep(0)
         # What `CHClient.disconnect` does: refuse new sessions, cancel every proof.
         world.coordination_refused = lambda: True
@@ -486,11 +517,12 @@ async def test_a_disconnect_refuses_a_request_waiting_on_the_kept_proof_retryabl
 
 
 async def test_an_earlier_proof_never_replaces_the_state_a_later_one_read(
-    monkeypatch, kept_clock, world
+    monkeypatch, kept_clock, mirror_latch_world
 ):
     """Fails when a slow proof that read the latch absent, finishing after a later proof
     read it set, leaves this process admitting on the older absence: the proof kept is
     the one that began last."""
+    world = mirror_latch_world
     execute, holding, released = world.execute, asyncio.Event(), asyncio.Event()
 
     async def held_release(sql, params=None):
@@ -515,11 +547,12 @@ async def test_an_earlier_proof_never_replaces_the_state_a_later_one_read(
 
 
 async def test_a_switch_on_process_writes_the_latch_once_a_window_and_on_every_beat(
-    monkeypatch, kept_clock, world
+    monkeypatch, kept_clock, mirror_latch_world
 ):
     """Fails when a declared request on a process with the switch on writes the latch
     when this process confirmed it less than `KEPT_SECONDS` ago, or when the instance
     heartbeat skips its write because a request confirmed it."""
+    world = mirror_latch_world
     from server import boot
     from server.settings import settings
     from server.workers import leader
@@ -528,7 +561,7 @@ async def test_a_switch_on_process_writes_the_latch_once_a_window_and_on_every_b
     monkeypatch.setattr(leader, "read_holder", AsyncMock())
     with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
         for _ in range(3):
-            await gates.session_content(CREATE, None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.counts["set"] == 1
         # The beat writes whatever is kept; the kept `set` from 1000 still answers.
         kept_clock.advance(3)
@@ -536,22 +569,23 @@ async def test_a_switch_on_process_writes_the_latch_once_a_window_and_on_every_b
         await boot.refresh_instance_state(world)
         assert world.enabled and world.counts["set"] == 2
         kept_clock.advance(1.5)
-        await gates.session_content(CREATE, None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.counts["set"] == 2
         kept_clock.advance(0.5)
-        await gates.session_content(CREATE, None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.counts["set"] == 3
         kept_clock.advance(4.5)
-        await gates.session_content(CREATE, None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
     assert world.counts["set"] == 3 and not world.leases
 
 
 async def test_a_heartbeat_write_holds_up_no_request_while_a_kept_set_is_fresh(
-    monkeypatch, kept_clock, world
+    monkeypatch, kept_clock, mirror_latch_world
 ):
     """Fails when the heartbeat's `ensure`, beginning while the kept `set` is inside its
     window, becomes the kept proof: every request until it decides would wait for it,
     up to `KEPT_WAIT_SECONDS` and then a proof of its own."""
+    world = mirror_latch_world
     from server import boot
     from server.settings import settings
     from server.workers import leader
@@ -560,13 +594,15 @@ async def test_a_heartbeat_write_holds_up_no_request_while_a_kept_set_is_fresh(
     monkeypatch.setattr(leader, "read_holder", AsyncMock())
     monkeypatch.setattr(mirror_latch, "KEPT_WAIT_SECONDS", 30)
     with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
-        await gates.session_content(CREATE, None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         heads = HeldHeads(monkeypatch, world, 1)
         beat = asyncio.create_task(boot.refresh_instance_state(world))
         await heads.began(1)
         kept_clock.advance(1)
         # Answered by the kept `set` while the beat's first head read is held.
-        await asyncio.wait_for(gates.session_content(CREATE, None), timeout=1)
+        await asyncio.wait_for(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None), timeout=1
+        )
         assert world.counts["set"] == 1 and not beat.done()
         heads.releases[0].set()
         await beat
@@ -574,9 +610,12 @@ async def test_a_heartbeat_write_holds_up_no_request_while_a_kept_set_is_fresh(
 
 
 @pytest.mark.parametrize("switch", [False, True])
-async def test_requests_across_an_expiry_share_one_refresh(monkeypatch, kept_clock, world, switch):
+async def test_requests_across_an_expiry_share_one_refresh(
+    monkeypatch, kept_clock, mirror_latch_world, switch
+):
     """Fails when a request that arrives while the refreshing proof runs starts a proof
     of its own: each expiry would then cost up to `PROOF_SLOTS + 1` proofs."""
+    world = mirror_latch_world
     from server.settings import settings
 
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", switch)
@@ -592,12 +631,19 @@ async def test_requests_across_an_expiry_share_one_refresh(monkeypatch, kept_clo
     monkeypatch.setattr(world, "query_one", held_head)
     headers = [(b"x-loom-session-protection", b"v1")] if switch else []
     with request_declaration({"headers": headers}):
-        await gates.session_content(CREATE, None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         kept_clock.advance(mirror_latch.KEPT_SECONDS)
-        refresh = asyncio.create_task(gates.session_content(CREATE, None))
+        refresh = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
         await reading.wait()
         kept_clock.advance(4.5)
-        later = [asyncio.create_task(gates.session_content(CREATE, None)) for _ in range(6)]
+        later = [
+            asyncio.create_task(
+                gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+            )
+            for _ in range(6)
+        ]
         await asyncio.sleep(0)
         release.set()
         await asyncio.gather(refresh, *later)
@@ -701,7 +747,9 @@ async def test_mcp_protection_precedes_identity_validation_replay_and_implicit_r
     assert identity.await_count == int(declared)
 
 
-async def test_mcp_answers_an_unreadable_proof_as_a_retryable_json_rpc_error(monkeypatch, world):
+async def test_mcp_answers_an_unreadable_proof_as_a_retryable_json_rpc_error(
+    monkeypatch, mirror_latch_world
+):
     """Fails when MCP answers a proof that was not read as the `isError` result of a set
     latch, marks it not retryable on an op that is not idempotent, or reads the arguments."""
     from server.transport import mcp_call
@@ -714,7 +762,7 @@ async def test_mcp_answers_an_unreadable_proof_as_a_retryable_json_rpc_error(mon
     identity = AsyncMock(side_effect=AssertionError("identity must not be read"))
     monkeypatch.setattr(mcp_call, "_another_cells_org", identity)
     monkeypatch.setattr(
-        world,
+        mirror_latch_world,
         "query_one",
         AsyncMock(side_effect=TimeoutError("private-backend detail")),
     )
@@ -734,25 +782,27 @@ async def test_mcp_answers_an_unreadable_proof_as_a_retryable_json_rpc_error(mon
 
 
 async def test_unit_store_seam_runs_real_absence_proofs_and_observes_later_enablement(
-    kept_clock, world
+    kept_clock, mirror_latch_world
 ):
+    world = mirror_latch_world
     with request_declaration({"headers": []}):
-        await gates.session_content(CREATE, None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         kept_clock.advance(mirror_latch.KEPT_SECONDS)
         await gates.session_content(OPERATIONS_BY_NAME["run.begin"], None)
         assert world.counts["barrier"] == 2 and not world.leases
         world.enabled = True  # The existing backend view still reports absence.
         kept_clock.advance(mirror_latch.KEPT_SECONDS)
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(CREATE, None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.counts["barrier"] == 3 and not world.leases
 
 
-async def test_unit_store_unreadability_refuses_before_http_body(monkeypatch, world):
+async def test_unit_store_unreadability_refuses_before_http_body(monkeypatch, mirror_latch_world):
     from fastapi import HTTPException, Request, Response
 
     from server.transport import http
 
+    world = mirror_latch_world
     world.fault = "wrong_engine"
     monkeypatch.setattr(http, "_extract_auth", AsyncMock(return_value=None))
     body = AsyncMock(side_effect=AssertionError("private body must not be read"))
@@ -768,13 +818,16 @@ async def test_unit_store_unreadability_refuses_before_http_body(monkeypatch, wo
     assert world.calls == ["head", "head"]
 
 
-async def test_an_unreadable_proof_answers_503_before_the_http_body(monkeypatch, world):
+async def test_an_unreadable_proof_answers_503_before_the_http_body(
+    monkeypatch, mirror_latch_world
+):
     """Fails when the endpoint reads the body of a request whose proof was not read, or
     answers it with the 409 of a set latch."""
     from fastapi import HTTPException, Request, Response
 
     from server.transport import http
 
+    world = mirror_latch_world
     monkeypatch.setattr(
         world, "query_one", AsyncMock(side_effect=TimeoutError("private-backend detail"))
     )
@@ -793,21 +846,24 @@ async def test_an_unreadable_proof_answers_503_before_the_http_body(monkeypatch,
 
 
 async def test_declared_switch_on_client_reasserts_the_real_latch_before_admission(
-    monkeypatch, world
+    monkeypatch, mirror_latch_world
 ):
     from server.settings import settings
 
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
         await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
-    assert world.enabled and world.counts["set"] == 1
+    assert mirror_latch_world.enabled and mirror_latch_world.counts["set"] == 1
 
 
-async def test_first_on_startup_and_existing_beat_reassert_durable_state(monkeypatch, world):
+async def test_first_on_startup_and_existing_beat_reassert_durable_state(
+    monkeypatch, mirror_latch_world
+):
     from server import boot
     from server.settings import settings
     from server.workers import leader
 
+    world = mirror_latch_world
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
 
     async def after_repair(ch):
@@ -824,17 +880,19 @@ async def test_first_on_startup_and_existing_beat_reassert_durable_state(monkeyp
     read_holder.assert_awaited_once_with(world)
 
 
-async def test_first_on_startup_failure_cannot_advance_to_the_instance_read(monkeypatch, world):
+async def test_first_on_startup_failure_cannot_advance_to_the_instance_read(
+    monkeypatch, mirror_latch_world
+):
     from server import boot
     from server.settings import settings
     from server.workers import leader
 
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
-    world.fault = "wrong_engine"
+    mirror_latch_world.fault = "wrong_engine"
     read_holder = AsyncMock()
     monkeypatch.setattr(leader, "read_holder", read_holder)
     with pytest.raises(mirror_latch.LatchUnavailable):
-        await boot.require_session_protection(world)
+        await boot.require_session_protection(mirror_latch_world)
     with pytest.raises(mirror_latch.LatchUnavailable):
-        await boot.refresh_instance_state(world)
+        await boot.refresh_instance_state(mirror_latch_world)
     read_holder.assert_not_awaited()
