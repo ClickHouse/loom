@@ -66,23 +66,17 @@ async def handle_namespace_join(
     if is_collection(input.namespace):
         raise ValidationError("a collection is shared by grants, not joined")
     caller = _registry.resolve_subject(input.subject)
-    held = sorted(
-        await _caller_rows(input.org, input.namespace, caller),
-        key=lambda h: (
-            _asked(h[1]) is None,
-            -(0 if h[1].status == "pending" else grant_rank(h[1].role)),
-        ),
-    )
-    caller = held[0][0] if held else caller
-    async with grant_change(input.org, input.namespace, caller):
-        out, filed_kind = await _join(input, caller, [row for _, row in held[1:]])
+    held = sorted(await _caller_rows(input.org, input.namespace, caller), key=_write_order)
+    subject = held[0][0] if held else caller
+    async with grant_change(input.org, input.namespace, subject):
+        out, filed_kind = await _join(input, subject, [row for _, row in held[1:]])
     if filed_kind is not None:
         # After the claim, which a slow mail server must not hold.
         await tell_admins(
             input.org,
             input.namespace,
             kind=filed_kind,
-            requester=caller,
+            requester=subject,
             role=input.role,
             admins=out.pending_admins,
         )
@@ -115,12 +109,28 @@ def _asked(row: GrantState) -> GrantRole | None:
     return row.role if row.status == "pending" else row.pending_role
 
 
+def _top_grant(rows: Sequence[GrantState]) -> GrantState | None:
+    """The highest active grant among `rows`, the role the person holds; None when every
+    one is a pending row, which holds no role."""
+    return max(
+        (r for r in rows if r.status != "pending"), key=lambda r: grant_rank(r.role), default=None
+    )
+
+
+def _write_order(held: tuple[str, GrantState]) -> tuple[bool, int]:
+    """The order the join picks the row it writes by: request first, then highest active
+    grant, then own spelling (stable, over `_caller_rows`'s order)."""
+    _, row = held
+    return _asked(row) is None, -(0 if row.status == "pending" else grant_rank(row.role))
+
+
 async def _join(
-    input: NamespaceJoinInput, caller: str, others: Sequence[GrantState]
+    input: NamespaceJoinInput, subject: str, others: Sequence[GrantState]
 ) -> tuple[NamespaceJoinOutput, str | None]:
-    """The join of the row stored under `caller`, under its claim, beside the caller's
+    """The join of the caller's row stored under `subject`, under its claim, beside their
     `others` live rows under their other spellings, and the namespace's kind when it filed
-    a new request, whose admins are emailed; else None."""
+    a new request, whose admins are emailed; else None. It answers with the highest role
+    the person holds across all of them (`_top_grant`)."""
 
     ch = get_client()
     row = await ch.query_one(
@@ -145,8 +155,9 @@ async def _join(
     from server.core.errors import AuthInsufficientError, ValidationError
     from server.identity.store import grants as grants_repo
 
-    existing = await grants_repo.find_any_grant(input.org, input.namespace, caller)
+    existing = await grants_repo.find_any_grant(input.org, input.namespace, subject)
     mine = [r for r in (existing, *others) if r is not None]
+    top = _top_grant(mine)
     policy = _jp.effective_join_policy(row)
     decision = _jp.join_gate(policy=policy, role=input.role)
     kind = str(row.get("kind") or "memory")
@@ -179,7 +190,7 @@ async def _join(
     gated = decision == "pending" or restricted
     now = datetime.now(UTC).replace(tzinfo=None)
 
-    standing = await _standing(input, ch, mine, gated=gated, now=now)
+    standing = await _standing(input, ch, mine, top, gated=gated, now=now)
     if standing is not None:
         return standing, None
 
@@ -206,13 +217,13 @@ async def _join(
                 {
                     "org": input.org,
                     "namespace": input.namespace,
-                    "subject": caller,
+                    "subject": subject,
                     "role": input.role,
                     "status": "pending",
                     "pending_role": None,
                     "pending_since": now,
                     "granted_at": now,
-                    "granted_by": caller,
+                    "granted_by": subject,
                     "revoked_at": None,
                     "version": time.time_ns(),
                 }
@@ -220,25 +231,24 @@ async def _join(
             return NamespaceJoinOutput(
                 joined=False,
                 namespace=input.namespace,
-                role=input.role,
+                role=top.role if top is not None else input.role,
                 status="pending",
                 requested_role=input.role,
                 pending_admins=pending_admins,
                 joined_at=now,
             ), kind
 
-        base_role = existing.role
         await grants_repo.insert_row(
             {
                 "org": input.org,
                 "namespace": input.namespace,
-                "subject": caller,
-                "role": base_role,
+                "subject": subject,
+                "role": existing.role,
                 "status": "active",
                 "pending_role": input.role,
                 "pending_since": now,
                 "granted_at": now,
-                "granted_by": caller,
+                "granted_by": subject,
                 "revoked_at": None,
                 "version": time.time_ns(),
             }
@@ -246,7 +256,7 @@ async def _join(
         return NamespaceJoinOutput(
             joined=True,
             namespace=input.namespace,
-            role=base_role,
+            role=(top or existing).role,
             status="pending",
             requested_role=input.role,
             pending_admins=pending_admins,
@@ -260,13 +270,13 @@ async def _join(
         {
             "org": input.org,
             "namespace": input.namespace,
-            "subject": caller,
+            "subject": subject,
             "role": input.role,
             "status": "active",
             "pending_role": waiting.role if waiting else None,
             "pending_since": waiting.pending_since if waiting else None,
             "granted_at": now,
-            "granted_by": caller,
+            "granted_by": subject,
             "revoked_at": None,
             "version": time.time_ns(),
         }
@@ -288,17 +298,15 @@ async def _standing(
     input: NamespaceJoinInput,
     ch: Any,
     mine: Sequence[GrantState],
+    top: GrantState | None,
     *,
     gated: bool,
     now: datetime,
 ) -> NamespaceJoinOutput | None:
     """The join's no-op answer, decided over every row of the person's (`mine`, under
-    each of their spellings): they hold the role asked for or more, or a gated join's
-    request for it already waits on one of them; else None."""
-    # A pending row holds no role: it asks for its own.
-    top = max(
-        (r for r in mine if r.status != "pending"), key=lambda r: grant_rank(r.role), default=None
-    )
+    each of their spellings, whose highest active grant is `top`): they hold the role
+    asked for or more, or a gated join's request for it already waits on one of them;
+    else None."""
     asks = [_asked(r) for r in mine]
     asked = next((a for a in asks if a), None)
     if top is not None and grant_rank(top.role) >= grant_rank(input.role):
@@ -394,36 +402,36 @@ async def _refuse_last_admin(
 
 
 async def _leave_row(
-    input: NamespaceLeaveInput, caller: str, before: GrantState, audit_as: str | None
+    input: NamespaceLeaveInput, subject: str, before: GrantState, audit_as: str | None
 ) -> NamespaceLeaveOutput:
-    """The leave of the row stored under `caller`, read as `before` outside any claim:
+    """The leave of the row stored under `subject`, read as `before` outside any claim:
     under its claim, and under the admins' claim when it is an admin grant."""
     from server.identity.store import grants as grants_repo
 
     if before.role != "admin":
-        async with grant_change(input.org, input.namespace, caller):
-            now = await grants_repo.find_active_grant(input.org, input.namespace, caller)
+        async with grant_change(input.org, input.namespace, subject):
+            now = await grants_repo.find_active_grant(input.org, input.namespace, subject)
             if now is None or now.role != "admin":
-                return await _leave(input, caller, audit_as)
+                return await _leave(input, subject, audit_as)
     # Only an admin's leave takes admin away, so only it is counted against the admins.
     async with (
         admins_change(input.org, input.namespace),
-        grant_change(input.org, input.namespace, caller),
+        grant_change(input.org, input.namespace, subject),
     ):
-        return await _leave(input, caller, audit_as)
+        return await _leave(input, subject, audit_as)
 
 
 async def _leave(
-    input: NamespaceLeaveInput, caller: str, audit_as: str | None
+    input: NamespaceLeaveInput, subject: str, audit_as: str | None
 ) -> NamespaceLeaveOutput:
     """The leave, under the grant's claim."""
     from server.identity.store import grants as grants_repo
 
-    existing = await grants_repo.find_active_grant(input.org, input.namespace, caller)
+    existing = await grants_repo.find_active_grant(input.org, input.namespace, subject)
     if existing is None:
         return NamespaceLeaveOutput(left=False, namespace=input.namespace)
     if existing.role == "admin":
-        await _refuse_last_admin(input, caller)
+        await _refuse_last_admin(input, subject)
 
     now = datetime.now(UTC).replace(tzinfo=None)
     await _drop(
@@ -432,7 +440,7 @@ async def _leave(
         {
             "org": input.org,
             "namespace": input.namespace,
-            "subject": caller,
+            "subject": subject,
             "role": existing.role,
             "granted_at": now,
             "granted_by": existing.granted_by,
@@ -499,13 +507,13 @@ async def handle_namespace_cancel_request(
 
 
 async def _cancel_request(
-    input: NamespaceCancelRequestInput, caller: str, audit_as: str | None
+    input: NamespaceCancelRequestInput, subject: str, audit_as: str | None
 ) -> NamespaceCancelRequestOutput:
     """The cancel, under the grant's claim."""
 
     from server.identity.store import grants as grants_repo
 
-    existing = await grants_repo.find_any_grant(input.org, input.namespace, caller)
+    existing = await grants_repo.find_any_grant(input.org, input.namespace, subject)
     if existing is None:
         return NamespaceCancelRequestOutput(
             cancelled=False,
@@ -532,13 +540,13 @@ async def _cancel_request(
             {
                 "org": input.org,
                 "namespace": input.namespace,
-                "subject": caller,
+                "subject": subject,
                 "role": existing.role,
                 "status": "pending",
                 "pending_role": None,
                 "pending_since": None,
                 "granted_at": now,
-                "granted_by": existing.granted_by or caller,
+                "granted_by": existing.granted_by or subject,
                 "revoked_at": now,
                 "version": time.time_ns(),
             },
@@ -558,13 +566,13 @@ async def _cancel_request(
         {
             "org": input.org,
             "namespace": input.namespace,
-            "subject": caller,
+            "subject": subject,
             "role": existing.role,
             "status": "active",
             "pending_role": None,
             "pending_since": None,
             "granted_at": now,
-            "granted_by": existing.granted_by or caller,
+            "granted_by": existing.granted_by or subject,
             "revoked_at": None,
             "version": time.time_ns(),
         },

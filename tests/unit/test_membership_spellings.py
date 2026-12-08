@@ -315,7 +315,8 @@ async def test_a_join_replaces_the_request_held_under_another_spelling(
     """Signed in as `alice`: her admin request waits under `alice`, and she holds viewer
     under `alice@x.com`. Asking for writer replaces that request, as a second request
     replaces the first, rather than file one beside it on the viewer grant: one request is
-    left for the admins to decide, and they are told of it."""
+    left for the admins to decide, and they are told of it. The answer names viewer, the
+    role she keeps meanwhile."""
     import server.identity.app.namespace_membership as ns
     from server.identity.api.models import NamespaceJoinInput
 
@@ -336,18 +337,54 @@ async def test_a_join_replaces_the_request_held_under_another_spelling(
     joined = await ns.handle_namespace_join(
         NamespaceJoinInput(org=ORG, namespace=NS, role="writer")
     )
-    assert (joined.joined, joined.status, joined.requested_role, joined.pending_admins) == (
-        False,
-        "pending",
-        "writer",
-        ["ann"],
-    )
+    assert (
+        joined.joined,
+        joined.role,
+        joined.status,
+        joined.requested_role,
+        joined.pending_admins,
+    ) == (False, "viewer", "pending", "writer", ["ann"])
     assert await _rows(ch, since) == {
         "alice": _row("writer", "alice", status="pending", pending_since="now", written=True),
         "alice@x.com": _row("viewer", "ops"),
         "ann": _row("admin", "ann"),
     }
     assert [(m["requester"], m["role"]) for m in mailed] == [("alice", "writer")]
+    assert claims == ["alice"]
+
+
+@pytest.mark.asyncio
+async def test_a_join_for_more_answers_the_highest_grant_held_beside_the_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Signed in as `alice`, she holds viewer with a writer request under `alice`, and
+    writer under `alice@x.com`. Her admin request replaces the writer request on the
+    `alice` row, and the answer names writer, the highest role she keeps meanwhile, not
+    the viewer of the row written."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.api.models import NamespaceJoinInput
+
+    ch, claims = _wired(
+        monkeypatch,
+        tmp_path,
+        "approval",
+        f"{_ANN}, {_seed('alice', 'viewer', pending_role='writer')},"
+        f" {_seed('alice@x.com', 'writer')}",
+        "alice",
+    )
+    since = _now()
+    joined = await ns.handle_namespace_join(NamespaceJoinInput(org=ORG, namespace=NS, role="admin"))
+    assert (joined.joined, joined.role, joined.status, joined.requested_role) == (
+        True,
+        "writer",
+        "pending",
+        "admin",
+    )
+    assert await _rows(ch, since) == {
+        "alice": _row("viewer", "alice", pending_role="admin", pending_since="now", written=True),
+        "alice@x.com": _row("writer", "ops"),
+        "ann": _row("admin", "ann"),
+    }
     assert claims == ["alice"]
 
 

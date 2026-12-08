@@ -42,8 +42,5 @@ async def test_the_join_fake_plays_the_join_s_reads_and_writes(
 
     monkeypatch.setattr(grants_repo, "find_any_grant", _held)
     assert await grants_repo.stored_spellings("o", "ns", spellings) == spellings
-    assert await grants_repo.stored_spellings("o", "ns", spellings, rows="active") == [
-        "alice@x.com"
-    ]
     await grants_repo.insert_row({"subject": "alice"})
     assert ch.inserted == [{"subject": "alice"}]
