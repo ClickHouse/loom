@@ -203,7 +203,7 @@ holds, where in force means the status is `active` or `conflicted`:
 `counts` holds the number of changed keys of each of the five kinds over the whole
 window. It is the same on every page, and neither `kinds` nor `limit` narrows it.
 Under a retention window each page counts again, without the keys that have passed
-their deadline since the page before: no page lists them.
+their deadline since the page before: no later page lists them.
 `kinds` keeps the entries to those kinds. Entries are in key order, 500 a page by
 default and at most 5,000. While `truncated` is true, send `next_cursor` back as
 `cursor` with the same `since`, `until`, identity fields and `kinds`; a read that sent
@@ -212,7 +212,9 @@ no `until` keeps the first page's time on every page.
 `coverage` is on every answer and names each reason the list may be incomplete: `since`
 is before the history the namespace keeps, keys past the retention window may have
 left, writes near `until` may not have settled, and `cut` with the number of keys left
-when more pages follow. A key an unfinished erasure may reach is in no page and no
+when more pages follow. Under a retention window or an erasure that number is a lower
+bound, at least one: a later page's counts leave out a key that has left since an
+earlier page listed it. A key an unfinished erasure may reach is in no page and no
 count, and a namespace under erasure answers as an empty one.
 
 ```python

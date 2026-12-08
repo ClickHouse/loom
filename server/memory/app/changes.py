@@ -224,7 +224,7 @@ async def _read(
     raise BackendUnavailableError(
         f"the history or the erasure ledger changed during each of {_PAGE_READINGS_MAX} "
         "readings of the page; retry shortly",
-        operation="erasure_ledger",
+        operation="memory_changes",
     )
 
 

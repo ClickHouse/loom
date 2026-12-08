@@ -893,9 +893,10 @@ _READ_KEYS_MAX = 4096
 # A key the guards drop is not counted, so a dropped key moves no page's end.
 # not a setting: bounds what one request reads of a scope whose keys it does not list
 _UNLISTED_KEYS_MAX = 1000
-# The most times one request reads a page whose runs read different erasure fences. Two
-# erasures may land during one page; while more keep landing, each reading would send
-# the naming statement again, whose cost is the scope's.
+# The most times one request reads a page whose runs read different erasure fences, or
+# lost a version between its two statements. Two erasures may land during one page;
+# while more keep landing, each reading would send the naming statement again, whose
+# cost is the scope's.
 # not a setting: bounds the scope-wide statements one request sends while erasures land
 _PAGE_READINGS_MAX = 3
 

@@ -568,6 +568,39 @@ def test_the_statement_binds_every_value() -> None:
     assert sql.count("has(tags, 'consolidated')") == 2
 
 
+def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> None:
+    """The aggregate reads past the lives begun by `until`, and the narrow pass keeps
+    that bound. With a retention window in force the deadline is the head's, and the
+    statement tests the life of the version that counts at `until` too. Fails when the
+    head is read from the lives begun by `until`: a key written again later is then
+    judged by a life that is not its head's."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.past_time import _changes
+
+    bound = "created_at <= toDateTime({k_settle:UInt32}, 'UTC')"
+    asked: dict[str, Any] = {
+        "org": "o",
+        "namespace": "n",
+        "agent": None,
+        "user_id": None,
+        "session_id": None,
+        "since_ns": 11,
+        "until_ns": _VERSION,
+    }
+    plain, _ = _changes(ChangeQuery(**asked), scope=WHOLE_NAMESPACE, after=None)
+    assert "AS head" not in plain and "after_born" not in plain
+    kept, _ = _changes(
+        ChangeQuery(**asked, retention_days=30, now_s=1_900_000_123),
+        scope=WHOLE_NAMESPACE,
+        after=None,
+    )
+    for sql in (plain, kept):
+        aggregate, narrow_pass = sql.split(" IN (\n")
+        assert bound not in aggregate and bound in narrow_pass
+    assert "argMax((expires_at, created_at), version) AS head" in aggregate
+    assert "AND after_born + toIntervalDay({n:UInt32}) > " in kept
+
+
 async def test_the_history_start_statements_leave_out_what_the_fence_drops() -> None:
     """Both statements that say where the retained history starts leave out the versions
     of a fenced user and the keys that hold a version a consolidation wrote, and bind
@@ -779,6 +812,8 @@ async def test_a_read_whose_every_reading_loses_a_version_is_refused(
     with pytest.raises(BackendUnavailableError) as refused:
         await changes.handle_memory_changes(_input(limit=2))
     assert (refused.value.status_code, refused.value.code) == (503, "BACKEND_UNAVAILABLE")
+    # No erasure took part: the error names the read, not the erasure ledger.
+    assert refused.value.extra["operation"] == "memory_changes"
     assert len(ch.statements("AS kind")) == _PAGE_READINGS_MAX
 
 
