@@ -394,8 +394,8 @@ async def reemit_embedding_rows_for_keys(
     batch: int = 500,
     of_content: Mapping[IdentityKey, str] | None = None,
 ) -> int:
-    """`reemit_embedding_rows_for_key` for many keys at once: one keyed FINAL
-    read and one committed insert per `batch` keys, instead of one of each
+    """`reemit_embedding_rows_for_key` for many keys at once: keyed FINAL reads
+    and one committed insert per `batch` keys, instead of a read and an insert
     per key (one-row parts from a sweep of ~1,000 keys a pass would dominate
     memory_embeddings' part count). Each key keeps its own overrides (a
     `version` among them replaces the read row's + 1, and only rows older than it are
@@ -429,8 +429,8 @@ async def reemit_embedding_rows_for_keys(
 async def live_rows_for_keys(
     keys: list[IdentityKey], *, ch: _CHClient | None = None, sequential: bool = False
 ) -> list[dict[str, Any]]:
-    """Every live memory_embeddings row of the given identity keys, `_HEAD_READ_BATCH`
-    keys per statement."""
+    """Every live memory_embeddings row of the given identity keys, at most
+    `_HEAD_READ_BATCH` keys per statement."""
     ch = ch or _default_client()
     out: list[dict[str, Any]] = []
     for start in range(0, len(keys), _HEAD_READ_BATCH):
@@ -443,8 +443,8 @@ async def live_rows_for_keys(
 async def head_sensitivities(
     keys: list[IdentityKey], *, ch: _CHClient | None = None, sequential: bool = False
 ) -> dict[IdentityKey, str]:
-    """The live head's sensitivity per identity key (absent when there is none),
-    `_HEAD_READ_BATCH` keys per statement."""
+    """The live head's sensitivity per identity key (absent when there is none), at
+    most `_HEAD_READ_BATCH` keys per statement."""
     ch = ch or _default_client()
     heads: dict[IdentityKey, str] = {}
     for start in range(0, len(keys), _HEAD_READ_BATCH):
@@ -458,7 +458,7 @@ async def stub_heads(
     """The live head of each identity key as the embedding worker reads it before a fill
     (absent when there is none): its `sensitivity`, which decides whether the key may
     keep a vector, and the `memory_type`, `value` and `content_sha256` the fill's texts
-    are built from. `_HEAD_READ_BATCH` keys per statement."""
+    are built from. At most `_HEAD_READ_BATCH` keys per statement."""
     ch = ch or _default_client()
     heads: dict[IdentityKey, dict[str, Any]] = {}
     for start in range(0, len(keys), _HEAD_READ_BATCH):
@@ -594,7 +594,7 @@ async def queue_heads_for_embedding(
     """`queue_for_embedding` for heads already read as embedding-mirror rows
     (`memory_mirror_rows_for_keys`, or the embedding worker's orphan scan): one stub for
     each whose key holds no live embedding row of its content in the stub's slot, read
-    by key, `_HEAD_READ_BATCH` heads per statement.
+    by key, at most `_HEAD_READ_BATCH` heads per statement.
 
     The insert admits a stub only under the hash of its head's value
     (`refusals.publication`), so it refuses the stub of a head replaced since it was
@@ -1031,7 +1031,8 @@ async def tombstone_entity_vectors_for_keys(
     (the table is RMT on created_at, so the copy keeps it and wins as the later
     insert). That table has no session column: a key's rows are matched on
     (agent, user_id, memory_key). `created_by` keeps a key's rows created after its
-    cutoff (a newer write's). One read per namespace. Returns rows re-emitted."""
+    cutoff (a newer write's). One read per namespace and form field of keys. Returns
+    rows re-emitted."""
     from server.memory.store.sweeps import entity_vectors_live_sql
 
     ch = ch or _default_client()
@@ -1046,9 +1047,11 @@ async def tombstone_entity_vectors_for_keys(
         wanted[(agent, user_id, key)] = cutoff
     written = 0
     for (org, ns), wanted in by_ns.items():
-        live = await ch.query_all(
+        live = await query_all_sliced(
+            ch,
             entity_vectors_live_sql(),
-            params={"org": org, "ns": ns, "keys": sorted({k for _, _, k in wanted})},
+            {"org": org, "ns": ns, "keys": sorted({k for _, _, k in wanted})},
+            "keys",
         )
         rows = []
         for r in live:
