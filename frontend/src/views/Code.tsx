@@ -67,7 +67,6 @@ import {
   codeRecentCommits,
   listCostRollup,
   joinNamespace,
-  cancelNamespaceRequest,
   leaveNamespace,
   approveGrant,
   reregisterNamespace,
@@ -95,6 +94,7 @@ import {
   type CodeWorkerStatus,
   isAuthDisabled,
 } from "../api";
+import { withdrawRequest } from "../lib/pendingKey";
 import { invalidateShared, sharedHealth, sharedIndexStatus } from "../lib/sharedReads";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
@@ -303,7 +303,7 @@ function useJoinActions(onChanged: () => void) {
     }
     for (const b of plan.withdraw) {
       try {
-        await cancelNamespaceRequest(b.org, b.namespace);
+        await withdrawRequest(b.org, b.namespace);
         withdrawn++;
       } catch {
         failed++;

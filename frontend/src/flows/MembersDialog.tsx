@@ -4,15 +4,8 @@ import { Icon } from "@clickhouse/click-ui/Icon";
 import { IconButton as ClickIconButton } from "@clickhouse/click-ui/IconButton";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import {
-  createGrant,
-  revokeGrant,
-  approveGrant,
-  cancelNamespaceRequest,
-  type GrantEntry,
-  type GrantRole,
-  isAuthDisabled,
-} from "../api";
+import { createGrant, revokeGrant, approveGrant, type GrantEntry, type GrantRole, isAuthDisabled } from "../api";
+import { withdrawRequest } from "../lib/pendingKey";
 import { useStore } from "../lib/state";
 import { holdsAdminGrant } from "../lib/role";
 import { needsRole } from "../lib/namespaceRole";
@@ -622,7 +615,7 @@ export function MembersDialog({
                             return;
                           setBusy(r.subject);
                           try {
-                            await cancelNamespaceRequest(org, namespace);
+                            await withdrawRequest(org, namespace);
                             toast(`Withdrew ${roleWord(r.requested_role)} request`, "ok");
                             // The shared list_mine read still holds the request, which the
                             // pending-request notice and the picker show.

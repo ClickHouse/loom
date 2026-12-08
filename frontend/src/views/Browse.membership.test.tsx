@@ -116,6 +116,31 @@ describe("Namespaces in your org: a membership change reads list_mine again", ()
     expect(within(row()).getByRole("button", { name: "Join" })).toBeInTheDocument();
   });
 
+  it("reads nothing for a join that answers after the org changed", async () => {
+    let answer: (reply: never) => void = () => {};
+    joinNamespace.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    listMine
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([entry("active")]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Join" }));
+    await user.click(await screen.findByRole("radio", { name: "Viewer" }));
+    await user.click(screen.getByRole("button", { name: "Join as viewer" }));
+    await waitFor(() => expect(joinNamespace).toHaveBeenCalled());
+    act(() => useStore.setState({ identity: { org: "beta", namespace: "team", agent: "loom-ui" } }));
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId("browse-list")).not.toHaveAttribute("aria-busy"));
+    await act(async () => {
+      answer({ joined: true, role: "viewer", status: "active" } as never);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    // The first org's read would answer that alpha is joined; the page shows the second org.
+    expect(listMine).toHaveBeenCalledTimes(2);
+    expect(within(row()).getByRole("button", { name: "Join" })).toBeInTheDocument();
+  });
+
   it("a left namespace offers Join again", async () => {
     listMine.mockResolvedValueOnce([entry("active")]).mockResolvedValue([]);
     const user = userEvent.setup();

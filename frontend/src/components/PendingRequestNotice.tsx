@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Alert } from "./ui/Alert";
 import { Button } from "@clickhouse/click-ui/Button";
-import { cancelNamespaceRequest, type MyNamespaceEntry } from "../api";
+import type { MyNamespaceEntry } from "../api";
 import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
@@ -9,7 +9,7 @@ import { IconButton } from "./IconButton";
 import { relativeTime, sentenceCase } from "../lib/format";
 import { roleWord, withdrawWords } from "../lib/namespace";
 import { useStore } from "../lib/state";
-import { forgetPending } from "../lib/pendingKey";
+import { withdrawRequest } from "../lib/pendingKey";
 
 /** The pending request `PendingRequestBanner` found on the namespace in use: who it waits on,
  *  so a refused call isn't mysterious, with Withdraw and Dismiss. */
@@ -47,8 +47,7 @@ export function PendingRequestNotice({
       return;
     setCancelling(true);
     try {
-      await cancelNamespaceRequest(org, entry.namespace);
-      forgetPending(org, entry.namespace);
+      await withdrawRequest(org, entry.namespace);
       toast(`Withdrew ${requested} request on ${entry.namespace}`, "ok");
       // The shared list_mine read still holds the request: a switch back would show it again.
       invalidateShared("mine:");

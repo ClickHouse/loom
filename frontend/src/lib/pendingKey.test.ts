@@ -1,6 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { forgetPending, pendingKey, rememberPending } from "./pendingKey";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pendingKey, rememberPending, withdrawRequest } from "./pendingKey";
 import { useStore } from "./state";
+
+const cancelNamespaceRequest = vi.fn(async () => ({}));
+vi.mock("../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api")>()),
+  cancelNamespaceRequest: (...args: unknown[]) => cancelNamespaceRequest(...(args as [])),
+}));
+
+const SOURCES = import.meta.glob<string>(["../**/*.{ts,tsx}", "!../**/*.test.{ts,tsx}"], {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
 
 // The key is persisted in users' browsers: these literals are the format as shipped.
 describe("pendingKey", () => {
@@ -30,10 +42,23 @@ describe("the waiting list", () => {
     rememberPending("acme", "alpha", "admin");
     expect(saved()).toEqual(["beta::writer", "alpha::admin"]);
   });
-  it("drops a withdrawn request", () => {
+  it("drops a withdrawn request, and keeps one the server did not withdraw", async () => {
     rememberPending("acme", "alpha", "writer");
     rememberPending("acme", "beta", "writer");
-    forgetPending("acme", "alpha");
+    await withdrawRequest("acme", "alpha");
+    expect(cancelNamespaceRequest).toHaveBeenCalledWith("acme", "alpha");
     expect(saved()).toEqual(["beta::writer"]);
+    cancelNamespaceRequest.mockRejectedValueOnce(new Error("unavailable"));
+    await expect(withdrawRequest("acme", "beta")).rejects.toThrow("unavailable");
+    expect(saved()).toEqual(["beta::writer"]);
+  });
+  it("is the one way a withdraw is made", () => {
+    // The boot writes every request still waiting, of any kind: a withdraw that skips the
+    // list leaves its entry, and a grant made later reads as the withdrawn request's approval.
+    const callers = Object.entries(SOURCES)
+      .filter(([path]) => path !== "./pendingKey.ts" && !path.endsWith("api/namespaces.ts"))
+      .filter(([, text]) => /\bcancelNamespaceRequest\(/.test(text))
+      .map(([path]) => path);
+    expect(callers).toEqual([]);
   });
 });

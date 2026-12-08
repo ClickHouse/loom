@@ -5,16 +5,9 @@ import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import {
-  browseNamespaces,
-  joinNamespace,
-  cancelNamespaceRequest,
-  leaveNamespace,
-  type BrowseEntry,
-  type MyNamespaceEntry,
-} from "../api";
+import { browseNamespaces, joinNamespace, leaveNamespace, type BrowseEntry, type MyNamespaceEntry } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
-import { forgetPending, rememberPending } from "../lib/pendingKey";
+import { rememberPending, withdrawRequest } from "../lib/pendingKey";
 import { MembersDialog } from "../flows/MembersDialog";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { GuideDialog } from "../flows/GuideDialog";
@@ -149,6 +142,9 @@ export function Browse() {
   // org changes, or when a newer read starts, answers nothing.
   const loads = useRef(0);
   const load = (signal?: AbortSignal, live: () => boolean = () => true) => {
+    // A join, withdraw or leave that answered after the org changed reads nothing: the page
+    // now shows the other org, whose own read must stay the latest.
+    if (identity.org !== useStore.getState().identity?.org) return;
     const n = ++loads.current;
     setRefreshing(true);
     let failed: unknown = null;
@@ -364,8 +360,7 @@ export function Browse() {
     )
       return;
     try {
-      await cancelNamespaceRequest(identity.org, ns);
-      forgetPending(identity.org, ns);
+      await withdrawRequest(identity.org, ns);
       toast(`Withdrew request on ${ns}`, "ok");
       invalidateShared("mine:");
       load();

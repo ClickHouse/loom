@@ -14,10 +14,10 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { listMine, cancelNamespaceRequest, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { listMine, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
-import { forgetPending } from "../lib/pendingKey";
+import { withdrawRequest } from "../lib/pendingKey";
 import { WILDCARD_NAMESPACE, isCollectionName, roleWord, withdrawWords } from "../lib/namespace";
 import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind, parseChTime } from "../lib/format";
@@ -319,8 +319,7 @@ export function NamespacePickerList({
     )
       return;
     try {
-      await cancelNamespaceRequest(identity.org, ns);
-      forgetPending(identity.org, ns);
+      await withdrawRequest(identity.org, ns);
       toast(`Withdrew ${word} request`, "ok");
       invalidateShared("mine:");
       // A read that lands ends a failed one's fallback to the stored rows; one that fails

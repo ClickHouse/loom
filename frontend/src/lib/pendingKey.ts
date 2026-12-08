@@ -1,3 +1,4 @@
+import { cancelNamespaceRequest } from "../api";
 import { useStore } from "./state";
 
 /** localStorage key of the pending-join cache behind the "approved by …" toast, one per
@@ -28,8 +29,11 @@ export function rememberPending(org: string, ns: string, asked: string): void {
   editPending(org, (entries) => [...without(entries, ns), `${ns}::${asked}`]);
 }
 
-/** Drops the request on `ns` once withdrawn, so a grant made later is not announced as its
- *  approval. */
-export function forgetPending(org: string, ns: string): void {
+/** Withdraws the caller's own request on `ns` (`namespace.cancel_request`) and drops it from
+ *  the waiting list, so a grant made later is not announced as its approval. The boot writes
+ *  every request still waiting, of any kind, so every withdraw goes through here. */
+export async function withdrawRequest(org: string, ns: string): ReturnType<typeof cancelNamespaceRequest> {
+  const out = await cancelNamespaceRequest(org, ns);
   editPending(org, (entries) => without(entries, ns));
+  return out;
 }

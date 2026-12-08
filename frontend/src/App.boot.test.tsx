@@ -353,8 +353,10 @@ describe("boot order", () => {
   });
 
   it("keeps the waiting list when the membership read fails", async () => {
+    // At `/` the identity lands only once the membership read is done, in the tick a check of
+    // the waiting list would start in.
+    window.history.replaceState(null, "", "/");
     const read = bootWith(500, {}, ["lab::writer"]);
-    // The boot has landed: a check of the waiting list starts in the same tick.
     await until(() => useStore.getState().identity !== null);
     await settle();
     expect(localStorage.getItem(pendingKey("alice", ORG))).toBe(JSON.stringify(["lab::writer"]));
