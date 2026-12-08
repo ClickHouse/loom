@@ -20,6 +20,7 @@ suite is a CI gate: it is asserted to be zero.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -3735,6 +3736,43 @@ def _past_row(org: str, namespace: str, key: str, text: str, user: str, session:
     }
 
 
+def _held_then(
+    base: str,
+    ch_client,
+    row: dict[str, Any],
+    granted: typing.Callable[[str], typing.ContextManager[None]] | None = None,
+) -> str:
+    """Hold `row` where a read of another time looks for it, and return a record time
+    after it. With ClickHouse alone the row goes straight into `loom.memory`, stamped
+    hours ago, and the time is an hour ago. Under the Postgres authority a key's
+    history is served only while the authority holds its head, and a row inserted
+    straight into ClickHouse has none: there a service account sets the value, and the
+    time is the moment after the write answered. `granted(subject)` holds the grant that account
+    needs for the length of the write, where the namespace's role is not enough."""
+    from server.auth.jwt import mint_token
+
+    with httpx.Client(base_url=base, timeout=30.0) as c:
+        authority = c.get("/v1/health").json()["storage_authority"]
+    if authority != "postgres":
+        ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
+        return (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    subject = f"sa:past-writer-{uuid.uuid4().hex[:6]}"
+    writer = mint_token(
+        subject=subject,
+        org=row["org"],
+        namespaces=[row["namespace"]],
+        roles=["writer"],
+        ttl_seconds=900,
+        is_service_account=True,
+    )
+    fields = ("org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type")
+    body = {name: row[name] for name in fields} | {"value": row["value"]}
+    with granted(subject) if granted else contextlib.nullcontext():
+        written = _post(base, writer, "memory.set", body)
+    assert written.status_code == 200, written.text
+    return datetime.now(UTC).isoformat()
+
+
 @pytest.mark.parametrize("scope", ["own_user", "own_session"])
 def test_past_time_get_other_user_and_session(control_plane_url, ch_client, scope: str) -> None:
     """A token narrowed to one user's rows, or to one session's, reads nothing of
@@ -3744,8 +3782,7 @@ def test_past_time_get_other_user_and_session(control_plane_url, ch_client, scop
     org, ns = unique_org("leak-past"), "past"
     nonce = _canary()
     row = _past_row(org, ns, "note", f"{nonce} private note", "u-1", "s-1")
-    ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
-    asked = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    asked = _held_then(control_plane_url, ch_client, row)
 
     def token(user: str) -> str:
         return mint_token(
@@ -3779,16 +3816,43 @@ def test_past_time_get_other_user_and_session(control_plane_url, ch_client, scop
     bulk = read(*other, "", memory_keys=["note"], known_as_of=asked)
     assert bulk.status_code == 200 and nonce not in bulk.text, bulk.text
     assert bulk.json()["missing"] == ["note"]
+    if scope != "own_user":
+        return
+
+    # A read by id names no user or session: the token's scope alone decides.
+    def by_id(user: str, memory_id: str, field: str) -> httpx.Response:
+        body = {"org": org, "memory_id": memory_id, field: asked}
+        return _post(control_plane_url, token(user), "memory.get_by_id", body)
+
+    held = own.json()["memory_id"]
+    mine = by_id("u-1", held, "known_as_of")
+    assert mine.status_code == 200 and nonce in mine.text, mine.text
+    for field in ("known_as_of", "as_of"):
+        theirs = by_id("u-2", held, field)
+        absent = by_id("u-2", str(uuid.uuid4()), field)
+        assert theirs.status_code == absent.status_code == 200, theirs.text
+        assert nonce not in theirs.text
+        assert _answer(theirs) == _answer(absent), field
 
 
 def _shared_memory_canary(shared: _Shared, ch_client, user: str) -> tuple[str, str, str]:
-    """A memory of `user` in the shared collection, written hours ago: its key, its
-    nonce and a record time after the write. An end user's token reads its own
-    user's rows, so only the grant stands between `user` and this one."""
+    """A memory of `user` in the shared collection, written before the time asked: its
+    key, its nonce and a record time after the write. An end user's token reads its
+    own user's rows, so only the grant stands between `user` and this one."""
     key, nonce = f"past-{uuid.uuid4().hex[:8]}", _canary()
     row = _past_row(shared.org, shared.parent, key, f"{nonce} renewal date", user, "-")
-    ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
-    return key, nonce, (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+    @contextlib.contextmanager
+    def granted(subject: str) -> typing.Iterator[None]:
+        # A collection is written by a grant on it, whatever role the token names.
+        grant = {"namespace": shared.parent, "subject": subject}
+        shared.ok("owner", "grants.create", {**grant, "role": "writer"})
+        try:
+            yield
+        finally:
+            shared.ok("owner", "grants.revoke", grant)
+
+    return key, nonce, _held_then(shared.base, ch_client, row, granted)
 
 
 def _same_as_a_key_never_written(
@@ -3831,28 +3895,33 @@ def test_past_time_get_revoked_token(control_plane_url, shared, ch_client, mint_
     shared.ok("owner", "grants.create", grant)
     token = end_user_issuer.mint(shared.org, user)
 
-    def read(memory_key: str, field: str) -> httpx.Response:
+    def read(memory_key: str, field: str, on: httpx.Client | None = None) -> httpx.Response:
         body = {"org": shared.org, "namespace": shared.parent, "agent": "a"}
         body |= {"memory_key": memory_key, field: asked}
-        return _post(control_plane_url, token, "memory.get", body)
+        if on is None:
+            return _post(control_plane_url, token, "memory.get", body)
+        return on.post("/v1/memory.get", json=body, headers={"Authorization": f"Bearer {token}"})
 
     held = read(key, "known_as_of")
     assert held.status_code == 200 and nonce in held.text, held.text
     admin = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
     subject = f"{shared.org}/user:{user}"
-    revoked = httpx.post(
-        f"{control_plane_url}/v1/admin/revoke_subject",
-        json={"org": shared.org, "subject": subject, "reason": "past-time leakage test"},
-        headers={"Authorization": f"Bearer {admin}"},
-        timeout=30.0,
-    )
-    assert revoked.status_code == 200, revoked.text
-    wait_until(
-        lambda: read(key, "known_as_of").status_code == 401,
-        max_wait=30,
-        description="the revoked token to be refused",
-    )
-    _same_as_a_key_never_written(read, key, nonce)
+    # A process applies a revocation it wrote at once; the others adopt it at their own
+    # refresh. One connection is served by one process, so the reads reach the process
+    # that wrote it.
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as connection:
+        revoked = connection.post(
+            "/v1/admin/revoke_subject",
+            json={"org": shared.org, "subject": subject, "reason": "past-time leakage test"},
+            headers={"Authorization": f"Bearer {admin}"},
+        )
+        assert revoked.status_code == 200, revoked.text
+        wait_until(
+            lambda: read(key, "known_as_of", connection).status_code == 401,
+            max_wait=30,
+            description="the revoked token to be refused",
+        )
+        _same_as_a_key_never_written(lambda k, field: read(k, field, connection), key, nonce)
 
 
 def test_a_viewer_lists_no_other_caller_s_report(control_plane_url, mint_test_token) -> None:
