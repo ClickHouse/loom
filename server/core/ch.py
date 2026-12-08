@@ -1201,8 +1201,8 @@ class CHClient:
         self._ensure_state()
         self._disconnecting = True
         idle, self._coordination_idle = self._coordination_idle, []
-        # Every proof task is cancelled below and the client's proof state ends: a client
-        # connected again keeps no proof from before.
+        # `connect` reads the connection settings again and may reach another server or
+        # database, as tests and the CLI do: no proof from before answers for it.
         self.latch_proof = None
         proofs = list(self.proof_tasks)
         for proof in proofs:

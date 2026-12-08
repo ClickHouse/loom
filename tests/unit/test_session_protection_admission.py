@@ -317,21 +317,6 @@ async def test_a_refused_proof_is_never_kept(monkeypatch, mirror_latch_world):
     assert world.counts["head"] == 3 and not world.leases
 
 
-def _held_first_head(monkeypatch, world):
-    """Holds the first proof's head read until `release` is set; `reading` is set once
-    that proof has begun."""
-    query_one, reading, release = world.query_one, asyncio.Event(), asyncio.Event()
-
-    async def held_head(sql, params=None):
-        if not reading.is_set():
-            reading.set()
-            await release.wait()
-        return await query_one(sql, params)
-
-    monkeypatch.setattr(world, "query_one", held_head)
-    return reading, release
-
-
 async def test_a_request_waiting_on_a_kept_proof_that_refuses_runs_one_proof_of_its_own(
     monkeypatch, mirror_latch_world
 ):
@@ -340,16 +325,16 @@ async def test_a_request_waiting_on_a_kept_proof_that_refuses_runs_one_proof_of_
     clock = ManualClock(t=1000)
     monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
     world = mirror_latch_world
-    reading, release = _held_first_head(monkeypatch, world)
+    heads = HeldHeads(monkeypatch, world, 1)
     op = OPERATIONS_BY_NAME["conversation.create"]
     with request_declaration({"headers": []}):
         first = asyncio.create_task(gates.session_content(op, None))
-        await reading.wait()
+        await heads.began(1)
         clock.advance(0.5)
         waiting = asyncio.create_task(gates.session_content(op, None))
         await asyncio.sleep(0)
         world.fault = "wrong_engine"
-        release.set()
+        heads.releases[0].set()
         for request in (first, waiting):
             with pytest.raises(SessionProtectionRequiredError):
                 await request
@@ -371,28 +356,27 @@ async def test_a_stalled_kept_proof_delays_a_later_request_by_the_kept_wait_only
     monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
     monkeypatch.setattr(mirror_latch, "KEPT_WAIT_SECONDS", 0.01)
     world = mirror_latch_world
-    reading, release = _held_first_head(monkeypatch, world)
+    heads = HeldHeads(monkeypatch, world, 1)
     op = OPERATIONS_BY_NAME["conversation.create"]
     with request_declaration({"headers": []}):
         first = asyncio.create_task(gates.session_content(op, None))
-        await reading.wait()
+        await heads.began(1)
         clock.advance(0.5)
         await gates.session_content(op, None)
         assert world.counts["head"] == 1 and not first.done()
         clock.advance(0.5)
         await gates.session_content(op, None)
         assert world.counts["head"] == 1
-        release.set()
+        heads.releases[0].set()
         await first
     assert world.counts["head"] == 2 and not world.leases
 
 
-async def test_a_kept_proof_that_decides_after_the_kept_wait_still_answers(
+async def test_after_the_kept_wait_only_the_requests_own_proof_answers(
     monkeypatch, mirror_latch_world
 ):
-    """Fails when a request that stopped waiting for a slow kept proof takes only its own
-    proof's answer: it would wait a whole proof longer than the kept one takes, and run
-    past its deadline when proofs are slow but healthy."""
+    """Fails when a request that stopped waiting for a slow kept proof takes that proof's
+    absence: its own proof began later and reads a latch set in between."""
     clock = ManualClock(t=1000)
     monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
     monkeypatch.setattr(mirror_latch, "KEPT_WAIT_SECONDS", 0.01)
@@ -404,15 +388,44 @@ async def test_a_kept_proof_that_decides_after_the_kept_wait_still_answers(
         await heads.began(1)
         clock.advance(0.5)
         waiting = asyncio.create_task(gates.session_content(op, None))
-        # Its own proof began after the kept wait; the kept proof answers first.
+        # Its own proof began after the kept wait; the kept proof then reads an absence.
         await heads.began(2)
         heads.releases[0].set()
-        await asyncio.wait_for(waiting, 1)
         await first
-        assert world.counts["head"] == 1
+        assert not waiting.done()
+        world.enabled = True
         heads.releases[1].set()
-        await asyncio.gather(*world.proof_tasks)
+        with pytest.raises(SessionProtectionRequiredError):
+            await waiting
     assert world.counts["head"] == 2 and not world.leases
+
+
+async def test_a_kept_refusal_after_the_kept_wait_answers_nothing(monkeypatch, mirror_latch_world):
+    """Fails when a request whose own proof runs takes the refusal of the kept proof: it
+    would run one more proof it does not need, or be refused while its own proof admits."""
+    clock = ManualClock(t=1000)
+    monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
+    monkeypatch.setattr(mirror_latch, "KEPT_WAIT_SECONDS", 0.01)
+    world = mirror_latch_world
+    heads = HeldHeads(monkeypatch, world, 2)
+    op = OPERATIONS_BY_NAME["conversation.create"]
+    with request_declaration({"headers": []}):
+        first = asyncio.create_task(gates.session_content(op, None))
+        await heads.began(1)
+        clock.advance(0.5)
+        waiting = asyncio.create_task(gates.session_content(op, None))
+        await heads.began(2)
+        world.fault = "wrong_engine"
+        heads.releases[0].set()
+        # The first request is refused by the kept proof and by the one more it was due.
+        with pytest.raises(SessionProtectionRequiredError):
+            await first
+        assert not waiting.done()
+        world.fault = ""
+        heads.releases[1].set()
+        await waiting
+    # The kept proof, the first request's one more, and the waiting request's own.
+    assert world.counts["head"] == 3 and not world.leases
 
 
 async def test_a_disconnect_refuses_a_request_waiting_on_the_kept_proof_retryably(
@@ -424,11 +437,11 @@ async def test_a_disconnect_refuses_a_request_waiting_on_the_kept_proof_retryabl
     clock = ManualClock(t=1000)
     monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
     world = mirror_latch_world
-    reading, _ = _held_first_head(monkeypatch, world)
+    heads = HeldHeads(monkeypatch, world, 1)
     op = OPERATIONS_BY_NAME["conversation.create"]
     with request_declaration({"headers": []}):
         first = asyncio.create_task(gates.session_content(op, None))
-        await reading.wait()
+        await heads.began(1)
         clock.advance(0.5)
         waiting = asyncio.create_task(gates.session_content(op, None))
         await asyncio.sleep(0)

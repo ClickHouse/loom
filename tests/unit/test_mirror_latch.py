@@ -564,23 +564,6 @@ async def test_ensure_takes_no_kept_absence_while_its_own_proof_runs(monkeypatch
     assert world.enabled and world.counts["set"] == 1 and not world.leases
 
 
-async def test_the_own_proof_answers_when_it_and_the_kept_one_decide_together(monkeypatch):
-    """Fails when a request whose own proof and kept proof have both decided by the time
-    it resumes takes the kept answer: its own proof began later and read the newer state."""
-    world = KeeperWorld()
-    heads = HeldHeads(monkeypatch, world, 1)
-    kept = store._Group()
-    request = asyncio.create_task(store._answer(world, "enabled", store.monotonic(), kept))
-    await heads.began(1)
-    own = world.latch_proof
-    own.answer.set_result("set")
-    kept.answer.set_result("absent")
-    assert await request == "set"
-    own.task.cancel()
-    await asyncio.gather(own.task, return_exceptions=True)
-    assert not world.leases
-
-
 async def test_known_positive_latch_needs_no_barrier_or_cleanup():
     """Fails when a latch read as set costs more than the session's first statement."""
     world = KeeperWorld(enabled=True, visible=True)

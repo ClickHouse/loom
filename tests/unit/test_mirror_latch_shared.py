@@ -523,8 +523,8 @@ async def test_disconnect_cancels_a_running_proof(client):
 
 
 async def test_disconnect_forgets_the_kept_proof(client, monkeypatch):
-    """Fails when a proof that decided over a connection outlives it: a client that
-    reconnects within `KEPT_SECONDS` would answer requests from the old connection."""
+    """Fails when a proof that decided before a disconnect outlives it: `connect` may
+    reach another server or database, which that proof says nothing about."""
     world = KeeperWorld()
     monkeypatch.setattr(client, "query_one", world.query_one)
     monkeypatch.setattr(client, "execute", world.execute)

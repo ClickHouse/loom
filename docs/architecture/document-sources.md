@@ -1555,21 +1555,18 @@ answer.
 The proof a process began last also answers every request that arrives within 5 seconds
 of the latest request that proof was started for. A request that arrives after it
 decided takes that answer, absent or set, at once. One that arrives while it runs waits
-up to 1 second for it, then also joins a proof of its own and takes the first answer of
-the two that decides. `ensure` takes only a kept `set`: a kept absence still sends the
-write. A refused proof is not kept: a request that takes its refusal counts it as its
-first proof and waits for one more of its own, and a later request waits for a proof of
-its own as above.
+up to 1 second for it, then joins a proof of its own, which answers it: a stalled or
+slow proof costs it 1 second and a proof of its own. `ensure` takes only a kept `set`: a
+kept absence still sends the write. A refused proof is not kept: a request that takes
+its refusal counts it as its first proof and waits for one more of its own, and a later
+request waits for a proof of its own as above.
 
 With this window, the requests of a process start at most one proof in 5 seconds
 whatever their rate, and more only after a refused proof or one that runs past 1 second.
-A request that waits on a running proof is answered by whichever decides first, that
-proof or, from 1 second on, its own, which began later and wins when both have decided:
-a stalled proof costs it 1 second and a proof of its own, and a slow one no more than
-that proof takes. A process with the switch on writes the latch for its requests at most
-once in 5 seconds, a refused write aside, and on every heartbeat whatever it read. A
-proof that reads the latch absent sends five statements with two KeeperMap writes; the
-window bounds them per process.
+A process with the switch on writes the latch for its requests at most once in 5
+seconds, a refused write aside, and on every heartbeat whatever it read. A proof that
+reads the latch absent sends five statements with two KeeperMap writes; the window
+bounds them per process.
 
 A latch another process sets is read by every request that arrives 5 seconds or more
 after the write was acknowledged, and a latch the mirror-erase command deletes refuses
