@@ -4425,7 +4425,8 @@ async def test_the_sweep_reads_page_after_page(env, monkeypatch) -> None:
     await _index(TRUNK, repo, c1, ["src/widgets/reader.py"])
     mids = [await _remember(MEM, f"swept-{i}", f"`Reader.read_rows` note {i}") for i in range(3)]
     await _pass()
-    # The table-wide sweep can process an unlinkable row as it leaves this namespace.
+    # the table-wide sweep reads on past this namespace: seed an unlinkable row where it
+    # goes next
     adjacent = store.link_row(
         org=ORG,
         code_namespace=f"{TRUNK}--adjacent",
@@ -4450,12 +4451,12 @@ async def test_the_sweep_reads_page_after_page(env, monkeypatch) -> None:
     assert set(mids) <= {page[-1] for page in pages}
     assert after == tuple(str(adjacent[c]) for c in LINK_KEY)
     assert dropped == 1
-    left = await get_client().query_all(
+    left = await get_client().query_one(
         f"SELECT count() AS n FROM {store.TABLE} WHERE org = {{org:String}} "
         "AND code_namespace = {ns:String}",
         {"org": ORG, "ns": adjacent["code_namespace"]},
     )
-    assert left[0]["n"] == 0
+    assert left is not None and left["n"] == 0
 
 
 async def test_a_memory_stored_without_a_user_or_session_keeps_its_links_through_backfill(
