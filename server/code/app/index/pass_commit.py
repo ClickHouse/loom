@@ -315,15 +315,15 @@ async def _ingest_round_files(
         result.files_done += 1
         changed_paths.append(entry.path)
         if entry.status == "D":
-            file_stats.append(
-                await tombstone_file(
-                    reads,
-                    org,
-                    ns,
-                    path=entry.path,
-                    embedding_model=embedder.model_name,
-                )
+            stats = await tombstone_file(
+                reads,
+                org,
+                ns,
+                path=entry.path,
+                embedding_model=embedder.model_name,
             )
+            result.files_errored += int(bool(stats.error))
+            file_stats.append(stats)
             continue
         source = sources.get(entry.path)
         if entry.path in oversize:
@@ -356,6 +356,14 @@ async def _ingest_round_files(
                 denylist=denylist,
                 parsed=reads.parsed.get(entry.path),
             )
+        if (
+            (stats.excluded or stats.skipped)
+            and stats.error
+            and not stats.error.startswith("skipped: ")
+        ):
+            result.files_errored += 1
+            file_stats.append(stats)
+            continue
         if stats.excluded:
             result.files_excluded += 1
             continue

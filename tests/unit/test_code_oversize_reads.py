@@ -230,7 +230,7 @@ def test_a_commit_records_an_oversize_file_without_reading_it(tmp_path, monkeypa
 
     async def ingest_file(repo: Any, org: str, ns: str, *, path: str, **kw: Any) -> Any:
         ingested.append(path)
-        return SimpleNamespace(excluded="", skipped=True)
+        return ingest.FileIngestStats(path=path, skipped=True)
 
     repo = _StubRepo()
     result = CodeIngestResult()

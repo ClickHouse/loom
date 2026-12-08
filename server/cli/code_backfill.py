@@ -33,7 +33,13 @@ log = logging.getLogger("loom.cli.code")
 
 def _count_record(counters: dict[str, int], recorded: FileIngestStats | Literal[False]) -> None:
     """Count an oversize file's record as `_Run.one` counts an ingested file."""
-    key = "errors" if recorded is False else "excluded" if recorded.excluded else "files"
+    key = (
+        "errors"
+        if recorded is False or (recorded.excluded and recorded.error)
+        else "excluded"
+        if recorded.excluded
+        else "files"
+    )
     counters[key] = counters.get(key, 0) + 1
 
 
@@ -210,6 +216,10 @@ class _Run:
             except Exception as e:  # noqa: BLE001 — per-file, keep going
                 counters["errors"] += 1
                 print(f"  ! {path}: {type(e).__name__}: {e}", file=sys.stderr)
+                return
+            if stats.excluded and stats.error:
+                counters["errors"] += 1
+                print(f"  ! {path}: {stats.error}", file=sys.stderr)
                 return
             if stats.excluded:
                 counters["excluded"] = counters.get("excluded", 0) + 1
@@ -626,9 +636,11 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
     gone = sorted({path for path, _commit, _blob in live}.difference(tree))
     for path in gone:
         try:
-            await tombstone_file(
+            stats = await tombstone_file(
                 run.repo, run.org, run.ns, path=path, embedding_model=run.model_name
             )
+            if stats.error:
+                raise RuntimeError(stats.error)
         except Exception as e:  # noqa: BLE001 — per-file, keep going
             counters["errors"] += 1
             print(f"  ! retire {path}: {type(e).__name__}: {e}", file=sys.stderr)

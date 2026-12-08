@@ -508,15 +508,16 @@ async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[FileIng
     done: list[FileIngestStats] = []
     for path in paths:
         try:
-            done.append(
-                await tombstone_file(
-                    repo,
-                    cfg.org,
-                    cfg.namespace,
-                    path=path,
-                    embedding_model=get_embedder().model_name,
-                )
+            stats = await tombstone_file(
+                repo,
+                cfg.org,
+                cfg.namespace,
+                path=path,
+                embedding_model=get_embedder().model_name,
             )
+            if stats.error:
+                raise RuntimeError(stats.error)
+            done.append(stats)
         except Exception as e:  # noqa: BLE001 — one bad path must not stop the pass
             logger.warning("code_ingest: reconcile tombstone %s failed: %s", path, e)
     return done

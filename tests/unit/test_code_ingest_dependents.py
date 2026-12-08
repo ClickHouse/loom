@@ -72,6 +72,7 @@ def _edge(path: str, to: str, conf: float = 0.6, kind: str = "calls") -> dict[st
 class _Stats:
     def __init__(self, added=(), removed=(), ids=(), path=""):
         self.path = path
+        self.error = ""
         self.symbol_names_added = list(added)
         self.symbol_names_removed = list(removed)
         self.symbols_tombstoned_ids = list(ids)

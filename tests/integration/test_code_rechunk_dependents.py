@@ -415,6 +415,48 @@ async def test_cached_refusal_cleanup_flushes_before_removing_the_file_anchor(
     assert await repo.live_call_misses_for_path(cfg.org, cfg.namespace, second) == []
 
 
+@pytest.mark.parametrize("method", ["live_call_guards_for_path", "live_call_misses_for_path"])
+async def test_backfill_reports_cleanup_failure_and_retries_live_file_metadata(
+    env, monkeypatch, method
+):
+    from types import SimpleNamespace
+
+    from server.cli import code_backfill
+    from tests.integration.test_code_reconcile_dependents import _git
+
+    repo, cfg, work, embedder = env
+    path = "src/caller.cpp"
+    first = _commit(work, {path: b"namespace DB { int run() { return helper(); } }\n"})
+    await _index(repo, cfg, embedder, first, [path])
+    assert await _declined(repo, cfg, path)
+    _git(work, "rm", "-q", path)
+    _git(work, "commit", "-qm", "remove")
+    head = _commit_id(work)
+    run = SimpleNamespace(
+        repo=repo, org=cfg.org, ns=cfg.namespace, head=head, model_name=embedder.model_name
+    )
+    original = getattr(repo, method)
+    attempts = 0
+
+    async def read(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ConnectionError("temporary backfill cleanup failure")
+        return await original(*args, **kwargs)
+
+    counters = code_backfill.index_counters()
+    monkeypatch.setattr(repo, method, read)
+    await code_backfill._retire_gone(run, [], counters)
+    assert counters["errors"] == 1 and counters.get("retired", 0) == 0
+    assert await repo.live_files_for_path(cfg.org, cfg.namespace, path)
+    await code_backfill._retire_gone(run, [], counters)
+    assert counters["errors"] == 1 and counters["retired"] == 1
+    assert attempts == 2
+    assert await repo.live_files_for_path(cfg.org, cfg.namespace, path) == []
+    assert await _declined(repo, cfg, path) == []
+
+
 async def test_same_symbol_keys_with_a_changed_return_type_rebind_the_receiver(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
