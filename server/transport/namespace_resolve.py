@@ -249,7 +249,8 @@ def unknown_result(name: str, suggestions: list[str]) -> dict[str, Any]:
     hint = f"did you mean {' / '.join(repr(s) for s in suggestions)}? " if suggestions else ""
     msg = (
         f"no namespace {name!r}: no indexed repository or tracker record has that name. "
-        f"{hint}Omit `namespace` to use this checkout's repository, or pass one of those."
+        f"{hint}Pass one of those, or omit `namespace` on a code tool to use this checkout's"
+        " repository."
     )
     body = {"error": msg, "code": UNKNOWN_NAMESPACE, "namespace": name, "did_you_mean": suggestions}
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}

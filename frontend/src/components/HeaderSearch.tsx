@@ -144,12 +144,7 @@ export function HeaderSearch({
     (signal, live) => {
       if (!open || !identity) return;
       // No namespace picked: no documents, profile or memories to list (each op requires one).
-      if (!identity.namespace) {
-        setDocs([]);
-        setProfileSections([]);
-        setRecent([]);
-        return;
-      }
+      if (!identity.namespace) return;
       const key = `${identity.org}/${identity.namespace}`;
       if (catalogFor.current === key) return;
       catalogFor.current = key;

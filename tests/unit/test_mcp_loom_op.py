@@ -72,7 +72,7 @@ def test_help_lists_matching_ops_name_matches_first_and_never_a_hidden_one() -> 
     listed = {r["op"] for r in mcp_op.catalog("", limit=1000)["ops"]}
     assert listed and not (listed & _MCP_HIDDEN_OPS)
     flaky = next(r for r in mcp_op.catalog("tracker.flaky")["ops"])
-    assert flaky["required"] == ["test_name"] and flaky["purpose"]
+    assert flaky["required"] == ["namespace", "test_name"] and flaky["purpose"]
 
 
 def test_loom_op_runs_the_target_through_the_listed_tool_path(
