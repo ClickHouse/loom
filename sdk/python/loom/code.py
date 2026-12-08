@@ -976,7 +976,10 @@ class CodeClient:
 
     async def repos(self, *, org: str = "") -> list[dict[str, Any]]:
         """Every configured repo@branch entry the token can read (one code
-        namespace each). Unreadable entries are omitted, not 403'd."""
+        namespace each), and a request-only row (`readable: false`) for each the
+        server lets the caller ask to join or adopt, and for each with an active
+        directory row where the caller holds a grant or request; the others are
+        omitted, not 403'd."""
         r = await self._agent.transport.post("/v1/code.repos", {"org": org})
         return list(r.get("repos") or [])
 

@@ -168,8 +168,9 @@ async def test_a_restricted_namespace_answers_a_stranger_as_an_absent_one(
 
 
 # (namespace, kind, visibility, join_policy, requires_approval, classification): seven
-# shapes restricted by the directory row, two by the repository config alone
-# (`_CONFIG_RESTRICTED`), and two that are not restricted.
+# shapes restricted by the directory row, three by the repository config alone
+# (`_CONFIG_RESTRICTED`, one over a row that is not a repository's), and two that are not
+# restricted.
 _SHAPES = [
     ("mem-r", "memory", "public", "approval", 0, "restricted"),
     ("code-r-approval", "code", "private", "approval", 0, "restricted"),
@@ -180,10 +181,11 @@ _SHAPES = [
     ("code-r-closed", "code", "private", "closed", 0, "restricted"),
     ("code-config-open", "code", "private", "open", 0, "standard"),
     ("code-config-approval", "code", "private", "approval", 0, "standard"),
+    ("mem-config-approval", "memory", "public", "approval", 0, "standard"),
     ("code-plain", "code", "private", "open", 0, "standard"),
     ("mem-public", "memory", "public", "inherit", 0, "standard"),
 ]
-_CONFIG_RESTRICTED = {"code-config-open", "code-config-approval"}
+_CONFIG_RESTRICTED = {"code-config-open", "code-config-approval", "mem-config-approval"}
 
 
 def test_browse_lists_a_restricted_namespace_exactly_where_the_join_takes_a_stranger(
@@ -592,6 +594,24 @@ async def test_a_repository_its_config_restricts_answers_a_stranger_as_an_absent
     with pytest.raises(NotFoundError) as absent:
         await ns.handle_namespace_join(_join("viewer"))
     assert str(hidden.value) == str(absent.value)
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_config_restriction_over_a_memory_row_answers_a_stranger_as_an_absent_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A repository's request path is a `code` directory row's: on a memory row the config
+    restricts, `approval` takes no stranger's request, as on a restricted memory row."""
+    import server.identity.app.namespace_membership as ns
+    from server.core.errors import NotFoundError
+
+    ch = wire_join(
+        monkeypatch, directory_row(kind="memory", join_policy="approval", classification="standard")
+    )
+    monkeypatch.setattr(ns, "config_classification", lambda *_: "restricted")
+    with pytest.raises(NotFoundError):
+        await ns.handle_namespace_join(_join("viewer"))
     assert ch.inserted == []
 
 
