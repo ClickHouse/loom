@@ -578,8 +578,8 @@ flush never fails a request; a crash loses the queue.
 - **No search reads a vector-similarity (HNSW) index.** Search is a `cosineDistance` scan
   over the rows the identity predicates leave: exact, or codes first and rescored where
   codes-first reads (below) apply. The bytes a read scans therefore grow with namespace
-  size, not corpus size. One table, `chunk_vectors`, declares such an index; no statement
-  inserts into it and no search reads it.
+  size, not corpus size. One table, `chunk_vectors`, declares such an index; writes fill
+  it for a namespace whose method is `hnsw` and no search reads it.
   [Where there is a vector index, and why not elsewhere](#where-there-is-a-vector-index-and-why-not-elsewhere)
   has its layout and the measurements.
 - **Quantized codes.** On ClickHouse 26.8+, a fresh install creates the vector columns of
@@ -628,9 +628,11 @@ version, over the two lower-case text columns, the chunk keys and `dated_at`.
 
 One table declares a `vector_similarity` index: `chunk_vectors`, the index table for
 document vectors. A row is a chunk's key, its identity columns and a copy of its vector
-from `chunks`. No statement inserts into the table and no search reads it, so it is
-empty and every document search reads `chunks`. The memory, code and conversation tables have no vector index, for
-the four measured reasons that follow the layout.
+from `chunks`. A write inserts a chunk's row there when the namespace's document vector
+search method is `hnsw` ([the index row is written first](#the-index-row-is-written-first)).
+No namespace has that method unless a row of `chunk_vector_state` says so, and no search
+reads the table: every document search reads `chunks`. The memory, code and conversation
+tables have no vector index, for the four measured reasons that follow the layout.
 
 **A table of its own.** A part of `chunks` holds many namespaces, so a namespace read
 there is a primary-key filter that removes rows of the part, and ClickHouse then scans
@@ -697,6 +699,93 @@ therefore drops whole partitions ([Deletes and mutations](#deletes-and-mutations
 the publication of an embedding rebuild the table is truncated and its index is declared
 for the active model's width
 ([provider reconfiguration](provider-reconfiguration.md#publication-primitives)).
+
+### The index row is written first
+
+An index is only as good as its completeness: a live chunk with no row in
+`chunk_vectors` is a chunk no index search can find, and nothing in an answer would say
+so. The rule is therefore on the write side. For a namespace whose method is `hnsw`,
+every statement that makes a chunk live writes the chunk's index row before it
+(`server/knowledge/app/chunk_writes.py`):
+
+| What makes a chunk live                                             | Its index rows, written first                                                               |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| a batch insert (`knowledge.add`, `upsert`, `bulk_add`, an ingest)   | one insert of the batch's rows of the serving document model at its width                   |
+| a move's copy into the namespace                                    | one `INSERT INTO loom.chunk_vectors SELECT … FROM loom.chunks` over the rows the copy reads |
+| a restore, which deletes the supersession rows of a retired version | one `INSERT … SELECT` of the version's rows the index lacks; run again, it inserts nothing  |
+
+`tests/unit/test_chunk_insert_sites.py` lists every such statement under `server/` and
+fails on one that is not reached through that module.
+
+**A failed index insert fails the write**, before `chunks` holds anything, with a
+retryable 503 (`BACKEND_UNAVAILABLE`): "The namespace's vector index could not be
+written. Retry, or set the namespace's document vector search method to brute_force." A
+write that went on without its index row would leave a live chunk out of the index. A
+chunk statement that fails after its index insert leaves an index row with no live
+chunk. Retiring and deleting chunks write nothing to the table, so it holds such rows
+anyway, and a reader of the table checks each row against `chunks`.
+
+**The insert builds no graph.** Every insert into the table carries
+`materialize_skip_indexes_on_insert = 0`. ClickHouse then writes the part without its
+skip indexes, builds them when a merge rewrites the part, and searches a part without a
+graph exactly. On ClickHouse 26.4 and 26.11, 200 rows of 3,072-wide vectors inserted
+with the setting made a part with 0 bytes of index, and the merge of two such parts
+made one with a graph; the same insert without the setting made a part with its graph.
+The index insert is thus the same kind of statement as the chunk insert beside it. Rows
+of another model, or of another width than the serving model's, get no index row:
+ClickHouse refuses a whole insert that carries a vector of another width, and a
+partition holds one model.
+
+**The state table.** `chunk_vector_state` (`ReplacingMergeTree(written_at)`, sorted by
+`(org, namespace, slot)`) holds at most three rows per namespace:
+
+| Slot     | Says                                                                   | Written by                                                                                               |
+| -------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `method` | `brute_force` or `hnsw`                                                | no statement of the server                                                                               |
+| `reset`  | the index must be built again from an empty partition, with the reason | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication |
+| `build`  | what the index build did, and when its last fill statement started     | no statement of the server                                                                               |
+
+Each slot has one kind of writer, so no writer overwrites another's fact, and
+`tests/unit/test_vector_index_state.py` holds the list of callers. `written_at` is
+ClickHouse's clock: it is the row's version and the one clock every comparison reads.
+Every state row is written by an `INSERT … SELECT` that names `now64(3)`. A row left to
+the column's default is dropped when the same fact is written a second time: the table
+deduplicates identical inserted blocks, and on 26.4 and 26.11, of three identical
+inserts that left `written_at` to its default one row landed, and of three that
+selected `now64(3)` all three did. The method
+is not a column of `namespaces`: many writers insert whole rows there, and a build one
+release behind would write the column back to its default.
+
+A process reads an org's state rows with one `FINAL` statement and keeps them 30 s
+(`server/knowledge/app/vector_index_state.py`), so a write to a namespace with no method
+costs a dictionary lookup and the unchanged chunk insert. The state is rows in
+ClickHouse; a process that loses its cache reads them again. A state that cannot be
+read means no index: the writer writes no index row. Two processes whose caches differ
+in age disagree about a changed method for at most 30 s, and a write that started under
+the older cache ends within the write time limit (`LOOM_CH_TIMEOUT_WRITE_S`, 60 s by
+default). A chunk written in the 90 s after a method row changes can therefore lack its
+index row under the defaults, and one written later cannot: an index is whole only once
+the chunks of that window have been copied into it.
+
+**A reset, not a row delete, is how an erasure reaches the index.** The
+`chunk_vectors.drop` step of a user erasure, for each namespace it drops, writes a
+`reset`, waits until no statement that copies chunks into the index can still commit,
+drops the partitions and writes a second `reset`. Such a fill statement runs at most
+120 s, and a `build` row records when the last one started (`fill_started_at` in its
+`detail`), so the wait is what is left of 120 s since then, computed by ClickHouse from
+its own clock, and nothing when no `build` row holds a fill start of the last two
+minutes. A fill statement that read a chunk before the erasure reached `chunks`
+therefore cannot commit after the drop, and a build that overlapped the drop names an
+older `reset` than the newest. The first `reset` says the drop is to come and
+the second that it is done: a saga that stopped between them finds the namespace by the
+first when it resumes. No other request is written over a drop that is to come: the
+statement leaves the namespace out, since the erasure's second `reset` is later than
+any it would have written. A namespace erasure waits and drops the same way and then
+deletes the namespace's state rows. A write, a move or a restore that an erasure
+overtook deletes or retires its chunks and writes a `reset` for its namespace, because
+its index rows went in first. A reset removes nothing `chunks` does not still hold. The
+publication of an embedding rebuild writes a `reset` for every namespace whose method is
+`hnsw`, after it empties the table.
 
 A `vector_similarity` index is one HNSW graph per part. It does not fit the reads of the
 memory, code and conversation tables, for four reasons. Unless a paragraph says otherwise, the figures come from ClickHouse 26.9
@@ -907,7 +996,12 @@ with `purge=true`, stale vector caches, runner state, and the supersession rows
   is a hash of the partition's values; the step checks that every id it read is
   hexadecimal before it drops any, and binds each as a parameter. Each statement carries
   `max_partition_size_to_drop = 0`, so a partition above the server's size limit
-  (50 GB by default) is dropped all the same.
+  (50 GB by default) is dropped all the same. A namespace erasure then removes the
+  namespace's rows of `chunk_vector_state` with a lightweight `DELETE FROM` under
+  `(org, namespace)`, tagged and waited on as the saga's other deletes are
+  (`delete_chunk_vector_state_by_namespace`): the rows leave every read at once, and a
+  method row written for the namespace afterwards is read
+  ([the index row is written first](#the-index-row-is-written-first)).
 
 - **`skill.delete`** removes the text an administrator asked to remove with one
   `ALTER TABLE loom.skills DELETE`, scoped to one org, namespace and name, for the rows

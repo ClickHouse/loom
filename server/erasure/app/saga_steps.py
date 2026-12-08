@@ -6,6 +6,7 @@ each."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -31,7 +32,9 @@ from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store.mutations import current_saga, namespaces_of, purge_scope, recorded
 from server.knowledge.app import mirrors as knowledge_mirrors
+from server.knowledge.app import vector_index_state
 from server.knowledge.app.sources import retire_sources_of
+from server.knowledge.domain.vector_index import DROP_DONE, DROP_PENDING, RESET_ERASURE
 from server.memory.app import run_feedback
 from server.memory.app.code_links import queue_lease
 from server.workers.registry import DEADLINE_CAP_SECONDS
@@ -328,6 +331,57 @@ async def _step_erase_blobs_by_ns(org: str, namespace: _NS) -> int:
     return n
 
 
+_INDEX_RESET_ACTOR = "process:erasure"
+_Sleep = Callable[[float], Awaitable[None]]
+
+
+async def _wait_out_fill(org: str, namespaces: Sequence[str], sleep: _Sleep) -> None:
+    """Wait until no fill statement of these namespaces' index builds can still commit:
+    one that read a chunk before `chunks.supersede` ended would write its vector back
+    after the drop. Nothing, unless a build filled inside the statement's time limit."""
+    wait_s = await vector_index_state.fill_wait_seconds(org, namespaces)
+    if wait_s > 0:
+        await sleep(wait_s)
+
+
+async def _step_drop_chunk_vectors_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The whole index of every namespace that holds a vector of the user, asked to be
+    built again before the drop and after it. The first request stops the build's
+    fill and marks the drop as to come; the second makes a build that overlapped the
+    drop one no search may use. A saga that stopped between the two finds its
+    namespaces by the first request when it resumes."""
+    namespaces = sorted(
+        {
+            *await chunk_vector_steps.namespaces_of_user(org, user_id),
+            *await vector_index_state.pending_drops(org),
+        }
+    )
+    if not namespaces:
+        return 0
+    await vector_index_state.request_reset(
+        org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_PENDING
+    )
+    await _wait_out_fill(org, namespaces, sleep)
+    dropped = await chunk_vector_steps.drop_partitions_by_namespace(org, namespaces)
+    await vector_index_state.request_reset(
+        org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_DONE
+    )
+    return dropped
+
+
+async def _step_drop_chunk_vectors_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's whole index, after the same wait, then its index state: no
+    method row is left to say the erased namespace has an index."""
+    await _wait_out_fill(org, namespaces_of(namespace), sleep)
+    dropped = await chunk_vector_steps.drop_partitions_by_namespace(org, namespace)
+    await ledger_steps.delete_chunk_vector_state_by_namespace(org, namespace)
+    return dropped
+
+
 UserStep = tuple[str, Callable[[str, str], Awaitable[int]]]
 NamespaceStep = tuple[str, Callable[[str, _NS], Awaitable[int]]]
 
@@ -447,7 +501,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("chunks.supersede", memory_steps.supersede_chunks_by_user),
     # The index table's partitions of every namespace that holds a row of the user,
     # after the chunks they are copies of.
-    ("chunk_vectors.drop", chunk_vector_steps.drop_partitions_by_user),
+    ("chunk_vectors.drop", _step_drop_chunk_vectors_by_user),
     ("documents.tombstone", _step_tombstone_documents_by_user),
     # The user as a principal (`user:<user_id>`): what a grant, a group or the
     # tree still says about them.
@@ -510,7 +564,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # The chunk supersede hides the RAG-projected text; documents.tombstone then
     # deletes the original blob bytes and tombstones the whole-document rows.
     ("chunks.supersede", memory_steps.supersede_chunks_by_namespace),
-    ("chunk_vectors.drop", chunk_vector_steps.drop_partitions_by_namespace),
+    ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     ("documents.tombstone", _step_tombstone_documents_by_ns),
     *_LATE_STEPS_NS,
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),

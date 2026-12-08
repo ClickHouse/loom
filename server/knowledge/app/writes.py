@@ -44,6 +44,7 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeBulkEntry,
     _KnowledgeBulkEntryResult,
 )
+from server.knowledge.app import chunk_writes
 from server.knowledge.domain import access_list, source_fields
 from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
 from server.knowledge.domain.sources import (
@@ -145,7 +146,8 @@ async def _drop_own_chunks(
     this write inserted, embedded with `embedding_model`) serve no published version and
     go before the error answers: retired, by rows that also cover chunks of an insert
     still to land, and deleted when an erasure removed the document the write was built
-    from, so its text and author do not outlive the erasure."""
+    from, so its text and author do not outlive the erasure. The namespace's vector
+    index, which took the write's rows first, is then asked to be built again."""
     from server.knowledge.store import chunks as knowledge_repo
 
     if isinstance(refusal, DocumentErased):  # first, and whatever the retirement does
@@ -153,6 +155,7 @@ async def _drop_own_chunks(
             await knowledge_repo.delete_versions(org, namespace, own)
         except Exception as e:  # noqa: BLE001 — the write's own error is the answer, not this
             log.warning("knowledge write: its erased chunks stay: %s", error_summary(e))
+        await chunk_writes.reset_after_erasure(org, namespace)
     try:
         await knowledge_repo.retire_versions(
             org, namespace, own, embedding_models=[embedding_model], when=now
@@ -544,7 +547,7 @@ async def handle_knowledge_upsert(
     try:
         async with commit_guard() if commit_guard is not None else nullcontext():
             # Inside the cleanup: a chunk insert that timed out may land later.
-            await knowledge_repo.insert_chunks(rows)
+            await chunk_writes.insert_chunks(rows)
             # Written over the version read (the caller's, when it built the input): under
             # the Postgres authority a write of the source that committed since refuses
             # this one (`pg_documents.HeadMoved`).
@@ -702,8 +705,6 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     )
     original = await _resolve_blob(input, _original_of(prior, author), uploader=uploader)
 
-    from server.knowledge.store import chunks as knowledge_repo
-
     doc_row, rows, version = await _prepare_document_add_rows(
         input,
         author=author,
@@ -721,7 +722,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     try:
         # Inside the cleanup: a chunk insert that timed out may land later.
         with traced("ch.insert.chunks", table="loom.chunks", chunk_count=len(rows)):
-            await knowledge_repo.insert_chunks(rows)
+            await chunk_writes.insert_chunks(rows)
         with traced("ch.insert.documents", table="loom.documents"):
             await documents_repo.insert_one(
                 doc_row,
@@ -1262,7 +1263,7 @@ async def handle_knowledge_bulk_add(
     replaced = {uri: d for uri, d in priors.items() if uri in written}
     try:
         # Inside the cleanup: a chunk insert that timed out may land later.
-        await knowledge_repo.insert_chunks(chunk_rows)
+        await chunk_writes.insert_chunks(chunk_rows)
         await documents_repo.insert_many(
             doc_rows,
             over={uri: d.version for uri, d in replaced.items()},
