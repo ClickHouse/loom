@@ -66,61 +66,61 @@ def _memory_row(
 # The namespace `n`: four pending proposals, and beside them every row a listing leaves
 # out. `lesson_deploy` holds an older version with another value, so a fetch that read
 # the key and not the located version would answer the wrong text.
-_MEMORY = (
+_INSERT_MEMORY = (
     "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
     "memory_key, memory_type, value, status, sensitivity, actor, content_sha256, tags, "
     "conflict_with, created_at, version, tombstoned_at) VALUES "
-    + ", ".join(
-        [
-            _memory_row(
-                _DEPLOY,
-                "lesson_deploy",
-                "an earlier draft",
-                user="u",
-                session="s1",
-                created="2026-01-05 00:00:00",
-                version=2,
-            ),
-            _memory_row(
-                _DEPLOY,
-                "lesson_deploy",
-                "deploy on Tuesday",
-                user="u",
-                session="s1",
-                tags=("deploy", "ops"),
-                conflict_with=(_MINE, _THEIRS),
-                created="2026-01-05 00:00:00",
-                version=3,
-            ),
-            _memory_row(
-                _SECRET,
-                "lesson_secret",
-                "door code 4412",
-                sensitivity="high",
-                actor="process:session_contrast",
-                created="2026-01-04 00:00:00",
-            ),
-            _memory_row(
-                _TEA,
-                "fact_tea",
-                '"likes tea"',
-                agent="b",
-                user="v",
-                session="s9",
-                kind="fact",
-                actor="human:bob",
-                created="2026-01-03 00:00:00",
-            ),
-            _memory_row(_LONG, "lesson_long", _LONG_VALUE, created="2026-01-02 00:00:00"),
-            _memory_row(_MINE, "mine", "decided", user="u", session="s1", status="active"),
-            _memory_row(_THEIRS, "theirs", "decided", user="v", session="s9", status="active"),
-            _memory_row(_GONE, "lesson_gone", "deleted", tombstoned=True),
-            _memory_row(_ELSEWHERE, "lesson_elsewhere", "another namespace", ns="n2"),
-            _memory_row(_REJECTED, "lesson_rejected", "turned down", status="rejected"),
-            _memory_row(_ACCEPTED, "lesson_accepted", "on trial"),
-            _memory_row(_ACCEPTED, "lesson_accepted", "accepted", status="active", version=2),
-        ]
-    )
+)
+_MEMORY = _INSERT_MEMORY + ", ".join(
+    [
+        _memory_row(
+            _DEPLOY,
+            "lesson_deploy",
+            "an earlier draft",
+            user="u",
+            session="s1",
+            created="2026-01-05 00:00:00",
+            version=2,
+        ),
+        _memory_row(
+            _DEPLOY,
+            "lesson_deploy",
+            "deploy on Tuesday",
+            user="u",
+            session="s1",
+            tags=("deploy", "ops"),
+            conflict_with=(_MINE, _THEIRS),
+            created="2026-01-05 00:00:00",
+            version=3,
+        ),
+        _memory_row(
+            _SECRET,
+            "lesson_secret",
+            "door code 4412",
+            sensitivity="high",
+            actor="process:session_contrast",
+            created="2026-01-04 00:00:00",
+        ),
+        _memory_row(
+            _TEA,
+            "fact_tea",
+            '"likes tea"',
+            agent="b",
+            user="v",
+            session="s9",
+            kind="fact",
+            actor="human:bob",
+            created="2026-01-03 00:00:00",
+        ),
+        _memory_row(_LONG, "lesson_long", _LONG_VALUE, created="2026-01-02 00:00:00"),
+        _memory_row(_MINE, "mine", "decided", user="u", session="s1", status="active"),
+        _memory_row(_THEIRS, "theirs", "decided", user="v", session="s9", status="active"),
+        _memory_row(_GONE, "lesson_gone", "deleted", tombstoned=True),
+        _memory_row(_ELSEWHERE, "lesson_elsewhere", "another namespace", ns="n2"),
+        _memory_row(_REJECTED, "lesson_rejected", "turned down", status="rejected"),
+        _memory_row(_ACCEPTED, "lesson_accepted", "on trial"),
+        _memory_row(_ACCEPTED, "lesson_accepted", "accepted", status="active", version=2),
+    ]
 )
 
 
@@ -536,18 +536,15 @@ async def test_order_oldest_lists_the_longest_waiting_first(
 
 # The namespace `ties`: proposals of one `created_at` second, whose versions are not in
 # the order of their keys, and two of them at one version.
-_TIES = "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, " + (
-    "memory_key, memory_type, value, status, sensitivity, actor, content_sha256, tags, "
-    "conflict_with, created_at, version, tombstoned_at) VALUES "
-    + ", ".join(
-        _memory_row(mid, key, "a tie", ns="ties", created="2026-01-07 00:00:00", version=v)
-        for mid, key, v in (
-            (_DEPLOY, "a", 2),
-            (_SECRET, "b", 1),
-            (_TEA, "c", 3),
-            (_MINE, "d", 4),
-            (_LONG, "e", 4),
-        )
+_TIES = _INSERT_MEMORY + ", ".join(
+    _memory_row(mid, key, "a tie", ns="ties", created="2026-01-07 00:00:00", version=v)
+    for mid, key, v in (
+        ("00000000-0000-0000-0000-000000000101", "a", 2),
+        ("00000000-0000-0000-0000-000000000102", "b", 1),
+        ("00000000-0000-0000-0000-000000000103", "c", 3),
+        # One version: "e", stored after "d", has the lower id, so it comes first.
+        ("00000000-0000-0000-0000-000000000105", "d", 4),
+        ("00000000-0000-0000-0000-000000000104", "e", 4),
     )
 )
 
