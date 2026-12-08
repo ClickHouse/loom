@@ -172,8 +172,9 @@ _CUT = re.compile(r"…\[(?:truncated|\d+ chars elided)\]")
 _COMMENT = re.compile(rf"(?<!\\\n)^[ \t]*#(?:.*?(?={_CUT.pattern})|.*\n?)", re.M)
 # A comment after a command on its line (`cd repo  # git stash was dropped`), with the
 # quoted text it is not in, which is kept: a `#` in quoted text opens no comment. To the
-# stash reader its words are no stash command and no runner.
-_TRAILING = re.compile(rf"({_QUOTED.pattern})|(?<=\s)#.*")
+# stash reader its words are no stash command and no runner. Like a comment line, it
+# ends at a cut mark, which stays with the kept end of the command.
+_TRAILING = re.compile(rf"({_QUOTED.pattern})|(?<=\s)#(?:.*?(?={_CUT.pattern})|.*)")
 _FAILED = re.compile(
     r"\b[1-9]\d* (?:failed|failing|failures?|errors?|exceptions?)\b"
     r"|^\s*(?:FAILED|FAIL|not ok|--- FAIL)\b"

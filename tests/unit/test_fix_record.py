@@ -1716,6 +1716,10 @@ def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -
             [_run(_PASS), _run(_PASS, kept)],
         ):
             assert fix_record.session_activity([_edit(), *steps]) is None, kept
+    # A comment after a command ends at the cut mark too: the stash kept after the mark
+    # is read, and the run under it has no verdict.
+    after = "cd repo  # compare …[900 chars elided] git stash -q\npytest -q tests\ngit stash pop"
+    assert fix_record.session_activity([_edit(), _run(_PASS, after)]) is None
 
 
 _AT = datetime(2024, 1, 1, 10, 0, 5)
