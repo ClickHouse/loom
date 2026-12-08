@@ -692,6 +692,30 @@ describe("a link's namespace", () => {
     expect(savedDefault()).toBe(false);
   });
 
+  it("lands a platform admin's second boot on a saved pick the first one reached, asking nothing again", async () => {
+    // StrictMode's second boot: the first boot's namespace.get row is already stored.
+    localStorage.setItem("loom_namespace_v1", "group-b-shared");
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["PLATFORM_ADMIN"] },
+      reachedNamespaces: [
+        {
+          namespace: "group-b-shared",
+          role: "jwt",
+          kind: "memory",
+          visibility: "private",
+          description: "",
+          joined_at: null,
+          is_new: false,
+        },
+      ],
+    });
+    serve(MINE, ["PLATFORM_ADMIN"]);
+    render(<App />);
+    await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === "group-b-shared"));
+    expect(useStore.getState().identity?.namespace).toBe("group-b-shared");
+    expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
+  });
+
   it("lands a platform admin on a saved pick its request to join waits on, asking namespace.get nothing", async () => {
     localStorage.setItem("loom_namespace_v1", "group-c-shared");
     serve(

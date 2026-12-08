@@ -185,10 +185,13 @@ describe("HeaderSearch", () => {
       { namespace: "coffee-team", visibility: "private", description: "", role: "writer", status: "active" },
     ] as never[];
     const posted: string[] = [];
+    let reads = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        posted.push(String(input));
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("namespace.list_mine")) reads++;
+        if (url.includes("me/set-default-namespace")) posted.push(JSON.parse(String(init?.body)).namespace);
         // A fresh list_mine decides whether a platform admin's pick is the server default.
         return new Response(JSON.stringify({ rows: listed }), { headers: { "Content-Type": "application/json" } });
       }),
@@ -220,11 +223,14 @@ describe("HeaderSearch", () => {
     };
     await jumpTo("coffee-ops");
     expect(localStorage.getItem("loom_namespace_v1")).toBe("coffee-ops");
-    expect(posted.some((url) => url.includes("me/set-default-namespace"))).toBe(false);
+    // Once its list_mine has answered, nothing was posted for it.
+    await waitFor(() => expect(reads).toBe(1));
+    await act(async () => {});
+    expect(posted).toEqual([]);
     // A namespace list_mine names is the server default too.
     await jumpTo("coffee-team");
     expect(localStorage.getItem("loom_namespace_v1")).toBe("coffee-team");
-    await waitFor(() => expect(posted.some((url) => url.includes("me/set-default-namespace"))).toBe(true));
+    await waitFor(() => expect(posted).toEqual(["coffee-team"]));
   });
 
   it("offers no collection as a namespace to jump to", async () => {

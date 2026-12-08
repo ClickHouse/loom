@@ -483,8 +483,10 @@ export default function App() {
             (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),
             () => false,
           );
-          mine = useStore.getState().myNamespaces ?? mine;
         }
+        // With the rows platform reach added, this boot's or an earlier one's (StrictMode's
+        // second boot finds them stored and asks nothing).
+        mine = useStore.getState().myNamespaces ?? mine;
         // A Library link to a collection is the collection's: one its namespace denies the
         // reader still opens, on the reader's own namespace, and the Library reads the
         // collection only if collection.list names it.

@@ -1233,6 +1233,9 @@ routes serve the dashboard; they are not an integration surface.
   that name no namespace, keeps the last pick saved there. Whether a claim or grant names
   it is read from `namespace.list_mine` as the pick is made. Staying on a link's namespace
   after the question about unsent work saves the pick made before the switch, if any.
+  When that question or a tracker's Back puts back a namespace that is not saved
+  server-side (a link's namespace with no earlier pick, or a platform admin's namespace no
+  claim or grant names), the server-side default stays on the namespace switched to.
 - A token whose namespaces claim is `*` reads namespaces the picker does not list; without
   the platform admin role, a link to one of those opens the page that says the account has
   no access. A platform admin's link reads `namespace.get` first (above).

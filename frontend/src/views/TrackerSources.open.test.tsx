@@ -19,7 +19,7 @@ vi.mock("../api", async (importOriginal) => ({
   postDefaultNamespace: vi.fn(),
   listMine: vi.fn(async () => []),
 }));
-import { forgetSavedNamespace, postDefaultNamespace, setSavedNamespace } from "../api";
+import { forgetSavedNamespace, listMine, postDefaultNamespace, setSavedNamespace } from "../api";
 
 const ns: TrackerSourceNamespace = {
   namespace: "tracker-clickhouse",
@@ -112,8 +112,11 @@ describe("opening a tracker source", () => {
       whoami: { authenticated: true, subject: "ada", org: "dev", namespaces: [], roles: ["PLATFORM_ADMIN"] },
     });
     localStorage.setItem("loom_namespace_v1", "code-loom");
+    // Open saves the tracker namespace in this browser, as the real save does.
+    vi.mocked(setSavedNamespace).mockImplementationOnce((saved) => localStorage.setItem("loom_namespace_v1", saved));
     const first = renderHook(() => useRecordActions("dev", async () => {}));
     act(() => first.result.current.open(ns));
+    expect(localStorage.getItem("loom_namespace_v1")).toBe("tracker-clickhouse");
     first.unmount();
     await act(async () => {
       history.back();
@@ -125,6 +128,7 @@ describe("opening a tracker source", () => {
     await act(async () => {});
     expect(vi.mocked(setSavedNamespace).mock.calls).toEqual([["tracker-clickhouse"]]);
     expect(localStorage.getItem("loom_namespace_v1")).toBe("code-loom");
+    expect(listMine).toHaveBeenCalledWith("dev");
     expect(postDefaultNamespace).not.toHaveBeenCalled();
   });
 
