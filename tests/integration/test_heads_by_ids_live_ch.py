@@ -87,22 +87,19 @@ async def test_a_batch_answers_each_id_as_a_read_of_it_alone(
     def seen(heads: dict[str, Any]) -> dict[str, tuple[str, str, int]]:
         return {mid: (h.session_id, h.memory_key, h.version) for mid, h in heads.items()}
 
-    assert (
-        seen(batch)
-        == seen(alone)
-        == {
-            revised: ("-", "revised", 2),
-            plain: ("-", "plain", 1),
-            other_session: ("s", "plain", 3),
-            taker: ("-", "taken", 2),
-            expired: ("-", "expired", 1),
-        }
-    )
+    assert batch == alone
+    assert seen(batch) == {
+        revised: ("-", "revised", 2),
+        plain: ("-", "plain", 1),
+        other_session: ("s", "plain", 3),
+        taker: ("-", "taken", 2),
+        expired: ("-", "expired", 1),
+    }
 
 
 async def test_an_id_under_two_keys_answers_its_newer_head(ch_client: Any, ch: Any) -> None:
     """A restore can leave one id under two keys; the batch answers the newer head, and
-    `get_by_id` one of the two."""
+    `get_by_id` one of the two. The newer is the key a scan finds second."""
     if pg.enabled():
         pytest.skip("exercises the ClickHouse authority")
     org = unique_org("headsids")
@@ -110,14 +107,14 @@ async def test_an_id_under_two_keys_answers_its_newer_head(ch_client: Any, ch: A
     ch_client.insert(
         "loom.memory",
         [
-            [org, "n", "a", "-", "-", "old", "semantic", "old", 4, mid, None, None, ""],
-            [org, "n", "a", "-", "s", "restored", "semantic", "restored", 2, mid, None, None, ""],
+            [org, "n", "a", "-", "-", "old", "semantic", "old", 2, mid, None, None, ""],
+            [org, "n", "a", "-", "s", "restored", "semantic", "restored", 4, mid, None, None, ""],
         ],
         column_names=_COLUMNS,
     )
     batch = await reads.heads_by_ids(org, "n", [mid], ch=ch, strong=True)
-    assert (batch[mid].memory_key, batch[mid].version) == ("old", 4)
+    assert (batch[mid].memory_key, batch[mid].version) == ("restored", 4)
     alone = await reads.get_by_id(
         mid, org=org, namespace="n", ch=ch, scope=WHOLE_NAMESPACE, strong=True
     )
-    assert alone is not None and (alone.memory_key, alone.version) in {("old", 4), ("restored", 2)}
+    assert alone is not None and (alone.memory_key, alone.version) in {("old", 2), ("restored", 4)}

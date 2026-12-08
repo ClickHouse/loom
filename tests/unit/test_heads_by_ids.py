@@ -10,10 +10,12 @@ from typing import Any
 
 import pytest
 
+from server.core.ch_params import chunks
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import conflicts
 from server.memory.store import lifecycle, reads
 from server.settings import settings
-from tests.unit.memory_store import sort_key
+from tests.unit.memory_store import heads_from, sort_key
 
 _COLUMNS = ("agent", "user_id", "session_id", "memory_key")
 
@@ -49,10 +51,12 @@ class _Memory:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
         self.statements: list[str] = []
+        self.params: list[dict[str, Any]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
         self.statements.append(sql)
         p = params or {}
+        self.params.append(p)
         if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql:
             assert "AND org = {org:String} AND namespace = {ns:String}" in sql, "unscoped"
             ids = set(p["ids"])
@@ -133,6 +137,31 @@ async def test_strong_reads_without_sequential_consistency_when_read_your_writes
     heads = await reads.heads_by_ids("o", "n", [mid], ch=ch, strong=True)
     assert list(heads) == [mid] and len(ch.statements) == 2
     assert not any("select_sequential_consistency" in sql for sql in ch.statements)
+
+
+async def test_more_ids_than_one_field_holds_are_read_a_slice_at_a_time() -> None:
+    ids = _ids(4000)
+    ch = _Memory([_row(mid, f"k{i}", 1) for i, mid in enumerate(ids)])
+    heads = await reads.heads_by_ids("o", "n", ids, ch=ch)
+    assert sorted(heads) == ids
+    assert len(ch.statements) > 2
+    for p in ch.params:
+        bound = p["ids"] if "ids" in p else p["keys"]
+        assert len(list(chunks(bound))) == 1
+
+
+async def test_heads_from_reads_each_id_alone_over_the_whole_namespace() -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+    (mid, missing) = _ids(2)
+
+    async def get_by_id(memory_id: str, **kw: Any) -> str | None:
+        calls.append((memory_id, kw))
+        return "head" if memory_id == mid else None
+
+    heads = await heads_from(get_by_id)("o", "n", [mid, missing], ch="ch", strong=True)
+    assert heads == {mid: "head"}
+    want = {"org": "o", "namespace": "n", "ch": "ch", "scope": WHOLE_NAMESPACE, "strong": True}
+    assert calls == [(mid, want), (missing, want)]
 
 
 async def test_no_uuid_to_read_sends_no_statement() -> None:

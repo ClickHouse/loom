@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cache
@@ -332,12 +333,19 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     return recorded
 
 
-def heads_from(get_by_id: Any) -> Any:
+def heads_from(
+    get_by_id: Callable[..., Awaitable[Any]],
+) -> Callable[..., Awaitable[dict[str, Any]]]:
     """`heads_by_ids` answered by a per-id `get_by_id` fake: each id read alone over the
     whole namespace, the ones found keyed by the id given."""
 
     async def heads_by_ids(
-        org: str, namespace: str, memory_ids: Any, *, ch: Any = None, strong: bool = False
+        org: str,
+        namespace: str,
+        memory_ids: Sequence[str],
+        *,
+        ch: Any = None,
+        strong: bool = False,
     ) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for mid in memory_ids:
