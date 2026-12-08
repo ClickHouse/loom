@@ -3771,6 +3771,7 @@ type Correction struct {
 	PlanItems     *int64                      `json:"plan_items,omitempty"`
 	AppliedItems  *int64                      `json:"applied_items,omitempty"`
 	Outcomes      *[]CorrectionOutcome        `json:"outcomes,omitempty"`
+	Reports       *[]CorrectionReportLine     `json:"reports,omitempty"`
 	CostUsd       *float64                    `json:"cost_usd,omitempty"`
 	Limits        CorrectionLimits            `json:"limits"`
 	Inputs        *[]CorrectionInput          `json:"inputs,omitempty"`
@@ -3959,6 +3960,15 @@ type CorrectionPlanTargetServed struct {
 	UserID        *string `json:"user_id,omitempty"`
 	SessionID     *string `json:"session_id,omitempty"`
 	GraphDigest   *string `json:"graph_digest,omitempty"`
+}
+
+// CorrectionReportLine is a model used by Loom operations.
+type CorrectionReportLine struct {
+	ReportID           string  `json:"report_id"`
+	State              string  `json:"state"`
+	ResolutionRevision *string `json:"resolution_revision,omitempty"`
+	Reason             *string `json:"reason,omitempty"`
+	Item               *string `json:"item,omitempty"`
 }
 
 // CorrectionStage is a model used by Loom operations.
@@ -5931,12 +5941,13 @@ type KnowledgeCorrectionsApplyInput struct {
 
 // KnowledgeCorrectionsApplyOutput is the response from knowledge.corrections.apply.
 type KnowledgeCorrectionsApplyOutput struct {
-	IgnoredArgs *[]string            `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string   `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                `json:"mirrored,omitempty"`
-	Degraded    *[]string            `json:"degraded,omitempty"`
-	Correction  Correction           `json:"correction"`
-	Outcomes    *[]CorrectionOutcome `json:"outcomes,omitempty"`
+	IgnoredArgs *[]string               `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string      `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                   `json:"mirrored,omitempty"`
+	Degraded    *[]string               `json:"degraded,omitempty"`
+	Correction  Correction              `json:"correction"`
+	Outcomes    *[]CorrectionOutcome    `json:"outcomes,omitempty"`
+	Reports     *[]CorrectionReportLine `json:"reports,omitempty"`
 }
 
 // KnowledgeCorrectionsCancelInput is the request to knowledge.corrections.cancel.

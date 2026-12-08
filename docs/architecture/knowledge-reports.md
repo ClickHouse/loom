@@ -280,6 +280,14 @@ which is checked before the target is read, a stale `expected_version` is a 409 
 missing report a 404. This `reason` is not the op's `reason` field, which holds the
 maintainer's words.
 
+An accepted [correction plan](corrections.md#reports) resolves each report it names
+through this same update, as the reviewer who accepted it: a report about a memory row
+on the revision the plan's item published, and a report with no target by a reference to
+the row the plan added. Every rule above applies, so a resolution the rules refuse leaves
+the report open and the plan's line holds the refusal's code. A report someone resolved
+or dismissed meanwhile is left as it is. A plan resolves no report on a document: such a
+report is resolved or dismissed here, by a maintainer.
+
 Whether a resolve needs a revision or a reference is known only once the report is read,
 so these rules run under the report's claim, after the report is read and
 `expected_version` is checked. A resolve of a report id the namespace does not hold is a

@@ -26891,6 +26891,30 @@ pub struct CorrectionOutcome {
     pub under_test: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CorrectionReportLineState {
+    #[serde(rename = "resolved")]
+    Resolved,
+    #[serde(rename = "dismissed")]
+    Dismissed,
+    #[serde(rename = "open")]
+    Open,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CorrectionReportLine {
+    pub report_id: String,
+    pub state: CorrectionReportLineState,
+    #[serde(default = "default_correction_report_line_resolution_revision")]
+    pub resolution_revision: String,
+    #[serde(default = "default_correction_report_line_reason")]
+    pub reason: String,
+    #[serde(default = "default_correction_report_line_item")]
+    pub item: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CorrectionLimits {
@@ -27087,6 +27111,8 @@ pub struct Correction {
     pub applied_items: Integer,
     #[serde(default = "default_correction_outcomes")]
     pub outcomes: Vec<CorrectionOutcome>,
+    #[serde(default = "default_correction_reports")]
+    pub reports: Vec<CorrectionReportLine>,
     #[serde(default = "default_correction_cost_usd")]
     pub cost_usd: f64,
     pub limits: CorrectionLimits,
@@ -27110,6 +27136,8 @@ pub struct KnowledgeCorrectionsApplyOutput {
     pub correction: Correction,
     #[serde(default = "default_knowledge_corrections_apply_output_outcomes")]
     pub outcomes: Vec<CorrectionOutcome>,
+    #[serde(default = "default_knowledge_corrections_apply_output_reports")]
+    pub reports: Vec<CorrectionReportLine>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76348,6 +76376,18 @@ fn default_correction_outcome_under_test() -> bool {
 fn default_correction_outcomes() -> Vec<CorrectionOutcome> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_correction_report_line_resolution_revision() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_report_line_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_report_line_item() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_correction_reports() -> Vec<CorrectionReportLine> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_correction_cost_usd() -> f64 {
     serde_json::from_str("0").expect("schema default")
 }
@@ -76433,6 +76473,9 @@ fn default_correction_action_reasons() -> std::collections::HashMap<String, Stri
     serde_json::from_str("{}").expect("schema default")
 }
 fn default_knowledge_corrections_apply_output_outcomes() -> Vec<CorrectionOutcome> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_corrections_apply_output_reports() -> Vec<CorrectionReportLine> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_corrections_get_output_correction() -> Option<Correction> {
