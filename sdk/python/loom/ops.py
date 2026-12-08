@@ -21011,7 +21011,7 @@ class NamespaceRegisterCategoryBody(TypedDict, total=False):
 class NamespaceRegisterCategoryOutput(TypedDict, total=False):
     category_id: Required[str]
     embedded: Required[bool]
-    written: NotRequired[bool]
+    written: NotRequired[Optional[bool]]
 
 
 class NamespaceRegisterOntologyInput(TypedDict, total=False):

@@ -177,7 +177,9 @@ class NamespaceClient:
         `if_match_sha256` to refuse that (`PreconditionFailed`, 409) unless what
         you read still holds: `"absent"` for no live category of the name, or the
         SHA-256 of the description you read; the result's `written` is false when
-        the category already held this description and summary.
+        the category already held this description and summary. A result with no
+        `written` key comes from a server that does not check `if_match_sha256`:
+        it replaced the category and names the field in `ignored_args`.
         """
         payload = {
             "org": self._agent.org,

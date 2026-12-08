@@ -11251,7 +11251,7 @@ type NamespaceRegisterCategoryOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	CategoryID  string             `json:"category_id"`
 	Embedded    bool               `json:"embedded"`
-	Written     *bool              `json:"written,omitempty"`
+	Written     Optional[bool]     `json:"written,omitempty"`
 }
 
 // NamespaceRegisterInput is the request to namespace.register.

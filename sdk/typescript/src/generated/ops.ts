@@ -10245,7 +10245,7 @@ export interface NamespaceRegisterCategoryInput {
 export interface NamespaceRegisterCategoryOutput {
   category_id: string;
   embedded: boolean;
-  written?: boolean;
+  written?: boolean | null;
 }
 
 export interface NamespaceRegisterOntologyInput {

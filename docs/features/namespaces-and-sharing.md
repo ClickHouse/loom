@@ -630,6 +630,13 @@ name, so of two guarded registers of one name one writes. A register that does n
 the claim within 5 seconds answers 503 `OVERLOADED` and wrote nothing; the op is not
 idempotent, so the answer carries `retryable: false`, and sending it again is safe.
 
+Every answer of a server that checks `if_match_sha256` carries `written`: `true` when a
+row was written, `false` when none was. A server that does not check the field replaces
+the category, names `if_match_sha256` in `ignored_args` and answers without `written`,
+so a guarded caller treats a write as checked only when `written` is present. A missing
+`written` is `None` in the Rust client, an unset `Optional` in the Go client, `undefined`
+in the TypeScript client, and no `written` key in the Python and Ruby results.
+
 Category search compares only vectors from the query's embedding model with the same
 dimension as the query vector. After changing models, or after a register that answered
 `embedded: false`, register the category again without `if_match_sha256` to make it

@@ -87,9 +87,10 @@ class NamespaceRegisterCategoryOutput(BaseModel):
     # False when the embedder failed: the category is stored but `search_categories`
     # never returns it.
     embedded: bool
-    # False when the call wrote no row: a guarded call whose description and summary the
-    # live category already holds.
-    written: bool = True
+    # True when the call wrote a row; false when the live category already holds a guarded
+    # call's description and summary; absent when the server that answered does not check
+    # `if_match_sha256`.
+    written: bool | None = None
 
 
 class NamespaceListCategoriesInput(BaseModel):

@@ -414,7 +414,7 @@ Register a category in a namespace.
 | --- | --- | --- |
 | `category_id` | `str` | Stable 32-hex id derived from org, namespace and name; the live category's when nothing was written. |
 | `embedded` | `bool` | False when the embedder failed: the category is stored but `search_categories` never returns it. |
-| `written` | `bool` | False when the call wrote no row: a guarded call whose description and summary the live category already holds. |
+| `written` | `bool \| None` | True when the call wrote a row; false when the live category already holds a guarded call's description and summary; absent when the server that answered does not check `if_match_sha256`. |
 
 ## `namespace.register_ontology`
 

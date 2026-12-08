@@ -391,7 +391,9 @@ async def handle_namespace_register_category(
         "tombstoned_at": None,
     }
     unwritten = await write_category(row, ch=ch, check=check if guarded else None)
-    return unwritten or NamespaceRegisterCategoryOutput(category_id=cat_id, embedded=embedded)
+    return unwritten or NamespaceRegisterCategoryOutput(
+        category_id=cat_id, embedded=embedded, written=True
+    )
 
 
 async def _category_item_counts(org: str, namespace: str) -> dict[str, int]:

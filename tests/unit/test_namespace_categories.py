@@ -285,6 +285,41 @@ def test_an_unguarded_register_takes_the_lease_and_reads_no_category(
     assert out.written is True and ch.inserted[0]["description"] == "mine"
 
 
+def test_an_answer_that_omits_written_does_not_read_as_a_checked_write() -> None:
+    """A server that does not check `if_match_sha256` answers without `written`. Fails
+    when the wire model gives that answer a value: a generated client then decodes it as
+    the answer of a checked write."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    model = OPERATIONS_BY_NAME["namespace.register_category"].output_model
+    unchecked = model.model_validate({"category_id": "c", "embedded": True})
+    assert unchecked.written is None
+    assert model.model_json_schema()["properties"]["written"]["default"] is None
+
+
+@pytest.mark.parametrize(
+    ("live", "guard", "written"),
+    [
+        (None, "", True),
+        ("invoices", "", True),
+        (None, "absent", True),
+        ("invoices", _sha("invoices"), True),
+        ("mine", "absent", False),
+        ("mine", _sha("another"), False),
+    ],
+    ids=["create", "replace", "absent", "hash", "absent-same-text", "hash-same-text"],
+)
+def test_every_answer_of_this_build_says_whether_it_wrote(
+    ch: _CH, live: str | None, guard: str, written: bool
+) -> None:
+    if live is not None:
+        ch.stored.append(_stored(live, ""))
+    out = _register(description="mine", if_match_sha256=guard)
+    assert out.written is written
+    assert out.model_dump(mode="json")["written"] is written
+    assert len(ch.inserted) == int(written)
+
+
 def test_a_guarded_register_lands_over_a_head_stamped_ahead_of_the_clock(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

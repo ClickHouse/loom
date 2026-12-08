@@ -7219,7 +7219,7 @@ fn namespace_register_category() {
     assert!(encoded.is_object());
     assert_eq!(
         encoded["written"],
-        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.register_category:written"
     );
 }

@@ -55474,7 +55474,7 @@ pub struct NamespaceRegisterCategoryOutput {
     pub category_id: String,
     pub embedded: bool,
     #[serde(default = "default_namespace_register_category_output_written")]
-    pub written: bool,
+    pub written: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78534,8 +78534,8 @@ fn default_ontology_entry_cardinality() -> String {
 fn default_namespace_register_output_visibility() -> NamespaceRegisterOutputVisibility {
     serde_json::from_str("\"private\"").expect("schema default")
 }
-fn default_namespace_register_category_output_written() -> bool {
-    serde_json::from_str("true").expect("schema default")
+fn default_namespace_register_category_output_written() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_restore_output_publication_pending() -> bool {
     serde_json::from_str("false").expect("schema default")
