@@ -8651,19 +8651,21 @@ class CodeRepoRemoveOutput(TypedDict, total=False):
 
 
 class CodeRepoRemoveAllInput(TypedDict, total=False):
-    "Retire a repository: every branch of it the caller administers, in one call."
+    "Retire the branches of a repository named in `namespaces`, in one call. `namespace`"
 
     org: Required[str]
     namespace: Required[str]
     confirm: NotRequired[str]
+    namespaces: Required[list[str]]
 
 
 class CodeRepoRemoveAllBody(TypedDict, total=False):
-    "Retire a repository: every branch of it the caller administers, in one call."
+    "Retire the branches of a repository named in `namespaces`, in one call. `namespace`"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     confirm: NotRequired[str]
+    namespaces: Required[list[str]]
 
 
 class CodeRepoRemoveAllOutput(TypedDict, total=False):

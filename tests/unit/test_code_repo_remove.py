@@ -784,15 +784,21 @@ def widgets(plane, monkeypatch):
     return plane
 
 
+WIDGETS = ["code-widgets", "code-widgets-1-2", "code-widgets-26-1"]
+
+
+def _remove_all(namespaces: list[str] = WIDGETS, **kw: str) -> CodeRepoRemoveAllInput:
+    args = {"org": ORG, "namespace": "code-widgets", "confirm": "acme/widgets", **kw}
+    return CodeRepoRemoveAllInput(**args, namespaces=namespaces)
+
+
 def _erased(plane) -> list[str]:
     return [json.loads(req.scope_value)["namespaces"][0] for req in plane.sagas]
 
 
 @pytest.mark.asyncio
 async def test_remove_all_retires_every_branch_however_it_was_added(widgets) -> None:
-    out = await admin.handle_code_repo_remove_all(
-        CodeRepoRemoveAllInput(org=ORG, namespace="code-widgets", confirm="acme/widgets")
-    )
+    out = await admin.handle_code_repo_remove_all(_remove_all())
     assert out.repo == "acme/widgets" and out.refused == []
     # The page's branch order (release branches newest first), the named branch last,
     # so a retry still finds the repository by it.
@@ -813,25 +819,38 @@ async def test_remove_all_retires_every_branch_however_it_was_added(widgets) -> 
 @pytest.mark.asyncio
 async def test_remove_all_needs_the_repository_name(widgets) -> None:
     with pytest.raises(ValidationError) as ei:
-        await admin.handle_code_repo_remove_all(
-            CodeRepoRemoveAllInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
-        )
+        await admin.handle_code_repo_remove_all(_remove_all(confirm="code-widgets"))
     assert ei.value.to_detail()["code"] == "CONFIRM_REQUIRED"
     assert widgets.sagas == [] and widgets.inserted == []
 
 
 @pytest.mark.asyncio
-async def test_remove_all_leaves_a_branch_the_caller_does_not_administer_unnamed(
+async def test_remove_all_answers_a_branch_the_caller_does_not_administer_as_missing(
     widgets,
 ) -> None:
     widgets.allowed = {"code-widgets", "code-widgets-26-1"}
-    out = await admin.handle_code_repo_remove_all(
-        CodeRepoRemoveAllInput(org=ORG, namespace="code-widgets", confirm="acme/widgets")
-    )
+    out = await admin.handle_code_repo_remove_all(_remove_all([*WIDGETS, "code-clickhouse"]))
     assert [r.namespace for r in out.removed] == ["code-widgets-26-1", "code-widgets"]
-    # Answered as missing: neither retired nor reported.
-    assert out.refused == [] and "code-widgets-1-2" not in out.model_dump_json()
+    # Not retired, and answered as a namespace that is no branch of the repository is.
+    assert [r.model_dump() for r in out.refused] == [
+        {
+            "namespace": ns,
+            "branch": "",
+            "code": "NOT_A_REPO",
+            "message": f"{ns} is not a branch index of acme/widgets",
+        }
+        for ns in ("code-clickhouse", "code-widgets-1-2")
+    ]
     assert _erased(widgets) == ["code-widgets-26-1", "code-widgets"]
+
+
+@pytest.mark.asyncio
+async def test_remove_all_retires_only_the_branches_it_was_given(widgets) -> None:
+    """The caller may administer more branches than the confirmation named (an org admin
+    holds no grant on a colleague's branch): only the named ones are erased."""
+    out = await admin.handle_code_repo_remove_all(_remove_all(["code-widgets"]))
+    assert [r.namespace for r in out.removed] == ["code-widgets"] and out.refused == []
+    assert _erased(widgets) == ["code-widgets"]
 
 
 @pytest.mark.asyncio
@@ -842,9 +861,7 @@ async def test_remove_all_refuses_before_any_write_when_a_role_cannot_be_verifie
 
     widgets.allowed = {"?"}
     with pytest.raises(BackendUnavailableError):
-        await admin.handle_code_repo_remove_all(
-            CodeRepoRemoveAllInput(org=ORG, namespace="code-widgets", confirm="acme/widgets")
-        )
+        await admin.handle_code_repo_remove_all(_remove_all())
     assert widgets.sagas == [] and widgets.inserted == [] and widgets.executed == []
 
 
@@ -860,9 +877,7 @@ async def test_remove_all_reports_a_branch_it_could_not_retire(widgets, monkeypa
         return await real(org, namespace)
 
     monkeypatch.setattr(knowledge_sources, "deactivate_namespace_sources", _sources)
-    out = await admin.handle_code_repo_remove_all(
-        CodeRepoRemoveAllInput(org=ORG, namespace="code-widgets", confirm="acme/widgets")
-    )
+    out = await admin.handle_code_repo_remove_all(_remove_all())
     assert [r.namespace for r in out.removed] == ["code-widgets-26-1", "code-widgets"]
     [refused] = out.refused
     assert (refused.namespace, refused.branch, refused.code) == (
@@ -882,7 +897,7 @@ async def test_remove_all_reports_a_configured_branch_with_self_service_off(
     # No registry is read, so the page's branches are not listed at all.
     monkeypatch.setattr(settings, "code_self_service_enabled", False)
     out = await admin.handle_code_repo_remove_all(
-        CodeRepoRemoveAllInput(org=ORG, namespace="code-widgets-26-1", confirm="acme/widgets")
+        _remove_all(["code-widgets-26-1"], namespace="code-widgets-26-1")
     )
     assert out.removed == []
     assert [(r.namespace, r.code) for r in out.refused] == [
@@ -937,7 +952,9 @@ async def test_an_operator_entry_on_a_shared_namespace_is_refused(plane, monkeyp
 
 def test_the_remove_all_audit_row_names_what_it_retired_and_refused() -> None:
     subject = admin.repo_remove_all_audit_subject(
-        CodeRepoRemoveAllInput(org=ORG, namespace="code-w", confirm="acme/w"),
+        CodeRepoRemoveAllInput(
+            org=ORG, namespace="code-w", confirm="acme/w", namespaces=["code-w", "code-w-1-2"]
+        ),
         {
             "org": ORG,
             "repo": "acme/w",
@@ -949,6 +966,7 @@ def test_the_remove_all_audit_row_names_what_it_retired_and_refused() -> None:
         "org": ORG,
         "namespace": "code-w",
         "confirm": "acme/w",
+        "namespaces": ["code-w", "code-w-1-2"],
         "removed": ["code-w-1-2", "code-w"],
         "refused": ["code-w-26-1"],
     }
@@ -966,9 +984,7 @@ async def test_remove_all_reports_a_configured_branch_on_a_shared_namespace(
         return await real(sql, params)
 
     monkeypatch.setattr(widgets, "query_one", _query_one)
-    out = await admin.handle_code_repo_remove_all(
-        CodeRepoRemoveAllInput(org=ORG, namespace="code-widgets", confirm="acme/widgets")
-    )
+    out = await admin.handle_code_repo_remove_all(_remove_all())
     assert [r.namespace for r in out.removed] == ["code-widgets-1-2", "code-widgets"]
     assert [(r.namespace, r.code) for r in out.refused] == [
         ("code-widgets-26-1", "REPO_NAMESPACE_SHARED")

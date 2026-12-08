@@ -14739,18 +14739,15 @@ pub struct CodeRepoRemoveAllInput {
         deserialize_with = "present_value"
     )]
     pub confirm: Option<String>,
-}
-impl Default for CodeRepoRemoveAllInput {
-    fn default() -> Self {
-        Self::new()
-    }
+    pub namespaces: Vec<String>,
 }
 impl CodeRepoRemoveAllInput {
-    pub fn new() -> Self {
+    pub fn new(namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
             org: None,
             namespace: None,
             confirm: None,
+            namespaces: namespaces.into_iter().map(Into::into).collect(),
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {

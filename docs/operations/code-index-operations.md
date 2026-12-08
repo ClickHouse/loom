@@ -1383,11 +1383,12 @@ has a gold question set; it is never run in CI, whose embedder is fake
   deleted when no other branch uses it. An operator-configured entry is retired the same
   way and stays retired on every replica while `LOOM_CODE_REPOS_JSON` lists it; remove
   the entry there. With self-service off it is refused with `REPO_FROM_CONFIG`. **Retire
-  every branch…** (`code.repo.remove_all`) retires each branch the maintainer
-  administers and lists any it could not. With `LOOM_CODE_INTEL_ENABLED=false` the page
-  cannot list repositories, but `code.repo.remove` (over HTTP, MCP or the SDK) and
-  `code.repo.remove_all` (over HTTP or the SDK) are still served; the other replicas
-  then sweep their copy of the mirror only once code intelligence is on again.
+  every branch…** (`code.repo.remove_all`) retires each branch its confirmation names
+  that the maintainer administers, and lists any it could not. With
+  `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
+  `code.repo.remove` (over HTTP, MCP or the SDK) and `code.repo.remove_all` (over HTTP
+  or the SDK) are still served; the other replicas then sweep their copy of the mirror
+  only once code intelligence is on again.
 - **Erase an index.** `erasure.request` with `scope_type = namespace` on a code namespace
   also purges indexed content and the `git_head` watermark. An active self-service
   entry can bootstrap again; an operator-configured entry needs a full

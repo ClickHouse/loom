@@ -177,17 +177,19 @@ export interface CodeRepoRemoveAllResult {
   removed: CodeRepoRemoveResult[];
   refused: CodeRepoRemoveRefused[];
 }
-/** A maintainer retires every branch of a repository they administer, in one call;
- *  `namespace` is any of its branches and `repo` confirms the repository. */
+/** A maintainer retires the branches of a repository their confirmation named, in one
+ *  call; `namespace` is any of its branches, `repo` confirms the repository and
+ *  `namespaces` are the branch indexes to retire, nothing else. */
 export async function removeCodeRepoAll(
   org: string,
   namespace: string,
   repo: string,
+  namespaces: readonly string[],
 ): Promise<CodeRepoRemoveAllResult> {
   // One retirement per branch, each starting an erasure: past the 60 s default.
   return post<CodeRepoRemoveAllResult>(
     "/v1/code.repo.remove_all",
-    { org, namespace, confirm: repo },
+    { org, namespace, confirm: repo, namespaces },
     AbortSignal.timeout(LONG_CALL_MS),
   );
 }

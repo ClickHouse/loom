@@ -376,15 +376,19 @@ class CodeRepoRemoveOutput(BaseModel):
 
 
 class CodeRepoRemoveAllInput(BaseModel):
-    """Retire a repository: every branch of it the caller administers, in one call.
-    `namespace` is any branch's index (the ADMIN gate is checked on it, then on each
-    branch); `confirm` must equal the repository's name as `code.repos` lists it. A branch
-    the caller does not administer is left alone and not named."""
+    """Retire the branches of a repository named in `namespaces`, in one call. `namespace`
+    is any branch's index (the ADMIN gate is checked on it, then on each branch);
+    `confirm` must equal the repository's name as `code.repos` lists it. A listed
+    namespace that is not a branch of the repository, or that the caller does not
+    administer, is reported in `refused` as NOT_A_REPO; an unlisted branch is left
+    alone."""
 
     org: str
     namespace: str
     # Must equal the repository (`owner/name`), or the call is refused with CONFIRM_REQUIRED.
     confirm: str = ""
+    # The branch indexes to retire, as the confirmation named them; nothing else is retired.
+    namespaces: list[str] = Field(min_length=1, max_length=64)
 
 
 class CodeRepoRemoveRefused(BaseModel):
@@ -402,7 +406,7 @@ class CodeRepoRemoveAllOutput(BaseModel):
     repo: str
     # One entry per retired branch, as `code.repo.remove` answers it.
     removed: list[CodeRepoRemoveOutput] = Field(default_factory=list)
-    # The branches the caller administers that were not retired, or not wholly, with why.
+    # The listed namespaces that were not retired, or not wholly, with why.
     refused: list[CodeRepoRemoveRefused] = Field(default_factory=list)
 
 

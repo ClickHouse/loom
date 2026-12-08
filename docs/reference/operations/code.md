@@ -1365,7 +1365,7 @@ Retire a repository index.
 
 ## `code.repo.remove_all`
 
-Retire a repository: every branch of it the caller administers, in one call.
+Retire the branches of a repository named in `namespaces`, in one call.
 
 `POST /v1/code.repo.remove_all` · not served over MCP · role `admin` · idempotent · audited
 
@@ -1374,13 +1374,14 @@ Retire a repository: every branch of it the caller administers, in one call.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `confirm` | `str` | `''` | Must equal the repository (`owner/name`), or the call is refused with CONFIRM_REQUIRED. |
+| `namespaces` | `list[str]` | required | The branch indexes to retire, as the confirmation named them; nothing else is retired. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `repo` | `str` | The retired repository's owner/name. |
 | `removed` | `list[CodeRepoRemoveOutput]` | One entry per retired branch, as `code.repo.remove` answers it. |
-| `refused` | `list[CodeRepoRemoveRefused]` | The branches the caller administers that were not retired, or not wholly, with why. |
+| `refused` | `list[CodeRepoRemoveRefused]` | The listed namespaces that were not retired, or not wholly, with why. |
 
 ## `code.repo.set_access`
 

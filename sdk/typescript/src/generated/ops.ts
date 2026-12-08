@@ -1630,6 +1630,7 @@ export interface CodeRepoRemoveAllInput {
   org: string;
   namespace: string;
   confirm?: string;
+  namespaces: string[];
 }
 
 export interface CodeRepoRemoveRefused {

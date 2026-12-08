@@ -127,7 +127,9 @@ describe("AccessTab's Retire every branch", () => {
     );
     await screen.findByRole("region", { name: "Waiting for approval" });
     fireEvent.click(screen.getByRole("button", { name: "Retire every branch…" }));
-    await vi.waitFor(() => expect(removeCodeRepoAll).toHaveBeenCalledWith("dev", "code-app", "acme/app"));
+    await vi.waitFor(() =>
+      expect(removeCodeRepoAll).toHaveBeenCalledWith("dev", "code-app", "acme/app", ["code-app", "code-app-1-2"]),
+    );
     const message = confirmAction.mock.calls[0][0].message;
     expect(message).toContain("code-app (main), code-app-1-2 (1.2).");
     expect(message).not.toContain("code-app-1-1");

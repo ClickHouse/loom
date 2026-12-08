@@ -12717,7 +12717,8 @@ fn code_repo_remove() {
 #[test]
 fn code_repo_remove_all() {
     let value: clickhouse_loom::CodeRepoRemoveAllInput =
-        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"namespaces\":[]}")
+            .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::CodeRepoRemoveAllOutput =

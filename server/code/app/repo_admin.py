@@ -549,13 +549,14 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
 
 
 async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepoRemoveAllOutput:
-    """A maintainer retires a repository with every branch of it they administer, in one
+    """A maintainer retires the branches of a repository their confirmation named, in one
     call. The transport's ADMIN gate on `namespace` (any branch) is who may call, and
-    `confirm` must equal the repository's name. ADMIN is checked again on each branch's
-    namespace: a branch the caller lacks it on is left alone and not named, as for a
-    missing one, and an unverifiable check refuses the whole call before anything is
-    retired. A branch that cannot be retired is reported in `refused`; the others are
-    retired all the same. The named branch goes last, so a retry still has its anchor."""
+    `confirm` must equal the repository's name. Only the listed `namespaces` are retired,
+    so the call erases no more than the confirmation showed. ADMIN is checked again on
+    each listed branch: one the caller lacks it on is answered NOT_A_REPO, as a namespace
+    that is no branch of the repository is, and an unverifiable check refuses the whole
+    call before anything is retired. Every listed namespace ends in `removed` or
+    `refused`. The named branch goes last, so a retry still has its anchor."""
     from server.code.domain.index.repos import repo_for_namespace, repo_members
     from server.operations.base import Role
 
@@ -569,8 +570,11 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
             f"type the repository ({cfg.repo}) in `confirm` to retire every branch of it",
             code="CONFIRM_REQUIRED",
         )
+    listed = set(input.namespaces)
     mine: list[Any] = []
     for branch in repo_members(input.org, cfg.repo):
+        if branch.namespace not in listed:
+            continue
         reach = await authz.row_reach(input.org, branch.namespace, Role.ADMIN)
         if reach is None:
             raise BackendUnavailableError("admin access to every branch could not be verified")
@@ -578,6 +582,16 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
             mine.append(branch)
     mine.sort(key=lambda b: b.namespace == input.namespace)
     out = CodeRepoRemoveAllOutput(org=input.org, repo=cfg.repo)
+    # A listed namespace the caller cannot administer reads as one that is no branch.
+    for ns in sorted(listed - {b.namespace for b in mine}):
+        out.refused.append(
+            CodeRepoRemoveRefused(
+                namespace=ns,
+                branch="",
+                code="NOT_A_REPO",
+                message=f"{ns} is not a branch index of {cfg.repo}",
+            )
+        )
     for branch in mine:
         try:
             await _require_retirable(branch)

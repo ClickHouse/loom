@@ -78,7 +78,7 @@ chunks carry a vector; until then `code.search` answers lexically
 | `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                       |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))           |
 | `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                 |
-| `code.repo.remove_all`      | admin  | retire every branch of a repository you administer; `confirm` must equal the repository                                                                   |
+| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                            |
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
@@ -170,14 +170,16 @@ Rules:
   that had no directory row of its own are not told apart. Retiring the entry of
   `LOOM_CODE_NAMESPACE` also ends that default: a code call that names no namespace is
   refused with `DEFAULT_NAMESPACE_REFUSED`.
-- `code.repo.remove_all` retires a repository with every branch of it the caller
-  administers, in one call: `namespace` is any branch's index and `confirm` is the
-  repository's name. ADMIN is checked on each branch's namespace; a branch the caller
-  does not administer is left alone and not named, and a role that cannot be verified
-  refuses the call before anything is retired. A branch that cannot be retired is
-  listed in `refused` with the code `code.repo.remove` would answer, and the others are
-  retired. The dashboard offers it as **Remove repository…** in the repository's menu and
-  **Retire every branch…** on the Access tab; its confirmation names every namespace.
+- `code.repo.remove_all` retires the branches of a repository listed in `namespaces`, in
+  one call: `namespace` is any branch's index and `confirm` is the repository's name. No
+  unlisted branch is retired. ADMIN is checked on each listed branch's namespace; one
+  the caller does not administer is listed in `refused` as `NOT_A_REPO`, as a namespace
+  that is no branch of the repository is, and a role that cannot be verified refuses the
+  call before anything is retired. A branch that cannot be retired is listed in
+  `refused` with the code `code.repo.remove` would answer, and the others are retired.
+  The dashboard offers it as **Remove repository…** in the repository's menu and
+  **Retire every branch…** on the Access tab, and sends the namespaces its confirmation
+  names.
 - Adding the repository again from the page re-indexes it from scratch under the
   namespace the page derives for the repository and branch. When that is the retired
   namespace, the retirement ends there; an entry retired under another name stays

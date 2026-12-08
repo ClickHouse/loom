@@ -2149,9 +2149,10 @@ type CodeRepoRemoteBranchesOutput struct {
 
 // CodeRepoRemoveAllInput is the request to code.repo.remove_all.
 type CodeRepoRemoveAllInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Confirm   *string `json:"confirm,omitempty"`
+	Org        string   `json:"org"`
+	Namespace  string   `json:"namespace"`
+	Confirm    *string  `json:"confirm,omitempty"`
+	Namespaces []string `json:"namespaces"`
 }
 
 // CodeRepoRemoveAllOutput is the response from code.repo.remove_all.

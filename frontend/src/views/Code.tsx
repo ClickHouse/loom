@@ -545,7 +545,12 @@ function RepositoriesHome({
     });
     if (!ok) return;
     try {
-      const out = await removeCodeRepoAll(anchor.org, anchor.namespace, anchor.repo);
+      const out = await removeCodeRepoAll(
+        anchor.org,
+        anchor.namespace,
+        anchor.repo,
+        mine.map((b) => b.namespace),
+      );
       toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
       onChanged();
     } catch (e) {
@@ -3747,7 +3752,12 @@ export function AccessTab({
                   if (!ok) return;
                   setBusy("retire");
                   try {
-                    const out = await removeCodeRepoAll(id.org, id.namespace, repoRow.repo);
+                    const out = await removeCodeRepoAll(
+                      id.org,
+                      id.namespace,
+                      repoRow.repo,
+                      retirable.map((b) => b.namespace),
+                    );
                     toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
                     // The page leaves only an index that is gone; otherwise it re-reads its siblings.
                     if (out.removed.some((r) => r.namespace === id.namespace)) onRetired?.();

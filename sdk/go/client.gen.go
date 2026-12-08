@@ -5007,9 +5007,7 @@ func (s CodeService) RepoRemove(ctx context.Context, opts ...Option[CodeRepoRemo
 }
 
 // RepoRemoveAll calls code.repo.remove_all.
-// Use WithInput to supply additional request fields.
-func (s CodeService) RepoRemoveAll(ctx context.Context, opts ...Option[CodeRepoRemoveAllInput]) (*CodeRepoRemoveAllOutput, error) {
-	in := applyOptions(opts)
+func (s CodeService) RepoRemoveAll(ctx context.Context, in CodeRepoRemoveAllInput) (*CodeRepoRemoveAllOutput, error) {
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
