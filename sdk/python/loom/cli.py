@@ -26,7 +26,9 @@ a revision or a whole skill, `loom skill pull` writes a published skill to a fol
 `loom skill status` compares such folders with the server (`loom skill --help`).
 
 `loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`
-proposes each new match (`loom copy-rule --help`).
+proposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent
+that the rule runs unattended at the revision previewed, and `loom copy-rule list`
+prints a namespace's rules with their schedules (`loom copy-rule --help`).
 
 `loom proposals list` prints a namespace's pending proposals, `loom proposals show`
 prints one whole with the hash of that read, and `loom proposals accept` and
@@ -441,7 +443,8 @@ def run(args: argparse.Namespace) -> int:
         elif args.cmd == "skill":
             return cli_skill.run(args, _server(args))
         elif args.cmd == "copy-rule":
-            print(cli_copy_rule.run(args, _server(args)))
+            if out := cli_copy_rule.run(args, _server(args)):
+                print(out)
         elif args.cmd == "proposals":
             return cli_proposals.run(args, _server(args))
         elif args.cmd == "history":

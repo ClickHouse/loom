@@ -457,6 +457,39 @@ describe("Health tabs", () => {
     ).toBe(false);
     useStore.setState({ myNamespaces: null });
   });
+
+  it("the keys a rollback of one namespace holds leave the Repairs tab when the namespace is switched", async () => {
+    as(["VIEWER"]);
+    useStore.setState({
+      myNamespaces: [
+        { namespace: "team-a", role: "admin", visibility: "private", description: "", joined_at: "", is_new: false },
+        { namespace: "team-b", role: "admin", visibility: "private", description: "", joined_at: "", is_new: false },
+      ],
+    });
+    const plan = {
+      reinstate: 1,
+      remove: 0,
+      truncated: false,
+      held: [{ memory_key: "metric/net_revenue/definition", suite: "finance", revision: 3 }],
+      held_total: 1,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) => ({
+        ok: true,
+        json: async () => (String(url).includes("namespace.rollback") ? plan : { rows: [], workers: {} }),
+      })),
+    );
+    render(<Health />);
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /Repairs/ }));
+    fireEvent.change(screen.getByLabelText("As of"), { target: { value: "2000-01-02T03:04" } });
+    fireEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("holds 1 of these memories");
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "team-b", agent: "loom-ui" } }));
+    expect(screen.getByRole("tab", { name: /Repairs/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    useStore.setState({ myNamespaces: null });
+  });
 });
 
 describe("parseOpMix", () => {

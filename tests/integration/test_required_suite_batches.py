@@ -1,7 +1,9 @@
 """Where a regression suite is required, a batch write stores its other entries and
 reports each entry the suite refused, against a running server: `memory.bulk_set`,
 `memory.import`, `memory.set_from_messages` and `memory.import_curated`. An entry is
-written once the suite holds passing results for the hash the report names.
+written once the suite holds passing results for the hash the report names. A namespace
+rollback and a snapshot restore write several batches: one with a held key writes
+nothing, and the rollback's plan names the held keys.
 
 Every call carries a token. The runner is scripted: every case passes. The extraction
 runs on the server's fake model provider; no model is called.
@@ -14,20 +16,26 @@ authority this process is configured for.
 from __future__ import annotations
 
 import asyncio
+import json
 import statistics
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 
+from server.auth.jwt import mint_token
 from server.core import pg
 from server.core.ch import get_client, set_query_tag
 from server.core.errors import ChecksRequiredError
 from server.core.hashing import sha256_value
+from server.identity.api.models import NamespaceRollbackInput
+from server.identity.app.namespace_rollback import handle_namespace_rollback
 from server.memory.api.models_bulk import MemoryBulkSetInput
+from server.memory.app import namespace_rollback as memory_rollback
 from server.memory.app import suite_holds
 from server.memory.app.bulk_set import handle_memory_bulk_set
 from server.memory.app.curation import _slugify_for_memory_key
@@ -406,3 +414,313 @@ async def test_bulk_set_of_500_entries_stays_inside_its_budget_with_a_required_s
         assert (none_read["suites"], held_read["suites"]) == (2, 2)
     assert statistics.median(none_ms) < budget, (none_ms, budget)
     assert statistics.median(held_ms) < budget, (held_ms, budget)
+
+
+# ---------------------------------------------------------------- rollback and restore
+
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+ARCHIVE = "archive/"
+
+
+def _write(queue: _Queue, values: dict[str, str]) -> int:
+    """Store `values` as notes, 500 a call, and answer the newest version stamp."""
+    newest, keys = 0, list(values)
+    for start in range(0, len(keys), 500):
+        entries = [
+            {"memory_key": key, "value": values[key], "memory_type": "episodic"}
+            for key in keys[start : start + 500]
+        ]
+        out = queue.call("memory.bulk_set", {"agent": AGENT, "entries": entries}, "writer")
+        versions = [int(w["version"]) for w in out["written"]]
+        assert len(versions) == len(entries) and all(versions), out["written"][:3]
+        newest = max(newest, *versions)
+    return newest
+
+
+def _two_versions(queue: _Queue, keys: list[str]) -> tuple[str, dict[str, str], dict[str, str]]:
+    """Write each key twice. Answers the instant between the two writes, the first texts
+    and the second ones."""
+    stamp = uuid.uuid4().hex
+    first = {key: f"{key} as first written {stamp}" for key in keys}
+    second = {key: f"{key} as revised {stamp}" for key in keys}
+    recorded = _write(queue, first)
+    _write(queue, second)
+    # Inclusive to the microsecond of the last first version.
+    as_of = EPOCH + timedelta(microseconds=recorded // 1_000)
+    return as_of.isoformat(), first, second
+
+
+def _heads(queue: _Queue) -> dict[str, tuple[int, Any]]:
+    """The version and the value every live key of the namespace serves."""
+    snapshot = queue.call("namespace.snapshot", {"include_audit_tail_n": 0}, "reviewer")
+    return {
+        m["memory_key"]: (int(m["version"]), json.loads(m["value"])) for m in snapshot["memories"]
+    }
+
+
+def _serving(queue: _Queue, want: dict[str, str]) -> dict[str, tuple[int, Any]]:
+    """The heads once every key of `want` serves its text: under the Postgres authority
+    a write reaches a read after it answers."""
+
+    def _got() -> dict[str, tuple[int, Any]] | None:
+        heads = _heads(queue)
+        return heads if all(heads.get(k, (0, None))[1] == v for k, v in want.items()) else None
+
+    return wait_until(_got, max_wait=30, description=f"{len(want)} keys to serve their text")
+
+
+def _audit_rows(queue: _Queue, event_type: str) -> list[dict[str, Any]]:
+    """The subjects of the audit rows the namespace's rollbacks or restores wrote for
+    what they stored, oldest first. The row the transport writes for an answered call
+    carries the request and neither marker."""
+    marker = {"namespace.rollback": "completed", "namespace.restore": "counts"}[event_type]
+    out = queue.call("audit.list", {"event_type": event_type, "limit": 100}, "reviewer")
+    subjects = [json.loads(r["subject"]) for r in reversed(out["rows"])]
+    return [s for s in subjects if marker in s]
+
+
+def _audited(queue: _Queue, event_type: str, want: int) -> list[dict[str, Any]]:
+    """`_audit_rows` once the namespace holds `want` of them."""
+
+    def _rows() -> list[dict[str, Any]] | None:
+        rows = _audit_rows(queue, event_type)
+        return rows if len(rows) >= want else None
+
+    return wait_until(_rows, max_wait=15, description=f"{want} {event_type} audit rows")
+
+
+def _rollback(queue: _Queue, as_of: str, **body: Any) -> httpx.Response:
+    return queue.post("namespace.rollback", {"as_of": as_of, **body}, "reviewer")
+
+
+def _plan(queue: _Queue, as_of: str, **body: Any) -> dict[str, Any]:
+    r = _rollback(queue, as_of, **body)
+    assert r.status_code == 200, r.text[:400]
+    plan: dict[str, Any] = r.json()
+    return plan
+
+
+def _refusal(r: httpx.Response) -> dict[str, Any]:
+    assert r.status_code == 409, f"{r.status_code} {r.text[:400]}"
+    detail: dict[str, Any] = r.json()["detail"]
+    assert detail["code"] == "CHECKS_REQUIRED", detail
+    return detail
+
+
+def test_a_rollback_with_a_held_key_in_the_last_batch_writes_no_row(queue: _Queue) -> None:
+    """Fails when a rollback whose second batch holds a key a required suite refuses
+    writes its first batch, or leaves an audit row for a rollback that wrote nothing;
+    and when the keys that are not held cannot be rolled back on their own."""
+    keys = [f"{ARCHIVE}{i:04d}" for i in range(500)] + [KEY]  # the plan is in key order
+    as_of, first, second = _two_versions(queue, keys)
+    before = _serving(queue, second)
+    queue.publish(required=True)
+    listed = [_held_entry(KEY, first[KEY])]
+
+    plan = _plan(queue, as_of)
+    assert (plan["reinstate"], plan["remove"], plan["dry_run"]) == (501, 0, True), plan
+    assert (plan["held"], plan["held_total"]) == (listed, 1)
+
+    detail = _refusal(_rollback(queue, as_of, dry_run=False))
+    assert (detail["held"], detail["held_total"]) == (listed, 1)
+
+    # The keys that are not held roll back when the rollback names them; its audit row
+    # is the namespace's only one, so the refused rollback left none, and every other
+    # head is the row it was.
+    free = keys[0]
+    applied = _plan(queue, as_of, dry_run=False, memory_keys=[free])
+    assert (applied["reinstate"], applied["held"], applied["held_total"]) == (1, [], 0)
+    after = _serving(queue, {free: first[free]})
+    assert {k: v for k, v in after.items() if k != free} == {
+        k: v for k, v in before.items() if k != free
+    }
+    (audit,) = _audited(queue, "namespace.rollback", 1)
+    assert (audit["reinstate"], audit["completed"], audit["memory_keys"]) == (1, True, [free])
+
+
+def test_a_rollback_is_written_after_results(queue: _Queue) -> None:
+    """Fails when a rollback stays refused after passing results were recorded under
+    each hash its plan listed, or when the applied heads are not the versions asked
+    for."""
+    keys = [KEY, SCOPE_KEY, "notes/owner"]
+    as_of, first, second = _two_versions(queue, keys)
+    _serving(queue, second)
+    queue.publish(required=True)
+
+    plan = _plan(queue, as_of)
+    assert plan["held"] == [_held_entry(KEY, first[KEY]), _held_entry(SCOPE_KEY, first[SCOPE_KEY])]
+    _refusal(_rollback(queue, as_of, dry_run=False))
+    for entry in plan["held"]:
+        queue.record(entry["content_sha256"], key=entry["memory_key"])
+
+    applied = _plan(queue, as_of, dry_run=False)
+
+    assert (applied["reinstate"], applied["held"], applied["held_total"]) == (3, [], 0)
+    heads = _serving(queue, first)
+    assert {key: heads[key][1] for key in keys} == first
+    (audit,) = _audited(queue, "namespace.rollback", 1)
+    assert (audit["reinstate"], audit["completed"]) == (3, True)
+
+
+def _payload(org: str, values: dict[str, str]) -> dict[str, Any]:
+    """A snapshot payload that holds `values`, one memory a key."""
+    memories = [
+        {
+            "memory_id": str(uuid.uuid4()),
+            "agent": AGENT,
+            "user_id": "-",
+            "session_id": "-",
+            "run_id": "-",
+            "memory_key": key,
+            "memory_type": "episodic",
+            "value": json.dumps(value),
+            "confidence": 1.0,
+            "source_trace": "",
+            "pinned": False,
+        }
+        for key, value in values.items()
+    ]
+    return {
+        "snapshot_id": str(uuid.uuid4()),
+        "org": org,
+        "source_namespace": "archive",
+        "created_at": datetime.now(UTC).replace(microsecond=0).isoformat(),
+        "memory_count": len(memories),
+        "type_count": 0,
+        "grant_count": 0,
+        "audit_tail_count": 0,
+        "include_embeddings": False,
+        "memories": memories,
+        "types": [],
+        "grants": [],
+        "audit_tail": [],
+    }
+
+
+def _restore(queue: _Queue, payload: dict[str, Any], target: str = NS) -> httpx.Response:
+    return queue.post("namespace.restore", {"target_namespace": target, "payload": payload}, "all")
+
+
+@pytest.fixture
+def restorer(queue: _Queue) -> _Queue:
+    """`queue` with an administrator of every namespace of the organization: a restore
+    may create its target."""
+    queue.tokens["all"] = mint_token(
+        subject="restorer",
+        org=queue.org,
+        namespaces=["*"],
+        roles=["admin"],
+        ttl_seconds=600,
+        is_service_account=False,
+    )
+    return queue
+
+
+def test_a_snapshot_restore_with_a_held_key_in_the_last_batch_writes_no_row(
+    restorer: _Queue,
+) -> None:
+    """Fails when a restore of more than one batch whose last memory a required suite
+    refuses writes its earlier batches or records itself as done, or when the same
+    payload is still refused after results were recorded under the hash it named."""
+    queue = restorer
+    sentinel = {"notes/sentinel": f"A note written first {uuid.uuid4().hex}."}
+    _write(queue, sentinel)
+    queue.publish(required=True)
+    stamp = uuid.uuid4().hex
+    values = {f"{ARCHIVE}{i:04d}": f"archived note {i} {stamp}" for i in range(1000)}
+    values[KEY] = TEXT
+    payload = _payload(queue.org, values)
+
+    detail = _refusal(_restore(queue, payload))
+
+    assert (detail["held"], detail["held_total"]) == ([_held_entry(KEY, TEXT)], 1)
+    # Read after the sentinel is served: the refused restore left no row.
+    assert {k: v[1] for k, v in _serving(queue, sentinel).items()} == sentinel
+    assert _audit_rows(queue, "namespace.restore") == []
+
+    queue.record(detail["held"][0]["content_sha256"])
+    again = _restore(queue, payload)
+    assert again.status_code == 200, again.text[:400]
+    assert (again.json()["restored"], again.json()["counts"]["memories"]) == (True, 1001)
+    heads = _serving(queue, values)
+    assert {k: v[1] for k, v in heads.items()} == {**values, **sentinel}
+    (audit,) = _audited(queue, "namespace.restore", 1)
+    assert audit["snapshot_id"] == payload["snapshot_id"]
+
+
+def test_a_restore_into_a_namespace_it_creates_is_not_held(restorer: _Queue) -> None:
+    """Fails when the suite of another namespace holds a restore into a namespace the
+    restore creates: a new namespace has no suite."""
+    queue = restorer
+    queue.publish(required=True)
+    target = f"restored-{uuid.uuid4().hex[:8]}"
+
+    out = _restore(queue, _payload(queue.org, {KEY: TEXT}), target)
+
+    assert out.status_code == 200, out.text[:400]
+    assert (out.json()["restored"], out.json()["target_namespace"]) == (True, target)
+    # The same text is held where the suite is required.
+    _refusal(_restore(queue, _payload(queue.org, {KEY: TEXT})))
+
+
+async def test_a_requirement_published_after_the_plan_stops_the_rollback_and_the_next_plan_lists_the_rest(
+    control_plane_url: str, connected: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rollback of three batches whose last key a suite covers, with the requirement
+    published in each of the two orders. Published after the plan's read: fails when the
+    batch that holds the key is written, when an earlier batch is undone, or when the
+    audit row differs from what landed. Published before the next plan's read: fails
+    when that plan does not list the held key, or its apply writes a row or an audit
+    row; and when the same rollback is not written once results exist."""
+    with httpx.Client(base_url=control_plane_url, timeout=300) as http:
+        queue = _Queue(http)
+        queue.publish(required=False)
+        keys = [f"{ARCHIVE}{i:04d}" for i in range(1499)] + [KEY]
+        as_of, first, second = _two_versions(queue, keys)
+        _serving(queue, second)
+
+        plan_read = memory_rollback.held_by_suite
+        published: list[int] = []
+
+        async def _then_publish(org: str, namespace: str, plan: Any, *, ch: Any) -> Any:
+            held = await plan_read(org, namespace, plan, ch=ch)
+            if not published:
+                published.append(len(held))
+                await asyncio.to_thread(queue.publish, required=True)
+            return held
+
+        monkeypatch.setattr(memory_rollback, "held_by_suite", _then_publish)
+        asked = NamespaceRollbackInput(
+            org=queue.org, namespace=NS, as_of=datetime.fromisoformat(as_of), dry_run=False
+        )
+        with pytest.raises(ChecksRequiredError) as refused:
+            await handle_namespace_rollback(asked)
+
+        # The plan's read ran before the publish and held nothing; the commit of the
+        # third batch refused it, and the two batches before it stay.
+        assert published == [0]
+        assert [h.memory_key for h in refused.value.held] == [KEY]
+        landed, left = keys[:1000], keys[1000:]
+        heads = _serving(queue, {k: first[k] for k in landed})
+        assert {k: heads[k][1] for k in left} == {k: second[k] for k in left}
+        (audit,) = _audited(queue, "namespace.rollback", 1)
+        assert (audit["reinstate"], audit["remove"], audit["completed"]) == (1000, 0, False)
+
+        # The requirement is in force at the next plan, which lists the held key. The plan
+        # compares versions, so it names the keys already rolled back again; they serve
+        # the text asked for and are not held. Its apply writes nothing.
+        listed = [_held_entry(KEY, first[KEY], revision=2)]
+        plan = _plan(queue, as_of)
+        assert (plan["reinstate"], plan["held"], plan["held_total"]) == (1500, listed, 1)
+        detail = _refusal(_rollback(queue, as_of, dry_run=False))
+        assert (detail["held"], detail["held_total"]) == (listed, 1)
+        assert _heads(queue) == heads
+        assert len(_audit_rows(queue, "namespace.rollback")) == 1
+
+        # With results for the listed hash the same rollback is written to its end.
+        queue.record(listed[0]["content_sha256"], revision=2)
+        applied = _plan(queue, as_of, dry_run=False)
+        assert (applied["reinstate"], applied["held_total"]) == (1500, 0)
+        assert {k: v[1] for k, v in _serving(queue, first).items()} == first
+        audits = _audited(queue, "namespace.rollback", 2)
+        assert [(a["reinstate"], a["completed"]) for a in audits] == [(1000, False), (1500, True)]

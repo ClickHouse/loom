@@ -779,8 +779,7 @@ function SuiteBody({
           />
           <p id={`${panels}required`} className={`${MUTED_LINE} mt-1`}>
             Every write of new text under these keys is refused until passing results are recorded for that text: a
-            direct write, an update, a restore, a copy and an accepted proposal. A promotion to shared memory is not
-            checked yet.
+            direct write, an update, a restore, a copy, an accepted proposal and a promotion to shared memory.
           </p>
         </div>
       </section>

@@ -1164,15 +1164,15 @@ describe("Suites", () => {
     expect(screen.queryByRole("switch", { name: /to accept a proposal/ })).toBeNull();
   });
 
-  // Fails if the hint stops listing the writes that are held, or says nothing of the
-  // promotion to shared memory, which is not checked.
-  it("the hint names the one route not checked yet", async () => {
+  // Fails if the hint stops listing the writes that are held, the promotion to shared
+  // memory among them, or names a route as not checked.
+  it("the hint says every write is checked", async () => {
     const user = userEvent.setup();
     await openSuite(user);
     expect(
       screen.getByRole("switch", { name: "Require passing results for new text under these keys" }),
     ).toHaveAccessibleDescription(
-      "Every write of new text under these keys is refused until passing results are recorded for that text: a direct write, an update, a restore, a copy and an accepted proposal. A promotion to shared memory is not checked yet.",
+      "Every write of new text under these keys is refused until passing results are recorded for that text: a direct write, an update, a restore, a copy, an accepted proposal and a promotion to shared memory.",
     );
   });
 

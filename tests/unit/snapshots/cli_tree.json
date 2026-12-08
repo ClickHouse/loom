@@ -20765,7 +20765,7 @@
     },
     {
      "dest": "copy-rule",
-     "help": "Preview a namespace's copy rule, or run it to propose each new match (`loom copy-rule --help`).",
+     "help": "Preview a namespace's copy rule or run it to propose each new match, consent to its schedule, and list a namespace's rules (`loom copy-rule --help`).",
      "metavar": "copy-rule"
     },
     {
