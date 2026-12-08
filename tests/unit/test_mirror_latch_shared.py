@@ -41,7 +41,7 @@ class TimedWorld(KeeperWorld):
         self.held = asyncio.Event()
 
     async def query_one(self, sql, params=None):
-        if "FROM system.tables" in sql:
+        if sql == store._HEAD:
             if self.hold is not None:
                 self.held.set()
                 await self.hold.wait()
@@ -232,7 +232,7 @@ async def test_a_latch_set_while_a_proof_runs_refuses_every_call_that_arrived_af
     read = asyncio.Event()
 
     async def held_after_the_ordered_read(sql, params=None):
-        if "FROM loom._migration_lock" in sql and not read.is_set():
+        if sql == store._TAIL and not read.is_set():
             read.set()
             await release.wait()
         return await query_one(sql, params)
@@ -240,7 +240,7 @@ async def test_a_latch_set_while_a_proof_runs_refuses_every_call_that_arrived_af
     world.query_one = held_after_the_ordered_read
     before = [asyncio.create_task(_at(0, world)) for _ in range(3)]
     await read.wait()
-    assert world.calls[-3:] == ["barrier", "latch", "keeper"]
+    assert world.calls == ["head", "barrier", "ordered", "release"]
     # Another process sets the latch, acknowledged, while the first proof is past its read.
     world.enabled = True
     after = [asyncio.create_task(_at(0, world)) for _ in range(5)]
@@ -249,6 +249,35 @@ async def test_a_latch_set_while_a_proof_runs_refuses_every_call_that_arrived_af
     # The calls that arrived before the set are answered by the proof ordered before it.
     assert await asyncio.gather(*before) == [False] * 3
     assert world.sessions == 2 and not world.leases
+    await _settled(world)
+
+
+async def test_a_latch_set_between_the_head_and_the_barrier_refuses_every_member(clock):
+    """Fails when the head's unordered latch read decides an absence: a latch set after
+    the head and before the barrier is seen by the ordered read, and every call the
+    proof answers is refused."""
+    world = TimedWorld()
+    release, read = asyncio.Event(), asyncio.Event()
+    query_one = world.query_one
+
+    async def held_after_the_head(sql, params=None):
+        row = await query_one(sql, params)
+        if sql == store._HEAD:
+            read.set()
+            await release.wait()
+        return row
+
+    world.query_one = held_after_the_head
+    calls = [asyncio.create_task(_at(0, world)) for _ in range(3)]
+    await read.wait()
+    assert world.calls == ["head"]
+    # Another process sets the latch, acknowledged; this backend has not seen it.
+    world.enabled = True
+    release.set()
+    assert await asyncio.gather(*calls) == [True] * 3
+    # One proof for the three, which released its own key and sent its tail.
+    assert world.calls == ["head", "barrier", "ordered", "release", "tail"]
+    assert world.sessions == 1 and not world.leases
     await _settled(world)
 
 
@@ -265,7 +294,7 @@ async def test_a_set_latch_is_final_and_an_unreadable_proof_gives_one_more(clock
         error: Exception = TimeoutError("private timeout")
 
         async def query_one(self, sql, params=None):
-            if "FROM system.tables" in sql and self.sessions <= self.failures:
+            if sql == store._HEAD and self.sessions <= self.failures:
                 await asyncio.sleep(self.seconds)
                 raise self.error
             return await super().query_one(sql, params)
@@ -334,7 +363,7 @@ async def test_a_cancelled_member_neither_cancels_the_proof_nor_leaks_a_slot(clo
     world.hold.set()
     assert await asyncio.gather(*running) == [False] * PROOF_SLOTS
     # The group it left ran no proof and took no slot.
-    assert world.counts["engines"] == PROOF_SLOTS
+    assert world.counts["head"] == PROOF_SLOTS
     await _settled(world)
 
     # The only call of a running proof leaves: the proof ends on its own and answers nobody.
@@ -524,6 +553,7 @@ async def test_the_proof_task_carries_no_callers_traffic_class(clock):
         return answer
 
     assert await asyncio.gather(call(), call()) == [False, False]
-    assert world.sessions == 1 and len(seen) == 8
+    # The three reads of the one proof the two calls shared.
+    assert world.sessions == 1 and len(seen) == 3
     # Only the proof's own tag is set in its context.
     assert set(seen) == {(("", ""), "", None, "knowledge.mirror.latch", 1)}

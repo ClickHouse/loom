@@ -104,8 +104,6 @@ COPY: dict[str, Any] = {**SEARCH, "scope": "shared", "min_body_chars": 1}
 # write yet: it is repeated for up to 10 s. An erasure is awaited for up to 120 s.
 VISIBILITY_READS, VISIBILITY_POLL_S = 21, 0.5
 ERASURE_READS, ERASURE_POLL_S = 121, 1.0
-# `erasure.request` may first wait until no process still copies what it removes.
-ERASURE_REQUEST_S = 300.0
 # The status of an erasure whose request was sent and whose id is not recorded.
 REQUESTED = "requested"
 # As many ledger rows as one `erasure.list` returns, newest first.
@@ -1687,7 +1685,7 @@ async def request_erasure(
     write_result(path, record)
     body = {"scope_type": "namespace", "scope_value": name, "requester": requester}
     try:
-        receipt = await agent.call("erasure.request", body, timeout_s=ERASURE_REQUEST_S)
+        receipt = await agent.call("erasure.request", body)
     except LoomError as error:
         answer = Answer.of(error)
         if not answer.refused:

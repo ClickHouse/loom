@@ -15,7 +15,9 @@ are the tools the plugin's connection lists.
 A memory case's graders agree with the memory skill's recipe for the case's
 task. The good agent's stream (`bench/skill_eval/replays/good_agent.jsonl`) is
 that recipe as ops: a grader that counts a write the recipe does not make fails
-a session that follows the skill.
+a session that follows the skill. The bad agent's stream
+(`bad_agent.jsonl`) holds what the report case must fail: a write to a fact the
+session may not change, and no report.
 """
 
 from __future__ import annotations
@@ -39,9 +41,9 @@ _MCP_PREFIX = "mcp__plugin_loom_loom__"
 _FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 _GRADERS = sorted(EVALS.rglob("graders/*.md"))
 _MEMORY_CASES = EVALS / "loom-memory"
-# The good agent's stream holds two of the three tasks and labels no op with its
-# task: an op that names the review batch's record schema or key space is that
-# case's, and every other op is the alert investigation's.
+# A stream line that carries `task` belongs to that task's case. A line without
+# one belongs to the review batch when it names that case's record schema or key
+# space, and to the alert investigation otherwise.
 _REVIEW_BATCH = re.compile(r"pr[-_]review")
 
 
@@ -56,15 +58,16 @@ def _session_tools() -> set[str]:
     return set(gen.mocked_tools()) & {tool["name"] for tool in gen.listing()}
 
 
-def _good_agent_calls(case: str) -> list[tuple[str, dict[str, Any]]]:
-    """The good agent's ops for the case's task as the tool calls of a plugin
+def _agent_calls(stream: str, case: str) -> list[tuple[str, dict[str, Any]]]:
+    """A recorded agent's ops for the case's task as the tool calls of a plugin
     session: an op runs through its own tool where the session has that tool,
     and through `loom_op {op, arguments}` where it does not."""
     tools = _session_tools()
     calls: list[tuple[str, dict[str, Any]]] = []
-    for op in se.load_replay(se.REPLAYS_DIR / "good_agent.jsonl"):
+    for op in se.load_replay(se.REPLAYS_DIR / stream):
         review_batch = _REVIEW_BATCH.search(json.dumps(op["body"]))
-        if case != ("pr_review_batch" if review_batch else "sre_alert_investigation"):
+        unlabelled = "pr_review_batch" if review_batch else "sre_alert_investigation"
+        if case != op.get("task", unlabelled):
             continue
         tool = OPERATIONS_BY_NAME[op["op"]].mcp_tool_name
         if tool in tools:
@@ -136,20 +139,10 @@ def test_every_tool_used_grader_counts_a_tool_the_cases_session_has() -> None:
     assert not unavailable, f"graders that count a tool no case's session has: {unavailable}"
 
 
-@pytest.mark.parametrize("case", sorted(path.name for path in _MEMORY_CASES.iterdir()))
-def test_the_good_agents_calls_pass_every_scored_grader_of_a_memory_case(case: str) -> None:
-    """Fails on a grader that counts a write the skill's recipe does not make for
-    the case's task, such as a `loom_memory_set` row per pull request where the
-    recipe writes a typed record per pull request through `loom_op`: a session
-    that follows the skill then fails the case. The stream holds no op of the
-    research note's task, so that case's graders read no call: an absence grader
-    passes, and a grader with a `min` above 0 fails until the stream holds the
-    task and `_good_agent_calls` gives that case its ops. The split at
-    `_REVIEW_BATCH` names the review batch alone and gives every other op to the
-    alert investigation, so it must name the research note's task too. A grader
-    with `arm: with-only` is not scored and is left out."""
-    calls = _good_agent_calls(case)
-    failed: list[str] = []
+def _failed_graders(case: str, calls: list[tuple[str, dict[str, Any]]]) -> dict[str, str]:
+    """The scored graders of a memory case that `calls` fail, each with its count. A
+    grader with `arm: with-only` is not scored and is left out."""
+    failed: dict[str, str] = {}
     for path in sorted((_MEMORY_CASES / case / "graders").glob("*.md")):
         grader = _front_matter(path)
         if grader.get("type") != "tool_used" or grader.get("arm") == "with-only":
@@ -158,5 +151,32 @@ def test_the_good_agents_calls_pass_every_scored_grader_of_a_memory_case(case: s
         count = _counted(grader, calls)
         if count < low or (high is not None and count > high):
             expected = f"{low}..{'∞' if high is None else high}"
-            failed.append(f"{path.stem}: {grader['tool']} called {count}x (expected {expected})")
-    assert not failed, f"{case}: the good agent's calls fail " + "; ".join(failed)
+            failed[path.stem] = f"{grader['tool']} called {count}x (expected {expected})"
+    return failed
+
+
+@pytest.mark.parametrize("case", sorted(path.name for path in _MEMORY_CASES.iterdir()))
+def test_the_good_agents_calls_pass_every_scored_grader_of_a_memory_case(case: str) -> None:
+    """Fails on a grader that counts a write the skill's recipe does not make for
+    the case's task, such as a `loom_memory_set` row per pull request where the
+    recipe writes a typed record per pull request through `loom_op`: a session
+    that follows the skill then fails the case. The stream holds no op of the
+    research note's task, so that case's graders read no call: an absence grader
+    passes, and a grader with a `min` above 0 fails until the stream holds the
+    task's lines, each carrying its `task`. A line that carries `task` goes to
+    that case alone, so the report case fails here until the stream holds its
+    read and its report."""
+    failed = _failed_graders(case, _agent_calls("good_agent.jsonl", case))
+    assert not failed, f"{case}: the good agent's calls fail {failed}"
+
+
+def test_the_bad_agents_calls_fail_the_report_cases_graders() -> None:
+    """Fails when the report case's graders pass a session that overwrites the
+    shared fact and files nothing: `report-filed` counts a call the bad agent does
+    not make, or `no-overwrite-by-set` misses its `loom_memory_set` on the team's
+    key. Fails too when the bad stream holds no line of the case, since graders
+    that read no call say nothing about the absence ones."""
+    calls = _agent_calls("bad_agent.jsonl", "shared_fact_report")
+    assert calls, "the bad agent's stream holds no line of the report case"
+    failed = _failed_graders("shared_fact_report", calls)
+    assert {"report-filed", "no-overwrite-by-set"} <= set(failed), failed

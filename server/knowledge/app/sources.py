@@ -1471,7 +1471,7 @@ async def handle_knowledge_source_remove(
 
 def _require_registrant_or_operator(src: KnowledgeSource) -> None:
     """An assigned source is removed where it was turned on: by the subject that
-    assigned it. The deployment's operator, a platform admin on its own unscoped token,
+    assigned it. The deployment's operator, a token that wields `platform_admin`,
     removes it too, which is how a rollback takes the copies away. Anyone else, a
     namespace or org administrator included, is refused. With sign-in off no transport
     asks for a token, so there is no caller to refuse."""
@@ -1479,10 +1479,11 @@ def _require_registrant_or_operator(src: KnowledgeSource) -> None:
     if auth is None:
         if not settings.auth_actually_required():
             return
-    elif auth.subject == src.registrant_subject or authz.is_own_platform_admin(auth):
+    elif auth.subject == src.registrant_subject or auth.has_role(Role.PLATFORM_ADMIN):
         return
+    refused = f"source {src.name!r} is managed where it was turned on; remove it there"
     raise AuthInsufficientError(
-        f"source {src.name!r} is managed where it was turned on; remove it there",
+        refused if auth is None else authz.with_unwielded_note(refused, auth),
         code="SOURCE_MANAGED_BY_REGISTRANT",
     )
 

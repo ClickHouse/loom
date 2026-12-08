@@ -18,13 +18,14 @@ from server.memory.domain.trust import STALE_SQL
 from server.memory.store.served import BY_KEY_SQL
 
 # Kind → the predicate over a live `loom.memory` row that puts it in the kind. The names
-# and their order are those of `server.memory.domain.worklist.KINDS`. The first two are
-# the Review queue badge's predicates (`conflicts.count_review`). A proposed row is never
-# a stale verification; a conflicted one can be, and is then a row of each kind.
+# and their order are those of the `row` kinds of `server.memory.domain.worklist.KINDS`.
+# The conflict and proposal predicates are the Review queue badge's
+# (`conflicts.count_review`). A proposed row is never a stale verification; a conflicted
+# one can be, and is then a row of each kind.
 KIND_SQL: dict[str, str] = {
     "conflict": "status = 'conflicted'",
-    "proposal": "status = 'proposed'",
     "stale_verification": "status IN ('active', 'conflicted') AND " + STALE_SQL,
+    "proposal": "status = 'proposed'",
 }
 
 # The limit binds as `lim`: the oldest supported native client refuses a parameter named

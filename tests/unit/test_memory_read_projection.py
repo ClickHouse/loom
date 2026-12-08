@@ -44,6 +44,15 @@ def test_new_input_fields_default_off() -> None:
 
 
 _NOT_ON_A_PLAIN_READ = {"canonical_key", "resolved_from", "coverage", *PAST_TIME_ITEM_FIELDS}
+# What an entry of a list with no time field never carries: the item fields and the
+# provenance of the version a list at another time serves.
+_NOT_ON_TODAYS_LIST = {
+    "canonical_key",
+    "actor",
+    "source_class",
+    "valid_to",
+    *PAST_TIME_ITEM_FIELDS,
+}
 
 
 def _get_out(**kw: Any) -> MemoryGetOutput:
@@ -143,7 +152,9 @@ def test_list_entry_projection_always_keeps_memory_key_and_sensitivity() -> None
         tags=["kind:false_positive"],
         value="never flag X",
     )
-    assert set(e.model_dump(mode="json")) == set(_MemoryListEntry.model_fields) - {"canonical_key"}
+    assert (
+        set(e.model_dump(mode="json")) == set(_MemoryListEntry.model_fields) - _NOT_ON_TODAYS_LIST
+    )
     e._projection = read_projection.resolve(
         _MemoryListEntry, ["value", "tags"], always=read_projection.LIST_ENTRY_ALWAYS
     )
@@ -407,9 +418,10 @@ async def test_list_tags_filter_is_the_any_case_predicate_on_both_paths(monkeypa
         MemoryListInput(org="o", namespace="n", agent="clickgap", limit=5)
     )
     assert all("hasAny" not in s for s, _ in ch.calls)
-    assert set(out.model_dump(mode="json")["entries"][0]) == set(_MemoryListEntry.model_fields) - {
-        "canonical_key"
-    }
+    assert (
+        set(out.model_dump(mode="json")["entries"][0])
+        == set(_MemoryListEntry.model_fields) - _NOT_ON_TODAYS_LIST
+    )
 
 
 # ------------------------------------------------------------- search defaults

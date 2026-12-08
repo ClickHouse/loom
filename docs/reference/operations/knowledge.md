@@ -101,9 +101,27 @@ Check, without a model, whether each quote is in the document revision it cites.
 | `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when no answer carries one. |
 | `note` | `str` | What the verdicts mean and do not mean; fixed text. |
 
+## `knowledge.corrections.apply`
+
+Accept a change plan by its hash: each item is published as your own memory write, under the target row's identity, with the correction as its trace.
+
+`POST /v1/knowledge.corrections.apply` · not served over MCP · role `admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+| `approved_sha256` | `str` | required | The plan_sha256 knowledge.corrections.get served with the plan you read. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+| `outcomes` | `list[CorrectionOutcome]` | Each item's outcome, as the correction holds it. |
+
 ## `knowledge.corrections.cancel`
 
-End an open correction, as its opener or an admin of the namespace; anyone else is answered as for an id that does not exist.
+End an open correction, or reject the change plan of a closed one, with a reason.
 
 `POST /v1/knowledge.corrections.cancel` · MCP `loom_knowledge_corrections_cancel` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -113,6 +131,48 @@ End an open correction, as its opener or an admin of the namespace; anyone else 
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `correction_id` | `str` | required |  |
 | `reason` | `str` | required | Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+
+## `knowledge.corrections.checkpoint`
+
+Record one stage of an open correction you opened: what it inspected, what it read outside Loom, how it ended and what it cost.
+
+`POST /v1/knowledge.corrections.checkpoint` · MCP `loom_knowledge_corrections_checkpoint` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+| `stage` | `str` | required | The stage's name, unique in the correction: letters, digits, '.', '_', ':' and '-'. |
+| `outcome` | `Literal['completed', 'skipped', 'failed']` | required |  |
+| `reason` | `str` | `''` | Why, required for skipped and failed: at most 500 characters once trimmed, with no credential, card or identity number or PIN. |
+| `inspected` | `list[str]` | *(computed)* | References only, never copied text: report:<report_id>, memory:<memory_id>, document:<source URI>, gap:<id>, run:<id> or reflection:<id>. document:<source URI>@<revision> names a document as read at that revision. |
+| `external` | `list[CorrectionExternalSource]` | *(computed)* | Sources you read under your own credentials; Loom does not read them. |
+| `outputs` | `list[str]` | *(computed)* | References to what the stage produced, in the form of inspected; stored as given and never read. |
+| `cost` | `CorrectionStageCost` | *(computed)* |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+
+## `knowledge.corrections.close`
+
+End an open correction you opened with a result.
+
+`POST /v1/knowledge.corrections.close` · MCP `loom_knowledge_corrections_close` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+| `result` | `Literal['no_correction_needed', 'evidence_unavailable', 'budget_exhausted', 'awaiting_review']` | required |  |
+| `reason` | `str` | required | Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. |
+| `plan` | `list[CorrectionPlanItem] \| None` | `None` | With result awaiting_review, and only then: 1 to 10 changes, citing at most 50 quotes in all. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

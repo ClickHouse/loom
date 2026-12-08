@@ -829,14 +829,31 @@ edges fence on `HOLDS_VALUE_SQL`, which never counts it. A row made `high` (by
 row re-set naming fewer entities, drops its links to any other pair (a write, after its
 response, with one intent for the whole write), and those edges end, when that write
 landed, unless another row names them; a failed drop is left to `projection_repair`. The
-drop, and its replay, reads the row as it is then: a row no longer `high` is skipped (a
-later plain write's links are its own), and one still `high` keeps only the edges of the
-entities on it, whatever later write (a pin, a lock, a relabel) kept it high. A write of
-the row that lands during the drop keeps its links and edges: after its DELETE the drop
-reads the rows again, writes back the links a row still holds and undoes the ends its
-own close stamped on their edges, so a stated end or a weight stays. A failed restore
+drop deletes its links with one statement per parameter batch of rows, not of links: it
+names each row's values and the entities the row keeps (a row with more values than one parameter carries takes one statement per slice of them, each with its entities), because a delete is a mutation
+that rewrites every part holding a matching link together with the part's `by_fact`
+projection. The drop, and its replay, reads the row as it is then: a row no longer
+`high` is skipped (a later plain write's links are its own), and one still `high` keeps
+only the edges of the entities on it, whatever later write (a pin, a lock, a relabel)
+kept it high. A write of the row that lands during the drop keeps its links and edges:
+after its DELETE the drop reads the rows again, writes back the links a row still holds
+and undoes the ends its own close stamped on their edges, so a stated end or a weight
+stays. The DELETE reaches the values the drop read and no later value; of a write of
+one of those values that lands between the drop's last read of the row and the DELETE,
+it also takes a link to a pair the row named at neither of the drop's reads. The
+restore writes those back with the others: a row still `high` that holds one of
+those values gets the link of every pair of the entities on it that is inside neither
+of the DELETE's two entity lists for the row, and such a pair's edge is open through the
+write that named it. A write that lands after the DELETE was sent is not reached by it.
+A write in that window that leaves the row plain with the same value gets back the links
+the drop read, and no other: the entities on a plain row may be the entity worker's tags,
+of which its writer linked no pair, so a link that write made to a pair the row did not
+link when the drop read its links stays deleted until the row's next write. A failed restore
 is recorded as `entity_edges_restore`, which `projection_repair` replays against the rows
-as they are then; a row made `high` again since gets its links back and its drop runs
+as they are then; the record holds the DELETE's two entity lists for each row, so the
+replay writes back the links the restore would have, and a record without them writes
+back only links the drop read; a row
+made `high` again since gets its links back and its drop runs
 again. A close recorded
 for a high row names no value: its repair ends each of the row's values with an open
 edge that the row no longer holds, and keeps the edges between entities the row names.
@@ -1689,6 +1706,31 @@ namespace); a non-zero count re-opens `documents.tombstone`. The registry is in
 
 The row links (`entity_triple_rows`, `entity_edge_rows`) carry the row's writer as
 `user_id`, so a user's erasure finds them after the row itself is gone.
+
+The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
+scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of
+the named namespaces, or, for a user, those of every namespace that holds a row of the
+user. A row of another user that leaves with such a partition is a copy of a vector
+`loom.chunks` still holds ([Deletes and mutations](clickhouse.md#deletes-and-mutations)).
+The census counts the table, so a row left in scope fails the saga and its resume runs
+the step again.
+
+The step also resets the index it empties
+([the index row is written first](clickhouse.md#the-index-row-is-written-first)). For a
+user it writes a `reset` row to `loom.chunk_vector_state` for each namespace before the
+drop, waits what is left of 120 s since the namespace's last fill statement started,
+drops the partitions and writes a second `reset`. The first row says the drop is
+pending, so a saga that stopped between the two finds the namespace again on its resume,
+when no row of the user is left in the table to name it; no other writer's `reset`
+replaces a pending one. For a namespace it waits and
+drops the same way, then deletes the namespace's state rows, which the census lists
+under `STEP_ONLY_TABLES`. A write that finds its document erased, whether an add, a
+move or a restore, withdraws its chunks and reads the state again, since index rows the
+write inserted first may remain: it writes a `reset` for the namespace when the
+namespace has an index, and drops the namespace's partitions of `loom.chunk_vectors`
+when it has none, as after the erasure of the namespace itself. After such a drop it
+reads the state once more, and writes the `reset` when the namespace has an index by
+then.
 
 The user saga's `documents.tombstone` step also writes before it deletes: before the
 user's rows of `loom.knowledge_ingest_cancels` go, a cancel the user asked for on another

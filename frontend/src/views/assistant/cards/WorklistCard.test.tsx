@@ -196,6 +196,19 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
+  it("shows a kind's reason as the server words it", async () => {
+    // A sentence the card holds no copy of: who may settle a kind is the server's to say.
+    const reason =
+      "Both rows stay marked until the pair is settled. An admin of the namespace settles it; in an agent's own namespace that agent settles it too.";
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [kind("conflict", 2, { reason }), ...WORKLIST.kinds.slice(1)],
+    });
+    const conflicts = section(card, "Conflicts");
+    expect(within(conflicts).getByText(reason)).toBeInTheDocument();
+    expect(conflicts).not.toHaveTextContent("The row contradicts another live row.");
+  });
+
   it("a conflict row opens the drawer under the writer's identity", async () => {
     const card = await openWorklist();
     const [first, second] = rowsOf(card, "Conflicts");

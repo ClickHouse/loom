@@ -462,9 +462,10 @@ the requests to such an op, declared or not, which share it the same way.
 | `loom.knowledge.session_proof.members`  | histogram | requests one proof answered, by `outcome` and `proof`; one sample per proof                               |
 
 - `stage`: `gate_wait` (the wait for one of the process's four proof slots, which only
-  proofs hold), `channel_open` (opening the coordination session's channel, with its
-  ready check) and `statements` (everything after, a refused proof's cleanup of its own
-  key included).
+  proofs hold), `channel_open` (taking the coordination session's connection: a kept
+  one, or a new one, on which the driver sends its start-up statements and the proof
+  none) and `statements` (everything after, from the statement that creates the session
+  to a refused proof's cleanup of its own key).
 - `outcome`: `absent` (its requests are admitted), `set` (the latch is set: a 409 for a
   request, the confirmed write for `ensure`), `unreadable` (the proof passed its
   deadline or met a store too busy to run a statement) and `unavailable` (every other
@@ -487,7 +488,7 @@ four slots are held by slow proofs. One wait counts inside the deadline and in
 `gate_wait`: an `ensure` proof's wait for the slot of its second session. A high
 `channel_open` or `statements` is a busy ClickHouse, since a proof's statements go
 out on its session's own connection and wait for no pooled one. At most once a minute
-per process, either stage also counts one read of the migration ledger, which waits up
+per process, `statements` also counts one read of the migration ledger, which waits up
 to `LOOM_CH_POOL_WAIT_MS` for a pooled connection: the first statement to find the
 pending-migration set a minute old makes it, and that statement may be a proof's. Under
 `ensure`, `statements` also counts the latch write between its two sessions, which does
@@ -508,7 +509,15 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.search.judged_relevance`          | histogram | an independent LLM judge's rating of sampled searches (`LOOM_RETRIEVAL_JUDGE_SAMPLE_RATE`, default 0) |
 | `loom.search.judge_verdict`             | counter   | the judge's verdicts by category                                                                      |
 | `loom.search.bm25_stats_failures`       | counter   | BM25 corpus-statistics reads that failed open (the lexical leg ran unweighted), by plane and error    |
+| `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered  |
 | `loom.memory.search.enumeration_shaped` | counter   | searches phrased to enumerate stored records as a class; a signal, not a refusal                      |
+
+- `resolution` of `loom.knowledge.lexical_tie_group`: `none` (the page's cut split no
+  group of chunks of one score), `rows` (the group's rows were read and ordered by exact
+  distance) and `shortlist` (the group ran past twice the page, and one statement took
+  its nearest: [rank, then read rows](../../architecture/clickhouse.md#rank-then-read-rows)).
+  A rising share of `shortlist` means many chunks tie: one text stored many times, or
+  chunks of one length that hold the query's words equally often.
 
 ### Memory writes
 
@@ -576,20 +585,22 @@ backlog: aggregate these gauges with `max`, not `sum`.
 
 ### Integrity invariants
 
-Each should read 0 forever. A non-zero value is a defect that has already happened and
-will not drain.
+Each should read 0 forever, except `loom.integrity.graph_facts_unlinked`. A non-zero
+value of any other is a defect that has already happened and will not drain; that gauge
+is what the last `graph_relink` pass linked, and reads 0 on the pass after.
 
-| Metric                                                          | A non-zero value means                                                          | Repair                                          |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `loom.integrity.divergent_entities`                             | entities differ between `loom.memory` and `loom.memory_embeddings` for a memory | investigate the write path                      |
-| `loom.integrity.orphan_vectors`                                 | embedded vectors whose memory row is gone                                       | `orphan_vector_reconcile` worker                |
-| `loom.integrity.orphan_entity_vectors`                          | entity vectors whose memory row is gone                                         | `orphan_vector_reconcile` worker                |
-| `loom.integrity.orphan_graph_namespaces`                        | namespaces with entity edges but no live memory or knowledge                    | `loom erasure-re-verify --orphan-graph --erase` |
-| `loom.integrity.live_ns_unregistered`, `live_rows_unregistered` | live memory in namespaces with no `loom.namespaces` row                         | register the namespace                          |
-| `loom.integrity.dim0_with_vector`                               | rows with a vector but `embedding_dim = 0`, invisible to search                 | `loom integrity-repair --apply`                 |
-| `loom.integrity.tombstone_status_drift`                         | rows with `tombstoned_at` set and another status                                | listed by `loom integrity-repair`               |
-| `loom.integrity.active_past_valid_to`                           | active rows past their own `valid_to`                                           | listed by `loom integrity-repair`               |
-| `loom.integrity.high_with_embedding`                            | high-sensitivity rows that still have a live embedding row                      | `loom sensitivity-sweep --apply`                |
+| Metric                                                          | A non-zero value means                                                                                      | Repair                                          |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `loom.integrity.divergent_entities`                             | entities differ between `loom.memory` and `loom.memory_embeddings` for a memory                             | investigate the write path                      |
+| `loom.integrity.orphan_vectors`                                 | embedded vectors whose memory row is gone                                                                   | `orphan_vector_reconcile` worker                |
+| `loom.integrity.orphan_entity_vectors`                          | entity vectors whose memory row is gone                                                                     | `orphan_vector_reconcile` worker                |
+| `loom.integrity.orphan_graph_namespaces`                        | namespaces with entity edges but no live memory or knowledge                                                | `loom erasure-re-verify --orphan-graph --erase` |
+| `loom.integrity.live_ns_unregistered`, `live_rows_unregistered` | live memory in namespaces with no `loom.namespaces` row                                                     | register the namespace                          |
+| `loom.integrity.dim0_with_vector`                               | rows with a vector but `embedding_dim = 0`, invisible to search                                             | `loom integrity-repair --apply`                 |
+| `loom.integrity.tombstone_status_drift`                         | rows with `tombstoned_at` set and another status                                                            | listed by `loom integrity-repair`               |
+| `loom.integrity.active_past_valid_to`                           | active rows past their own `valid_to`                                                                       | listed by `loom integrity-repair`               |
+| `loom.integrity.high_with_embedding`                            | high-sensitivity rows that still have a live embedding row                                                  | `loom sensitivity-sweep --apply`                |
+| `loom.integrity.graph_facts_unlinked`                           | graph facts the last `graph_relink` pass found with no row link at their memory's current value, and linked | none: the next pass reads 0                     |
 
 ### Code plane
 

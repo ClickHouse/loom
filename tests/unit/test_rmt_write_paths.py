@@ -79,8 +79,18 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
         "re-inserting it whole at the next version",
     ),
     "sql_access": ("builder", "test_sql_surface.py"),
+    "instance_transfers": ("builder", "test_repository_column_sets_match_schema.py"),
+    "instance_transfer_parts": (
+        "insert_once",
+        "its one writer inserts every column; a resent part replaces its copy whole",
+    ),
+    "instance_transfer_orgs": (
+        "insert_once",
+        "index_orgs alone inserts every column; a later insert's expiry replaces an earlier",
+    ),
     "categories": ("gap", "platform"),
     "chunk_supersessions": ("gap", "platform"),
+    "chunk_vector_state": ("builder", "test_vector_index_state.py"),
     "code_answers": ("gap", "code"),
     "code_backport_gaps": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_call_sites_unresolved": ("gap", "code"),

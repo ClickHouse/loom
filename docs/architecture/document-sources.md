@@ -477,7 +477,8 @@ ops are drawn by the transport, as for any op that names a namespace.
 ### Removing an assigned source
 
 `knowledge.source.remove` of an assigned source is accepted from the subject that
-assigned it and from a platform administrator on its own token. Any other caller, the
+assigned it and from a token that wields `platform_admin`
+([who wields platform_admin](security.md#who-wields-platform_admin)). Any other caller, the
 namespace's administrator included, is answered 403 `SOURCE_MANAGED_BY_REGISTRANT`. Its
 copies always go: `delete_documents` is implied.
 
@@ -1578,10 +1579,24 @@ next, up to four, and a process that never runs a proof opens none.
 
 The latch is one fixed `id = 0` KeeperMap row on the default Keeper ensemble, with
 `set_at` and no TTL, tenant identity or content. It is deployment protection, so tenant
-erasure never removes it. A fresh negative check uses a checked HTTP session under the
-service principal. It validates the local latch and lease engines, primes the latch,
-and brackets an acknowledged nonempty strict write to a unique expiring lease key and
-the latch read with the same live Keeper client identity. Every proof SELECT returns
+erasure never removes it. A fresh negative check sends five statements in one checked
+HTTP session under the service principal:
+
+1. A read of the engines of the latch and lease tables, the Keeper client identity and
+   the latch. It is the session's first statement, so it creates the session and names
+   the server the proof runs on; every later statement requires that session. A latch it
+   reads as set answers here, with this one statement.
+2. An acknowledged nonempty strict write of a unique expiring lease key.
+3. A read of the latch, ordered after that write, and of the key with its holder, its
+   liveness and the server that wrote it.
+4. The release of the key.
+5. A read that finds the key gone and compares the Keeper client identity with the first
+   statement's: the same live client wrote the key and read the latch.
+
+Each read is one SELECT over one-row aggregates, and each KeeperMap read in it gets its
+row by key. Setting the latch sends three: the first read, the latch write, and the first
+read again in a second session, where the latch must read as set. Every proof SELECT
+returns
 its execution's server UUID, including an empty latch, and the barrier INSERT computes
 the writer's UUID into its own lease row. The final exact holder and write UUID must
 match. This matters because a retried initial HTTP session creation can leave the same

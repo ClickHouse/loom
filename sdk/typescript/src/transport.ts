@@ -282,7 +282,7 @@ export class Transport {
     this.log = resolveLogger(opts.logger, opts.logLevel);
     this.ratelimitMaxWaitMs = Math.max(0, (opts.ratelimitMaxWaitS ?? 15) * 1000);
     const f = opts.fetch ?? (globalThis.fetch as FetchLike | undefined);
-    if (!f) throw new LoomError("no fetch available: pass `fetch` in TransportOptions (Node ≥ 18 has one)");
+    if (!f) throw new LoomError("no fetch available: pass `fetch` in TransportOptions");
     this.fetchImpl = f;
     this.sleep = opts.sleep ?? defaultSleep;
     this.now = opts.now ?? (() => Date.now());

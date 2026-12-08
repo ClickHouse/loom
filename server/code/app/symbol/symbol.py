@@ -40,6 +40,7 @@ from server.code.app.spans import (
     span_attrs,
     start_stage_wall,
 )
+from server.code.app.symbol.edit_calls import edit_calls, merge_calls
 from server.code.app.symbol.edit_lessons import attach_verified_caller_lessons
 from server.code.app.symbol.edit_reads import read_sources_for_definitions
 from server.code.app.symbol.edit_reads_gate import gather_edit_reads
@@ -247,12 +248,9 @@ class _SymbolLegs:
             else None
         )
         # the compact block: asked for; one declaration only; an explicit `uses`
-        # (the full list) wins. An overload row's lent compiler ids are every
-        # overload's of its file, so its callers would be theirs too.
+        # (the full list) wins.
         want_brief = input.uses_brief and not input.uses
-        self.brief_declined = want_brief and (
-            not _uses_brief.single_declaration(head) or any(r.get("overload_ids") for r in head)
-        )
+        self.brief_declined = want_brief and not _uses_brief.one_declaration(head)
         self.brief = (
             asyncio.ensure_future(
                 _uses_brief.uses_brief(
@@ -264,6 +262,12 @@ class _SymbolLegs:
                 )
             )
             if want_brief and not self.brief_declined
+            else None
+        )
+        # an edit read's production callers and own callees
+        self.calls = (
+            asyncio.ensure_future(_staged("symbol.edit_calls", edit_calls(repo, org, ns, head)))
+            if for_edit
             else None
         )
         # the budget shape the call is priced by, known before the lead legs start
@@ -328,6 +332,7 @@ class _SymbolLegs:
             self.lead,
             self.uses,
             self.brief,
+            self.calls,
             self.enrich,
             self.documented_in,
             self.block,
@@ -769,6 +774,19 @@ def _budget_definitions(units: list[Any], token_budget: int) -> tuple[list[Any],
     return kept, tokens, left_out
 
 
+def _attach_calls(budgeted: list[Any], calls: dict[str, Any]) -> int:
+    """Put an edit read's calls on the definition served first (they are read for one
+    declaration, whose tiers can be served as several rows) and answer their tokens.
+    An edit read takes no `token_budget`, so nothing is cut for them."""
+    from server.code.domain.units import estimate_json_tokens
+
+    if not (budgeted and calls):
+        return 0
+    for field, value in calls.items():
+        setattr(budgeted[0], field, value)
+    return estimate_json_tokens(calls)
+
+
 async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
     require_code_intel()
     if input.diff:
@@ -1048,13 +1066,22 @@ async def _batched_edit_context(
         result = by_name[name]
         indices: list[int] = []
         for unit in result.definitions:
-            # Optional enrichment can complete for one spelling of the same definition.
-            key = unit.model_dump_json(exclude={"examples": {"__all__": {"via": {"context"}}}})
+            # Optional enrichment and calls can complete for one spelling of the same
+            # definition: the key leaves them out and the merge keeps either's.
+            key = unit.model_dump_json(
+                exclude={
+                    "examples": {"__all__": {"via": {"context"}}},
+                    "callers": True,
+                    "callees": True,
+                    "callees_truncated": True,
+                }
+            )
             index = positions.setdefault(key, len(definitions))
             if index == len(definitions):
                 definitions.append(unit)
             else:
                 merge_indirect_caller_sources(definitions[index], unit)
+                merge_calls(definitions[index], unit)
             indices.append(index)
         status: Literal["resolved", "ambiguous", "dependency", "not_found"]
         if result.resolved_by == "dependency":
@@ -1154,9 +1181,11 @@ async def _read_edit_targets(
     with code_span("edit_context.batch", seeds=len(readers)):
         failed: Exception | None = None
         async with share_edit_example_reads():
+            # Raised inside the example-read group, the error would come out wrapped in an
+            # ExceptionGroup, and in place of a cancel that lands while the group's reads stop.
             try:
                 results = await gather_edit_reads(readers, read_target)
-            except Exception as e:  # noqa: BLE001 — share_edit_example_reads' group would wrap it
+            except Exception as e:  # noqa: BLE001 — raised once the example-read group has closed
                 failed = e
         if failed is not None:
             raise failed
@@ -1249,6 +1278,23 @@ async def _rank_by_fan_in(
     return code_fan_in.order_by_fan_in(units) if input.sort_by == "fan_in" else units
 
 
+def _unverified_clues(
+    input: CodeSymbolInput, org: str, ns: str, started: float, op_name: str
+) -> CodeSymbolOutput:
+    """The answer when a matched definition's source does not hold a literal match at its
+    line (`_matches_source`): no definition, traced and counted as an abstention."""
+    route = "file_clues_unverified"
+    trace_id = _symbol_trace(input, org, ns, route, [], 0, started, op_name=op_name)
+    set_code_span_attributes(
+        route=route,
+        results=0,
+        abstain=True,
+        retrieval_risk="abstain",
+        consumer=input.consumer,
+    )
+    return CodeSymbolOutput(definitions=[], trace_run_id=trace_id)
+
+
 async def handle_code_symbol(
     input: CodeSymbolInput,
     *,
@@ -1308,16 +1354,7 @@ async def handle_code_symbol(
         units = [_unit_with_body(r, b, hashes) for r, b in zip(head, bodies, strict=True)]
         if match_witnesses and not all(_matches_source(u, match_witnesses) for u in units):
             legs.cancel()
-            route = "file_clues_unverified"
-            trace_id = _symbol_trace(input, org, ns, route, [], 0, started, op_name=op_name)
-            set_code_span_attributes(
-                route=route,
-                results=0,
-                abstain=True,
-                retrieval_risk="abstain",
-                consumer=input.consumer,
-            )
-            return CodeSymbolOutput(definitions=[], trace_run_id=trace_id)
+            return _unverified_clues(input, org, ns, started, op_name)
 
         # symbol fan-in: one point read on the stats table's ORDER BY; the field rides on
         # every definition when the weekly stats are enabled, and an explicit filter/sort
@@ -1337,6 +1374,7 @@ async def handle_code_symbol(
         lead_rows, lead_ran = await legs.lead if legs.lead is not None else ([], False)
         uses_leg = legs.uses
         uses_read = await uses_leg if uses_leg is not None else (None, False, "")
+        calls: dict[str, Any] = await legs.calls if legs.calls is not None else {}
     except BaseException:
         legs.cancel()
         raise
@@ -1357,7 +1395,7 @@ async def handle_code_symbol(
             units, remaining_token_budget(input.token_budget, uses_tokens)
         )
     lead, lead_tokens = code_lead.fit(lead_rows, budgeted, input.token_budget, uses_tokens + tokens)
-    tokens += uses_tokens + lead_tokens
+    tokens += uses_tokens + lead_tokens + _attach_calls(budgeted, calls)
     if documented_in:
         tokens += estimate_json_tokens(documented_in)
     tokens += block_tokens

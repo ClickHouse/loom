@@ -674,8 +674,8 @@ class AuthSettings(BaseModel):
 
     # Kill switch for restricted namespaces. True requires a token naming the
     # namespace and a live direct grant, except registered-repository viewer reads
-    # by an unscoped, undelegated, non-impersonating platform administrator.
-    # False refuses every restricted read while ingest continues.
+    # by a token that wields platform_admin (docs/architecture/security.md, who
+    # wields platform_admin). False refuses every restricted read while ingest continues.
     restricted_serve: bool = True
     # Wait for the `namespace.restricted_access` audit row of each admitted restricted read
     # before answering; false writes it beside the answer, lost if the process dies first.
@@ -759,8 +759,9 @@ class ClickHouseSettings(BaseModel):
     # HTTP connection pool size: request concurrency plus 3 x the batched-insert bound
     # (inserts a second x wait / 1000; docs/architecture/clickhouse.md#batched-inserts).
     ch_pool_maxsize: int = 64
-    # Keeper holders a fenced writer acquires or releases at once (1–256),
-    # capped by a bounded HTTP connection pool.
+    # Keys a fenced writer takes or releases at once (1–256), capped by a bounded HTTP
+    # connection pool; when none is held, they are taken in one insert and released in
+    # one delete.
     ch_write_fence_concurrency: int = Field(default=16, ge=1, le=256)
     # Memory rows per ClickHouse namespace-restore insert (1–1000).
     # Smaller batches leave more lease budget for slow Keeper calls.
@@ -835,6 +836,9 @@ class ClickHouseSettings(BaseModel):
     # Caps and pacing for insights.query. The statement caps are pinned as a MAX in
     # the loom_analyst user's caps profile so no statement can raise them; a boot
     # whose ClickHouse user has access management writes that profile when one changed.
+    # Elsewhere `loom ch-setup --apply-analyst-sql` applies a change, run in a server's
+    # environment with LOOM_CH_USER and LOOM_CH_PASSWORD set to a user with access
+    # management: no finding says the profile differs.
     # --- analysis statements (insights.query) ---
     # Seconds one insights.query statement may run.
     ch_analysis_max_execution_s: float = Field(default=10.0, ge=0.1, le=300.0)
@@ -1043,8 +1047,8 @@ class CodeSettings(BaseModel):
     # Off = the operator's JSON is the only source.
     code_self_service_enabled: bool = True
     # True leaves code.repo.remote_branches, code.repo.add and code.repo.add_branch to
-    # platform admins: a token scoped to namespaces, or a trusted caller acting for
-    # another subject, is refused too. False: each op's own role decides.
+    # a token that wields platform_admin (docs/architecture/security.md, who wields
+    # platform_admin). False: each op's own role decides.
     code_self_service_platform_admin_only: bool = False
     # Where the code ingest worker clones a self-service entry's bare mirror (one per
     # GitHub repository, shared by its branches).
@@ -1655,7 +1659,8 @@ class CodeSettings(BaseModel):
     # next resumes. Must stay under `code_graph_stats_max_pass_seconds`.
     code_graph_stats_unit_risk_budget_s: int = 2400
     # Fan-in at or above which the `uses` block says `skipped: hub` instead of
-    # listing sites. 0 = never.
+    # listing sites, and a review brief marks a touched function `hub` and reads its
+    # history after the others'. 0 = never.
     code_symbol_uses_hub_fan_in: int = 200
     # --- summary cards --------------------------------------------------------
     # Weekly LLM file/module summary cards (inputs_hash-gated).
@@ -1748,8 +1753,10 @@ class CodeSettings(BaseModel):
     # Long-question trim: past this many lexemes the question is treated as an
     # issue body (template headings stripped, the rarest 32 tokens gate, the
     # first 512 cleaned words embed, a test or documentation word asks for
-    # tests or docs only among the first 16 lexemes, and the functions_first
-    # kind prior ranks functions first). Under the cap nothing changes. 0 = off.
+    # tests or docs only among the first 16 lexemes, the functions_first kind
+    # prior ranks functions first, and a name that a report with a pasted block
+    # writes without an owner places no class, struct or Java record and no
+    # member function named after one). Under the cap nothing changes. 0 = off.
     code_search_query_max_tokens: int = 48
     # Search an issue body (a question past code_search_query_max_tokens) by its
     # prose, without the code blocks, indented code and form lines it pastes, when
@@ -3190,6 +3197,10 @@ class MemorySettings(BaseModel):
     # Seconds between usage-fold passes.
     usage_fold_interval_seconds: int = Field(default=300, ge=1)
 
+    # Seconds between sweeps of the graph relink worker, which links each fact a memory
+    # holds by its key's link alone to the memory's row (at least 60).
+    graph_relink_interval_s: int = Field(default=3600, ge=60)
+
     # Re-emit, with a tombstone, vector rows still live after their loom.memory
     # row was tombstoned or erased, so search stops offering them. Bounded per
     # pass; loom.integrity.orphan_vectors should read 0 between passes.
@@ -4510,7 +4521,20 @@ class ModelSettings(BaseModel):
 
 
 class NamespaceSettings(BaseModel):
-    """Namespace registration, write marks and bench-namespace GC."""
+    """Namespace registration, write marks, bench-namespace GC and instance transfers."""
+
+    # ---- instance transfers ----
+    # Hours a bundle stored for an instance transfer (an export, an upload) is kept before
+    # it expires, 1 to 8760 (a year); its ledger row stays 30 days longer.
+    instance_bundle_retention_hours: int = Field(default=72, ge=1, le=8760)
+    # Seconds between instance-transfer passes. A pass runs one queued transfer.
+    instance_transfer_interval_seconds: int = Field(default=30, ge=1)
+    # Seconds one export, upload or import may run before its pass is cancelled; a transfer stopped
+    # three times is failed (a cancelled run counts, one a rollback held does not).
+    instance_transfer_max_pass_seconds: int = Field(default=21600, ge=60)
+    # Where a transfer writes its bundle, which it holds twice (the files and their tar);
+    # "" = the system temp dir.
+    instance_transfer_work_dir: str = ""
 
     # ---- namespace write marks ----
     # loom.namespace_write_marks is an in-process max per (org, namespace,
@@ -6755,6 +6779,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "inbox.register": 800,
     "insights.catalog": 20,
     "insights.query": 2000,
+    # A ledger row or two, a part one 4 MiB insert or read; a delete adds a lease and two
+    # lightweight DELETEs. An import parses its map and reads the orgs its keys name, in a
+    # thread (about 1.2 s at the 1,000,000-character cap).
+    "instance.export": 200,
+    "instance.import": 2000,
+    "instance.transfer.get": 50,
+    "instance.transfer.list": 100,
+    "instance.transfer.delete": 200,
+    "instance.bundle.put_part": 2000,
+    "instance.bundle.get_part": 2000,
     "knowledge.add": 50,
     "knowledge.bulk_add": 2000,
     "knowledge.bulk_delete": 500,
@@ -6816,6 +6850,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.corrections.get": 150,
     "knowledge.corrections.list": 200,
     "knowledge.corrections.cancel": 300,
+    "knowledge.corrections.checkpoint": 400,
+    "knowledge.corrections.close": 400,
+    # server/knowledge/app/corrections_apply.py: an accept holds the correction's claim for
+    # a strong head read of each of up to ten items, one quote check of at most 50
+    # citations, and for each item one memory write and one synchronous insert of the
+    # correction's next version. The bound is under the work share of the claim's
+    # lifetime, past which the accept is cut off. Not measured.
+    "knowledge.corrections.apply": 45000,
     # A publish takes the claim on the namespace's suites, reads every suite's current
     # selection and this suite's cases, and inserts one row; a read is one aggregate over
     # the namespace's rows, and a get also checks its cases' origin runs in one read.
@@ -6976,6 +7018,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One FINAL scan filtered by array predicates;
     # it sits on the PreToolUse path, so the hook bounds it at 3 s anyway.
     "memory.for_file": 150,
+    # One aggregation over the versions of a page's keys, and one over the whole window
+    # on the first page of a read (measured by tests/integration/test_memory_changes.py).
+    "memory.changes": 1500,
     "memory.get": 25,
     "memory.get_by_id": 50,
     "memory.health": 400,
@@ -7318,6 +7363,20 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # or more text compared than one document may hold, up to 2 MiB. Priced at those
     # bounds with bench/knowledge_citations_cost.py.
     "knowledge.citations.check": {"bulk": 750},
+    # "plan": an answer that serves a change plan, which adds one quote check of at most
+    # 50 citations under the caller's token and a read of each item's target row: a get,
+    # a cancel that rejects a plan, an open that resumes a correction holding one and a
+    # repeated checkpoint of one. A close that submits a plan makes that one check too,
+    # and adds a read of each supporting and conflicting reference (at most 200) and a
+    # dry run of each item's write (at most 10). Not measured.
+    # An accept always answers the correction with its plan: the accept's own quote check
+    # serves it, and the answer adds a read of each item's target row.
+    "knowledge.corrections.apply": {"plan": 45800},
+    "knowledge.corrections.cancel": {"plan": 800},
+    "knowledge.corrections.checkpoint": {"plan": 800},
+    "knowledge.corrections.close": {"plan": 800},
+    "knowledge.corrections.get": {"plan": 800},
+    "knowledge.corrections.open": {"plan": 800},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. Not measured.
@@ -7340,8 +7399,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.get": {"audited": 75},
     "memory.get_by_id": {"audited": 100},
     "memory.history": {"audited": 130},
+    # "past_time": a page at another time, read from the version history (measured by
+    # tests/integration/test_past_time_list_scale.py).
+    "memory.list": {"past_time": 1500},
     # "definition": the namespace's claim around the name check and the writes.
     "memory.promote": {"definition": 150},
+    # "citations": a page whose proposals cite documents, which adds one quote check of at
+    # most 50 stored tokens under the caller's token: the listing's 400 ms and the
+    # check's 300 ms.
+    "memory.proposals": {"citations": 700},
     "memory.restore": {"undo": 130, "webhook": 130},
     "memory.update": {"webhook": 220},
     "memory.update_by_id": {"webhook": 180},

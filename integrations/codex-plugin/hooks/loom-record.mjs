@@ -5,17 +5,18 @@
 // the namespace audit, the session's hand-offs) prints nothing the host
 // reads, so one process runs an event's recording scripts, and the host
 // waits for it only before a compaction, whose primer reads what they write.
-// The scripts whose answer the host does wait for (a prompt's two lookups,
-// the context and the test line after a tool call, the gates at Stop) run
-// in the hook itself, side by side, and what they answer goes to the host as
-// one answer: what has come when the wait for each is over, so one that is
-// still running then has no answer and the others keep theirs. Of those it
-// starts only the ones wired for the call's tool whose plane the install's
-// mode runs, of a prompt's two lookups and the test gate at Stop only the
-// ones the install's options turn on, and after a shell command the tests
-// line only when the command may have written a file and the test report only
-// when it starts a test runner or shows a pytest refusing the report's
-// option: where none is, the hook loads no script.
+// The scripts whose answer the host does wait for (a prompt's two lookups, a
+// bug report's test cost and command conventions lines, the context and the
+// test line after a tool call, the gates at Stop) run in the hook itself,
+// side by side, and what they answer goes to the host as one answer: what has
+// come when the wait for each is over, so one that is still running then has
+// no answer and the others keep theirs. Of those it starts only the ones
+// wired for the call's tool whose plane the install's mode runs, of a
+// prompt's three scripts and the test gate at Stop only the ones the
+// install's options turn on, and after a shell command the tests line only
+// when the command may have written a file and the test report only when it
+// starts a test runner or shows a pytest refusing the report's option: where
+// none is, the hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -53,13 +54,13 @@
 // moved, so the next Stop sends the conversation turns again.
 //
 // Each script checks the install's mode and its own switch itself
-// (`planeEnabled`, `promptPointersMode`, `promptRecallMode`, `gateMode`); the
-// launcher reads the planes and switches of the scripts the host waits for
-// (WAITED) only to leave one unloaded. What the launcher does itself is the
-// ledger's, keeping the run's begin, and memory's, reading the test report
-// at SessionEnd for the cost of a run that outlived its command. With memory
-// and code together it notes the runs of a shell command for the
-// repository's command conventions.
+// (`planeEnabled`, `promptPointersMode`, `promptRecallMode`, `promptContextOn`,
+// `gateMode`); the launcher reads the planes and switches of the scripts the
+// host waits for (WAITED) only to leave one unloaded. What the launcher does
+// itself is the ledger's, keeping the run's begin, and memory's: reading the
+// test report at SessionEnd for the cost of a run that outlived its command,
+// and noting the runs of a shell command for the repository's command
+// conventions.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
@@ -71,6 +72,7 @@ import {
   parsePayload,
   planeEnabled,
   printHookAnswer,
+  promptContextOn,
   promptPointersMode,
   promptRecallMode,
   readStdinText,
@@ -133,6 +135,10 @@ const TEST_REPORT = {
 export const WAITED = {
   UserPromptSubmit: [
     { script: "loom-prompt-pack", planes: ["code"], on: (env) => promptPointersMode(env) !== "off" },
+    // A bug report's test cost and command conventions lines need neither the
+    // code plane nor the pointers: they come after the pointer block, or alone
+    // where there is none.
+    { script: "loom-prompt-rows", planes: ["memory"], on: (env) => promptContextOn(env) && testReportOn(env) },
     { script: "loom-prompt-recall", planes: ["memory"], on: (env) => promptRecallMode(env) !== "off" },
   ],
   PostToolUse: [
@@ -257,15 +263,9 @@ async function hook(script, event, client) {
   const waited = names.length ? run(raw, names, payload, waits) : null;
   // The runs of a shell command, failed or not, where the session's commands
   // are counted for the command conventions (`countsRuns`), asked here to
-  // leave the library unloaded where they are not. The two planes it asks
-  // for are named here too, as each script names the planes of what it does.
-  if (
-    event.startsWith("PostToolUse") &&
-    payload.tool_name === "Bash" &&
-    planeEnabled("memory") &&
-    planeEnabled("code") &&
-    countsRuns()
-  ) {
+  // leave the library unloaded where they are not. The plane it asks for is
+  // named here too, as each script names the planes of what it does.
+  if (event.startsWith("PostToolUse") && payload.tool_name === "Bash" && planeEnabled("memory") && countsRuns()) {
     const { noteRuns } = await import("../lib/command-flags.mjs");
     noteRuns(payload.session_id, commandText(payload.tool_input), payload.cwd);
   }

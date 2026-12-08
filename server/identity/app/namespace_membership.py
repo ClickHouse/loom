@@ -41,15 +41,17 @@ async def handle_namespace_join(
     """Self-grant a role on a namespace, or ask its admins for it.
 
     Under the namespace's resolved rule (`join_policy.join_gate`), `viewer` on an open
-    namespace that is not restricted is active at once and a join for more than the caller
-    holds waits for an admin: a caller with no live grant has no access meanwhile, and a
-    member keeps the role they hold. A request for more stays on file when `viewer` is
-    granted at once beside it. A closed namespace refuses the join, and to a caller with no
-    grant or request there it answers as an absent name does. One restricted by its
-    directory row, or a repository by its entry, also answers a caller with no grant or
-    request there as an absent name does, unless it is a repository (a `code` directory row)
-    whose rule resolves to `approval`. A collection and a repository `writer` join are
-    refused. A new request emails the namespace's admins (`invites.tell_admins`).
+    namespace that is not restricted (by its directory row or its repository config) is
+    active at once and a join for more than the caller holds waits for an admin: a caller
+    with no live grant has no access meanwhile, and a member keeps the role they hold. A
+    request for more stays on file when `viewer` is granted at once beside it. A closed
+    namespace refuses the join, and to a caller with no grant or request there it answers
+    as an absent name does. A restricted one also answers a caller with no grant or
+    request there as an absent name does, unless it is a repository (a `code` directory
+    row) whose rule resolves to `approval`. A collection and a repository `writer` join are
+    refused. A new request emails the namespace's admins (`invites.tell_admins`). On a
+    namespace with no admin it waits on the org's admins (`grants.pending_for_me`), and one
+    on a restricted namespace with no admin, which no org authority reaches, is refused.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -105,11 +107,11 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
     policy = _jp.effective_join_policy(row)
     decision = _jp.join_gate(policy=policy, role=input.role)
     kind = str(row.get("kind") or "memory")
-    # A restricted namespace is kept out of the directory (its existence is part of what is kept),
-    # except a restricted repository (a `code` directory row) whose rule resolves to approval,
-    # which a person may find and ask for; to a caller with no grant or request there, any other
-    # one answers as an absent name does. A repository's entry can say restricted before an
-    # ingest pass writes it to the row, so either one makes it so.
+    # A restricted row is kept out of the directory (its existence is part of what is kept),
+    # except a restricted repository whose rule resolves to approval, which a person may find
+    # and ask for; to a caller with no grant or request there, any other one answers as an
+    # absent name does.
+    # The gate's two inputs: the repository config, and the directory row read just now.
     restricted = (
         str(row.get("classification") or "") == RESTRICTED
         or config_classification(input.org, input.namespace) == RESTRICTED
@@ -168,6 +170,19 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
             ), None
 
     if gated:
+        pending_admins = await _list_namespace_admins(ch, input.org, input.namespace)
+        if restricted and not pending_admins:
+            # A request no namespace admin can decide waits on the org's admins, but no org
+            # authority reaches a restricted namespace: refused, not filed to wait unseen.
+            # The caller knows the name (a grant or request of theirs, or a listed
+            # repository), and that repository's listing already says it has no maintainer.
+            from server.core.errors import PreconditionFailedError
+
+            raise PreconditionFailedError(
+                f"{input.namespace!r} has no {_jp.role_word(kind, 'admin')} yet, and as it is "
+                "restricted no one else can approve a request; ask again once it has one",
+                reason="no_admin",
+            )
         # No active grant → status='pending' row (zero access until an
         # admin flips it active); a second request replaces the first, it
         # never becomes a base role. Active grant → keep that base role and
@@ -188,7 +203,6 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
                     "version": time.time_ns(),
                 }
             )
-            pending_admins = await _list_namespace_admins(ch, input.org, input.namespace)
             return NamespaceJoinOutput(
                 joined=False,
                 namespace=input.namespace,
@@ -215,7 +229,6 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
                 "version": time.time_ns(),
             }
         )
-        pending_admins = await _list_namespace_admins(ch, input.org, input.namespace)
         return NamespaceJoinOutput(
             joined=True,
             namespace=input.namespace,

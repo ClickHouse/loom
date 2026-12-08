@@ -118,6 +118,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `daily_cost_cap_usd` | `float \| None` | Upstream spend cap per rolling 24 hours, in USD; 0 inherits the global cap. |
 | `daily_user_cost_cap_usd` | `float \| None` | Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default. |
 | `budget_alert_inbox` | `str \| None` | Task inbox owned by this namespace for budget warnings; empty disables them. |
+| `reminder_inbox` | `str \| None` | Task inbox owned by this namespace that receives its weekly reminder; empty for none. |
 | `conflict_threshold` | `float \| None` | Cosine at which a write is flagged `conflicted`; None inherits the server threshold. |
 | `retention_days` | `int \| None` | Rows older than this many days are deleted, except memory, document and chunk rows under the Postgres authority; 0 inherits the global retention. |
 | `warm_days` | `int \| None` | Rows older than this many days move to the warm tier; 0 inherits the global tiering. |
@@ -232,7 +233,7 @@ Self-join a namespace or ask its admins for a role, writer unless role names ano
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `role` | `Literal['viewer', 'writer', 'admin']` | `'writer'` | Role to self-grant or ask for, writer by default: viewer on an open namespace that is not restricted is active at once, and a join for more than the caller holds waits for an admin's grants.approve. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | `'writer'` | Role to self-grant or ask for, writer by default. |
 | `subject` | `str \| None` | `None` | Dev-mode override; ignored when a JWT is present. |
 
 | Output field | Type | Meaning |
@@ -242,7 +243,7 @@ Self-join a namespace or ask its admins for a role, writer unless role names ano
 | `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role after the call; while the request of a caller holding no grant waits, the role it asks for, which gives no access until an admin approves it. |
 | `status` | `str` | `active` when the role this call asked for is in effect, `pending` while it waits for an admin. |
 | `requested_role` | `Literal['viewer', 'writer', 'admin'] \| None` | The role a waiting request asks for; None when no request waits. |
-| `pending_admins` | `list[str]` | Active admins who can approve the pending request; empty when nothing is pending. |
+| `pending_admins` | `list[str]` | Active admins who can approve the pending request; empty when nothing is pending, or when the namespace has no admin and the request waits on the org's admins. |
 | `joined_at` | `datetime` | When the call ran, which is the written row's `granted_at` when it wrote one. |
 
 ## `namespace.leave`
@@ -369,6 +370,7 @@ Create a shared memory workspace within an org; caller becomes admin.
 | `daily_cost_cap_usd` | `float \| None` | `None` | 0.0 inherits the global cap. |
 | `daily_user_cost_cap_usd` | `float \| None` | `None` | Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default. |
 | `budget_alert_inbox` | `str \| None` | `None` | Existing task inbox owned by this namespace for budget warnings; empty disables them. |
+| `reminder_inbox` | `str \| None` | `None` | Task inbox owned by this namespace that receives its weekly reminder, where every reader of the inbox sees how much waits and which accounts should act; empty turns the reminder off and None, the default, keeps the stored inbox. |
 | `conflict_threshold` | `float \| None` | `None` | Omitted keeps the stored threshold; an explicit null inherits LOOM_CONFLICT_THRESHOLD. |
 | `retention_days` | `int \| None` | `None` | Days rows are kept, except memory, document and chunk rows under the Postgres authority; 0 inherits the global retention, a positive value overrides it per (org, namespace). |
 | `warm_days` | `int \| None` | `None` | Rows older than this many days move to the warm storage tier; 0 inherits the global tiering setting. |
@@ -406,11 +408,13 @@ Register a category in a namespace.
 | `name` | `str` | required | The category's name; its id derives from it, so registering a name again updates it. |
 | `description` | `str` | `''` | One line on what belongs in the category; embedded with the name and summary. |
 | `summary` | `str` | `''` | Longer text embedded with the name; search hits show its first 280 characters. |
+| `if_match_sha256` | `str` | `''` | Refuse the write (409) unless what the caller read still holds: 'absent' for no live category of this name, or the SHA-256 of the description read; the summary is not compared, and empty checks nothing. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `category_id` | `str` | Stable 32-hex id derived from org, namespace and name. |
+| `category_id` | `str` | Stable 32-hex id derived from org, namespace and name; the live category's when nothing was written. |
 | `embedded` | `bool` | False when the embedder failed: the category is stored but `search_categories` never returns it. |
+| `written` | `bool \| None` | True when the call wrote a row; false when the live category already holds a guarded call's description and summary; absent when the server that answered does not check `if_match_sha256`. |
 
 ## `namespace.register_ontology`
 
@@ -642,7 +646,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 
 ## `namespace.worklist`
 
-The live memories of one namespace that wait for a person's decision, by kind, the most served key first.
+List what waits for a person's decision in one namespace, by kind.
 
 `POST /v1/namespace.worklist` · MCP `loom_namespace_worklist` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -651,7 +655,8 @@ The live memories of one namespace that wait for a person's decision, by kind, t
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `window_days` | `int` | `30` | Served reads are counted over this many UTC days, today included. |
-| `limit` | `int` | `10` | At most this many items of each kind. |
+| `limit` | `int` | `10` | At most this many items or entries of each listed kind. |
+| `kinds` | `list[str] \| None` | `None` | The kinds whose items or entries are listed, by name: every kind when omitted, none for an empty list. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -659,8 +664,11 @@ The live memories of one namespace that wait for a person's decision, by kind, t
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `computed_at` | `datetime` | When the reads started. |
 | `window_days` | `int` | The UTC days, today included, the served reads were counted over. |
-| `kinds` | `list[WorklistKind]` | One per kind, in a fixed order, present with a total of 0 when nothing waits. |
-| `items` | `list[WorklistItem]` | The listed rows: kinds in the order of `kinds`; inside a kind the most served key first, then the oldest write. |
+| `kinds` | `list[WorklistKind]` | One per kind read for the caller, in a fixed order, present with a total of 0 when nothing waits. |
+| `items` | `list[WorklistItem]` | The listed memory rows: kinds in the order of `kinds`; inside a kind the most served key first, then the oldest write. |
+| `entries` | `list[WorklistEntry]` | The listed things that are not memory rows: kinds in the order of `kinds`. |
+| `not_listed` | `list[WorklistNotListed]` | The kinds that were not read for the caller, in the fixed order, each with its cause. |
+| `unknown_kinds` | `list[str]` | The names the call gave in `kinds` that the server does not know. |
 | `served_recorded` | `bool` | False when the namespace recorded no served read in the window: every count is 0 and the order is by last write. |
 | `served_covers` | `str` | What the served count holds and what it leaves out. |
 

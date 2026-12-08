@@ -69,7 +69,7 @@ def test_an_answer_with_coverage_is_returned() -> None:
         ("memory.get", {"memory_key": "k"}),
         ("memory.get", {"memory_key": "k", "known_as_of": None, "version": None}),
         # an op whose answer has no coverage block keeps its `as_of`
-        ("memory.list", {"as_of": "2030-01-01T00:00:00Z"}),
+        ("memory.list", {"prefix": "k"}),
         ("memory.search", {"query": "q", "as_of": "2030-01-01T00:00:00Z"}),
     ],
 )
@@ -87,6 +87,7 @@ def test_the_table_lists_the_ops_whose_answer_carries_the_block() -> None:
         "memory.bulk_get": (("known_as_of", "as_of"), "coverage"),
         "memory.get": (("known_as_of", "as_of", "version"), "coverage"),
         "memory.get_by_id": (("known_as_of", "as_of"), "coverage"),
+        "memory.list": (("known_as_of", "as_of"), "coverage"),
     }
 
 

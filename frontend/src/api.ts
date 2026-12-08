@@ -17,6 +17,7 @@ export function getSavedNamespace(): string | null {
   return localStorage.getItem(KEY_NAMESPACE);
 }
 
+/** Save the pick in this browser and as the person's server-side default. */
 export function setSavedNamespace(ns: string): void {
   // Auth-disabled mode serves exactly one namespace: the SPA identity is
   // pinned to LOOM_DEFAULT_NAMESPACE and the MCP resolver uses the same
@@ -24,10 +25,18 @@ export function setSavedNamespace(ns: string): void {
   // `loom.user_state` would silently retarget agent writes away from the dashboard. Belt
   // to the picker's suspenders (`NamespacePicker` shows the one namespace as static text in this mode).
   if (isAuthDisabled()) return;
+  keepSavedNamespace(ns);
+  postDefaultNamespace(ns);
+}
+
+/** Save the pick in this browser alone (`savePick`). */
+export function keepSavedNamespace(ns: string): void {
   localStorage.setItem(KEY_NAMESPACE, ns);
-  // Persist server-side too so MCP clients pick up the same default the
-  // next time the user calls a Loom tool. Failure is non-fatal: the
-  // localStorage cache keeps the browser session working.
+}
+
+/** The person's server-side default, so MCP clients pick up the same namespace the next
+ *  time they call a Loom tool. Failure is non-fatal: the browser's pick keeps working. */
+export function postDefaultNamespace(ns: string): void {
   void post("/v1/me/set-default-namespace", { namespace: ns }).catch(() => {
     /* fail-quiet */
   });
@@ -229,11 +238,49 @@ export interface MemoryListEntry {
   // This row's status (`active`, `conflicted`, ...): another row under the same key, an
   // other agent's or user's, has its own.
   status?: string;
+  // Only on a list with `known_as_of` or `as_of`: `value` or `redacted`, when the version
+  // listed was recorded, what happened to the key since (`current`, `changed`, `deleted`),
+  // and `refused` when the text matches a deletion and is not served.
+  verdict?: string;
+  recorded_at?: string | null;
+  since?: string | null;
+  withheld?: string | null;
 }
 
 /** human | process: attested and unchanged since. stale: attested, then
  *  edited. none: never attested. Derived server-side against the live hash. */
 export type VerificationState = "human" | "process" | "stale" | "none";
+
+export type MemoryChangeKind = "added" | "revised" | "retired" | "deleted" | "restored";
+
+/** One key that changed between two record times (`memory.changes`). It carries no text. */
+export interface MemoryChange {
+  memory_key: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  kind: MemoryChangeKind;
+  /** The version before the window as a decimal string; null for a key added in it. */
+  version_before_text: string | null;
+  version_after_text: string;
+  /** When the change took effect. */
+  changed_at: string;
+  actor: string;
+  source_class: string;
+  text_changed: boolean;
+  versions_in_window: number;
+}
+
+export interface MemoryChangesResponse {
+  since: string;
+  until: string;
+  changes: MemoryChange[];
+  /** Changed keys by kind over the whole window, whatever the page holds. */
+  counts: Record<MemoryChangeKind, number>;
+  truncated: boolean;
+  next_cursor?: string | null;
+  coverage: Coverage;
+}
 
 export interface MemoryListResponse {
   entries: MemoryListEntry[];
@@ -253,6 +300,11 @@ export interface MemoryListResponse {
   unchanged?: boolean;
   // Inputs this server does not know (a release behind), named rather than refused.
   ignored_args?: string[];
+  // Only on a list with `known_as_of` or `as_of`: what the page covers, and the cursor of
+  // the next page while more keys follow. An answer to such a list without `coverage` is
+  // not an answer for the time asked.
+  coverage?: Coverage | null;
+  next_cursor?: string | null;
 }
 
 export interface Identity {
@@ -670,8 +722,9 @@ export async function listGrants(
   );
 }
 
-/** Every pending request in the namespaces the caller administers, org-wide, in one call
- *  — instead of a `grants.list` per administered namespace. */
+/** The newest pending requests in the namespaces the caller administers, org-wide, in one call
+ *  — instead of a `grants.list` per administered namespace. An org admin also gets the
+ *  requests on namespaces with no admin that they may decide (`has_admin: false`). */
 export interface PendingApproval {
   namespace: string;
   kind?: string;
@@ -679,6 +732,7 @@ export interface PendingApproval {
   current_role: GrantRole;
   requested_role: GrantRole;
   pending_since: string | null;
+  has_admin?: boolean;
 }
 export async function listPendingApprovals(
   org: string,

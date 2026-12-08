@@ -1632,7 +1632,7 @@ async def test_a_call_without_a_key_never_commits_under_the_previous_calls_key()
     from server.transport import gates
 
     idempotency._bound.set(("o", "the previous call's key", 1))
-    op = SimpleNamespace(idempotent=True, read_only=False)
+    op = SimpleNamespace(idempotent=True, read_only=False, replays=True)  # all but the key
     replay = await gates.idempotency_check(op, None, None, "", object())
     assert replay.scope is None
     assert idempotency.bound_key() is None
@@ -5119,14 +5119,12 @@ async def test_a_recovery_listing_lists_what_the_authority_holds(
     traced = [r for r in read if r.memory_key == "traced"]
     assert await lifecycle.recovered_rows(traced, source_trace="decision") == []
     assert len(await lifecycle.recovered_rows(traced, source_trace="")) == 1
-    # A status the listing hides, or an as_of it cannot judge from its columns: not swapped.
-    gone = [r for r in read if r.memory_key == "gone"]
+    # A status the listing hides: not swapped.
     superseded = [r for r in read if r.memory_key == "hidden"]
     assert await lifecycle.recovered_rows(superseded) != []
     assert (
         await lifecycle.recovered_rows(superseded, hidden_statuses=frozenset({"superseded"})) == []
     )
-    assert await lifecycle.recovered_rows(gone, as_of=now) == []
 
 
 @pytest.mark.parametrize("widen", [False, True])

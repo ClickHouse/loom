@@ -28,6 +28,7 @@ export const PAGE_OP_MIN_ROLE = {
   "memory.get": "viewer",
   "memory.bulk_get": "viewer",
   "memory.history": "viewer",
+  "memory.changes": "viewer",
   "memory.related": "viewer",
   "memory.lineage": "viewer",
   "memory.provenance": "viewer",

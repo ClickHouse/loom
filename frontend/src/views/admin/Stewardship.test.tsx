@@ -272,6 +272,30 @@ describe("the Stewardship tab", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Fallback steward" })).toBeNull());
   });
 
+  // Fails when the items nobody can act on are left out of the line, or a zero is shown.
+  it("the counts line shows nobody to act", async () => {
+    vi.mocked(listStewardship).mockResolvedValue({
+      ...LIST,
+      counts: { total: 4, by_state: { overdue: 4 }, by_problem: { steward_no_grant: 2 }, nobody_to_act: 2 },
+    });
+    seed("admin");
+    render(<StewardshipPanel />);
+    expect(
+      await screen.findByText(
+        "In this namespace: 4 items under stewardship. Overdue 4 · Steward has no writer grant 2 · Nobody to act 2",
+      ),
+    ).toBeVisible();
+    cleanup();
+    resetNamespaceRoleCache();
+    vi.mocked(listStewardship).mockResolvedValue({
+      ...LIST,
+      counts: { total: 4, by_state: { overdue: 4 }, by_problem: {}, nobody_to_act: 0 },
+    });
+    seed("admin");
+    render(<StewardshipPanel />);
+    expect(await screen.findByText("In this namespace: 4 items under stewardship. Overdue 4")).toBeVisible();
+  });
+
   // Fails when a write made from the memory drawer over the tab leaves the register as it
   // was read before the write.
   it("reads again after a write from the memory drawer", async () => {

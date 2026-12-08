@@ -417,8 +417,9 @@ async def _rebuild(
 def _outdated(payload: dict[str, Any]) -> bool:
     """Whether a stored brief is built again on read: one of an older payload version, or a
     merged one of this version (no `overlay`) stored by a build that predates a rule it
-    needs: drifted without `rb.DRIFT_PLACED`, or with history verdict `regressions` without
-    `rb.HISTORY_NAMED`."""
+    needs: drifted without `rb.DRIFT_PLACED`, or without `rb.HISTORY_RANKED` with history
+    verdict `regressions`, to rank its rows, or a `not_read` cause, where a hub may have
+    taken a changed function's slot."""
     version = int(payload.get("v") or 0)
     if version < rb.PAYLOAD_VERSION:
         return True
@@ -429,10 +430,11 @@ def _outdated(payload: dict[str, Any]) -> bool:
     sections = payload.get("sections") or {}
     causes = (sections.get("symbols") or {}).get("causes") or []
     drifted = any(str(c).startswith(f"{rb.DRIFTED}:") for c in causes)
-    regressions = (sections.get("history") or {}).get("verdict") == "regressions"
-    return (drifted and not payload.get(rb.DRIFT_PLACED)) or (
-        regressions and not payload.get(rb.HISTORY_NAMED)
-    )
+    history = sections.get("history") or {}
+    regressions = history.get("verdict") == "regressions"
+    cut = any(str(c).startswith(f"{rb.NOT_READ}:") for c in history.get("causes") or [])
+    ranked = payload.get(rb.HISTORY_RANKED)
+    return (drifted and not payload.get(rb.DRIFT_PLACED)) or ((regressions or cut) and not ranked)
 
 
 def _brief_paths(payload: dict[str, Any]) -> list[str] | None:

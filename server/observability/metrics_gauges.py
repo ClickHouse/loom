@@ -591,6 +591,14 @@ def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[A
         "Should be 0.",
         unit="1",
     )
+    # Read from the relink worker's last pass, which links what it finds.
+    meter.create_observable_gauge(
+        name="loom.integrity.graph_facts_unlinked",
+        callbacks=[_reading("graph_facts_unlinked")],
+        description="Graph facts the last relink pass found with no row link at their "
+        "memory's current value, and linked. Should be 0 from the pass after.",
+        unit="1",
+    )
 
 
 def _register_retention_gauges(meter: Any, rseries: Callable[[str], Callable[[Any], Any]]) -> None:

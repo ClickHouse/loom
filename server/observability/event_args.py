@@ -703,10 +703,17 @@ def _at(result: dict[str, Any], path: str) -> Any:
 
 def _found_rows(field: str, rows: list[Any]) -> int:
     """How many of `rows` are a find: in `code.symbol`'s presence answer (`presence`) only a
-    row whose verdict is "present" counts; every other list counts each row."""
-    if field != "presence":
-        return len(rows)
-    return sum(1 for row in rows if isinstance(row, dict) and row.get("verdict") == "present")
+    row whose verdict is "present" counts, and in the worklist's kinds (`kinds`) only a
+    kind whose `total` is above 0; every other list counts each row."""
+    if field == "presence":
+        return sum(1 for row in rows if isinstance(row, dict) and row.get("verdict") == "present")
+    if field == "kinds":
+        return sum(
+            1
+            for row in rows
+            if isinstance(row, dict) and isinstance(row.get("total"), int) and row["total"] > 0
+        )
+    return len(rows)
 
 
 def project_result(result: Any, *, op_name: str = "") -> dict[str, str]:

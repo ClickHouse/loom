@@ -20,9 +20,11 @@ from pathlib import Path
 from typing import Any
 
 from server.auth.revocation import SCIM_PREFIX
-from server.cli.instance_bundle import BundleWriter
+from server.cli.instance_bundle import BundleWriter, TransferRefused
 from server.core.ch import sequential_reads
 from server.core.grant_sql import LIVE_GRANT
+from server.core.shielded import in_thread
+from server.identity.domain.instance_map import org_refusal, quoted
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain.trust import subject_of
 
@@ -93,7 +95,7 @@ async def stream_rows(
 async def _deployment_id(ch: Any) -> str:
     row = await ch.query_one("SELECT deployment_id FROM loom.storage_authority FINAL LIMIT 1")
     if not row or not row.get("deployment_id"):
-        raise SystemExit("this ClickHouse records no deployment id: start a server on it once")
+        raise TransferRefused("this ClickHouse records no deployment id: start a server on it once")
     return str(row["deployment_id"])
 
 
@@ -120,9 +122,10 @@ async def refuse_unfinished_erasures(ch: Any, orgs: Sequence[str]) -> set[str]:
     of all their erasures, for `refuse_new_erasures`."""
     rows = await _erasures(ch, orgs)
     if unfinished := [r for r in rows if r["state"] != "completed"]:
-        raise SystemExit(
+        raise TransferRefused(
             f"erasures that have not completed reach the selected orgs: {_listed(unfinished)}. "
-            "Export once each completes (loom doctor lists failed ones)."
+            "Export once each completes "
+            "(loom erasure-re-verify lists the failed ones; --resume runs them again)."
         )
     return {r["id"] for r in rows}
 
@@ -131,7 +134,7 @@ async def refuse_new_erasures(ch: Any, orgs: Sequence[str], seen: set[str]) -> N
     """An erasure of the selected orgs that is not in `seen`, whatever its status and
     whenever it was stamped, may have deleted rows the export read after the first check."""
     if new := [r for r in await _erasures(ch, orgs) if r["id"] not in seen]:
-        raise SystemExit(
+        raise TransferRefused(
             f"erasures requested while the export read reach the selected orgs: {_listed(new)}. "
             "The bundle may hold what they delete: export again once each completes."
         )
@@ -153,7 +156,7 @@ async def refuse_unpublished_documents(selected: dict[str, list[str]]) -> None:
             if pending or parked:
                 owed.append(f"{org}/{ns} ({pending} owed, {parked} parked)")
     if owed:
-        raise SystemExit(
+        raise TransferRefused(
             "document publications have not finished: " + ", ".join(owed) + ". Stop writes "
             "and export once they settle (parked ones need the delivery worker's repair)."
         )
@@ -486,8 +489,8 @@ async def _documents(
     for org, ns, sha, uri in originals:
         stored = await blobs.locate(org, ns, sha, ch=ch)
         data = await blobs.read(org, ns, sha, stored=stored, ch=ch) if stored else None
-        if data is None or w.original(data) != sha:
-            raise SystemExit(
+        if data is None or await in_thread(w.original, data) != sha:  # a hash and a write
+            raise TransferRefused(
                 f"{org}/{ns} document {uri!r}: its original {sha} cannot be read back as "
                 "stored; repair it or erase the document"
             )
@@ -623,6 +626,9 @@ async def export(
 ) -> dict[str, Any]:
     """Write the bundle; return its manifest. Every read sees the source's latest writes,
     on whichever replica it lands: an erasure's, and the deletions of one that completed."""
+    for org in orgs:  # a bundle naming one is refused by every import
+        if reason := org_refusal(org):
+            raise TransferRefused(f"{quoted(org)}: {reason}")
     with sequential_reads():
         return await _export(ch, orgs=orgs, namespaces=namespaces, out=out)
 
@@ -654,9 +660,9 @@ async def _export(
     found = {n for names in content.values() for n in names}
     missing = sorted(set(orgs) - set(content)) + sorted(set(namespaces or ()) - found)
     if missing:
-        raise SystemExit(f"no memory namespace to export: {', '.join(missing)}")
+        raise TransferRefused(f"no memory namespace to export: {', '.join(missing)}")
     await refuse_unpublished_documents(content)
-    with BundleWriter(out) as w:
+    async with BundleWriter(out) as w:
         rows = [r for r in rows if r["namespace"] in selected.get(r["org"], ())]
         grants = [g for g in grants if g["namespace"] in content.get(g["org"], ())]
         _write(w, "namespaces", rows)
@@ -674,7 +680,9 @@ async def _export(
         # After the last read: one requested while the export read may have deleted rows
         # the bundle holds.
         await refuse_new_erasures(ch, orgs, erasures)
-        return w.finish(
+        # It hashes every section the export wrote: off the event loop.
+        return await in_thread(
+            w.finish,
             {
                 "source": {
                     "deployment_id": source,
@@ -686,5 +694,5 @@ async def _export(
                 "content": content,  # the namespaces whose content moves; the rest are rows only
                 "counts": counts,
                 "left_behind": left,
-            }
+            },
         )

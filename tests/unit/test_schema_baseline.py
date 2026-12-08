@@ -20,6 +20,7 @@ BASELINE = MIGRATIONS / "016_baseline.sql"
 # other census table carries no TTL: Loom deletes memory only when its writer
 # asks.
 TRANSIENT_TABLES = {
+    "instance_transfer_orgs": "the orgs a transfer names, kept a day past its ledger row",
     "events": "the raw event stream; the per-event views copy what is kept",
     "search_trace_log": "a per-search trace for tuning, not a record anyone wrote",
     "search_misses": "the searches that found nothing, kept to group into knowledge gaps",
@@ -197,6 +198,11 @@ def test_the_journal_files() -> None:
         "149_knowledge_report_resolution.sql",
         "150_corrections.sql",
         "151_graph_links_by_fact.sql",
+        "152_chunk_doc_len.sql",
+        "153_namespace_reminder_inbox.sql",
+        "154_chunk_vectors.sql",
+        "155_chunk_vector_state.sql",
+        "156_instance_transfers.sql",
     ]
 
 
@@ -273,9 +279,24 @@ def test_code_chunks_is_partitioned_by_repository_index() -> None:
     assert key in create
 
 
-def test_no_vector_index_is_declared() -> None:
-    """No table declares an HNSW index: vector search is an exact cosineDistance scan."""
-    assert "vector_similarity(" not in schema_text()
+def test_a_vector_index_is_declared_only_on_chunk_vectors() -> None:
+    """Exactly one migration statement declares an HNSW index, the CREATE of
+    loom.chunk_vectors, and the schema holds that one alone: every other vector
+    search is an exact cosineDistance scan."""
+    from server.core.schema.journal import sorted_migrations, split_statements
+    from server.core.schema.vector_index_ddl import declares_index
+
+    declaring = [
+        stmt
+        for path in sorted_migrations(MIGRATIONS.glob("*.sql"))
+        for stmt in split_statements(path.read_text())
+        if "vector_similarity" in stmt.lower()
+    ]
+    assert len(declaring) == 1 and declares_index(declaring[0]), declaring
+    assert declaring[0].startswith("CREATE TABLE IF NOT EXISTS loom.chunk_vectors\n")
+    assert declaring[0].count("vector_similarity(") == 1
+    assert schema_text().count("vector_similarity(") == 1
+    assert "vector_similarity(" in ddl("chunk_vectors")
     assert "vector_similarity(" not in BASELINE.read_text()
 
 

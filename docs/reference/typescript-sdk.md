@@ -8,7 +8,7 @@ registry. It behaves like the [Python SDK](./python-sdk.md): identity binding, a
 
 ## Install
 
-Node 20 or later (it uses the platform `fetch`). No runtime dependencies.
+Node 22.13.0 or later (it uses the platform `fetch`). No runtime dependencies.
 
 ```bash
 npm install @clickhouse/loom
@@ -33,8 +33,7 @@ points: `@clickhouse/loom/integrations/ai-sdk`, `@clickhouse/loom/integrations/l
 ## Credentials
 
 The client picks its server and credential as the Python SDK does (`readEnv`).
-The `profile` option names a `loom login` session and its server (Node 20.16
-or later, 22.3 or later on Node 22). Otherwise
+The `profile` option names a `loom login` session and its server. Otherwise
 `baseUrl` wins, else `LOOM_BASE_URL`, else `http://localhost:7777`, and the
 credential is `tokenProvider` or `apiKey`, then `LOOM_API_KEY`, then a bot's
 `LOOM_CLIENT_ID` with its key or workload token (`MachineLogin`), then the
@@ -128,16 +127,16 @@ value (a character outside printable ASCII) is not sent.
 While `timeoutMs` is unset, an op the server declares a longer client timeout for
 (`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets that
 per attempt: 300 s for `memory.redact`, `erasure.request`, `collection.delete`,
-`knowledge.move`, `knowledge.restore` and `knowledge.source.worker_preview`, the time
-Node's built-in `fetch` waits for response headers. Under the Postgres storage authority
-each of the first five can wait inside the call until no server process can still be
-copying what it removes into ClickHouse
+`knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview` and
+`erasure.export`, the time Node's built-in `fetch` waits for response headers. Under the
+Postgres storage authority each of the first five can wait inside the call until no server
+process can still be copying what it removes into ClickHouse
 ([publication](../architecture/storage-authority.md#publication)); the preview runs its
 selection proof inline, up to 242 s ([source
-registration](../architecture/mcp-source-worker-boundary.md#source-registration)). A
-client-wide `timeoutMs` applies to every op, these included; a per-call `timeoutMs`
-changes one call alone. On Node, an attempt longer than 300 s needs a `fetch` whose
-dispatcher waits as long for headers.
+registration](../architecture/mcp-source-worker-boundary.md#source-registration)); and an
+export runs its seven section reads one after another. A client-wide `timeoutMs` applies
+to every op, these included; a per-call `timeoutMs` changes one call alone. On Node, an
+attempt longer than 300 s needs a `fetch` whose dispatcher waits as long for headers.
 
 ## Typed operations
 
@@ -158,8 +157,9 @@ const out = await loom.call("memory.search", { org, namespace, query: "deploy wi
 const same = await loom.memory.search({ org, namespace, query: "deploy window" });
 ```
 
-`memory.get`, `memory.get_by_id` and `memory.bulk_get` take `known_as_of` (record time)
-and `as_of` (world time). The answer then carries `verdict` and `coverage`
+`memory.get`, `memory.get_by_id`, `memory.bulk_get` and `memory.list` take `known_as_of`
+(record time) and `as_of` (world time). The answer then carries `verdict` (on each entry
+of a list) and `coverage`
 ([past-time reads](../features/memory/past-time-reads.md)):
 
 ```ts
@@ -311,7 +311,7 @@ const recentAudit = await collect(
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/ai-sdk` returns `AgentTools`
 as an AI SDK `ToolSet`, built with `tool()` and `jsonSchema()` from `ai`, an optional peer
-dependency (`ai` 7.x, which needs Node 22.12 or later). See
+dependency (`ai` 7.x). See
 [Frameworks](../features/integrations/frameworks.md#ai-sdk).
 
 ## LangChain.js adapter
@@ -339,7 +339,7 @@ Writes need a nonempty namespace, and a ranked search asks for at most `searchTo
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/mastra` returns `AgentTools`
 as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer
-dependency (`@mastra/core` 1.83.x, which needs Node 22.13 or later).
+dependency (`@mastra/core` 1.83.x, whose dependencies need Node 22.22 or later).
 `LoomMemoryStorage(agent, { resourceId, storeId? })` from the same entry point implements
 the native `MemoryStorage` domain. Bind one canonical end-user resource to each instance;
 it becomes the actual Loom `user_id` for threads, messages and resource working memory.

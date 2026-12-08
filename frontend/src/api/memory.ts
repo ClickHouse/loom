@@ -6,6 +6,8 @@ import type {
   CopyToResult,
   Identity,
   MemoryById,
+  MemoryChangeKind,
+  MemoryChangesResponse,
   MemoryDetail,
   MemoryListEntry,
   MemoryListResponse,
@@ -37,6 +39,11 @@ export async function listMemories(
     pinnedOnly?: boolean;
     // Only rows whose status is `conflicted`.
     conflictedOnly?: boolean;
+    // A list at another time: the record time, the world time, and the cursor of the page
+    // after the first. Such a list is in key order and takes no offset.
+    knownAsOf?: string;
+    asOf?: string;
+    cursor?: string;
   } & RequestOpts = {},
 ): Promise<MemoryListResponse> {
   // Without an agent the Memories view shows every agent's rows, so it sends `agent=*` to
@@ -60,6 +67,9 @@ export async function listMemories(
       ...(opts.contains ? { contains: opts.contains } : {}),
       ...(opts.pinnedOnly ? { pinned_only: true } : {}),
       ...(opts.conflictedOnly ? { conflicted_only: true } : {}),
+      ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
+      ...(opts.asOf ? { as_of: opts.asOf } : {}),
+      ...(opts.cursor ? { cursor: opts.cursor } : {}),
       // Tags as typed; the server matches them in any case. Two or more must all match (a
       // build that predates `tags_every` matches any one, and the page then requires every tag
       // itself).
@@ -76,6 +86,31 @@ export async function listMemories(
     };
   }
   return out;
+}
+
+/** The keys of the namespace that changed after `since` (a record time), every agent's,
+ *  user's and session's the caller may read: no agent is sent, so none narrows the list.
+ *  A later page sends the first page's `since` and `until` as they were sent, with the
+ *  cursor: the cursor holds the time of a read that sent no `until`. */
+export async function memoryChanges(
+  id: Identity,
+  since: string,
+  opts: { until?: string; cursor?: string; limit?: number; kinds?: MemoryChangeKind[] } & RequestOpts = {},
+): Promise<MemoryChangesResponse> {
+  return post<MemoryChangesResponse>(
+    "/v1/memory.changes",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      since,
+      limit: opts.limit ?? 200,
+      ...(opts.until ? { until: opts.until } : {}),
+      // The kinds narrow the page, never the counts; a cursor reads back under the same kinds.
+      ...(opts.kinds?.length ? { kinds: opts.kinds } : {}),
+      ...(opts.cursor ? { cursor: opts.cursor } : {}),
+    },
+    opts.signal,
+  );
 }
 
 /** Bring a row back live: undo a tombstone within the 14-day grace window, or undo a
@@ -115,7 +150,12 @@ export async function restoreMemory(
 export async function getMemory(
   id: Identity,
   key: string,
-  opts: { include_recall_breakdown?: boolean; known_as_of?: string; as_of?: string } & RequestOpts = {},
+  opts: {
+    include_recall_breakdown?: boolean;
+    known_as_of?: string;
+    as_of?: string;
+    version?: string;
+  } & RequestOpts = {},
 ): Promise<MemoryDetail> {
   const body: Record<string, unknown> = { ...id, memory_key: key };
   if (opts.include_recall_breakdown) body["include_recall_breakdown"] = true;
@@ -123,6 +163,8 @@ export async function getMemory(
   // row from a server that does not read the fields, which answers without `coverage`.
   if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
   if (opts.as_of) body["as_of"] = opts.as_of;
+  // That exact revision, by its version as a decimal string: the number is past 2^53.
+  if (opts.version) body["version"] = opts.version;
   return post<MemoryDetail>("/v1/memory.get", body, opts.signal);
 }
 
@@ -210,10 +252,14 @@ export function rowIdentity(id: Identity, row: MemoryDetail): Identity & { user_
   };
 }
 
+/** The `source_trace` prefixes the server writes itself and refuses from a caller
+ *  (`server.memory.domain.delete_marks.caller_trace`). */
+const RESERVED_TRACES = ["memory.delete_version:", "copy_rule:", "correction:"];
+
 /** The fields of a row read with `getMemory` that a write of a new version of it sends
  *  back. memory.set and memory.pin build the whole version from their input, so a field
  *  the body leaves out is reset on the new row; leaving ttl_seconds out keeps the row's
- *  expiry. */
+ *  expiry. A `source_trace` the server reserves stays out: the write would be refused. */
 export function rowFields(row: MemoryDetail): Record<string, unknown> {
   const body: Record<string, unknown> = {
     memory_type: row.memory_type,
@@ -222,7 +268,8 @@ export function rowFields(row: MemoryDetail): Record<string, unknown> {
   };
   if (row.confidence != null) body.confidence = row.confidence;
   if (row.sensitivity) body.sensitivity = row.sensitivity;
-  if (row.source_trace) body.source_trace = row.source_trace;
+  const trace = row.source_trace;
+  if (trace && !RESERVED_TRACES.some((reserved) => trace.startsWith(reserved))) body.source_trace = trace;
   if (row.source_resource_id) body.source_resource_id = row.source_resource_id;
   if (row.source_class && DECLARABLE_SOURCE_CLASSES.has(row.source_class)) {
     body.source_class = row.source_class;

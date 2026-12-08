@@ -5,8 +5,9 @@ pinned facts spend, and the facts to pin or unpin, each finding with the write t
 applies it; whether the curator's scheduled pass runs in the namespace, with its newest
 pass, how many repeated questions that pass gave each code and what the curator still
 needs there; the opinions a pass in `assist` mode stored
-on the pending proposals; and the namespace's daily cost cap with the curator's share of
-it. The operation stores nothing and calls no model."""
+on the pending proposals; the namespace's daily cost cap with the curator's share of
+it; and the items under stewardship by state, with the inbox of the weekly reminder and
+the newest reminder posted there. The operation stores nothing and calls no model."""
 
 from __future__ import annotations
 
@@ -21,14 +22,15 @@ class CuratorStatusInput(BaseModel):
     The proposal queue, the facts that need a second look, the startup budget and the
     facts to pin or unpin, whether the curator's scheduled pass runs there and what it
     still needs, the opinions a pass in `assist` mode stored on whether each pending
-    proposal fits the namespace's guide, and the daily cost cap with the curator's share
-    of it. Read-only, for a namespace admin: nothing is changed, no model is called, and
+    proposal fits the namespace's guide, the daily cost cap with the curator's share
+    of it, and the items under stewardship by state with the weekly reminder's inbox.
+    Read-only, for a namespace admin: nothing is changed, no model is called, and
     each finding names the write that applies it for a person to run."""
 
     org: str
     namespace: str
     # The sections to compute: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`,
-    # `opinions`, `budget`; empty (the default) computes all of them.
+    # `opinions`, `budget`, `stewardship`; empty (the default) computes all of them.
     sections: list[StatusSection] = Field(default_factory=list)
     # Findings returned per section, 1 to 50 (default 20).
     limit: int = Field(default=20, ge=1, le=50)
@@ -201,6 +203,42 @@ class CuratorBudget(BaseModel):
     unavailable: str = ""
 
 
+class CuratorLastReminder(BaseModel):
+    """The newest weekly reminder task of the namespace in its reminder inbox."""
+
+    # The task's id, the one `task.get` serves it under.
+    task_id: str
+    # The ISO week the reminder was posted for, as its brief names it.
+    week: str
+    # The task's status now: `blocked` while it waits, else what ended it.
+    status: str
+    # When the task was posted, in UTC to the millisecond.
+    created_at: str
+
+
+class CuratorStewardship(BaseModel):
+    """The namespace's items under stewardship in counts, and where its weekly reminder
+    goes. It holds no key, no account and no content."""
+
+    # Items per stewardship state, exactly `stewardship.list`'s `counts.by_state`; a
+    # state with no item is left out.
+    by_state: dict[str, int] = Field(default_factory=dict)
+    # Items that have a state and name nobody who can act.
+    nobody_to_act: int = 0
+    # The task inbox the namespace named for its weekly reminder; "" when it named none.
+    reminder_inbox: str = ""
+    # True when an inbox is named and is still a task inbox the namespace owns; false
+    # when none is named. A reminder is posted only to an inbox the namespace owns.
+    inbox_ok: bool = False
+    # The newest reminder in that inbox, whatever its status; null when no inbox is
+    # named or none was posted.
+    last_reminder: CuratorLastReminder | None = None
+    # `too_large` when the namespace holds more items than one derivation reads: the
+    # counts are not computed and the three reminder fields are. `unreadable` when a
+    # read of the section failed: no field is filled. "" when the section was computed.
+    unavailable: str = ""
+
+
 class CuratorQuestionCount(BaseModel):
     """How many of the questions people keep asking a pass decided one way."""
 
@@ -307,3 +345,6 @@ class CuratorStatusOutput(BaseModel):
     # The namespace's daily cost cap and its spend of the last 24 hours, with the
     # curator's share of each.
     budget: CuratorBudget | None = None
+    # The items under stewardship by state, the inbox of the namespace's weekly reminder
+    # and the newest reminder posted there.
+    stewardship: CuratorStewardship | None = None

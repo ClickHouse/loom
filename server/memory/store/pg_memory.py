@@ -34,14 +34,15 @@ from server.core.errors import (
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
 from server.memory.domain import lock as _lock
+from server.memory.domain.admission import admit
 from server.memory.domain.memory_types import is_embedded, is_namespace_definition
-from server.memory.domain.proposal_review import enforce_review
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     Version,
     is_content_hash,
     later_copies,
 )
+from server.memory.store import suite_gate
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
     IdentityKey,
@@ -745,6 +746,8 @@ async def commit_versions(
         for t, r in zip(per_row, stored, strict=True)
     ]
     per_scope, scopes, heads, keys = _batch_indexes(stored)
+    # Before the transaction: no row lock is held across the read of the suites.
+    required = await suite_gate.read(stored)
     async with pg.transaction() as conn:
         await _bound_lock_waits(conn)
         from server.memory.store import refusals
@@ -776,7 +779,7 @@ async def commit_versions(
         recheck = admission.recheck if admission is not None else None
         locked = await conn.fetch(_LOCK_HEADS, *_key_arrays(keys))
         current = {identity_key(h): decode_row(h["row"]) for h in locked}
-        enforce_review(stored, current)
+        admit(stored, current, suite=required)
         for k in keys:
             head = current.get(k)
             if recheck is not None:

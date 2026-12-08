@@ -889,6 +889,39 @@
             ]
           }
         },
+        "instance": {
+          "class": "InstanceOps",
+          "methods": {
+            "bundle_get_part": [
+              "body",
+              "options"
+            ],
+            "bundle_put_part": [
+              "body",
+              "options"
+            ],
+            "export": [
+              "body",
+              "options"
+            ],
+            "import_": [
+              "body",
+              "options"
+            ],
+            "transfer_delete": [
+              "body",
+              "options"
+            ],
+            "transfer_get": [
+              "body",
+              "options"
+            ],
+            "transfer_list": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "knowledge": {
           "class": "KnowledgeOps",
           "methods": {
@@ -908,7 +941,19 @@
               "body",
               "options"
             ],
+            "corrections_apply": [
+              "body",
+              "options"
+            ],
             "corrections_cancel": [
+              "body",
+              "options"
+            ],
+            "corrections_checkpoint": [
+              "body",
+              "options"
+            ],
+            "corrections_close": [
               "body",
               "options"
             ],
@@ -1243,6 +1288,10 @@
               "options"
             ],
             "bulk_set": [
+              "body",
+              "options"
+            ],
+            "changes": [
               "body",
               "options"
             ],
@@ -2930,6 +2979,23 @@
         ]
       }
     },
+    "instance": {
+      "class": "InstanceClient",
+      "methods": {
+        "download": [
+          "transfer_id",
+          "dest"
+        ],
+        "upload": [
+          "src"
+        ],
+        "wait": [
+          "transfer_id",
+          "poll_s",
+          "timeout_s"
+        ]
+      }
+    },
     "knowledge": {
       "class": "KnowledgeClient",
       "methods": {
@@ -3161,6 +3227,16 @@
           "session_id",
           "idempotency_key"
         ],
+        "changes": [
+          "since",
+          "until",
+          "agent",
+          "user_id",
+          "session_id",
+          "kinds",
+          "limit",
+          "cursor"
+        ],
         "clear": [
           "confirm_subject",
           "user_id",
@@ -3231,7 +3307,10 @@
           "session_id",
           "run_id",
           "agent_id",
-          "limit"
+          "limit",
+          "since",
+          "until",
+          "cursor"
         ],
         "lineage": [
           "memory_key",
@@ -3264,7 +3343,10 @@
           "include_duplicates",
           "tags",
           "tags_every",
-          "fields"
+          "fields",
+          "known_as_of",
+          "stated_dates_only",
+          "cursor"
         ],
         "lock": [
           "memory_key",
@@ -3644,7 +3726,8 @@
           "name",
           "description",
           "summary",
-          "namespace"
+          "namespace",
+          "if_match_sha256"
         ],
         "search_categories": [
           "query",

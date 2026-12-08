@@ -465,8 +465,10 @@ func TestOpWithoutCoverageDoesNotRaise(t *testing.T) {
 	// An operation whose answer has no coverage block keeps its as_of.
 	listed, _ := fakeServer(t, http.StatusOK, `{"results":[]}`, nil)
 	var out map[string]any
-	in := map[string]any{"org": "acme", "namespace": "support", "as_of": "2030-01-01T00:00:00Z"}
-	if err := newClient(listed).call(ctx, "memory.list", in, &out); err != nil {
-		t.Errorf("memory.list with as_of: %v", err)
+	in := map[string]any{
+		"org": "acme", "namespace": "support", "query": "q", "as_of": "2030-01-01T00:00:00Z",
+	}
+	if err := newClient(listed).call(ctx, "memory.search", in, &out); err != nil {
+		t.Errorf("memory.search with as_of: %v", err)
 	}
 }

@@ -786,8 +786,10 @@ Change the value on the deployment's own counts, which the worker logs each pass
 #### Removing an assigned source
 
 `knowledge.source.remove` (`loom knowledge source remove`) takes an assigned source and
-its copies out of the namespace. Only the subject that assigned it, or a platform
-administrator on its own token, removes it; anyone else, the namespace's administrator
+its copies out of the namespace. Only the subject that assigned it, or a token that
+wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)),
+removes it; anyone else, the namespace's administrator
 included, is answered `SOURCE_MANAGED_BY_REGISTRANT` (403).
 
 ```bash
@@ -1891,6 +1893,25 @@ lists it under `failed`) instead of being replaced by the older text.
 **Collapse and narrowing.** Collapsing keeps the best window of a long section, leaving room for another section.
 `narrow_spans` returns one sentence pair instead of a whole section, for one extra batched embed call.
 
+**The lexical leg.** A chunk is a candidate when a word of the query is one of the
+chunk's words: its context and text, lower-cased and split at ASCII whitespace and
+punctuation. Digits and non-ASCII bytes stay inside a word, and so do `~` and control
+bytes: `head~1` is one word, which the query `head~1` finds and the query `head` does
+not. A search ordered by date (`order: "recent"`) matches through the text indexes
+instead, whose tokenizer also splits at `~` and at control bytes: there the query
+`head` finds that chunk and the query `head~1` does not. A query word is at least
+three bytes, and a chunk with no text is no candidate
+whatever its context. The candidates are ordered by BM25, then by distance to the
+query's vector, then by namespace, source, chunk index and version, so chunks of one
+score and one distance return in the same order on every search. Rows stored at one
+namespace, source, chunk index and version are one hit. Chunks whose counts
+of the query's words and whose length are equal score the same. When more of them
+share the score at the end of the page than twice the page holds, the leg returns the
+nearest of them as the vector leg's read finds them: the nearest by full vectors when
+that read's short list holds every chunk of that score, and the short list's nearest
+otherwise; among chunks at one distance there, which ones take the last places is not
+fixed ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
+
 A lexical leg needs corpus statistics; a namespace with none yet (or a failed read)
 degrades to the vector leg (and, in hybrid mode, the exact-key leg). `loom
 lexical-stats-rebuild --org O --namespace N` rebuilds them. A chunk with an empty
@@ -2039,6 +2060,35 @@ quote without it is. The comparison is made on the whole document, so a quote th
 crosses two chunks is found. A quote must be at least 12 characters in its compared form
 and at most 2,000 as sent.
 
+**Measured misses.** The table counts spans of whole words, 12 to 200 characters long,
+sampled from the chunks of made-up files of every format an ingest reads and each looked
+up in the document its chunk was cut from, and how many of them the check did not find:
+
+| Format     | Spans sampled | Spans missed |
+| ---------- | ------------- | ------------ |
+| `markdown` | 96            | 0            |
+| `html`     | 96            | 0            |
+| `text`     | 996           | 0            |
+| `sql`      | 456           | 0            |
+| `toml`     | 300           | 0            |
+| `csv`      | 1,272         | 0            |
+| `pdf`      | 504           | 0            |
+| `docx`     | 564           | 0            |
+| `pptx`     | 516           | 0            |
+| `xlsx`     | 732           | 0            |
+| `parquet`  | 732           | 0            |
+
+A Markdown, HTML, text, SQL, TOML or CSV file is counted on both write paths, as text
+sent to `knowledge.add` and as an ingested file; a PDF, DOCX, PPTX, XLSX or Parquet file
+is counted as an ingested file. From a checkout,
+`pytest tests/unit/test_citation_check_fixtures.py -q` asserts these counts, and with
+`-s` it prints them by format and write path.
+
+**What a verdict does.** The op stores nothing and changes nothing, and a record that
+acts on a verdict says so where it is described: the curator's
+[draft step](../architecture/curator.md#the-draft-step) writes a drafted answer only
+when each quote it rests on reads `found`.
+
 **`found` is not support.** It says the words are in the document. A runbook that reads
 "Never run the sweep while a backup is in progress" answers `found` for the quote "run
 the sweep while a backup is in progress", whatever claim the quote was attached to.
@@ -2145,6 +2195,41 @@ ORDER BY citations DESC
 After `loom rechunk` or a reindex, a citation that was checked before and kept with its
 text hash still reads `found`. One kept with a revision only reads `superseded`; check
 it again from the live document.
+
+### A proposal that keeps its citations
+
+A proposal written with `citations`
+([citing a document on a proposal](memory/writing.md#citing-a-document-on-a-proposal))
+is checked once when it is written, and its row keeps a reference in place of each cited
+document revision:
+
+```json
+{
+  "kind": "document",
+  "namespace": "handbook",
+  "key": "policies/returns.md",
+  "version": 3,
+  "sha256": "<text_sha256 of the compared text>",
+  "doc_sha256": "<content_sha256 of the document row>",
+  "recheck": ["<the token of each quote that was found>"],
+  "missed": 1
+}
+```
+
+`namespace` is the resolved name, never `@me`. `sha256` and `doc_sha256` are empty when
+no quote of the revision was found, and `missed` counts the quotes that were not. The
+reference holds no quoted text and no count of verdicts. `memory.proposals` and an
+acceptance through `memory.proposal_decide` send the kept tokens through this check
+again, as `recheck` with `ref.sha256`, under the token of the caller who reads the
+proposal: every count a reader is served is a fresh check for that reader, held to the
+bounds above.
+
+A correction's change plan keeps its citations the same way: when the plan is submitted
+each quote is checked under the author's token, and the plan stores a reference to each
+cited revision with the tokens of the quotes that were found, never the quoted text. A
+citation that cannot be checked refuses the plan. Each reader of the plan gets the
+verdicts their own token computes, and for a found quote the passage around it
+([corrections](../architecture/corrections.md#change-plans)).
 
 ## Inspecting a namespace's documents
 
@@ -3018,9 +3103,10 @@ report with the acts its state allows. An admin takes or releases it, asks its r
 for evidence, dismisses or reopens it, each of the three with a reason, and links a
 related report by its id; a link is added to the report's links and merges nothing. The
 person who filed a report that waits for evidence adds a run's id as evidence, which
-sends the report back to the admin who took it, or to the queue. Resolving a report, with
-the revision that fixed its target or with a reference, is done through the API, the SDKs
-or `loom call`.
+sends the report back to the admin who took it, or to the queue. An admin resolves a
+report from the same dialog: for a report about a memory or a document the dashboard
+reads the item and sends the revision readers are served now, and for a report with no
+target it takes the memory or document that now holds the knowledge.
 
 ```bash
 curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LOOM_API_KEY" \
@@ -3056,17 +3142,25 @@ reports, facts or documents records the investigation as a
 - **Search reads only the live embedding model's vectors.** After changing
   `LOOM_EMBEDDING_MODEL`, documents are invisible to vector search until re-embedded
   (`loom rechunk --apply` re-chunks and re-embeds them).
-- **A cold namespace has no lexical leg** until its statistics exist; results are
-  vector-only in the meantime.
+- **A namespace with no chunk has no lexical leg**; its results are vector-only. The
+  leg appears at the first search after the first upload. The statistics it ranks with
+  (a namespace's chunk count and mean chunk length, and each term's document frequency)
+  are cached in each server process for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds, so
+  while a namespace is changing each of those numbers can be that old
+  ([lexical statistics](../architecture/clickhouse.md#text-indexes-and-lexical-search)).
 - **Search time grows with the namespace.** The vector leg scans every live chunk of the
-  namespaces a search reads, and the lexical leg ranks every chunk a query word matches.
+  namespaces a search reads, and the lexical leg splits the context and text of every
+  live chunk of them into words to rank them. That ranking reads no vector and no
+  stored text: both are read at the keys of the page's rows
+  ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
   A search inside the sources named by `uri_prefix` scans only their chunks in the
   vector leg. In a synthetic run on an 8-core host, one namespace of 300,000 chunks did
   not sustain lexical or hybrid search at one search a second
   ([documents at scale](../benchmarks/results.md#documents-at-scale)). The run names two
-  causes beside the size: the ranked lexical statement reads the text and the full
-  vector of every chunk a query word matches, and under load searches are refused by the
-  session-protection check each one runs, not by the vector statement.
+  causes beside the size. The lexical statement it measured read the text and the full
+  vector of every chunk a query word matched, which the ranking does not read. Under
+  load its searches were refused by the session-protection check each one runs, not by
+  the vector statement.
 - **`bulk_add` supersedes under the ClickHouse authority only with `replace`.** Without
   the flag it behaves like `add` per document, and an `add` again at a source keeps its
   earlier text searchable beside the new one; send `replace: true` to

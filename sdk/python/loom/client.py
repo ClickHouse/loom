@@ -1359,6 +1359,70 @@ class InsightsOps:
         )
 
 
+class InstanceOps:
+    """The `instance.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def bundle_get_part(
+        self, body: _ops.InstanceBundleGetPartBody | None = None, /, **options: Any
+    ) -> _ops.InstanceBundleGetPartOutput:
+        """`instance.bundle.get_part`."""
+        return cast(
+            "_ops.InstanceBundleGetPartOutput",
+            await self._agent.call("instance.bundle.get_part", body, **options),
+        )
+
+    async def bundle_put_part(
+        self, body: _ops.InstanceBundlePutPartBody | None = None, /, **options: Any
+    ) -> _ops.Transfer:
+        """`instance.bundle.put_part`."""
+        return cast(
+            "_ops.Transfer", await self._agent.call("instance.bundle.put_part", body, **options)
+        )
+
+    async def export(
+        self, body: _ops.InstanceExportBody | None = None, /, **options: Any
+    ) -> _ops.Transfer:
+        """`instance.export`."""
+        return cast("_ops.Transfer", await self._agent.call("instance.export", body, **options))
+
+    async def import_(
+        self, body: _ops.InstanceImportBody | None = None, /, **options: Any
+    ) -> _ops.Transfer:
+        """`instance.import`."""
+        return cast("_ops.Transfer", await self._agent.call("instance.import", body, **options))
+
+    async def transfer_delete(
+        self, body: _ops.InstanceTransferDeleteBody | None = None, /, **options: Any
+    ) -> _ops.Transfer:
+        """`instance.transfer.delete`."""
+        return cast(
+            "_ops.Transfer", await self._agent.call("instance.transfer.delete", body, **options)
+        )
+
+    async def transfer_get(
+        self, body: _ops.InstanceTransferGetBody | None = None, /, **options: Any
+    ) -> _ops.Transfer:
+        """`instance.transfer.get`."""
+        return cast(
+            "_ops.Transfer", await self._agent.call("instance.transfer.get", body, **options)
+        )
+
+    async def transfer_list(
+        self, body: _ops.InstanceTransferListBody | None = None, /, **options: Any
+    ) -> _ops.InstanceTransferListOutput:
+        """`instance.transfer.list`."""
+        return cast(
+            "_ops.InstanceTransferListOutput",
+            await self._agent.call("instance.transfer.list", body, **options),
+        )
+
+
 class KnowledgeOps:
     """The `knowledge.*` operations."""
 
@@ -1403,6 +1467,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.citations.check", body, **options),
         )
 
+    async def corrections_apply(
+        self, body: _ops.KnowledgeCorrectionsApplyBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCorrectionsApplyOutput:
+        """`knowledge.corrections.apply`."""
+        return cast(
+            "_ops.KnowledgeCorrectionsApplyOutput",
+            await self._agent.call("knowledge.corrections.apply", body, **options),
+        )
+
     async def corrections_cancel(
         self, body: _ops.KnowledgeCorrectionsCancelBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeCorrectionsCancelOutput:
@@ -1410,6 +1483,24 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeCorrectionsCancelOutput",
             await self._agent.call("knowledge.corrections.cancel", body, **options),
+        )
+
+    async def corrections_checkpoint(
+        self, body: _ops.KnowledgeCorrectionsCheckpointBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCorrectionsCheckpointOutput:
+        """`knowledge.corrections.checkpoint`."""
+        return cast(
+            "_ops.KnowledgeCorrectionsCheckpointOutput",
+            await self._agent.call("knowledge.corrections.checkpoint", body, **options),
+        )
+
+    async def corrections_close(
+        self, body: _ops.KnowledgeCorrectionsCloseBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCorrectionsCloseOutput:
+        """`knowledge.corrections.close`."""
+        return cast(
+            "_ops.KnowledgeCorrectionsCloseOutput",
+            await self._agent.call("knowledge.corrections.close", body, **options),
         )
 
     async def corrections_get(
@@ -2146,6 +2237,14 @@ class MemoryOps:
         """`memory.bulk_set`."""
         return cast(
             "_ops.MemoryBulkSetOutput", await self._agent.call("memory.bulk_set", body, **options)
+        )
+
+    async def changes(
+        self, body: _ops.MemoryChangesBody | None = None, /, **options: Any
+    ) -> _ops.MemoryChangesOutput:
+        """`memory.changes`."""
+        return cast(
+            "_ops.MemoryChangesOutput", await self._agent.call("memory.changes", body, **options)
         )
 
     async def clear(
@@ -4089,49 +4188,50 @@ class OpsClient:
     """Every served operation as a method: `agent.client.<group>.<method>(...)`."""
 
     def __init__(self, agent: Agent) -> None:
-        self.admin = AdminOps(agent)
-        self.agents = AgentsOps(agent)
-        self.assistant = AssistantOps(agent)
-        self.audit = AuditOps(agent)
-        self.blacklist = BlacklistOps(agent)
-        self.calibration = CalibrationOps(agent)
-        self.code = CodeOps(agent)
-        self.collection = CollectionOps(agent)
-        self.conflicts = ConflictsOps(agent)
-        self.connection = ConnectionOps(agent)
-        self.consolidations = ConsolidationsOps(agent)
-        self.context = ContextOps(agent)
-        self.conversation = ConversationOps(agent)
-        self.cost = CostOps(agent)
-        self.curator = CuratorOps(agent)
-        self.decision = DecisionOps(agent)
-        self.erasure = ErasureOps(agent)
-        self.extraction_policy = ExtractionPolicyOps(agent)
-        self.facts = FactsOps(agent)
-        self.grants = GrantsOps(agent)
-        self.help = HelpOps(agent)
-        self.inbox = InboxOps(agent)
-        self.insights = InsightsOps(agent)
-        self.knowledge = KnowledgeOps(agent)
-        self.learnings = LearningsOps(agent)
-        self.memory = MemoryOps(agent)
-        self.memory_schema = MemorySchemaOps(agent)
-        self.mentor = MentorOps(agent)
-        self.namespace = NamespaceOps(agent)
-        self.observe = ObserveOps(agent)
-        self.ops = OpsOps(agent)
-        self.org = OrgOps(agent)
-        self.policy = PolicyOps(agent)
-        self.procedure = ProcedureOps(agent)
-        self.profile = ProfileOps(agent)
-        self.profile_schema = ProfileSchemaOps(agent)
-        self.run = RunOps(agent)
-        self.search = SearchOps(agent)
-        self.session = SessionOps(agent)
-        self.skill = SkillOps(agent)
-        self.stewardship = StewardshipOps(agent)
-        self.task = TaskOps(agent)
-        self.tracker = TrackerOps(agent)
-        self.ui = UiOps(agent)
-        self.webhook = WebhookOps(agent)
-        self.working_memory = WorkingMemoryOps(agent)
+        self.admin: AdminOps = AdminOps(agent)
+        self.agents: AgentsOps = AgentsOps(agent)
+        self.assistant: AssistantOps = AssistantOps(agent)
+        self.audit: AuditOps = AuditOps(agent)
+        self.blacklist: BlacklistOps = BlacklistOps(agent)
+        self.calibration: CalibrationOps = CalibrationOps(agent)
+        self.code: CodeOps = CodeOps(agent)
+        self.collection: CollectionOps = CollectionOps(agent)
+        self.conflicts: ConflictsOps = ConflictsOps(agent)
+        self.connection: ConnectionOps = ConnectionOps(agent)
+        self.consolidations: ConsolidationsOps = ConsolidationsOps(agent)
+        self.context: ContextOps = ContextOps(agent)
+        self.conversation: ConversationOps = ConversationOps(agent)
+        self.cost: CostOps = CostOps(agent)
+        self.curator: CuratorOps = CuratorOps(agent)
+        self.decision: DecisionOps = DecisionOps(agent)
+        self.erasure: ErasureOps = ErasureOps(agent)
+        self.extraction_policy: ExtractionPolicyOps = ExtractionPolicyOps(agent)
+        self.facts: FactsOps = FactsOps(agent)
+        self.grants: GrantsOps = GrantsOps(agent)
+        self.help: HelpOps = HelpOps(agent)
+        self.inbox: InboxOps = InboxOps(agent)
+        self.insights: InsightsOps = InsightsOps(agent)
+        self.instance: InstanceOps = InstanceOps(agent)
+        self.knowledge: KnowledgeOps = KnowledgeOps(agent)
+        self.learnings: LearningsOps = LearningsOps(agent)
+        self.memory: MemoryOps = MemoryOps(agent)
+        self.memory_schema: MemorySchemaOps = MemorySchemaOps(agent)
+        self.mentor: MentorOps = MentorOps(agent)
+        self.namespace: NamespaceOps = NamespaceOps(agent)
+        self.observe: ObserveOps = ObserveOps(agent)
+        self.ops: OpsOps = OpsOps(agent)
+        self.org: OrgOps = OrgOps(agent)
+        self.policy: PolicyOps = PolicyOps(agent)
+        self.procedure: ProcedureOps = ProcedureOps(agent)
+        self.profile: ProfileOps = ProfileOps(agent)
+        self.profile_schema: ProfileSchemaOps = ProfileSchemaOps(agent)
+        self.run: RunOps = RunOps(agent)
+        self.search: SearchOps = SearchOps(agent)
+        self.session: SessionOps = SessionOps(agent)
+        self.skill: SkillOps = SkillOps(agent)
+        self.stewardship: StewardshipOps = StewardshipOps(agent)
+        self.task: TaskOps = TaskOps(agent)
+        self.tracker: TrackerOps = TrackerOps(agent)
+        self.ui: UiOps = UiOps(agent)
+        self.webhook: WebhookOps = WebhookOps(agent)
+        self.working_memory: WorkingMemoryOps = WorkingMemoryOps(agent)

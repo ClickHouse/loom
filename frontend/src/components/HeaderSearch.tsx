@@ -12,7 +12,6 @@ import {
   listKnowledge,
   listProfile,
   searchMemory,
-  setSavedNamespace,
   type Identity,
   type MemoryListEntry,
   type MyNamespaceEntry,
@@ -21,10 +20,10 @@ import {
   type ProfileEntry,
   type SearchHit,
 } from "../api";
-import { isCollectionName } from "../lib/namespace";
+import { isCollectionName, withReached } from "../lib/namespace";
 import { namesWriter, resolveSearchWriter, rowIdOf, type SearchWriter } from "../lib/memoriesSearch";
 import { sharedMine } from "../lib/sharedReads";
-import { useStore } from "../lib/state";
+import { savePick, useStore } from "../lib/state";
 import { useAbortableEffect } from "../lib/hooks";
 import { displayAgent, sentenceCase } from "../lib/format";
 import { Loading, TagList } from "./ui";
@@ -117,7 +116,11 @@ export function HeaderSearch({
     setDocs([]);
     setProfileSections([]);
   }
-  const [nsRows, setNsRows] = useState<NsRow[]>([]);
+  const [nsLists, setNsLists] = useState<{ mine: MyNamespaceEntry[]; browse: BrowseEntry[] }>({
+    mine: [],
+    browse: [],
+  });
+  const reached = useStore((s) => s.reachedNamespaces);
   // Once asked, the card leads the popover, above the listbox (a listbox holds options
   // alone), and the results stay under it; other text is another question.
   const [asked, setAsked] = useState<CardAsk | null>(null);
@@ -183,40 +186,45 @@ export function HeaderSearch({
       Promise.all([
         sharedMine(identity.org).catch(() => [] as MyNamespaceEntry[]),
         browseNamespaces(identity.org, { limit: 100, signal }).catch(() => [] as BrowseEntry[]),
-      ]).then(([mineIn, browseIn]) => {
+      ]).then(([listed, browse]) => {
         if (!live()) {
           if (nsFor.current === key) nsFor.current = null;
           return;
         }
-        let mine = mineIn;
-        let browse = browseIn;
-        // Repositories (kind = code) are not memory identities: they live in
-        // the Repositories section and never appear as a namespace to switch
-        // into or join from here. Nor does a collection: the Library opens it.
-        mine = mine.filter((m) => m.kind !== "code" && !isCollectionName(m.namespace));
-        browse = browse.filter((b) => b.kind !== "code"); // the server lists no collection here
-        const mineSet = new Set(mine.map((m) => m.namespace));
-        const all: NsRow[] = mine.map((m) => ({
-          namespace: m.namespace,
-          visibility: m.visibility || "private",
-          description: m.description || "",
-          joined: true,
-        }));
-        for (const b of browse) {
-          if (mineSet.has(b.namespace)) continue;
-          all.push({
-            namespace: b.namespace,
-            visibility: "public",
-            description: b.description || "",
-            member_count: b.member_count,
-            joined: false,
-          });
-        }
-        setNsRows(all);
+        setNsLists({ mine: listed, browse });
       });
     },
     [open, identity?.org],
   );
+
+  // Merged at render, so a reached namespace leaves Jump to once whoami loses platform_admin.
+  const nsRows = useMemo(() => {
+    // Repositories (kind = code) are not memory identities: they live in
+    // the Repositories section and never appear as a namespace to switch
+    // into or join from here. Nor does a collection: the Library opens it.
+    const joined = withReached(nsLists.mine, reached).filter(
+      (m) => m.kind !== "code" && !isCollectionName(m.namespace),
+    );
+    const browse = nsLists.browse.filter((b) => b.kind !== "code"); // the server lists no collection here
+    const joinedSet = new Set(joined.map((m) => m.namespace));
+    const all: NsRow[] = joined.map((m) => ({
+      namespace: m.namespace,
+      visibility: m.visibility || "private",
+      description: m.description || "",
+      joined: true,
+    }));
+    for (const b of browse) {
+      if (joinedSet.has(b.namespace)) continue;
+      all.push({
+        namespace: b.namespace,
+        visibility: "public",
+        description: b.description || "",
+        member_count: b.member_count,
+        joined: false,
+      });
+    }
+    return all;
+  }, [nsLists, reached]);
 
   useEffect(() => {
     if (!autoFocus) return;
@@ -383,7 +391,7 @@ export function HeaderSearch({
     const next = { ...identity, namespace: ns };
     switchingTo.current = next;
     setIdentity(next);
-    setSavedNamespace(ns);
+    savePick(ns);
     setOpen(false);
     setQ("");
   };

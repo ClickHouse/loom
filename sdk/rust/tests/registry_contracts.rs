@@ -502,6 +502,16 @@ fn memory_list() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.list:hidden_hint"
     );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.list:coverage"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.list:next_cursor"
+    );
 }
 #[test]
 fn memory_related() {
@@ -2432,6 +2442,32 @@ fn memory_history() {
         serde_json::from_str("{\"rows\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.history:next_cursor"
+    );
+}
+#[test]
+fn memory_changes() {
+    let value: clickhouse_loom::MemoryChangesInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"since\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryChangesOutput = serde_json::from_str("{\"since\":\"sample\",\"until\":\"sample\",\"changes\":[],\"counts\":{},\"coverage\":{\"clock\":\"record\",\"known_as_of\":\"sample\",\"record_defaulted\":false,\"as_of\":\"sample\",\"namespace\":\"sample\",\"complete\":false,\"kinds\":[],\"gaps\":[],\"todays\":[],\"precision\":{\"settle_s\":1.0,\"settled\":false},\"retention_days\":1,\"summary\":\"sample\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.changes:truncated"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.changes:next_cursor"
+    );
 }
 #[test]
 fn memory_recall() {
@@ -5261,6 +5297,38 @@ fn knowledge_corrections_cancel() {
     assert!(encoded.is_object());
 }
 #[test]
+fn knowledge_corrections_checkpoint() {
+    let value: clickhouse_loom::KnowledgeCorrectionsCheckpointInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"correction_id\":\"sample\",\"stage\":\"sample\",\"outcome\":\"completed\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeCorrectionsCheckpointOutput = serde_json::from_str("{\"correction\":{\"correction_id\":\"sample\",\"version\":1,\"namespace\":\"sample\",\"agent\":\"sample\",\"user_id\":\"sample\",\"session_id\":\"sample\",\"opened_by\":\"sample\",\"attempt\":1,\"state\":\"open\",\"limits\":{},\"opened_at\":\"sample\",\"updated_at\":\"sample\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_corrections_close() {
+    let value: clickhouse_loom::KnowledgeCorrectionsCloseInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"correction_id\":\"sample\",\"result\":\"no_correction_needed\",\"reason\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeCorrectionsCloseOutput = serde_json::from_str("{\"correction\":{\"correction_id\":\"sample\",\"version\":1,\"namespace\":\"sample\",\"agent\":\"sample\",\"user_id\":\"sample\",\"session_id\":\"sample\",\"opened_by\":\"sample\",\"attempt\":1,\"state\":\"open\",\"limits\":{},\"opened_at\":\"sample\",\"updated_at\":\"sample\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_corrections_apply() {
+    let value: clickhouse_loom::KnowledgeCorrectionsApplyInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"correction_id\":\"sample\",\"approved_sha256\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeCorrectionsApplyOutput = serde_json::from_str("{\"correction\":{\"correction_id\":\"sample\",\"version\":1,\"namespace\":\"sample\",\"agent\":\"sample\",\"user_id\":\"sample\",\"session_id\":\"sample\",\"opened_by\":\"sample\",\"attempt\":1,\"state\":\"open\",\"limits\":{},\"opened_at\":\"sample\",\"updated_at\":\"sample\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["outcomes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.corrections.apply:outcomes"
+    );
+}
+#[test]
 fn knowledge_citations_check() {
     let value: clickhouse_loom::KnowledgeCitationsCheckInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"citations\":[]}")
@@ -6871,6 +6939,11 @@ fn namespace_get() {
         "namespace.get:budget_alert_inbox"
     );
     assert_eq!(
+        encoded["reminder_inbox"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:reminder_inbox"
+    );
+    assert_eq!(
         encoded["conflict_threshold"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:conflict_threshold"
@@ -7184,6 +7257,11 @@ fn namespace_register_category() {
         serde_json::from_str("{\"category_id\":\"sample\",\"embedded\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["written"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.register_category:written"
+    );
 }
 #[test]
 fn namespace_list_categories() {
@@ -7418,6 +7496,21 @@ fn namespace_worklist() {
     let value: clickhouse_loom::NamespaceWorklistOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"computed_at\":\"sample\",\"window_days\":1,\"kinds\":[],\"items\":[],\"served_recorded\":false,\"served_covers\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["entries"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.worklist:entries"
+    );
+    assert_eq!(
+        encoded["not_listed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.worklist:not_listed"
+    );
+    assert_eq!(
+        encoded["unknown_kinds"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.worklist:unknown_kinds"
+    );
 }
 #[test]
 fn mentor_brief() {
@@ -7913,6 +8006,79 @@ fn admin_users() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "admin.users:total_active_last_7d"
     );
+}
+#[test]
+fn instance_export() {
+    let value: clickhouse_loom::InstanceExportInput =
+        serde_json::from_str("{\"orgs\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::Transfer = serde_json::from_str("{\"id\":\"sample\",\"kind\":\"export\",\"status\":\"receiving\",\"requested_by\":\"sample\",\"orgs\":[],\"namespaces\":[],\"bundle_id\":\"sample\",\"map_yaml\":\"sample\",\"apply\":false,\"expect_plan\":\"sample\",\"parts\":1,\"size\":1,\"sha256\":\"sample\",\"result\":{},\"error\":\"sample\",\"attempts\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"expires_at\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn instance_import() {
+    let value: clickhouse_loom::InstanceImportInput =
+        serde_json::from_str("{\"bundle_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::Transfer = serde_json::from_str("{\"id\":\"sample\",\"kind\":\"export\",\"status\":\"receiving\",\"requested_by\":\"sample\",\"orgs\":[],\"namespaces\":[],\"bundle_id\":\"sample\",\"map_yaml\":\"sample\",\"apply\":false,\"expect_plan\":\"sample\",\"parts\":1,\"size\":1,\"sha256\":\"sample\",\"result\":{},\"error\":\"sample\",\"attempts\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"expires_at\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn instance_transfer_get() {
+    let value: clickhouse_loom::TransferGetInput =
+        serde_json::from_str("{\"transfer_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::Transfer = serde_json::from_str("{\"id\":\"sample\",\"kind\":\"export\",\"status\":\"receiving\",\"requested_by\":\"sample\",\"orgs\":[],\"namespaces\":[],\"bundle_id\":\"sample\",\"map_yaml\":\"sample\",\"apply\":false,\"expect_plan\":\"sample\",\"parts\":1,\"size\":1,\"sha256\":\"sample\",\"result\":{},\"error\":\"sample\",\"attempts\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"expires_at\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn instance_transfer_list() {
+    let value: clickhouse_loom::TransferListInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::TransferListOutput =
+        serde_json::from_str("{\"transfers\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn instance_transfer_delete() {
+    let value: clickhouse_loom::TransferDeleteInput =
+        serde_json::from_str("{\"transfer_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::Transfer = serde_json::from_str("{\"id\":\"sample\",\"kind\":\"export\",\"status\":\"receiving\",\"requested_by\":\"sample\",\"orgs\":[],\"namespaces\":[],\"bundle_id\":\"sample\",\"map_yaml\":\"sample\",\"apply\":false,\"expect_plan\":\"sample\",\"parts\":1,\"size\":1,\"sha256\":\"sample\",\"result\":{},\"error\":\"sample\",\"attempts\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"expires_at\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn instance_bundle_put_part() {
+    let value: clickhouse_loom::BundlePutPartInput =
+        serde_json::from_str("{\"seq\":1,\"data_b64\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::Transfer = serde_json::from_str("{\"id\":\"sample\",\"kind\":\"export\",\"status\":\"receiving\",\"requested_by\":\"sample\",\"orgs\":[],\"namespaces\":[],\"bundle_id\":\"sample\",\"map_yaml\":\"sample\",\"apply\":false,\"expect_plan\":\"sample\",\"parts\":1,\"size\":1,\"sha256\":\"sample\",\"result\":{},\"error\":\"sample\",\"attempts\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"expires_at\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn instance_bundle_get_part() {
+    let value: clickhouse_loom::BundleGetPartInput =
+        serde_json::from_str("{\"transfer_id\":\"sample\",\"seq\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::BundlePart = serde_json::from_str(
+        "{\"transfer_id\":\"sample\",\"seq\":1,\"parts\":1,\"data_b64\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn org_set_model_calls() {
@@ -14113,6 +14279,11 @@ fn curator_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "curator.status:budget"
     );
+    assert_eq!(
+        encoded["stewardship"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:stewardship"
+    );
 }
 #[test]
 fn skill_check() {
@@ -14519,7 +14690,7 @@ fn stewardship_list() {
     assert_eq!(
         encoded["counts"],
         serde_json::from_str::<serde_json::Value>(
-            "{\"total\":0,\"by_state\":{},\"by_problem\":{}}"
+            "{\"total\":0,\"by_state\":{},\"by_problem\":{},\"nobody_to_act\":0}"
         )
         .unwrap(),
         "stewardship.list:counts"

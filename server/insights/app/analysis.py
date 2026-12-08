@@ -353,8 +353,8 @@ async def rewrite() -> None:
         if not await store.can_manage_access():
             raise SetupRefused(
                 "LOOM_CH_USER cannot manage access entities, so `loom ch-setup` cannot write "
-                "the analyst user: run `loom ch-setup --apply-analyst-sql` with existing "
-                "access-management credentials"
+                "the analyst user: run `loom ch-setup --apply-analyst-sql` with LOOM_CH_USER "
+                "and LOOM_CH_PASSWORD set to a user with access management"
             )
         if await store.sealed_secrets() is None and not await store.analyst_user_absent():
             raise SetupRefused(_LOST_ROW)
@@ -427,10 +427,26 @@ async def reprobe() -> None:
             _probe_failed(f"checking for row policies {_LOOM_DID_NOT_WRITE} failed", e)
             return
         detail = f"{detail}; the repair or its re-check did not finish: {error_line(e)}"
-    _set_problem(problem, detail.lstrip("; "))
+    fix = ""
+    if problem and repairable and not manages:
+        # The write that repairs it never comes from this server.
+        problem, fix = f"{problem}; {_CANNOT_WRITE}", _ADMIN_WRITES
+    _set_problem(problem, detail.lstrip("; "), fix)
 
 
 _LOOM_DID_NOT_WRITE = "Loom did not write"
+_CANNOT_WRITE = (
+    "LOOM_CH_USER cannot manage access entities, so this server never writes the analyst user"
+)
+_ADMIN_WRITES = (
+    "Give LOOM_CH_USER access management (the bundled ClickHouse's loom user has it): the "
+    "next probe writes the analyst user, and later builds keep it current. Or run "
+    "`loom ch-setup --apply-analyst-sql` in a server's environment with LOOM_CH_USER and "
+    "LOOM_CH_PASSWORD set to a user with access management, now and again after each "
+    "upgrade and each change to the insights.query caps: the probe flags neither an "
+    "older stored version nor changed caps, so an upgrade or a caps change can need it "
+    "with no finding."
+)
 # ClickHouse's own socket timeout and network error: no answer reached it.
 _NETWORK_CODES = frozenset({209, 210})
 

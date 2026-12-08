@@ -62,7 +62,7 @@ from server.core.errors import (
 from server.core.leases import LeaseLost
 from server.core.pg import PostgresUnavailableError
 from server.core.pg_lease import PublicationPending
-from server.knowledge.app import datasets, ingest_jobs
+from server.knowledge.app import chunk_writes, datasets, ingest_jobs
 from server.knowledge.app.extractors import (
     ExtractionFailed,
     ExtractorUnavailable,
@@ -494,7 +494,6 @@ async def _publish(
 ) -> tuple[dict[str, Any], int]:
     """Insert the new version and switch the document to it; returns the job
     row as saved and the revision."""
-    from server.knowledge.store import chunks as chunks_repo
 
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
     if await _cancelled(job):
@@ -513,7 +512,7 @@ async def _publish(
     # Recorded before the insert, so a run that stops after it is retired; the
     # stage goes with it, so the publish stage always names this version.
     job = await _save(job, stage=ingestions.PUBLISH, doc_version=version)
-    await chunks_repo.insert_chunks(rows)
+    await chunk_writes.insert_chunks(rows)
     datasets_read = await _publish_datasets(job, parsed, version, revision, prior, lease)
     # Set while the document row's insert has been sent and has not returned:
     # a transient failure then (the statement's own timeout, or the claim's

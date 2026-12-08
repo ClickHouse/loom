@@ -294,7 +294,6 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         pinned_only=c["as_of"],
         key_prefix="user_" if c["as_of"] else None,
         order_by=c["order_by"],
-        as_of=as_of,
         # memory.list's tag match (every tag, both sides lowercased), or memory.search's exact one.
         tag_filter=(
             TagFilter(("kind:lesson", "kind:fact"), "folded_all")
@@ -305,6 +304,7 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         exclude_high_sensitivity=c["as_of"],
         ch=ch,
         include_duplicates=c["as_of"],
+        include_lapsed=c["as_of"],
         exclude_transcripts=not c["as_of"],
         exclude_memory_types=[] if c["as_of"] else ["episodic", "reflection"],
         scope=WHOLE_NAMESPACE,
@@ -315,7 +315,6 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         key_prefix="user_" if c["as_of"] else None,
         source_trace="s" if c["as_of"] else None,
         tag_filter=TagFilter(("kind:lesson", "kind:fact"), "folded_all") if c["as_of"] else None,
-        as_of=as_of,
         created_since=as_of,
         ch=ch,
         include_duplicates=c["as_of"],
@@ -338,16 +337,22 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     ids = [("bot", "u1", "s1", "k1"), ("bot", "u1", "s1", "k2")]
     record_ns = 1_700_000_000_000_000_000
     await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, ch=ch)
+    # a list's page: the versions without their text, then the text of the ones it serves
+    await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, text=False, ch=ch)
+    await past_time.version_rows(ORG, NS, [(ids[0], 3), (ids[1], 1)], scope=scope, ch=ch)
     await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, ch=ch)
     # with no key asked, the directory leg alone
     await past_time.bounds_and_heads(ORG, NS, [], record_ns, scope=scope, ch=ch)
-    # the erasure ledger alone, and with the size legs of a probe in each refusal scope
+    # the erasure ledger alone, and with the sizes leg of the probes' refusal scopes
     await past_time.ledger_and_sizes(ORG, NS, 1_700_000_000, 60, [], ch=ch)
+    passage = "a removed passage of more tokens than one anchor hashes, to its end"
     probes = [
-        refusals.read_probe((ORG, NS, "u1"), ["a removed passage"], erasure_only=erasure_only)
-        for erasure_only in (False, True)
+        refusals.read_probe((ORG, NS, user), [passage], erasure_only=erasure_only)
+        for user, erasure_only in (("u1", False), ("u1", True), ("u2", False))
     ]
     await past_time.ledger_and_sizes(ORG, NS, 1_700_000_000, 60, probes, ch=ch)
+    # the digest match of those probes: the candidates, then the anchors of a long text
+    await refusals.refused_sized(ch, [(probe, [3, 0]) for probe in probes])
     await past_time.holders_at(
         ORG, NS, ["k1"], record_ns, user_id="u1" if c["narrowed"] else None, scope=scope, ch=ch
     )
@@ -355,6 +360,63 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.namespaces_of_id(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
     await past_time.before_retained_history(ORG, NS, record_ns, scope=scope, ch=ch)
     await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
+    # the keys that changed in a window: the key that ends a page's span, the page to
+    # the end of the scope and up to a key, its detail rows and the counts; narrowed,
+    # with a retention window and without what a user erasure's fence drops, which the
+    # two statements of the history start leave out too
+    changed = past_time.ChangeQuery(
+        org=ORG,
+        namespace=NS,
+        agent="bot" if c["narrowed"] else None,
+        user_id="u1" if c["narrowed"] else None,
+        session_id=None,
+        since_ns=record_ns - 86_400_000_000_000,
+        until_ns=record_ns,
+        retention_days=30 if c["narrowed"] else None,
+        now_s=1_700_000_000,
+        fenced_users=("u2",) if c["narrowed"] else (),
+    )
+    await past_time.changed_keys(
+        changed,
+        scope=scope,
+        kinds=["added", "deleted"] if c["narrowed"] else [],
+        after=ids[0] if c["narrowed"] else None,
+        limit=10,
+        ch=ch,
+    )
+    await ch.query_all(*past_time._changes(changed, scope=scope, after=ids[0], up_to=ids[1]))
+    await past_time._change_details(ch, changed, [(ids[0], 3)])
+    await past_time.change_counts(changed, scope=scope, ch=ch)
+    fenced = changed.fenced_users
+    await past_time.before_retained_history(
+        ORG, NS, record_ns, scope=scope, fenced_users=fenced, ch=ch
+    )
+    await history.earliest_version_in_namespace(ORG, NS, scope=scope, fenced_users=fenced, ch=ch)
+    # a list's keys: the first page of a whole namespace by its head at the record time,
+    # and a later page of one identity under a prefix, for a world time
+    head = past_time.HeadFilters(
+        served=("active", "conflicted"),
+        memory_type="preference",
+        tag_filter=TagFilter(("kind:lesson", "kind:fact"), "folded_all"),
+        source_trace="s",
+        pinned_only=True,
+        conflicted_only=True,
+    )
+    listed = (
+        past_time.ScopeQuery(ORG, NS, "bot", "u1", "s1", prefix="user_")
+        if c["narrowed"]
+        else past_time.ScopeQuery(ORG, NS, "*", "*", "*", head=head)
+    )
+    await past_time.keys_at(
+        listed,
+        record_ns,
+        scope=scope,
+        after=ids[0] if c["narrowed"] else None,
+        limit=101,
+        since_s=1_700_000_000,
+        margin_s=60,
+        ch=ch,
+    )
 
 
 async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:

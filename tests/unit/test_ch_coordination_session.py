@@ -90,13 +90,93 @@ async def test_reads_and_writes_keep_one_checked_session_and_service_principal(c
     proof = client.proofs[0].calls
     session_ids = {settings["session_id"] for _, settings, _ in proof}
     assert len(session_ids) == 1 and session_ids != {"replacement"}
-    assert [settings["session_check"] for _, settings, _ in proof] == [0, 1, 1]
+    assert [settings["session_check"] for _, settings, _ in proof] == [0, 1]
     assert all(kwargs == {} for _, _, kwargs in proof)
     assert all(
         settings["use_query_cache"] == settings["use_query_condition_cache"] == 0
         for _, settings, _ in proof
     )
     assert "session_id" not in calls[0][1] and "session_id" not in calls[-1][1]
+
+
+@pytest.mark.asyncio
+async def test_the_first_statement_opens_the_session_and_later_ones_check_it(client: Any) -> None:
+    """Fails when the session sends a statement of its own before its caller's first,
+    when that first statement requires a session nothing created, or when a later one
+    could create the session again on another backend."""
+    async with client.coordination_session():
+        assert client.proofs[0].calls == []
+        await client.query_one("SELECT 2")
+        await client.execute("SELECT 3")
+        await client.query_all("SELECT 4")
+    proof = client.proofs[0].calls
+    assert [sql for sql, _, _ in proof] == ["SELECT 2", "SELECT 3", "SELECT 4"]
+    assert not any("coordination_ready" in sql for sql, _, _ in proof)
+    assert [settings["session_check"] for _, settings, _ in proof] == [0, 1, 1]
+    assert len({settings["session_id"] for _, settings, _ in proof}) == 1
+    assert client.client.calls == []
+    await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_sends_no_statement_creates_no_session(client: Any) -> None:
+    """Fails when entering a session sends anything: a session whose caller sends no
+    statement must leave nothing on the server."""
+    async with client.coordination_session():
+        pass
+    assert client.proofs[0].calls == [] and client.client.calls == []
+    await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_two_statements_sent_at_once_send_one_unchecked(client: Any) -> None:
+    """Fails when two statements a session sends at once both go unchecked: each could
+    create the session on a backend of its own."""
+    async with client.coordination_session():
+        driver = client._statement_client()
+        driver.release = asyncio.Event()
+        pending = [asyncio.create_task(client.query_one(f"SELECT {n}")) for n in (2, 3)]
+        await driver.entered.wait()
+        for _ in range(50):
+            if len(driver.calls) == 2:
+                break
+            await asyncio.sleep(0)
+        # Both are with the driver, and neither has been answered.
+        assert len(driver.calls) == 2 and not any(task.done() for task in pending)
+        driver.release.set()
+        await asyncio.gather(*pending)
+        await client.query_one("SELECT 4")
+    assert sorted(settings["session_check"] for _, settings, _ in driver.calls[:2]) == [0, 1]
+    assert driver.calls[2][1]["session_check"] == 1
+    await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_a_session_whose_first_statement_fails_sends_nothing_more_and_lends_no_channel(
+    client: Any,
+) -> None:
+    """Fails when a session whose first statement failed sends another (the session may
+    not exist, or exist on a backend nobody named), or when its channel serves the next
+    session, which must build one and create a session of its own."""
+    async with client.coordination_session():
+        first = client._statement_client()
+        first.error = ConnectionResetError("connection reset")
+        with pytest.raises(ConnectionResetError):
+            await client.query_one("SELECT 2")
+        first.error = None
+        with pytest.raises(ch.CoordinationSessionLost):
+            await client.query_one("SELECT 3")
+    assert [sql for sql, _, _ in first.calls] == ["SELECT 2"]
+    assert first.calls[0][1]["session_check"] == 0 and first.closed
+    assert client._coordination_idle == []
+    async with client.coordination_session():
+        assert client._statement_client() is not first
+        await client.query_one("SELECT 4")
+    assert len(client.proofs) == 2
+    (sent,) = client.proofs[1].calls
+    assert sent[1]["session_check"] == 0
+    assert sent[1]["session_id"] != first.calls[0][1]["session_id"]
+    await client.disconnect()
 
 
 @pytest.mark.asyncio
@@ -112,7 +192,7 @@ async def test_a_replaced_client_refuses_before_sending_another_query(
             client._client = _Driver()
         with pytest.raises(ch.CoordinationSessionLost):
             await client.query_one("SELECT 2")
-    assert original.calls == [] and len(client.proofs[0].calls) == 1
+    assert original.calls == [] and client.proofs[0].calls == []
     if replacement == "driver":
         assert client.client.calls == []
 
@@ -133,7 +213,7 @@ async def test_a_network_failure_never_reconnects_or_reuses_a_negative_proof(
         driver.error = None
         with pytest.raises(ch.CoordinationSessionLost):
             await client.query_one("SELECT 3")
-    assert len(driver.calls) == 2 and driver.closed
+    assert len(driver.calls) == 1 and driver.closed
     reconnect.assert_not_awaited()
 
 
@@ -169,7 +249,7 @@ async def test_cancellation_invalidates_the_shared_proof_and_joins_the_query(cli
         driver.release = None
         with pytest.raises(ch.CoordinationSessionLost):
             await client.query_one("SELECT 3")
-    assert len(driver.calls) == 2 and driver.closed
+    assert len(driver.calls) == 1 and driver.closed
 
 
 @pytest.mark.asyncio
@@ -185,7 +265,7 @@ async def test_a_child_cannot_reuse_the_session_after_its_owner_exits(client: An
         pending = asyncio.create_task(later())
     release.set()
     await pending
-    assert len(client.proofs[0].calls) == 1
+    assert client.proofs[0].calls == []
 
 
 @pytest.mark.asyncio
@@ -229,7 +309,7 @@ async def test_concurrent_protocols_have_distinct_sessions_without_leaking_to_ot
     sessions = [
         settings["session_id"] for driver in client.proofs for _, settings, _ in driver.calls
     ]
-    assert len(set(sessions)) == 2 and all(sessions.count(value) == 2 for value in set(sessions))
+    assert len(sessions) == len(set(sessions)) == 2
     assert len(client.client.calls) == 1 and "session_id" not in client.client.calls[0][1]
     await client.disconnect()
     assert all(driver.closed for driver in client.proofs)
@@ -252,9 +332,12 @@ async def test_schema_refresh_stays_advisory_before_and_during_a_checked_session
     cache = {"at": None, "tables": {}, "refreshing": False}
     monkeypatch.setattr(ch_schema_guard, "_schema_guard", cache)
     async with client.coordination_session():
+        # The statement that creates the session refreshes the ledger, and so does one
+        # that requires it.
+        await client.query_one("SELECT 2")
         cache["at"] = None
         status._cache["value"] = None
-        await client.query_one("SELECT 2")
+        await client.query_one("SELECT 3")
     assert len(metadata.client.calls) == 2
     assert all("session_id" not in extra for _, extra, _ in metadata.client.calls)
     assert [extra["session_check"] for _, extra, _ in client.proofs[0].calls] == [0, 1]
@@ -275,7 +358,7 @@ async def test_preflight_refusal_invalidates_the_scope_without_sending(
             await client.query_one("SELECT 2")
         with pytest.raises(ch.CoordinationSessionLost):
             await client.query_one("SELECT 3")
-    assert len(client.proofs[0].calls) == 1
+    assert client.proofs[0].calls == []
     refused.assert_awaited_once()
 
 
@@ -303,7 +386,7 @@ async def test_cancelled_heartbeat_slot_waiter_invalidates_the_scope_without_lea
         assert client._heartbeat_slots._value == capacity
         with pytest.raises(ch.CoordinationSessionLost):
             await client.query_one("SELECT 3")
-    assert len(client.proofs[0].calls) == 1
+    assert client.proofs[0].calls == []
 
 
 @pytest.mark.asyncio
@@ -322,7 +405,7 @@ async def test_unsupported_operations_refuse_before_any_send_and_poison_the_scop
                 await other.insert("loom._migration_lock", [{"name": "test"}])
         with pytest.raises(ch.CoordinationSessionLost):
             await client.query_one("SELECT 3")
-    assert len(client.proofs[0].calls) == 1 and other.client.calls == []
+    assert client.proofs[0].calls == [] and other.client.calls == []
 
 
 @pytest.mark.asyncio
@@ -331,6 +414,7 @@ async def test_sequential_proofs_reuse_transport_but_bootstrap_distinct_sessions
 ) -> None:
     for index in range(3):
         async with client.coordination_session():
+            await client.query_one(f"SELECT {index + 2}")
             await client.query_one(f"SELECT {index + 2}")
 
     assert len(client.proofs) == 1
@@ -455,7 +539,7 @@ async def test_idle_transport_reuse_never_revives_an_old_child_session(client: A
             release.set()
             await pending
             await client.query_one("SELECT 3")
-        assert len(client.proofs) == 1 and len(client.proofs[0].calls) == 3
+        assert len(client.proofs) == 1 and len(client.proofs[0].calls) == 1
     finally:
         release.set()
         if pending is not None:
@@ -464,7 +548,7 @@ async def test_idle_transport_reuse_never_revives_an_old_child_session(client: A
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["bootstrap", "preflight", "unsupported", "body"])
+@pytest.mark.parametrize("failure", ["first_statement", "preflight", "unsupported", "body"])
 async def test_a_refused_reused_transport_is_not_lent_to_the_next_proof(
     client: Any, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
@@ -472,11 +556,13 @@ async def test_a_refused_reused_transport_is_not_lent_to_the_next_proof(
         original_channel = client._statement_client()
     original = client.proofs[0]
     try:
-        if failure == "bootstrap":
+        if failure == "first_statement":
             original.error = ConnectionResetError("connection reset")
-            with pytest.raises(ConnectionResetError):
-                async with client.coordination_session():
-                    pytest.fail("a failed bootstrap admitted a proof")
+            async with client.coordination_session():
+                assert client._statement_client() is original_channel
+                with pytest.raises(ConnectionResetError):
+                    await client.query_one("SELECT 2")
+            original.error = None
         elif failure == "body":
             with pytest.raises(ValueError, match="proof refused"):
                 async with client.coordination_session():
@@ -503,7 +589,7 @@ async def test_a_refused_reused_transport_is_not_lent_to_the_next_proof(
 
 
 @pytest.mark.asyncio
-async def test_cancelled_reuse_bootstrap_discards_the_transport_and_returns_capacity(
+async def test_a_cancelled_first_statement_discards_the_reused_transport_and_returns_capacity(
     client: Any,
 ) -> None:
     async with client.coordination_session():
@@ -514,7 +600,8 @@ async def test_cancelled_reuse_bootstrap_discards_the_transport_and_returns_capa
 
     async def proof() -> None:
         async with client.coordination_session():
-            pytest.fail("a blocked bootstrap admitted a proof")
+            await client.query_one("SELECT 1")
+            pytest.fail("a statement that was never answered admitted a proof")
 
     pending = asyncio.create_task(proof())
     try:
@@ -581,7 +668,7 @@ async def test_reused_channel_keeps_the_service_principal_for_each_fresh_session
         assert len(client.proofs) == 1
         calls = client.proofs[0].calls
         assert all(kwargs == {} for _, _, kwargs in calls)
-        assert [settings["session_check"] for _, settings, _ in calls] == [0, 1, 0, 1]
+        assert [settings["session_check"] for _, settings, _ in calls] == [0, 0]
         assert len({settings["session_id"] for _, settings, _ in calls}) == 2
         assert "Authorization" in client.client.calls[0][2]["transport_settings"]
     finally:
@@ -590,8 +677,9 @@ async def test_reused_channel_keeps_the_service_principal_for_each_fresh_session
 
 @pytest.mark.asyncio
 async def test_the_session_reports_its_slot_wait_and_its_channel_open(client: Any) -> None:
-    """Fails when the wait for a slot, the channel open or the ready check is not named
-    to the caller as it begins: a caller times a refused entry by the last name it got."""
+    """Fails when the wait for a slot or the channel open is not named to the caller as
+    it begins (a caller times a refused entry by the last name it got), or when the
+    entry sends a statement."""
     seen: list[tuple[str, int, int]] = []
 
     def stage(name: str) -> None:
@@ -612,7 +700,7 @@ async def test_the_session_reports_its_slot_wait_and_its_channel_open(client: An
         assert seen == [("gate", 0, 0)]
         client._proof_slots.release()
         await pending
-        assert seen == [("gate", 0, 0), ("channel", 0, 0), ("ready", 1, 0), ("entered", 1, 1)]
+        assert seen == [("gate", 0, 0), ("channel", 0, 0), ("entered", 1, 0)]
     finally:
         pending.cancel()
         await asyncio.gather(pending, return_exceptions=True)
@@ -622,7 +710,7 @@ async def test_the_session_reports_its_slot_wait_and_its_channel_open(client: An
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failing", ["gate", "channel", "ready"])
+@pytest.mark.parametrize("failing", ["gate", "channel"])
 async def test_a_stage_report_that_raises_refuses_the_session_and_returns_its_slot(
     client: Any, failing: str
 ) -> None:
@@ -656,7 +744,7 @@ async def test_a_proof_is_admitted_while_four_streams_are_held_open(client: Any)
             async with asyncio.timeout(1), client.coordination_session():
                 assert await client.query_one("SELECT 2") == {"value": 1}
             assert client._stream_slots.locked()
-        assert [sql for sql, _, _ in client.proofs[0].calls][1:] == ["SELECT 2"]
+        assert [sql for sql, _, _ in client.proofs[0].calls] == ["SELECT 2"]
     finally:
         await client.disconnect()
 
@@ -676,7 +764,7 @@ async def test_a_proof_finishes_while_the_request_pool_is_full(
             assert await client.query_one("SELECT 2") == {"value": 1}
             await client.execute("SELECT 3")
             assert ch._POOL_IN_USE == in_use
-        assert len(client.proofs[0].calls) == 3
+        assert len(client.proofs[0].calls) == 2
         # The pool is full for everything else.
         with pytest.raises(ch.OverloadedError):
             await client.query_one("SELECT 4")
@@ -711,11 +799,11 @@ async def test_a_proof_statement_carries_no_traffic_class_setting(
     assert len(shared.calls) == 2
     for _, sent, _ in shared.calls:
         assert {name: sent[name] for name in by_class} == by_class
-    ready, plain, own = (sent for _, sent, _ in client.proofs[0].calls)
-    assert not by_class.keys() & ready.keys() and not by_class.keys() & plain.keys()
+    plain, own = (sent for _, sent, _ in client.proofs[0].calls)
+    assert not by_class.keys() & plain.keys()
     # What the statement sets itself and the session's own settings are unchanged.
     assert own["max_threads"] == 2 and not {"priority", "max_memory_usage"} & own.keys()
-    for sent in (ready, plain, own):
+    for sent in (plain, own):
         assert sent["max_execution_time"] and sent["session_id"] and sent["session_timeout"]
         assert sent["use_query_cache"] == sent["use_query_condition_cache"] == 0
 

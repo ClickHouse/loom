@@ -814,8 +814,7 @@ test("a bug report asks for the server's pick, with no switch, and is sent by th
   assert.equal(plain.seen[0].body.rerank, "builtin:pick");
   // a question is not a bug report: no pick is asked, the server is given no deadline, and it says no word
   assert.match(context(await plain.ask(question)), /src\/parser4\.py:10-14 combine4/);
-  // (the report read the command conventions row beside its search)
-  const second = plain.seen.filter((r) => r.op === "code.search")[1].body;
+  const second = plain.seen[1].body;
   assert.equal(second.rerank, "none");
   assert.equal("deadline_ms" in second, false);
   // One rule for both words: when the first pick is no place to edit, the picks below it are not sent for it.
@@ -840,9 +839,6 @@ test("a bug report asks for the server's pick, with no switch, and is sent by th
   assert.match(context(await served.ask(report)), /^[^\n]+\n- src\/parser2\.py:10-14 combine2\n/);
 });
 
-// The command conventions row is asked for beside a bug report's search, on a POSIX host.
-const CONVENTIONS = process.platform === "win32" ? [] : ["/v1/memory.get"];
-
 test("a bug report waits for the pick's bound, a question for its own, and neither past it", async (t) => {
   const report = "The parser crashes on a nested record prefix that ends with a dot";
   // An answer held 900 ms: past a question's bound, inside a report's 6,000 ms.
@@ -852,8 +848,8 @@ test("a bug report waits for the pick's bound, a question for its own, and neith
   // A server that does not answer inside a report's bound: no pointers are sent and the hook exits 0.
   const away = await listening(t, { cached: true, stall: 8000 });
   assert.deepEqual(await away.ask({ LOOM_PROMPT_PACK_PICK_TIMEOUT_MS: "500" }, report), SILENT);
-  // The command conventions row is asked for beside the search, inside the same bound.
-  assert.deepEqual(away.seen, ["/v1/code.search", ...CONVENTIONS]);
+  // The search is the hook's one request: it reads no row of the repository.
+  assert.deepEqual(away.seen, ["/v1/code.search"]);
   const asked = JSON.parse(away.bodies[0]);
   assert.equal(asked.rerank, "builtin:pick");
   // Less than 500 ms is left, and less the 300 ms margin that is under the server's 200 ms
@@ -871,7 +867,7 @@ test("a bug report's repository lookup has the pick's bound too, whatever the ot
   // and past the least a lookup is given. The report's lookup, status and search fit in 6,000 ms.
   const slow = await listening(t, { repos: [LISTED], stall: 800 });
   assert.match(sent(await slow.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }, report)), /src\/parser\.py:10-14 combine/);
-  assert.deepEqual(slow.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search", ...CONVENTIONS]);
+  assert.deepEqual(slow.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
   // A question's lookup keeps its own bound: it is given up, and no search follows.
   const plain = await listening(t, { repos: [LISTED], stall: 800 });
   assert.deepEqual(await plain.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }), SILENT);

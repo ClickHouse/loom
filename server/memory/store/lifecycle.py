@@ -237,16 +237,13 @@ async def recovered_rows(
     *,
     source_trace: str | None = None,
     hidden_statuses: frozenset[str] = frozenset(),
-    as_of: datetime | None = None,
 ) -> list[MemoryRow]:
     """A recovery listing's rows (deleted ones included) as the Postgres authority holds
     them: a row at its head's version stands; one the authority has since only deleted is
     listed as that deleted head with ClickHouse's preview of the text; any other
     (rewritten, relabelled, redacted, restored, gone) leaves the page until ClickHouse
     holds it, so no text ClickHouse has not published is read back and the listing's
-    filters hold (`source_trace`, `hidden_statuses`; under `as_of`, which reads
-    `temporal_anchor`, a column the listing does not select, no head is swapped in). On
-    ClickHouse, the rows."""
+    filters hold (`source_trace`, `hidden_statuses`). On ClickHouse, the rows."""
     if not pg.enabled() or not rows:
         return rows
     keys = [identity_key(r) for r in rows]
@@ -267,7 +264,6 @@ async def recovered_rows(
             and all(getattr(head, c) == getattr(r, c) for c in _LISTED_AS_READ)
             and source_trace in (None, head.source_trace)
             and head.status not in hidden_statuses
-            and as_of is None
         ):
             preview = {
                 "value": r.value,

@@ -74,21 +74,21 @@ account, or a service account `sa:<name>`) a role on one namespace: `viewer` rea
 namespaces it may reach; the grant table decides the role. A platform admin reaches
 every standard namespace without either ([the gate](../architecture/security.md#the-gate)).
 
-| Operation                                                            | Role               | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| -------------------------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `grants.create`                                                      | admin              | Grant a role. A create below the subject's current role is refused with 409 `GRANT_WOULD_DOWNGRADE` unless `replace=true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `grants.invite`                                                      | admin              | Give a person a role by login handle or email. A handle that owns an active namespace or holds a live grant, or an email verified for an account, is granted at once; any other email gets a single-use invitation link, emailed only to an address an account of the org signs in with, or, under single sign-on only, a grant as typed. Any other handle is refused. A request with no token, which only auth off serves, grants any other handle or email as typed.                                                                                                                                   |
-| `grants.list_invites`, `grants.cancel_invite`                        | admin              | The open invitations, and withdraw one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `grants.accept_invite`                                               | a signed-in person | Accept an invitation link: its role goes to the account the caller signs in as.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `grants.list`                                                        | viewer             | Who has access, at which role, and any `pending_role`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `grants.revoke`                                                      | admin              | Remove a grant.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `grants.approve`                                                     | admin              | Approve or reject a pending request, optionally with a different role.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `grants.pending_for_me`                                              | viewer             | Every pending request in the namespaces the caller administers, org-wide.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `namespace.browse`                                                   | viewer             | Public namespaces and repositories in the org, never a collection or a namespace restricted by its directory row or, for a repository, its entry, other than a repository (a `code` directory row) whose rule resolves to `approval` (`closed` ones only with `include_closed`).                                                                                                                                                                                                                                                                                                                         |
-| `namespace.join`                                                     | viewer             | Self-join a namespace, or ask its admins for a role. On an open one that is not restricted, `viewer` is granted at once; a join for more than the caller holds waits for an admin's approval, with no access meanwhile for a caller with no live grant (a member keeps their role). A closed namespace, a restricted one where the caller has no grant or request (except a repository, a `code` directory row, whose rule resolves to `approval`), a collection and a repository `writer` join are refused. When the server sends mail, a new request that lands pending emails the namespace's admins. |
-| `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | viewer             | Drop one's own grant, withdraw a pending request, record a visit (clears the namespace's new mark).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, each with its `kind` (`collection` for a collection) and `title`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `namespace.list`                                                     | org admin          | Every namespace in the org.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Operation                                                            | Role               | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| -------------------------------------------------------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `grants.create`                                                      | admin              | Grant a role. A create below the subject's current role is refused with 409 `GRANT_WOULD_DOWNGRADE` unless `replace=true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `grants.invite`                                                      | admin              | Give a person a role by login handle or email. A handle that owns an active namespace or holds a live grant, or an email verified for an account, is granted at once; any other email gets a single-use invitation link, emailed only to an address an account of the org signs in with, or, under single sign-on only, a grant as typed. Any other handle is refused. A request with no token, which only auth off serves, grants any other handle or email as typed.                                                                                                                                                                                                                                                                                          |
+| `grants.list_invites`, `grants.cancel_invite`                        | admin              | The open invitations, and withdraw one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `grants.accept_invite`                                               | a signed-in person | Accept an invitation link: its role goes to the account the caller signs in as.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `grants.list`                                                        | viewer             | Who has access, at which role, and any `pending_role`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `grants.revoke`                                                      | admin              | Remove a grant.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `grants.approve`                                                     | admin              | Approve or reject a pending request, optionally with a different role.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `grants.pending_for_me`                                              | viewer             | The newest pending requests in the namespaces the caller administers, org-wide, and, for an org admin, those on a namespace with no admin that the gate admits them to as its admin (`has_admin: false`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `namespace.browse`                                                   | viewer             | Public namespaces and repositories in the org, never a collection or a restricted namespace (by its directory row or its repository config), other than a repository (a `code` directory row) whose rule resolves to `approval` (`closed` ones only with `include_closed`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `namespace.join`                                                     | viewer             | Self-join a namespace, or ask its admins for a role. On an open one that is not restricted, `viewer` is granted at once; a join for more than the caller holds waits for an admin's approval, with no access meanwhile for a caller with no live grant (a member keeps their role). A closed namespace, one that is restricted where the caller has no grant or request (except a repository, a `code` directory row, whose rule resolves to `approval`), a collection and a repository `writer` join are refused. When the server sends mail, a new request that lands pending emails the namespace's admins. On a namespace with no admin, a request waits on the org's admins; on a restricted one with no admin, it is refused (409, `reason: "no_admin"`). |
+| `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | viewer             | Drop one's own grant, withdraw a pending request, record a visit (clears the namespace's new mark).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, each with its `kind` (`collection` for a collection) and `title`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `namespace.list`                                                     | org admin          | Every namespace in the org.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 A password account's email is never verified, so a grant by email reaches such an
 account only through an invitation. The link is `/spaces#invite=…` on the dashboard,
@@ -112,7 +112,9 @@ limits then bound what it gets. To send mail, set `LOOM_SMTP_URL`
 the sender's address, and `LOOM_PUBLIC_BASE_URL`, the address people open the dashboard
 at (such as `https://loom.example.com`), which every emailed link starts with. Without
 them, or when a send fails, the dashboard shows the link to copy, and a join request
-waits in its admins' pending approvals. The design is in
+waits in its admins' pending approvals. A request on a namespace with no admin emails no
+one and waits in the pending approvals of the org's admins
+([tokens and grants](../guides/tokens-and-grants.md#let-people-join-a-namespace)). The design is in
 [sharing](../architecture/sharing.md#invitations).
 
 Minting tokens, service accounts, read scopes and restricted namespaces are covered in
@@ -515,8 +517,9 @@ member's own namespace starts with the team's standing rules without asking for 
 - **What of each.** Its guide as one item, `- [guide:<namespace>/<revision> by=<writer>]
   <summary>` with the text indented under it, then its pinned rows, newest first, at most
   five: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
-- **What is never served.** A row that is not pinned, a duplicate, superseded or
-  proposed row, a high-sensitivity row, a transcript row, a row of a type an unfiltered
+- **What is never served.** A row that is not pinned, a duplicate, superseded or proposed
+  row, a row past its `expires_at` or its `valid_to`, the placeholder an `anonymize`
+  expiry leaves, a high-sensitivity row, a transcript row, a row of a type an unfiltered
   search leaves out (session replays, profiles, reflections), and a row outside the
   request's read scope. A pack that names a `user_id` is served each guide and, of the
   pinned rows, only the ones filed under that user: none a teammate pinned under another
@@ -536,8 +539,8 @@ member's own namespace starts with the team's standing rules without asking for 
   ([`context.pack`](unified-search.md#contextpack) has the arithmetic and its two
   exceptions).
 - **It changes only when its sources do.** Its bytes move when someone pins, unpins or
-  rewrites a pinned row, saves a guide, or the reader takes up another namespace, so it
-  sits in the pack's stable prefix.
+  rewrites a pinned row, a pinned row expires or passes its `valid_to`, someone saves a
+  guide, or the reader takes up another namespace, so it sits in the pack's stable prefix.
 - **A served row is recorded under its own namespace** in the served counters and the
   read receipts. A guide is no memory row and has neither.
 
@@ -546,7 +549,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                        | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory) | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                       |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)   | The live memories that wait for a person's decision, by kind (conflicts, proposals, then stale verifications), each kind's most served key first, with the kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                                  |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)   | What waits for a person's decision, by kind (conflicts, stale verifications, then proposals), each kind's most served key first, with the kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                                                   |
 | `namespace.summary`                                                              | Counts by memory type, top entities, recent writes and recalls, distinct agents, last activity.                                                                                                                                                                                                                                                                                                                                                                            |
 | `namespace.validate`                                                             | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                               |
 | `namespace.audit`                                                                | Whether the namespace is used as a memory or as an object store: exact-key reads against searches, hash-shaped keys, double-encoded or oversized values, leases stored as memories, version churn. It also names the deployment's own state (kind `system_state`: missing telemetry, an indexing backlog), and skips the ledger checks rather than report them clean when the ledger recorded none of the calls behind the window's writes. Each finding carries a remedy. |
@@ -618,9 +621,30 @@ reviewed rework plan. Vocabulary is registered with `namespace.register_category
 `namespace.register_ontology`, `namespace.list_ontology` (entity types and relation verbs
 for the [entity graph](entity-graph.md)).
 
+Registering a name that is registered replaces its description and summary. A register
+that carries `if_match_sha256` is refused with 409 `PRECONDITION_FAILED` unless what its
+caller read still holds: `absent` requires that no live category has the name, and a hash
+is the SHA-256 of the description the caller read from `namespace.list_categories`. The
+summary is not compared. The refusal names the category and returns no hash: read the
+categories again. A guarded register whose description and summary the live category
+already holds writes nothing and answers `written: false` with that category's id, so
+sending a guarded create again is safe. Every register takes a claim on the category's
+name, so of two guarded registers of one name one writes. A register that does not get
+the claim within 5 seconds answers 503 `OVERLOADED` and wrote nothing; the op is not
+idempotent, so the answer carries `retryable: false`, and sending it again is safe.
+
+Every answer of a server that checks `if_match_sha256` carries `written`: `true` when a
+row was written, `false` when none was. A server that does not check the field replaces
+the category, names `if_match_sha256` in `ignored_args` and answers without `written`,
+so a guarded caller treats a write as checked only when `written` is present. A missing
+`written` is `None` in the Rust client, an unset `Optional` in the Go client, `undefined`
+in the TypeScript client, and no `written` key in the Python and Ruby results.
+
 Category search compares only vectors from the query's embedding model with the same
-dimension as the query vector. After changing models, re-register a category to make
-it searchable with that model.
+dimension as the query vector. After changing models, or after a register that answered
+`embedded: false`, register the category again without `if_match_sha256` to make it
+searchable: a guarded register of the description and summary the category already
+holds writes nothing and embeds nothing.
 
 Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 `namespace.rollback`) are covered in
@@ -628,24 +652,49 @@ Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 
 ### The worklist
 
-`namespace.worklist` (viewer) lists the live memories of one namespace that wait for a
-person's decision, in sections called kinds: `conflict` (rows marked `conflicted`),
-`proposal` (rows written with `proposed`) and `stale_verification` (active or conflicted
-rows someone verified, whose content changed after the verification or whose stored
-content hash cannot confirm it). The first two are the two counts of the Review queue
-badge. A kind carries its whole count (`total`), `truncated` when it holds more rows than
-`limit` lists (10 per kind by default, at most 100), why its rows wait (`reason`), and
-the operation and role that settle one (`settle_op`, `settle_role`). An item names one
-row by its key, id, version and identity columns, with `source_class`, `sensitivity` and
-`updated_at`, and never carries its value. Under every kind it also carries who verified
-the row and when (`verified_by`, `verified_at`): empty and null when nobody did. A key
-with several live copies lists each copy. In the dashboard, the Ask AI panel's starter
-"What waits for a decision here?" shows the answer as its
-[Worklist card](dashboard.md#ask-ai).
+`namespace.worklist` (viewer) lists what waits for a person's decision in one namespace,
+in sections called kinds. The kinds are live memories: `conflict` (rows marked
+`conflicted`), `stale_verification` (active or conflicted rows someone verified, whose
+content changed after the verification or whose stored content hash cannot confirm it)
+and `proposal` (rows written with `proposed`). The order of kinds is fixed and every
+answer keeps it: what is served wrong comes first, then what waits unserved. The
+conflict and proposal totals are the two counts of the Review queue badge. A kind carries
+its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
+by default, at most 100), why its rows wait (`reason`), the operation and role that
+settle one (`settle_op`, `settle_role`), the lowest role that may list it
+(`listing_role`), and `capped` when its read stopped at a scan cap, so that `total` is a
+floor. An item names one row by its key, id, version and identity columns, with
+`source_class`, `sensitivity` and `updated_at`, and never carries its value. Under every
+kind it also carries who verified the row and when (`verified_by`, `verified_at`): empty
+and null when nobody did. A key with several live copies lists each copy. In the
+dashboard, the Ask AI panel's starter "What waits for a decision here?" shows the answer
+as its [Worklist card](dashboard.md#ask-ai).
+
+`kinds` chooses which kinds are listed: omitted, the rows of every kind; an empty list,
+none; otherwise the kinds it names (at most 20 names). Every kind is counted either way,
+so `kinds: []` answers the totals alone. A name the server does not know is skipped and
+returned in `unknown_kinds`.
+
+Memory rows are in `items`. A waiting thing that is not a memory row is in `entries`: an
+entry names its kind, what it points at (`target_kind`, `target_key`, `agent`), the id
+its settling operation takes (`ref`), the revision that waits when the target has
+numbered revisions (`revision`), its state, a short `label` and `waiting_since`. It
+carries no count and no text of the thing it names. `items` and `entries` follow the
+order of `kinds`.
+
+`kinds` holds only the kinds read for the caller. A kind whose `listing_role` is above
+the caller's role on the namespace is absent from it, has no item and no entry, and is
+named in `not_listed` with `cause: role`, whether or not the call named it. A kind whose
+read failed is named there with `cause: unavailable` and the error's `code`, the
+response's `degraded` list names it too, and the other kinds answer. A kind in
+`not_listed` has no total: nothing in the answer says
+whether anything of it waits. The three kinds above are listed to every viewer.
 
 An admin settles a conflict or a proposal; an agent of a workload trust also settles the
 conflicts of its own namespace
-([resolving conflicts](memory/conflicts-and-refusal.md#resolving-conflicts)). A writer
+([resolving conflicts](memory/conflicts-and-refusal.md#resolving-conflicts)). The
+conflict kind's `reason` says so, and its `settle_role` is the role the settling
+operation declares, which the owning agent's token does not carry. A writer
 settles a stale verification with
 [`memory.verify`](memory/history-and-provenance.md#attestation-memoryverify): verifying
 again stands behind the content as it is, `revoke=true` withdraws the verification, and
@@ -672,8 +721,13 @@ count is 0 and the order is by last write. `used_count` and `harm_count` are the
 own all-time totals.
 
 ```bash
-loom call namespace.worklist namespace=<ns> limit:=5
+loom worklist --namespace <ns>                             # each kind's total, reason and settling role
+loom worklist --namespace <ns> --kind conflict --limit 20  # and that kind's rows
+loom call namespace.worklist namespace=<ns> kinds:='[]'    # the same totals, as JSON
 ```
+
+`loom worklist` prints the kinds that were not listed with their cause and no number,
+and `--json` prints the operation's answer.
 
 The call writes nothing. A token whose read scope is narrower than the namespace is
 refused (403 `AUTH_INSUFFICIENT`): the served counts have no user or session to narrow
@@ -762,8 +816,8 @@ and calls no model. Each proposal names:
 - **`apply`**: the ordinary write, its arguments (`args_complete: false` when they are a
   part to merge into each request), the role it needs and its guard.
   `namespace.guide_set` refuses a guide that moved past `expected_revision`;
-  `namespace.register_category` has no revision check, so the categories are read again
-  just before applying.
+  a category draft sends `if_match_sha256: "absent"`, so `namespace.register_category`
+  refuses it when a category of that name was registered after the drafts were read.
 - **`refs`**: each exact name the draft's text says in plain words, for a caller that
   acts on it. A setting is named as it is changed: `settings.set <field>` when it changes
   live, its `LOOM_` variable when only the environment sets it. A `skipped` reason about a

@@ -1,11 +1,14 @@
-"""namespace.worklist: kinds in table order with each kind's whole count, the served
-probe only when no listed row was served, the authority's head check after the limit,
-every statement inside the published barrier, and no partial answer."""
+"""namespace.worklist: kinds in the fixed order with each kind's whole count, a kind
+above the caller's role named and never counted, a kind whose lister fails named as
+unavailable, `kinds` choosing what is listed, the served probe only when no ranked row
+was served, the authority's head check after the limit, every read inside the published
+barrier, and no partial answer from the statements."""
 
 from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import re
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -13,16 +16,30 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from server.auth import agents
+from server.core.errors import BackendUnavailableError
 from server.identity.api import models_worklist
-from server.identity.api.models_worklist import NamespaceWorklistInput, NamespaceWorklistOutput
+from server.identity.api.models_worklist import (
+    NamespaceWorklistInput,
+    NamespaceWorklistOutput,
+    WorklistItem,
+)
 from server.identity.app import namespace_validate, namespace_worklist
 from server.memory.app import worklist as worklist_app
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
 from server.memory.domain import trust
-from server.memory.domain.worklist import KINDS
+from server.memory.domain.worklist import (
+    KINDS,
+    LISTING_ROLES,
+    OWNER_SETTLES,
+    Caller,
+    Entry,
+    Kind,
+)
 from server.memory.store import lifecycle
 from server.memory.store import worklist as worklist_store
+from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import mcp_op
 from tests.unit.ch_fake import RecordingCH
@@ -75,6 +92,386 @@ def _run(**kw: Any) -> NamespaceWorklistOutput:
     return asyncio.run(namespace_worklist.handle_namespace_worklist(inp))
 
 
+# The order every answer keeps: what is served wrong first, then what waits unserved. A
+# kind is added to the table at its place in this list.
+FIXED_ORDER = [
+    "conflict",
+    "definition_dispute",
+    "evidence_changed",
+    "report",
+    "stale_verification",
+    "review",
+    "proposal",
+    "curator_draft",
+    "skill_draft",
+    "correction",
+]
+
+
+def _kind(name: str, listing_role: str = "viewer") -> Kind:
+    """A kind that is not a memory row, for a test to add to the table."""
+    return Kind(
+        kind=name,
+        reason=f"Why a {name} waits.",
+        settle_op="memory.verify",
+        settle_role="writer",
+        row=False,
+        listing_role=listing_role,
+    )
+
+
+def _entry(kind: str, n: int) -> Entry:
+    return Entry(
+        kind=kind,
+        target_kind="document",
+        target_key=f"doc/{n}",
+        agent="-",
+        ref=f"ref-{n}",
+        revision=n,
+        state="open",
+        label=f"Document {n}",
+        waiting_since=AT,
+    )
+
+
+class _Lister:
+    """A lister that records the limit of each call and answers `total` entries' worth:
+    at most `limit` entries, or raises `error`."""
+
+    def __init__(self, kind: str, total: int = 3, error: Exception | None = None) -> None:
+        self.kind, self.total, self.error = kind, total, error
+        self.limits: list[int] = []
+        self.callers: list[Caller] = []
+        self.inside: list[bool] = []
+
+    async def __call__(
+        self, org: str, namespace: str, limit: int, caller: Caller
+    ) -> tuple[int, bool, list[Entry]]:
+        assert (org, namespace) == ("o", "n")
+        self.limits.append(limit)
+        self.callers.append(caller)
+        self.inside.append(pg_validation._published.get())
+        if self.error is not None:
+            raise self.error
+        return self.total, True, [_entry(self.kind, n) for n in range(min(limit, self.total))]
+
+
+def _table(monkeypatch: pytest.MonkeyPatch, *kinds: Kind, **listers: _Lister) -> dict[str, _Lister]:
+    """The kind table with `kinds` appended, each read by its lister."""
+    monkeypatch.setattr(worklist_app, "KINDS", (*KINDS, *kinds))
+    monkeypatch.setattr(worklist_app, "LISTERS", dict(listers))
+    return listers
+
+
+def _as(monkeypatch: pytest.MonkeyPatch, role: str, subject: str = "ann") -> None:
+    """The call is made by a caller with `role` on the namespace."""
+
+    async def caller(org: str, namespace: str) -> Caller:
+        return Caller(role, subject)
+
+    monkeypatch.setattr(namespace_worklist, "_caller", caller)
+
+
+def test_the_kinds_are_answered_in_the_fixed_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = [k.kind for k in KINDS]
+    assert set(table) <= set(FIXED_ORDER)
+    assert table == [name for name in FIXED_ORDER if name in table]
+    _ch([]).install(monkeypatch)
+    assert [k.kind for k in _run().kinds] == table
+
+
+def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_version() -> None:
+    for k in KINDS:
+        # The op a kind names is a registered one that takes the role it names.
+        assert OPERATIONS_BY_NAME[k.settle_op].required_role.name.lower() == k.settle_role
+        assert k.listing_role in LISTING_ROLES == ("viewer", "writer", "admin")
+        assert k.rule_version >= 1
+    # The kinds of memory rows are listed to every reader of the namespace.
+    assert [(k.row, k.listing_role, k.rule_version) for k in KINDS] == [(True, "viewer", 1)] * 3
+
+
+def test_a_reason_names_the_owning_agent_exactly_while_the_owner_rule_lists_its_settling_op() -> (
+    None
+):
+    for k in KINDS:
+        assert (OWNER_SETTLES in k.reason) == (k.settle_op in agents.OWNER_OPS), k.kind
+    # The rule lists one kind's op and not another's, so the check above compares both directions.
+    assert any(k.settle_op in agents.OWNER_OPS for k in KINDS)
+    assert any(k.settle_op not in agents.OWNER_OPS for k in KINDS)
+
+
+def test_the_conflict_kind_keeps_the_role_its_operation_declares() -> None:
+    conflict = next(k for k in KINDS if k.kind == "conflict")
+    declared = OPERATIONS_BY_NAME["conflicts.resolve"].required_role.name.lower()
+    assert (conflict.settle_op, conflict.settle_role) == ("conflicts.resolve", declared)
+    assert conflict.reason == (
+        "The row contradicts another live row of the namespace; both stay marked as "
+        "conflicted until the pair is settled. An admin of the namespace settles it; in an "
+        "agent's own namespace that agent settles it too."
+    )
+
+
+def test_a_kind_above_the_callers_role_is_named_in_not_listed_with_no_total(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listers = _table(
+        monkeypatch,
+        _kind("review", "admin"),
+        _kind("report", "writer"),
+        review=_Lister("review"),
+        report=_Lister("report"),
+    )
+    _ch([_row("conflict", 1)]).install(monkeypatch)
+    _as(monkeypatch, "writer")
+    # Named or not, the kind is withheld.
+    for asked in (None, ["review"], []):
+        out = _run(kinds=asked)
+        assert [k.kind for k in out.kinds] == [*(k.kind for k in KINDS), "report"]
+        assert [n.model_dump() for n in out.not_listed] == [
+            {"kind": "review", "cause": "role", "listing_role": "admin", "code": ""}
+        ]
+        assert all(e.kind != "review" for e in out.entries)
+        assert "review" not in out.unknown_kinds
+    assert listers["review"].limits == []
+    # The kind at the caller's own role is read, and the lister is told who asks.
+    assert listers["report"].limits == [10, 0, 0]
+    assert listers["report"].callers[0] == Caller("writer", "ann")
+
+    _as(monkeypatch, "admin")
+    out = _run()
+    assert out.not_listed == []
+    review = next(k for k in out.kinds if k.kind == "review")
+    assert (review.total, review.listing_role, review.capped) == (3, "admin", True)
+    assert [e.kind for e in out.entries] == ["review"] * 3 + ["report"] * 3
+
+    _as(monkeypatch, "viewer")
+    assert [n.kind for n in _run().not_listed] == ["review", "report"]
+
+
+def test_a_lister_that_raises_makes_its_kind_unavailable_and_the_rest_answer(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _table(
+        monkeypatch,
+        _kind("report"),
+        _kind("review"),
+        _kind("correction"),
+        report=_Lister("report", error=BackendUnavailableError("the store is away")),
+        review=_Lister("review", total=2),
+        correction=_Lister("correction", error=RuntimeError("secret text of a row")),
+    )
+    _ch([_row("conflict", 1, total=4)]).install(monkeypatch)
+    with caplog.at_level(logging.WARNING, logger=worklist_app.log.name), degradations.scoped():
+        out = _run()
+        noted = degradations.current()
+    # The response says it is smaller than the whole, by kind and with no error text.
+    assert noted == [
+        "namespace.worklist: kind_unavailable (report)",
+        "namespace.worklist: kind_unavailable (correction)",
+    ]
+    assert [(k.kind, k.total) for k in out.kinds] == [
+        ("conflict", 4),
+        ("stale_verification", 0),
+        ("proposal", 0),
+        ("review", 2),
+    ]
+    assert [(n.kind, n.cause, n.code) for n in out.not_listed] == [
+        ("report", "unavailable", "BACKEND_UNAVAILABLE"),
+        ("correction", "unavailable", "INTERNAL_ERROR"),
+    ]
+    assert [i.kind for i in out.items] == ["conflict"]
+    assert [e.kind for e in out.entries] == ["review", "review"]
+    # One line a failed kind, with the kind and the error's class and not its text.
+    logged = [r.getMessage() for r in caplog.records]
+    assert logged == [
+        "worklist kind report could not be read: BackendUnavailableError",
+        "worklist kind correction could not be read: RuntimeError",
+    ]
+
+
+def test_a_kind_with_no_lister_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    _table(monkeypatch, _kind("report"))
+    _ch([]).install(monkeypatch)
+    out = _run()
+    assert [(n.kind, n.cause, n.code) for n in out.not_listed] == [
+        ("report", "unavailable", "INTERNAL_ERROR")
+    ]
+    assert [k.kind for k in out.kinds] == [k.kind for k in KINDS]
+
+
+def test_kinds_lists_only_the_named_kinds_and_counts_every_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listers = _table(
+        monkeypatch,
+        _kind("report"),
+        _kind("review"),
+        report=_Lister("report", total=7),
+        review=_Lister("review", total=1),
+    )
+    ranked = [
+        _row("conflict", 1, total=5, served=2),
+        _row("proposal", 2, total=3),
+        _row("proposal", 3, total=3),
+    ]
+    ch = _ch(ranked).install(monkeypatch)
+    # A name given twice counts once.
+    out = _run(kinds=["proposal", "report", "proposal"], limit=2)
+    assert [(k.kind, k.total, k.truncated) for k in out.kinds] == [
+        ("conflict", 5, True),
+        ("stale_verification", 0, False),
+        ("proposal", 3, True),
+        ("report", 7, True),
+        ("review", 1, False),
+    ]
+    assert [(i.kind, i.memory_id) for i in out.items] == [
+        ("proposal", _id(2)),
+        ("proposal", _id(3)),
+    ]
+    assert [e.kind for e in out.entries] == ["report", "report"]
+    assert out.unknown_kinds == []
+    # A row kind is listed, so the statement keeps the call's limit; the rows of the kind
+    # that was not named are dropped before the usage read.
+    assert ch.statements(RANKING)[0].params["lim"] == 2
+    assert ch.statements(USAGE)[0].params["ids"] == [_id(2), _id(3)]
+    # A kind that was not named is counted with a limit of 0.
+    assert (listers["report"].limits, listers["review"].limits) == ([2], [0])
+    # The conflict that was not listed was served: the namespace records served reads.
+    assert out.served_recorded is True and ch.statements(PROBE) == []
+
+
+def test_an_empty_kinds_lists_nothing_and_counts_every_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listers = _table(monkeypatch, _kind("report"), report=_Lister("report", total=7))
+    ranked = [_row("conflict", 1, total=5), _row("proposal", 2, total=3)]
+    ch = _ch(ranked).install(monkeypatch)
+    out = _run(kinds=[], limit=50)
+    assert [(k.kind, k.total) for k in out.kinds] == [
+        ("conflict", 5),
+        ("stale_verification", 0),
+        ("proposal", 3),
+        ("report", 7),
+    ]
+    assert (out.items, out.entries, out.not_listed, out.unknown_kinds) == ([], [], [], [])
+    # One row a kind carries the kind's whole count; no row is listed, so no usage read.
+    assert ch.statements(RANKING)[0].params["lim"] == 1
+    assert ch.statements(USAGE) == []
+    assert listers["report"].limits == [0]
+    # No ranked row was served: the probe still tells whether the namespace records any.
+    assert len(ch.statements(PROBE)) == 1 and out.served_recorded is False
+
+
+def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = _ch([_row("conflict", 1), _row("proposal", 2)]).install(monkeypatch)
+    out = _run(kinds=["later_kind", "conflict", "later_kind", "other"])
+    assert out.unknown_kinds == ["later_kind", "other"]
+    assert [i.kind for i in out.items] == ["conflict"]
+    assert [k.kind for k in out.kinds] == [k.kind for k in KINDS]
+    # Only unknown names: nothing is listed and every kind is counted.
+    out = _run(kinds=["later_kind"])
+    assert (out.items, out.unknown_kinds) == ([], ["later_kind"])
+    assert [(k.kind, k.total) for k in out.kinds] == [
+        ("conflict", 1),
+        ("stale_verification", 0),
+        ("proposal", 1),
+    ]
+    assert ch.statements(RANKING)[1].params["lim"] == 1
+
+
+def test_a_row_item_keeps_every_field_it_had_and_none_is_null() -> None:
+    # The fields a released typed client requires of an item, with the two that may be
+    # null. A field renamed, dropped or made nullable breaks that client.
+    required = {
+        "kind": str,
+        "memory_key": str,
+        "memory_id": str,
+        "version": int,
+        "agent": str,
+        "user_id": str,
+        "session_id": str,
+        "source_class": str,
+        "sensitivity": str,
+        "updated_at": datetime,
+        "served_count": int,
+        "served_agents": int,
+        "last_served_at": datetime | None,
+        "used_count": int,
+        "harm_count": int,
+    }
+    optional = {"verified_by": (str, ""), "verified_at": (datetime | None, None)}
+    fields = WorklistItem.model_fields
+    assert set(fields) == set(required) | set(optional)
+    for name, annotation in required.items():
+        assert (fields[name].annotation, fields[name].is_required()) == (annotation, True), name
+    for name, (annotation, default) in optional.items():
+        assert (fields[name].annotation, fields[name].default) == (annotation, default), name
+    # An answer of a build that names no entry, kind not listed or unknown name parses.
+    old = {
+        "org": "o",
+        "namespace": "n",
+        "computed_at": AT,
+        "window_days": 30,
+        "kinds": [
+            {
+                "kind": "conflict",
+                "total": 0,
+                "truncated": False,
+                "reason": "r",
+                "settle_op": "conflicts.resolve",
+                "settle_role": "admin",
+            }
+        ],
+        "items": [],
+        "served_recorded": False,
+        "served_covers": "c",
+    }
+    parsed = NamespaceWorklistOutput.model_validate(old)
+    assert (parsed.entries, parsed.not_listed, parsed.unknown_kinds) == ([], [], [])
+    assert (parsed.kinds[0].listing_role, parsed.kinds[0].capped) == ("viewer", False)
+
+
+@pytest.mark.parametrize(("auth_required", "listed"), [(False, True), (True, False)])
+def test_a_call_with_no_principal_lists_an_admin_kind_only_where_auth_is_off(
+    monkeypatch: pytest.MonkeyPatch, auth_required: bool, listed: bool
+) -> None:
+    from server.settings import settings
+
+    listers = _table(monkeypatch, _kind("review", "admin"), review=_Lister("review"))
+    _ch([]).install(monkeypatch)
+    monkeypatch.setattr(namespace_worklist, "current_auth", lambda: None)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: auth_required)
+    out = _run()
+    assert ("review" in [k.kind for k in out.kinds]) is listed
+    assert ([n.cause for n in out.not_listed] == ["role"]) is not listed
+    assert (listers["review"].limits == [10]) is listed
+
+
+@pytest.mark.parametrize("held", ["viewer", "writer", "admin"])
+def test_the_callers_role_is_the_highest_the_gate_admits(
+    monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    from server.auth.authz import CachedGate
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    auth = AuthInfo(
+        subject="ann", org="o", namespaces=("n",), roles=(Role.VIEWER,), is_service_account=False
+    )
+    asked: list[tuple[str, str]] = []
+
+    async def admits(self: Any, namespace: str, role: Role) -> bool:
+        assert (self.auth, self.org) == (auth, "o")
+        asked.append((namespace, role.name.lower()))
+        return role <= Role[held.upper()]
+
+    monkeypatch.setattr(namespace_worklist, "current_auth", lambda: auth)
+    monkeypatch.setattr(CachedGate, "admits", admits)
+    assert asyncio.run(namespace_worklist._caller("o", "n")) == Caller(held, "ann")
+    # The gate is asked, the highest role first: a claim alone names no role.
+    assert asked[0] == ("n", "admin") and all(ns == "n" for ns, _ in asked)
+
+
 def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -92,24 +489,24 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
     _ch(ranked).install(monkeypatch)
     out = _run()
     table = [k.kind for k in KINDS]
-    assert [k.kind for k in out.kinds] == table == ["conflict", "proposal", "stale_verification"]
+    assert [k.kind for k in out.kinds] == table == ["conflict", "stale_verification", "proposal"]
     assert [(i.kind, i.memory_id) for i in out.items] == [
         ("conflict", _id(2)),
         ("conflict", _id(4)),
-        ("proposal", _id(1)),
-        ("proposal", _id(3)),
         ("stale_verification", _id(2)),
         ("stale_verification", _id(5)),
+        ("proposal", _id(1)),
+        ("proposal", _id(3)),
     ]
     assert len({(i.kind, i.memory_id) for i in out.items}) == len(out.items)
     # Who verified and when are the row's, under any kind; empty and null when never.
     assert [(i.verified_by, i.verified_at) for i in out.items] == [
         ("", None),
         ("", None),
-        ("", None),
-        ("", None),
         ("human:alice", AT),
         ("human:alice", AT),
+        ("", None),
+        ("", None),
     ]
     by_kind = {k.kind: k for k in out.kinds}
     assert (by_kind["conflict"].settle_op, by_kind["conflict"].settle_role) == (
@@ -124,13 +521,13 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
     assert (stale.settle_op, stale.settle_role) == ("memory.verify", "writer")
     # "stale" alone names a stale code link elsewhere: the reason says what went stale.
     assert "verification" in stale.reason
-    # The op a kind names is a registered one that takes the role it names.
-    for k in KINDS:
-        assert OPERATIONS_BY_NAME[k.settle_op].required_role.name.lower() == k.settle_role
+    # Every kind of the table is a memory row here: none is an entry.
+    assert (out.entries, out.not_listed, out.unknown_kinds) == ([], [], [])
 
 
 def test_the_kind_table_and_its_predicates_name_the_same_kinds() -> None:
-    assert [k.kind for k in KINDS] == list(worklist_store.KIND_SQL)
+    # A predicate for each kind of memory rows and for no other, in the table's order.
+    assert [k.kind for k in KINDS if k.row] == list(worklist_store.KIND_SQL)
     sql = worklist_store._statement("")
     for kind, predicate in worklist_store.KIND_SQL.items():
         assert f"if({predicate}, '{kind}', '')" in sql
@@ -190,7 +587,7 @@ def test_the_served_probe_runs_only_when_every_listed_count_is_zero(
     # An empty list is probed too.
     ch = _ch([]).install(monkeypatch)
     out = _run()
-    assert (out.items, out.served_recorded) == ([], False)
+    assert (out.items, out.entries, out.served_recorded) == ([], [], False)
     assert [k.total for k in out.kinds] == [0, 0, 0]
     assert len(ch.statements(PROBE)) == 1
 
@@ -290,6 +687,29 @@ def test_every_statement_runs_inside_the_published_barrier(
     assert pg_validation._published.get() is False
 
 
+def test_every_lister_runs_inside_the_read_barrier(monkeypatch: pytest.MonkeyPatch) -> None:
+    admitted: list[tuple[str, list[str]]] = []
+
+    async def admit(org: str, namespaces: Any) -> bool:
+        admitted.append((org, list(namespaces)))
+        return False
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    listers = _table(
+        monkeypatch,
+        _kind("report"),
+        _kind("review"),
+        report=_Lister("report"),
+        review=_Lister("review", error=RuntimeError("away")),
+    )
+    _ch([_row("conflict", 1)]).install(monkeypatch)
+    _run(kinds=["report"])
+    # One barrier for the call; a listed kind, a counted kind and a failing one read in it.
+    assert admitted == [("o", ["n"])]
+    assert (listers["report"].inside, listers["review"].inside) == ([True], [True])
+    assert pg_validation._published.get() is False
+
+
 def test_the_barriers_refusal_fails_the_call_before_any_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -331,7 +751,12 @@ def test_window_and_limit_bounds() -> None:
     for good in ({"window_days": 1}, {"window_days": 90}, {"limit": 1}, {"limit": 100}):
         NamespaceWorklistInput(org="o", namespace="n", **good)
     default = NamespaceWorklistInput(org="o", namespace="n")
-    assert (default.window_days, default.limit) == (30, 10)
+    assert (default.window_days, default.limit, default.kinds) == (30, 10, None)
+    # At most 20 names of at most 64 characters, so an echoed unknown name stays small.
+    for bad in (["k"] * 21, ["k" * 65]):
+        with pytest.raises(ValidationError):
+            NamespaceWorklistInput(org="o", namespace="n", kinds=bad)
+    NamespaceWorklistInput(org="o", namespace="n", kinds=["k" * 64] * 20)
 
 
 def test_the_wire_text_names_no_op() -> None:
@@ -346,7 +771,10 @@ def test_the_wire_text_names_no_op() -> None:
         named = sorted({m for m in re.findall(mcp_op.OP_MENTION, text) if m in OPERATIONS_BY_NAME})
         assert not named, f"{where} names {named}"
     # The built-in chat shows the handler docstring as the tool's text: one sentence.
-    assert handler_doc.strip().count(".") == 1 and handler_doc.strip().endswith(".")
+    assert handler_doc.strip() == (
+        "List what waits for a person's decision in one namespace, by kind."
+    )
+    assert (NamespaceWorklistInput.__doc__ or "").startswith(handler_doc.strip())
 
 
 def test_the_call_is_read_only_and_listed_on_no_default_roster() -> None:

@@ -11,7 +11,9 @@ This page sets up a checkout for working on Loom's code. To evaluate Loom withou
   `xcode-select --install` on macOS. A plain `pip install -e .` needs neither.
 - **Docker** with Compose 2.34 or later (the dev compose file pulls ClickHouse daily),
   for ClickHouse and the stacks.
-- **Node 22** (the version CI uses) for the dashboard and the TypeScript SDK.
+- **Node 22** (the version CI uses) for the dashboard and the TypeScript SDK; building the SDK
+  needs Node 22.22 or later on the 22.x line
+  ([TypeScript SDK](../reference/typescript-sdk.md#install)).
 - **Go** with `gofmt` on `PATH` for the Go SDK generator check in `make lint`.
 - **rustfmt** on `PATH` for the Rust SDK generator checks in `make lint`.
   Install with `sudo apt-get install rustfmt` on Debian/Ubuntu. With rustup,

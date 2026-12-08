@@ -16,6 +16,7 @@ also says how many repeated questions it gave each code.
 from __future__ import annotations
 
 import ast
+import asyncio
 import inspect
 import json
 from dataclasses import replace
@@ -27,6 +28,7 @@ import pytest
 from pydantic import ValidationError
 
 from server.auth.directory import ClassificationUnavailable
+from server.core.errors import BackendUnavailableError
 from server.core.hashing import served_content_sha256
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -35,28 +37,45 @@ from server.memory.api.models_curator import (
     CuratorStatusInput,
     CuratorStatusOutput,
 )
+from server.memory.api.models_stewardship import StewardshipListInput
 from server.memory.app import (
     curator_drafts,
     curator_opinions,
     curator_questions,
     curator_status,
     finding_evidence,
+    stewardship,
 )
 from server.memory.app import curator_gates as gates
+from server.memory.app.stewardship import Attention
 from server.memory.domain import context_layout
 from server.memory.domain import curator as codes
+from server.memory.domain import reminders as reminder_rules
 from server.memory.store import curator as store
 from server.memory.store import reads
 from server.memory.workers import curator as worker
 from server.observability import budget, degradations
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.tasks.app import reminders as reminder_tasks
 from server.tasks.app import run
+from server.tasks.app.reminders import LastReminder
 from server.tasks.domain.session_runs import PASS_AGENT, PASS_VERSION_BASE, pass_run_id
 from server.workers import registry
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
 from tests.unit.clock_fake import ManualClock
 from tests.unit.switch_state import switch_off, switch_stale
+from tests.unit.test_stewardship_assign import NS as WORLD_NS
+from tests.unit.test_stewardship_assign import ORG as WORLD_ORG
+from tests.unit.test_stewardship_assign import _World
+from tests.unit.test_stewardship_assign import world as world  # the stewardship table
+from tests.unit.test_stewardship_attention import _three_items
+from tests.unit.test_task_inbox import ORG as TASK_ORG
+from tests.unit.test_task_inbox import fake as fake  # the task tables
+from tests.unit.test_task_reminder_post import INBOX as DESK_INBOX
+from tests.unit.test_task_reminder_post import NS as DESK_NS
+from tests.unit.test_task_reminder_post import Desk
+from tests.unit.test_task_reminder_post import desk as desk  # the reminder's post and cancel
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -205,6 +224,51 @@ def _gates(
     return asked
 
 
+def _stewardship_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    attention: Attention | Exception | None = None,
+    inbox: str | Exception = "",
+    owned: bool | Exception = True,
+    last: LastReminder | Exception | None = None,
+) -> list[str]:
+    """Answer the reads of the `stewardship` section: what the namespace's items derive
+    to (none by default), the inbox its registry row names, whether it still owns that
+    inbox and the newest reminder posted there. An exception is raised by its read.
+    Returns the reads made, in order."""
+    made: list[str] = []
+
+    def answer(name: str, value: Any) -> Any:
+        made.append(name)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    async def derive(org: str, ns: str, now: datetime) -> Attention:
+        assert (org, ns, now.tzinfo) == (ORG, NS, None)
+        derived: Attention = answer("attention", attention or Attention())
+        return derived
+
+    async def reminder_inbox(org: str, ns: str) -> str:
+        assert (org, ns) == (ORG, NS)
+        return str(answer("inbox", inbox))
+
+    async def inbox_owned_by(org: str, ns: str, name: str) -> bool:
+        assert (org, ns, name) == (ORG, NS, inbox)
+        return bool(answer("owned", owned))
+
+    async def last_reminder(org: str, ns: str, name: str) -> LastReminder | None:
+        assert (org, ns, name) == (ORG, NS, inbox)
+        newest: LastReminder | None = answer("last", last)
+        return newest
+
+    monkeypatch.setattr(curator_status.stewardship, "attention", derive)
+    monkeypatch.setattr(curator_status.reminder_store, "reminder_inbox", reminder_inbox)
+    monkeypatch.setattr(curator_status, "inbox_owned_by", inbox_owned_by)
+    monkeypatch.setattr(curator_status.reminder_tasks, "last_reminder", last_reminder)
+    return made
+
+
 def _store(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -259,6 +323,8 @@ def _store(
     monkeypatch.setattr(run, "pass_rows", pass_rows)
     # The fleet is read in every mode: the `setup` list says whether it is ready.
     _gates(monkeypatch, fleet=fleet, guide=guide)
+    # Nothing under stewardship and no reminder inbox, until a test says otherwise.
+    _stewardship_reads(monkeypatch)
     monkeypatch.setattr(curator_status, "time", ManualClock(float(NOW)))
     monkeypatch.setattr(settings, "curator_enabled", switch)
     monkeypatch.setattr(settings, "curator_cadence_seconds", DAY)
@@ -454,6 +520,15 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "spent_24h_usd": 0.0,
             "curator_cap_usd": 0.0,
             "curator_spent_24h_usd": 0.0,
+            "unavailable": "",
+        },
+        # Nothing under stewardship and no inbox named.
+        "stewardship": {
+            "by_state": {},
+            "nobody_to_act": 0,
+            "reminder_inbox": "",
+            "inbox_ok": False,
+            "last_reminder": None,
             "unavailable": "",
         },
         # The fakes' deployment has a provider and its switch set; the namespace set no
@@ -791,6 +866,351 @@ async def test_the_budget_is_the_share_of_the_cap(monkeypatch: pytest.MonkeyPatc
     asked = _gates(monkeypatch)
     assert (await _status(sections=["proposals"])).budget is None
     assert asked == []
+
+
+# ---------------------------------------------------------------- the stewardship section
+
+WAITS = Attention(by_state={"overdue": 3, "due": 1, "current": 5}, nobody_to_act=2)
+POSTED = LastReminder(
+    task_id="5f0c8a52-3d0e-4d0a-9a55-7f3c4d6f0b11",
+    week="2026-W11",
+    status="blocked",
+    created_at=datetime(2026, 3, 9, 0, 5, 7, 123456),
+)
+
+
+async def test_the_stewardship_counts_equal_the_list(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the section and `stewardship.list` count differently: by another
+    derivation, at another moment's rule, or with `nobody_to_act` left out."""
+    await _three_items(world)
+
+    async def no_inbox(org: str, ns: str) -> str:
+        return ""
+
+    monkeypatch.setattr(curator_status.reminder_store, "reminder_inbox", no_inbox)
+    section = await curator_status._stewardship(WORLD_ORG, WORLD_NS)
+    listed = await stewardship.handle_stewardship_list(
+        StewardshipListInput(org=WORLD_ORG, namespace=WORLD_NS)
+    )
+    assert section.by_state == listed.counts.by_state == {"never_reviewed": 3}
+    assert section.nobody_to_act == listed.counts.nobody_to_act == 2
+    assert section.model_dump() == {
+        "by_state": {"never_reviewed": 3},
+        "nobody_to_act": 2,
+        "reminder_inbox": "",
+        "inbox_ok": False,
+        "last_reminder": None,
+        "unavailable": "",
+    }
+
+
+async def test_over_the_limit_the_section_is_too_large_and_the_others_are_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace with more items than one derivation reads is shown
+    counts, loses its reminder fields, or fails the other sections."""
+    _store(monkeypatch, queue=(2, 1))
+    _stewardship_reads(
+        monkeypatch, attention=Attention(too_large=True), inbox="ns-reviews", last=POSTED
+    )
+    out = await _status()
+    assert out.stewardship is not None
+    assert out.stewardship.model_dump() == {
+        "by_state": {},
+        "nobody_to_act": 0,
+        "reminder_inbox": "ns-reviews",
+        "inbox_ok": True,
+        "last_reminder": {
+            "task_id": POSTED.task_id,
+            "week": "2026-W11",
+            "status": "blocked",
+            "created_at": "2026-03-09T00:05:07.123Z",
+        },
+        "unavailable": "too_large",
+    }
+    assert out.proposals is not None and (out.proposals.pending, out.proposals.unavailable) == (
+        2,
+        "",
+    )
+
+
+@pytest.mark.parametrize("unread", ["attention", "inbox", "owned", "last"])
+async def test_an_unread_head_reads_unreadable_and_the_others_are_served(
+    monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """Fails when a read of the section that fails is served as zeros, fills a field
+    from the reads that answered, is not named in `degraded`, or fails the op."""
+    _store(monkeypatch, queue=(2, 1))
+    reads: dict[str, Any] = {"attention": WAITS, "inbox": "ns-reviews", "last": POSTED}
+    reads[unread] = BackendUnavailableError("the store did not answer")
+    _stewardship_reads(monkeypatch, **reads)
+    degradations.begin()
+    out = await _status()
+    assert out.stewardship is not None
+    assert out.stewardship.model_dump() == {
+        "by_state": {},
+        "nobody_to_act": 0,
+        "reminder_inbox": "",
+        "inbox_ok": False,
+        "last_reminder": None,
+        "unavailable": "unreadable",
+    }
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: stewardship_unread"
+    ]
+    assert out.proposals is not None and (out.proposals.pending, out.proposals.unavailable) == (
+        2,
+        "",
+    )
+    assert out.budget is not None and out.budget.unavailable == ""
+
+
+async def test_an_inbox_the_namespace_no_longer_owns_reads_not_ok(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an inbox the namespace named and no longer owns reads as one its
+    reminders reach, or its name is dropped so the case reads as off."""
+    _store(monkeypatch)
+    _stewardship_reads(monkeypatch, attention=WAITS, inbox="ns-reviews", owned=False)
+    out = await _status(sections=["stewardship"])
+    assert out.stewardship is not None
+    assert out.stewardship.model_dump() == {
+        "by_state": {"overdue": 3, "due": 1, "current": 5},
+        "nobody_to_act": 2,
+        "reminder_inbox": "ns-reviews",
+        "inbox_ok": False,
+        "last_reminder": None,
+        "unavailable": "",
+    }
+    _stewardship_reads(monkeypatch, attention=WAITS, inbox="ns-reviews", owned=True)
+    owned = await _status(sections=["stewardship"])
+    assert owned.stewardship is not None and owned.stewardship.inbox_ok is True
+
+
+async def test_no_inbox_reads_off_and_reads_no_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a namespace that named no inbox reads a task or an inbox row, or
+    reads as having an inbox: a reminder left where the admin cleared the setting is
+    not shown."""
+    _store(monkeypatch)
+    made = _stewardship_reads(monkeypatch, attention=WAITS, last=POSTED)
+    out = await _status(sections=["stewardship"])
+    assert out.stewardship is not None
+    assert (
+        out.stewardship.reminder_inbox,
+        out.stewardship.inbox_ok,
+        out.stewardship.last_reminder,
+    ) == ("", False, None)
+    assert out.stewardship.by_state == WAITS.by_state
+    assert made == ["inbox", "attention"]
+    # Not asked for, the section reads nothing.
+    made.clear()
+    assert (await _status(sections=["proposals"])).stewardship is None
+    assert made == []
+
+
+async def test_the_last_reminder_is_the_newest(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the section shows the first reminder of the inbox, only an open one,
+    or a task that is no reminder of the namespace."""
+
+    async def inbox(org: str, ns: str) -> str:
+        return DESK_INBOX
+
+    async def none_waits(org: str, ns: str, now: datetime) -> Attention:
+        return Attention()
+
+    monkeypatch.setattr(curator_status.reminder_store, "reminder_inbox", inbox)
+    monkeypatch.setattr(curator_status.stewardship, "attention", none_waits)
+    empty = await curator_status._stewardship(TASK_ORG, DESK_NS)
+    assert (empty.reminder_inbox, empty.inbox_ok, empty.last_reminder) == (DESK_INBOX, True, None)
+
+    weeks = ("2026-W11", "2026-W12")
+    for week in weeks:
+        brief = reminder_rules.brief(
+            DESK_NS,
+            week,
+            by_state={"overdue": 1},
+            nobody_to_act=0,
+            should_act={},
+            waiting={},
+            public_base_url="https://loom.example.com",
+        )
+        assert await reminder_tasks.post_weekly(
+            TASK_ORG,
+            DESK_NS,
+            DESK_INBOX,
+            key=reminder_rules.idempotency_key(DESK_NS, week),
+            title=f"Weekly reminder for {DESK_NS}",
+            brief=brief,
+            read_at_s=1000,
+        )
+    first, second = sorted(desk.repo.tasks.values(), key=lambda t: t["created_at"])
+    assert await reminder_tasks.cancel_reminder(first, "superseded")
+    section = await curator_status._stewardship(TASK_ORG, DESK_NS)
+    assert section.last_reminder is not None
+    assert section.last_reminder.model_dump() == {
+        "task_id": str(second["task_id"]),
+        "week": "2026-W12",
+        "status": "blocked",
+        "created_at": curator_status._at(second["created_at"]),
+    }
+    # Whatever its status: once the newest is cancelled too, it is still the one shown.
+    assert await reminder_tasks.cancel_reminder(desk.repo.tasks[second["task_id"]], "nothing waits")
+    section = await curator_status._stewardship(TASK_ORG, DESK_NS)
+    assert section.last_reminder is not None
+    assert (section.last_reminder.week, section.last_reminder.status) == ("2026-W12", "cancelled")
+
+
+async def test_the_section_is_in_the_default_set_and_gathered_with_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call that names no section lacks it, or when the section is
+    derived after the other sections: its first read starts while theirs still run."""
+    assert codes.STEWARDSHIP in codes.STATUS_SECTIONS
+    assert codes.STEWARDSHIP not in codes.SECTIONS
+    assert all(codes.STEWARDSHIP not in step for step in codes.PASS_STEPS)
+    _store(monkeypatch)
+    _stewardship_reads(monkeypatch, attention=WAITS)
+    started = asyncio.Event()
+    inbox_read = curator_status.reminder_store.reminder_inbox
+
+    async def reminder_inbox(org: str, ns: str) -> str:
+        started.set()
+        return await inbox_read(org, ns)
+
+    async def proposal_queue(org: str, ns: str, **_: Any) -> dict[str, int]:
+        # Ends only once the stewardship section has started its first read.
+        await asyncio.wait_for(started.wait(), timeout=5)
+        return {"pending": 0, "oldest_days": 0}
+
+    monkeypatch.setattr(curator_status.reminder_store, "reminder_inbox", reminder_inbox)
+    monkeypatch.setattr(store, "proposal_queue", proposal_queue)
+    out = await _status()
+    assert out.stewardship is not None and out.stewardship.by_state == WAITS.by_state
+    assert out.proposals is not None
+
+
+# ---------------------------------------------------------------- the calls of one process
+
+# Every read of a section this file answers: a statement of the recording client below.
+_READS = (
+    (store, "pass_mode"),
+    (run, "pass_rows"),
+    (store, "proposal_queue"),
+    (store, "proposals_filed"),
+    (store, "proposals_decided"),
+    (store, "harmed"),
+    (store, "failed_keys"),
+    (store, "rows_by_key"),
+    (store, "rows_tagged"),
+    (store, "served_days"),
+    (store, "unpinned_ids"),
+    (store, "pinned_rows"),
+    (store, "shown_chars"),
+    (store, "usage_labelled"),
+    (store, "used_since"),
+    (curator_status, "statuses_by_ids"),
+    (curator_status, "stale_links"),
+    (curator_status, "current_guide"),
+    (curator_status, "budget_snapshot"),
+    (curator_status, "revisions_for"),
+    (curator_status, "inbox_owned_by"),
+    (curator_status.reminder_store, "reminder_inbox"),
+    (curator_status.reminder_tasks, "last_reminder"),
+    (curator_status.stewardship, "attention"),
+)
+
+
+class _InFlight:
+    """The statements the handler's reads hold at once. Each read holds its statement
+    for three turns of the loop, so the reads gathered with it have started theirs."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = self.peak = 0
+        for module, name in _READS:
+            monkeypatch.setattr(module, name, self._held(getattr(module, name)))
+
+    def _held(self, read: Any) -> Any:
+        async def statement(*args: Any, **kwargs: Any) -> Any:
+            self.now += 1
+            self.peak = max(self.peak, self.now)
+            try:
+                for _ in range(3):
+                    await asyncio.sleep(0)
+                return await read(*args, **kwargs)
+            finally:
+                self.now -= 1
+
+        return statement
+
+
+async def test_the_calls_of_a_process_hold_the_statements_of_two_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when eight calls at once hold more statements than `CALLS_AT_ONCE` of them:
+    each call starts every section side by side, and the connections eight ask for are
+    more than a process's pool holds, so the statements past it are refused. A call
+    that waits its turn still answers every section."""
+    _store(monkeypatch, pinned=[(1, 40)], rows=[_row(1, "team/sla")])
+    _stewardship_reads(monkeypatch, attention=WAITS, inbox="desk")
+    monkeypatch.setattr(
+        curator_status, "_computing", asyncio.Semaphore(curator_status.CALLS_AT_ONCE)
+    )
+    held = _InFlight(monkeypatch)
+    await _status()
+    alone, held.peak = held.peak, 0
+    assert alone >= 10, alone
+
+    answers = await asyncio.gather(*(_status() for _ in range(8)))
+
+    assert held.peak == alone * curator_status.CALLS_AT_ONCE, (held.peak, alone)
+    assert held.now == 0
+    for out in answers:
+        assert out.stewardship is not None and out.stewardship.by_state == WAITS.by_state
+        assert out.proposals is not None and out.primer is not None and out.primer.pinned == 1
+
+
+async def test_a_call_that_fails_or_is_cancelled_gives_its_turn_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call that raised, or one cancelled while it computed or while it
+    waited its turn, keeps a turn: the calls after it would wait for ever."""
+    _store(monkeypatch)
+    monkeypatch.setattr(
+        curator_status, "_computing", asyncio.Semaphore(curator_status.CALLS_AT_ONCE)
+    )
+    reading: list[str] = []
+    every_turn_taken, leave = asyncio.Event(), asyncio.Event()
+    answered = run.pass_rows
+
+    async def pass_rows(org: str, namespaces: list[str], lower: int, limit: int) -> list[Any]:
+        # One read a call: the newest pass row.
+        reading.append(org)
+        if len(reading) == curator_status.CALLS_AT_ONCE:
+            every_turn_taken.set()
+        await leave.wait()
+        raise BackendUnavailableError("the pass row could not be read")
+
+    monkeypatch.setattr(run, "pass_rows", pass_rows)
+    computing = [asyncio.create_task(_status()) for _ in range(curator_status.CALLS_AT_ONCE)]
+    await asyncio.wait_for(every_turn_taken.wait(), timeout=5)
+    assert curator_status._computing.locked()
+    waiting = asyncio.create_task(_status())
+    for _ in range(3):  # the call reaches the wait for its turn
+        await asyncio.sleep(0)
+    assert len(reading) == curator_status.CALLS_AT_ONCE
+    waiting.cancel()
+    computing[0].cancel()
+    leave.set()
+    results = await asyncio.gather(*computing, waiting, return_exceptions=True)
+    assert isinstance(results[0], asyncio.CancelledError)
+    assert all(isinstance(r, BackendUnavailableError) for r in results[1:-1])
+    assert isinstance(results[-1], asyncio.CancelledError)
+
+    monkeypatch.setattr(run, "pass_rows", answered)
+    answers = await asyncio.wait_for(asyncio.gather(*(_status() for _ in range(4))), timeout=5)
+    assert all(out.proposals is not None for out in answers)
 
 
 # ---------------------------------------------------------------- whether the pass runs

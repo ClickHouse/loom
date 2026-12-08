@@ -45,6 +45,9 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("namespace.register", "budget_alert_inbox"): (
         "server.tasks.app.budget_notifications.inbox_owned_by"
     ),
+    ("namespace.register", "reminder_inbox"): (
+        "server.tasks.app.budget_notifications.inbox_owned_by"
+    ),
     ("code.search", "namespaces"): _FANOUT,
     ("code.symbol", "namespaces"): _FANOUT,
     ("code.grep", "namespaces"): _FANOUT,
@@ -107,6 +110,9 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     # registers the inbox in the gated namespace; a name owned elsewhere is a conflict
     # that names the owner only to its readers
     ("inbox.register", "inbox"): "server.tasks.app.inboxes.handle_inbox_register",
+    # A token that wields platform_admin reaches every org; no other reaches the op
+    ("instance.export", "orgs"): "server.identity.app.instance_transfers._admin",
+    ("instance.export", "namespaces"): "server.identity.app.instance_transfers._admin",
     ("code.coverage.watch", "inbox"): "server.code.app.coverage_watch._authorize",
     ("code.coverage.unwatch", "inbox"): "server.code.app.coverage_watch._authorize",
 }

@@ -3,23 +3,35 @@ lands a source name or subject on someone else's."""
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 import re
 import stat
+import threading
+import time
 import uuid
 from collections import Counter
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.cli.instance_bundle import ORIGINALS, SECTIONS, Bundle, BundleError, BundleWriter
-from server.cli.instance_export import select_namespaces
+from server.cli.instance_bundle import (
+    ORIGINALS,
+    SECTIONS,
+    Bundle,
+    BundleError,
+    BundleWriter,
+    TransferRefused,
+)
+from server.cli.instance_export import export, select_namespaces
 from server.cli.instance_import import merge_patterns
-from server.cli.instance_plan import MapError, NsDecision, TargetOrg, parse_map, plan
+from server.cli.instance_plan import NsDecision, TargetOrg, plan
 from server.core.naming import new_mirror_name
+from server.identity.domain.instance_map import MapError, parse_map, quoted
 from server.memory.app.blacklist_guard import match_value
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -68,7 +80,7 @@ def _plan(
     target: TargetOrg | None = None,
     targets: dict[str, TargetOrg] | None = None,
     rules: Any = None,
-    signs_in: dict[str, list[str]] | None = None,
+    signs_in: dict[str, list[tuple[str, str]]] | None = None,
     revoked: set[str] | None = None,
     bundle: str = "b1",
     by_namespace: dict[str, dict[str, dict[str, set[str]]]] | None = None,
@@ -103,13 +115,22 @@ def _plan(
 
 def _finish(w: BundleWriter, meta: dict[str, Any]) -> dict[str, Any]:
     """`w` finished as an export finishes one: with every section, those the test does
-    not write empty, and with nothing left behind unless the test says so."""
+    not write empty, every field an export writes (the namespaces of org `acme`, its
+    content, unless the test says so), and nothing left behind unless the test says so."""
     for name in sorted(SECTIONS):
         if not (w.out / f"{name}.jsonl.gz").exists():
             with w.section(name):
                 pass
     nothing = {"code_repos": [], "knowledge_sources": [], "rows": []}
-    return w.finish({"left_behind": nothing, **meta})
+    namespaces = meta.get("namespaces", {"acme": []})
+    shaped = {
+        "orgs": sorted(namespaces),
+        "namespaces": namespaces,
+        "content": namespaces,
+        "exported_at": "2026-01-01T00:00:00+00:00",
+        "left_behind": nothing,
+    }
+    return w.finish({**shaped, **meta})
 
 
 def _in_use(monkeypatch: pytest.MonkeyPatch, *taken: tuple[str, str]) -> None:
@@ -122,6 +143,24 @@ def _in_use(monkeypatch: pytest.MonkeyPatch, *taken: tuple[str, str]) -> None:
         return (org, namespace) in taken
 
     monkeypatch.setattr(directory, "directory", lambda: SimpleNamespace(in_use=in_use))
+
+
+async def _aiter(rows: list[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
+    """A bundle section as `Bundle.arecords` yields it."""
+    for row in rows:
+        yield row
+
+
+async def test_an_export_of_an_org_no_cell_may_hold_is_refused_before_it_reads(
+    tmp_path: Path,
+) -> None:
+    """A bundle naming one would be refused by every import: the export refuses it first,
+    naming it, before any read of the source."""
+    for org in ("-", "\U0001f600" * 513):
+        with pytest.raises(TransferRefused, match="org name is (empty|2052 bytes)") as refused:
+            await export(None, orgs=["acme", org], namespaces=None, out=tmp_path / "b")
+        assert str(refused.value).startswith(quoted(org) + ": ")
+    assert not (tmp_path / "b").exists()
 
 
 def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
@@ -148,7 +187,9 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         b.original(digest)
     with gzip.open(out / "memories.jsonl.gz", "wb") as fh:
         fh.write(b'{"memory_id":"m2"}\n')
-    with pytest.raises(BundleError, match="differs from the manifest"):
+    with pytest.raises(
+        BundleError, match="^the bundle's memories.jsonl.gz differs from the manifest$"
+    ):
         Bundle.open(out)
     # A bundle missing a section is refused, never read as empty: no export finishes one,
     # and a manifest that lacks one is no export's.
@@ -160,20 +201,87 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
     manifest = json.loads((out / "manifest.json").read_text())
     del manifest["sections"]["revoked"]
     (out / "manifest.json").write_text(json.dumps(manifest))
-    with pytest.raises(BundleError, match="lacks sections an export writes: revoked$"):
+    with pytest.raises(BundleError, match="^the bundle lacks sections an export writes: revoked$"):
+        Bundle.open(out)
+    # One a reader would fail on part way (no source, a section without its rows, nothing
+    # left behind counted) is refused when it opens: an uploaded bundle's manifest is
+    # anyone's. Another version's or format's is named as that, whatever its shape.
+    shaped = json.loads((out / "manifest.json").read_text())
+    for broken in (
+        {k: v for k, v in shaped.items() if k != "source"},
+        {**shaped, "sections": {**shaped["sections"], "bots": {"file": "bots.jsonl.gz"}}},
+        {**shaped, "left_behind": {}},
+        {**shaped, "left_behind": {**shaped["left_behind"], "rows": [{"kind": "memories"}]}},
+    ):
+        (out / "manifest.json").write_text(json.dumps(broken))
+        with pytest.raises(
+            BundleError, match="^the bundle's manifest.json is not shaped as an export writes it"
+        ):
+            Bundle.open(out)
+    # An org no cell may hold, which the transfer's erasure read takes as a parameter, by name
+    # (one holding a lone surrogate refuses the manifest first).
+    for org in ("\U0001f600" * 513, "b\x00c", "-"):
+        (out / "manifest.json").write_text(
+            json.dumps({**shaped, "orgs": [org], "namespaces": {org: []}})
+        )
+        with pytest.raises(BundleError) as refused:
+            Bundle.open(out)
+        assert str(refused.value).startswith(f"the bundle's manifest.json names {quoted(org)}: ")
+    for other, says in (
+        ({"version": 2}, "^the bundle is version 2; this build reads 1$"),
+        ({"version": 2, "source": None}, "^the bundle is version 2;"),
+        ({"format": "x"}, "^the bundle is not a loom-instance-bundle$"),
+    ):
+        (out / "manifest.json").write_text(json.dumps({**shaped, **other}))
+        with pytest.raises(BundleError, match=says):
+            Bundle.open(out)
+    (out / "manifest.json").write_text(json.dumps([shaped]))
+    with pytest.raises(BundleError, match="is not a loom-instance-bundle"):
+        Bundle.open(out)
+    # Bytes that are not UTF-8, or past the parser's limits, are not JSON either.
+    latin1 = json.dumps({**shaped, "orgs": ["caf\xe9"]}, ensure_ascii=False).encode("latin-1")
+    for raw in (latin1, b"1" * 5000, b"[" * 100_000):
+        (out / "manifest.json").write_bytes(raw)
+        with pytest.raises(BundleError, match="^the bundle's manifest.json is not JSON: "):
+            Bundle.open(out)
+    # A section names the one file an export writes for it, the one `unpack` takes.
+    revoked = {"file": "revoked.jsonl.gz", "rows": 0, "bytes": 0, "sha256": ""}
+    for name in ("bots\x00.jsonl.gz", "x" * 300 + ".jsonl.gz", "memories.jsonl.gz"):
+        bots = {**shaped["sections"]["bots"], "file": name}
+        sections = {**shaped["sections"], "bots": bots, "revoked": revoked}
+        (out / "manifest.json").write_text(json.dumps({**shaped, "sections": sections}))
+        with pytest.raises(BundleError, match="^section 'bots' names a file an export does"):
+            Bundle.open(out)
+    extra = {**shaped["sections"], "revoked": revoked, "extra": {**revoked, "file": "../x"}}
+    (out / "manifest.json").write_text(json.dumps({**shaped, "sections": extra}))
+    with pytest.raises(BundleError, match="^the bundle holds sections no export writes: extra$"):
         Bundle.open(out)
     (out / "manifest.json").unlink()
-    with pytest.raises(BundleError, match="did not finish"):
+    with pytest.raises(BundleError, match="^the bundle has no manifest.json: the export did not"):
         Bundle.open(out)
-    # A failed export leaves nothing it wrote: a part bundle holds password hashes.
+    # A failed export leaves nothing it wrote: a part bundle holds password hashes. The
+    # writer removes it off the event loop, a file per original.
     failed = tmp_path / "failed"
-    with pytest.raises(RuntimeError, match="cut off"), BundleWriter(failed) as w:
-        with w.section("namespaces") as sink:
-            sink.write({"password_hash": "$argon2id$x"})
-        w.original(b"bytes")
-        with w.section("memories"):
-            raise RuntimeError("cut off")
+    discarded_in: list[threading.Thread] = []
+    discard = BundleWriter._discard
+
+    def recorded(self: BundleWriter) -> None:
+        discarded_in.append(threading.current_thread())
+        discard(self)
+
+    async def cut_off() -> None:
+        async with BundleWriter(failed) as w:
+            with w.section("namespaces") as sink:
+                sink.write({"password_hash": "$argon2id$x"})
+            w.original(b"bytes")
+            with w.section("memories"):
+                raise RuntimeError("cut off")
+
+    with pytest.MonkeyPatch.context() as m, pytest.raises(RuntimeError, match="cut off"):
+        m.setattr(BundleWriter, "_discard", recorded)
+        asyncio.run(cut_off())
     assert list(failed.iterdir()) == []
+    assert discarded_in and discarded_in[0] is not threading.main_thread()
 
 
 def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
@@ -206,7 +314,7 @@ def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
         subjects={"alice", "Alice"},
         target=landed,
         rules=refused.proposals,
-        signs_in={"alice@x": ["acme/alice-legacy"]},
+        signs_in={"alice@x": [("acme", "alice-legacy")]},
     )
     assert again.problems == [] and again.digest == ok.digest
 
@@ -316,18 +424,40 @@ def test_a_merge_needs_its_end_users_decided_and_its_grant_subjects_when_it_carr
     assert p.proposals == {"subjects": {"acme/group:eng": "drop", "acme/user:42": "drop"}}
 
 
-def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_a_bundle_that_left_rows_behind_opens_and_its_plan_counts_them(tmp_path: Path) -> None:
+    """What an export left behind, as it writes it, opens and is counted in the plan."""
+    from server.cli.instance_import import plan_lines
+
+    w = BundleWriter(tmp_path / "b")
+    where = {"org": "acme", "namespace": "team"}
+    left = {
+        "code_repos": [{**where, "repo": "r", "git_remote": "https://example.com/r.git"}],
+        "knowledge_sources": [{**where, "name": "wiki", "kind": "notion"}],
+        "rows": [{"kind": "conversations", **where, "n": 3}],
+    }
+    _finish(w, {"source": {"deployment_id": SOURCE}, "left_behind": left})
+    bundle = Bundle.open(tmp_path / "b")
+    lines = plan_lines(bundle, _plan([]), {"acme": EMPTY})
+    for line in (
+        "  left behind: code_repos: 1 to register again",
+        "  left behind: knowledge_sources: 1 to register again",
+        "  left behind: conversations: 3 row(s)",
+    ):
+        assert line in lines, lines
+
+
+def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land() -> None:
+    """The import owns a namespace no one of the bundle lands to own, whoever runs it: the
+    plan reads the same under the CLI and under the transfer worker's requester."""
     from dataclasses import replace
     from types import SimpleNamespace
 
-    from server.cli import instance
-    from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from server.cli.instance_import import plan_lines
+    from server.memory.domain.provenance import pipeline_actor
 
     rows = [_ns("acme", "team", "sa:ci"), _ns("acme", "notes", "bob@x")]
     p = _plan(rows, subjects={"sa:ci", "bob@x"})
-    bundle = SimpleNamespace(
+    bundle: Any = SimpleNamespace(
         manifest={
             "content": {"acme": ["team", "notes"]},
             "source": {"deployment_id": SOURCE},
@@ -336,32 +466,256 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
         records=lambda name: rows if name == "namespaces" else [],
         rows=lambda name: 0,
     )
-    with pipeline_actor(cli_actor("instance")):  # as the CLI's dispatch runs it
-        instance._print_plan(bundle, p, {"acme": EMPTY})
-        lines = {
-            ln.split()[1]: ln for ln in capsys.readouterr().out.splitlines() if " namespace " in ln
-        }
-        assert lines["acme/team"].endswith("(owned by the import: no owner lands)"), lines
-        assert "owned by the import" not in lines["acme/notes"]
-        for owner, ownerless in (("process:cli:instance", True), ("carol", False)):
-            resumed = TargetOrg({"team": {"owner_email": owner}}, frozenset())  # its earlier row
-            instance._print_plan(bundle, p, {"acme": resumed})
-            assert ("owned by the import" in capsys.readouterr().out) is ownerless, owner
-        finished = TargetOrg({}, frozenset(), done=frozenset({("team", f"{SOURCE}/acme/team")}))
-        p.namespaces = [replace(d, approval=True) for d in p.namespaces]
-        instance._print_plan(bundle, p, {"acme": finished})
-        out = capsys.readouterr().out
-        assert "finished it: skipped)\n" in out and "owned by the import" not in out, out
-        assert [ln.split()[1] for ln in out.splitlines() if "self-join" in ln] == ["acme/notes"]
-        # A resumed row takes approval only where it is open, not where its admins closed it.
-        for policy, joins in (
-            ({"join_policy": "closed"}, {"acme/notes"}),
-            ({"visibility": "public"}, {"acme/team", "acme/notes"}),
+
+    def shown(target: TargetOrg) -> str:
+        return "\n".join(plan_lines(bundle, p, {"acme": target})) + "\n"
+
+    with pipeline_actor("human:ops"):  # as the transfer worker runs a requester's import
+        lines = {ln.split()[1]: ln for ln in shown(EMPTY).splitlines() if " namespace " in ln}
+    assert lines["acme/team"].endswith("(owned by the import: no owner lands)"), lines
+    assert "owned by the import" not in lines["acme/notes"]
+    for owner, ownerless in (("process:cli:instance", True), ("carol", False)):
+        resumed = TargetOrg({"team": {"owner_email": owner}}, frozenset())  # its earlier row
+        assert ("owned by the import" in shown(resumed)) is ownerless, owner
+    finished = TargetOrg({}, frozenset(), done=frozenset({("team", f"{SOURCE}/acme/team")}))
+    p.namespaces = [replace(d, approval=True) for d in p.namespaces]
+    out = shown(finished)
+    assert "finished it: skipped)\n" in out and "owned by the import" not in out, out
+    assert [ln.split()[1] for ln in out.splitlines() if "self-join" in ln] == ["acme/notes"]
+    # A resumed row takes approval only where it is open, not where its admins closed it.
+    for policy, joins in (
+        ({"join_policy": "closed"}, {"acme/notes"}),
+        ({"visibility": "public"}, {"acme/team", "acme/notes"}),
+    ):
+        resumed = TargetOrg({"team": {"owner_email": "carol", **policy}}, frozenset())
+        lines_shown = shown(resumed).splitlines()
+        assert {ln.split()[1] for ln in lines_shown if "self-join" in ln} == joins, policy
+
+
+def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(tmp_path: Path) -> None:
+    """`pack` writes a bundle as one tar, which `unpack` reads back into the same bundle, its
+    files 0600; so does a tar `tar -C <bundle> -cf` made, on macOS with its AppleDouble
+    members. A member that is no file of a bundle (another name, a link, a path out of the
+    directory) or one that appears twice refuses the tar."""
+    import io
+    import tarfile
+
+    from server.cli.instance_bundle import pack, unpack
+
+    w = BundleWriter(tmp_path / "b")
+    sha = w.original(b"# Runbook\n")
+    _finish(w, {"source": {"deployment_id": SOURCE}})
+    written = Bundle.open(tmp_path / "b")
+    packed = io.BytesIO()
+    pack(tmp_path / "b", packed)
+    by_tar = io.BytesIO()
+    with tarfile.open(fileobj=by_tar, mode="w") as tar:
+        tar.add(tmp_path / "b", arcname=".")  # ./, ./manifest.json, ./originals/, ...
+    # macOS tar adds an AppleDouble member of each file's extended attributes, unwritten.
+    by_mac_tar = io.BytesIO()
+    with tarfile.open(fileobj=by_mac_tar, mode="w") as tar:
+        for name in ("._.", "./._manifest.json", f"./{ORIGINALS}/._{sha}"):
+            apple = tarfile.TarInfo(name)
+            apple.size = 4
+            tar.addfile(apple, io.BytesIO(b"\x00\x05\x16\x07"))
+        tar.add(tmp_path / "b", arcname=".")
+    for n, stream in enumerate((packed, by_tar, by_mac_tar)):
+        stream.seek(0)
+        unpack(stream, tmp_path / f"u{n}")
+        got = Bundle.open(tmp_path / f"u{n}")
+        assert got.digest == written.digest and got.original(sha) == b"# Runbook\n"
+        assert stat.S_IMODE((tmp_path / f"u{n}" / "manifest.json").stat().st_mode) == 0o600
+
+    def tarred(*members: tarfile.TarInfo) -> io.BytesIO:
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w") as tar:
+            for m in members:
+                tar.addfile(m, io.BytesIO(b"x" * m.size) if m.isfile() else None)
+        out.seek(0)
+        return out
+
+    def file(name: str) -> tarfile.TarInfo:
+        m = tarfile.TarInfo(name)
+        m.size = 1
+        return m
+
+    link = tarfile.TarInfo("memories.jsonl.gz")
+    link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+    for n, bad in enumerate(
+        (file("../memories.jsonl.gz"), file("notes.txt"), file(f"{ORIGINALS}/ab12"), link)
+    ):
+        with pytest.raises(BundleError, match="is not a file of a bundle"):
+            unpack(tarred(bad), tmp_path / f"bad{n}")
+    with pytest.raises(BundleError, match="^manifest.json appears twice in the tar$"):
+        unpack(tarred(file("manifest.json"), file("./manifest.json")), tmp_path / "twice")
+    with pytest.raises(BundleError, match="not a readable tar"):
+        unpack(io.BytesIO(b"not a tar"), tmp_path / "junk")
+    # A sparse member carries a few bytes and declares the size its holes are written out to.
+    sparse = io.BytesIO()
+    with tarfile.open(fileobj=sparse, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        holes = tarfile.TarInfo("memories.jsonl.gz")
+        holes.size = 3
+        holes.pax_headers = {"GNU.sparse.map": "0,3", "GNU.sparse.realsize": str(10 << 20)}
+        tar.addfile(holes, io.BytesIO(b"abc"))
+    sparse.seek(0)
+    with pytest.raises(BundleError, match="'memories.jsonl.gz' is a sparse file"):
+        unpack(sparse, tmp_path / "sparse")
+    assert not (tmp_path / "sparse" / "memories.jsonl.gz").exists()
+
+
+async def test_the_plan_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The plan scans every section of the bundle and holds no await."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+
+    planned_in: list[threading.Thread] = []
+
+    def build_plan(*_: Any) -> Any:
+        planned_in.append(threading.current_thread())
+        return SimpleNamespace()
+
+    async def load_target(ch: Any, orgs: list[str]) -> Any:
+        return {}, {}
+
+    async def check(*_: Any) -> None:
+        pass
+
+    monkeypatch.setattr(imp, "build_plan", build_plan)
+    monkeypatch.setattr(imp, "load_target", load_target)
+    monkeypatch.setattr(imp, "check", check)
+    monkeypatch.setattr(imp, "plan_lines", lambda *_: [])
+    bundle: Any = SimpleNamespace(manifest={"namespaces": {}}, arecords=lambda _: _aiter([]))
+    await imp.plan_import(None, bundle, parse_map(None))
+    assert planned_in and planned_in[0] is not threading.main_thread()
+
+
+def test_a_bundle_holding_a_lone_surrogate_is_refused(tmp_path: Path) -> None:
+    """No row, plan line or response holds a lone surrogate, which a JSON escape gives, or
+    bytes no UTF-8 holds: a record or a manifest holding either refuses the bundle, and an
+    escaped pair is its character."""
+    bundle = Bundle(tmp_path, {"sections": {"memories": {"file": "memories.jsonl.gz"}}}, "")
+    for lone in ("\\ud800", "\\uDC00"):
+        with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
+            fh.write('{"k": "ok"}\n{"user_id": "' + lone + '"}\n')
+        with pytest.raises(BundleError, match="^section 'memories' holds a record with a lone"):
+            list(bundle.records("memories"))
+    # Raw bytes no UTF-8 holds, a lone surrogate's among them, which `json.loads` of bytes
+    # would pass.
+    with gzip.open(tmp_path / "memories.jsonl.gz", "wb") as fb:
+        fb.write(b'{"k": "ok"}\n{"user_id": "\xed\xa0\x80"}\n')
+    with pytest.raises(BundleError, match="^section 'memories' holds a record that is not UTF-8$"):
+        list(bundle.records("memories"))
+    with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
+        fh.write('{"k": "\\ud83d\\ude00"}\n{"k": "\\uD83D\\uDE00"}\n')
+    assert list(bundle.records("memories")) == [{"k": "\U0001f600"}] * 2
+    # A manifest's, before any refusal quotes its version; and one that is not UTF-8.
+    for manifest in (
+        {"format": "loom-instance-bundle", "version": 1, "source": {"x": "\ud800"}},
+        {"format": "loom-instance-bundle", "version": "\ud800"},
+    ):
+        (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+        with pytest.raises(
+            BundleError, match="^the bundle's manifest.json holds a lone surrogate$"
         ):
-            resumed = TargetOrg({"team": {"owner_email": "carol", **policy}}, frozenset())
-            instance._print_plan(bundle, p, {"acme": resumed})
-            shown = capsys.readouterr().out.splitlines()
-            assert {ln.split()[1] for ln in shown if "self-join" in ln} == joins, policy
+            Bundle.open(tmp_path)
+    (tmp_path / "manifest.json").write_bytes(json.dumps({"format": "x"}).encode("utf-16"))
+    with pytest.raises(BundleError, match="^the bundle's manifest.json is not JSON: "):
+        Bundle.open(tmp_path)
+
+
+def test_a_record_past_its_bound_or_not_an_object_refuses_the_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record is read whole: one past the bound would be held whole in memory."""
+    from server.cli import instance_bundle
+
+    monkeypatch.setattr(instance_bundle, "_RECORD_MAX", 16)
+    bundle = Bundle(tmp_path, {"sections": {"memories": {"file": "memories.jsonl.gz"}}}, "")
+    for body, why in (
+        ('{"k": "ok"}\n{"k": "past the bound"}\n', "holds a record past 16 bytes"),
+        ('{"k": "ok"}\n[1, 2]\n', "holds a record that is not a JSON object"),
+        ('{"k": "ok"}\n{"k": \n', "holds a record that is not a JSON object"),
+    ):
+        with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
+            fh.write(body)
+        read: list[dict[str, Any]] = []
+        with pytest.raises(BundleError, match=f"^section 'memories' {re.escape(why)}$"):
+            read.extend(bundle.records("memories"))
+        assert read == [{"k": "ok"}]
+    # An export refuses what no import reads, naming the record and what settles it.
+    then = "an import reads; shorten or delete it on the source and export again$"
+    for i, (big, which) in enumerate(
+        (
+            ({"org": "a", "namespace": "n", "memory_key": "k", "v": "x"}, "a/n/k"),
+            ({"v": "past the bound"}, "record 2"),
+        )
+    ):
+        said = rf"^section 'memories': {which} holds \d+ bytes, past the 16 {then}"
+        with (
+            pytest.raises(TransferRefused, match=said),
+            BundleWriter(tmp_path / f"out-{i}").section("memories") as sink,
+        ):
+            sink.write({"k": "ok"})
+            sink.write(big)
+
+
+async def test_the_plan_reads_every_section_before_any_write() -> None:
+    """A record the reader refuses in a section only the apply uses stops the plan, not an
+    apply that already wrote: the plan reads each section the check does not."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+
+    read: list[str] = []
+    refuse = ""
+
+    async def arecords(name: str) -> AsyncIterator[dict[str, Any]]:
+        read.append(name)
+        if name == refuse:
+            raise BundleError(f"section {name!r} holds a record that is not a JSON object")
+        yield {}
+
+    async def nothing(*_: Any) -> Any:
+        return {}, {}
+
+    plan = SimpleNamespace(problems=[], digest="d1")
+    bundle = SimpleNamespace(manifest={"namespaces": {"a": ["n"]}}, arecords=arecords)
+    with pytest.MonkeyPatch.context() as mp:
+        for name, fake in (("load_target", nothing), ("check", nothing)):
+            mp.setattr(imp, name, fake)
+        mp.setattr(imp, "build_plan", lambda *_: plan)
+        mp.setattr(imp, "plan_lines", lambda *_: [])
+        await imp.plan_import(None, bundle, parse_map(None))
+        assert set(read) == SECTIONS - {"memories", "documents"}
+        refuse = "connected_accounts"  # read by the apply alone
+        with pytest.raises(BundleError, match="'connected_accounts' holds a record"):
+            await imp.plan_import(None, bundle, parse_map(None))
+
+
+async def test_a_coroutine_reading_a_section_lets_the_event_loop_run(tmp_path: Path) -> None:
+    with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
+        fh.writelines(json.dumps({"i": i}) + "\n" for i in range(20))
+    bundle = Bundle(tmp_path, {"sections": {"memories": {"file": "memories.jsonl.gz"}}}, "")
+    ticks = 0
+
+    async def tick() -> None:
+        nonlocal ticks
+        while True:
+            ticks += 1
+            await asyncio.sleep(0)
+
+    ticker = asyncio.create_task(tick())
+    seen: list[tuple[int, int]] = []
+    async for r in bundle.arecords("memories"):
+        seen.append((r["i"], ticks))
+        end = time.monotonic() + 0.02  # work on each record that holds the loop
+        while time.monotonic() < end:
+            pass
+    ticker.cancel()
+    assert [i for i, _ in seen] == list(range(20))
+    # 400 ms of held loop, cut into slices of at most 50 ms: the ticker ran between them.
+    assert len({t for _, t in seen}) >= 6
 
 
 def test_an_email_subject_is_no_principal_or_end_user_key() -> None:
@@ -676,15 +1030,15 @@ def test_the_digest_names_whether_sign_on_links_land() -> None:
 def test_an_org_name_is_free_but_must_name_an_org() -> None:
     rows = [_ns("acme", "team", "x")]
     drop = {"acme/x": "drop"}
-    for target, bad in (
-        ("Acme_Corp", None),
-        ("a/b", None),
-        ("*", "names no org"),
-        ("-", "names no org"),
-    ):
+    for target in ("Acme_Corp", "a/b"):
         rules = {"orgs": {"acme": target}, "subjects": drop}
         p = _plan(rows, subjects={"x"}, targets={target: EMPTY}, rules=rules)
-        assert (p.problems == []) if bad is None else any(bad in x for x in p.problems), p.problems
+        assert p.problems == [], p.problems
+    # A target that names no org is refused by the map, by its entry, as a bundle's org is
+    # when it opens.
+    for target in ("*", "-"):
+        with pytest.raises(MapError, match="^orgs.'acme': names an org no cell may hold"):
+            parse_map({"orgs": {"acme": target}, "subjects": drop})
     # A source org's name may hold a `/` too: an earlier landing of it is still found.
     rows = [_ns("x/y", "team", "x")]
     landed = TargetOrg({"team": LANDED}, frozenset(), {("team", f"{SOURCE}/x/y/team"): AT})
@@ -705,10 +1059,12 @@ def test_two_source_orgs_into_one_target_org() -> None:
 
 def test_an_email_another_account_signs_in_with_refuses_the_claim() -> None:
     rows = [_account("acme", "bob", "Bob@X")]
-    p = _plan(rows, signs_in={"bob@x": ["other/bob"]})
+    p = _plan(rows, signs_in={"bob@x": [("zeta", "bob")]})
     assert p.proposals == {"subjects": {"acme/bob": "drop"}}  # another org: never mapped
+    # Nor named: a transfer keeps the plan, and the org index names no other org.
+    assert "an account of another org" in p.problems[0] and "zeta" not in p.problems[0]
     # Nothing proves robert's contact email: the proposal hands bob's content to no one.
-    p = _plan(rows, signs_in={"bob@x": ["acme/robert"]})
+    p = _plan(rows, signs_in={"bob@x": [("acme", "robert")]})
     assert p.proposals == {"subjects": {"acme/bob": "drop"}} and "'acme/robert'" in p.problems[0]
 
 
@@ -720,7 +1076,7 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
     marks = frozenset({("alice", f"{SOURCE}/acme/alice"), ("team", f"{SOURCE}/acme/team")})
     names = {"alice": LANDED, "team": LANDED}
     landed = TargetOrg(names, frozenset({"alice"}), landed=dict.fromkeys(marks, AT))
-    again = _plan(rows, subjects=subjects, target=landed, signs_in={"alice@x": ["acme/alice"]})
+    again = _plan(rows, subjects=subjects, target=landed, signs_in={"alice@x": [("acme", "alice")]})
     assert again.problems == [] and again.digest == first.digest
     other = _plan(rows, subjects=subjects, target=TargetOrg(landed.namespaces, landed.subjects))
     assert other.problems  # the same names, not landed by this source
@@ -735,14 +1091,14 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
         "namespaces": {"acme/team": {"rename": "team-legacy"}},
         "subjects": {"acme/user:7": "drop"},
     }
-    p = _plan(rows, subjects=subjects, target=taken, signs_in={"alice@x": ["acme/alice"]})
+    p = _plan(rows, subjects=subjects, target=taken, signs_in={"alice@x": [("acme", "alice")]})
     assert p.proposals == renamed
     deleted = TargetOrg(
         {**names, "team": {**LANDED, "active": False}},
         landed.subjects,
         landed=dict.fromkeys(marks, AT),
     )
-    p = _plan(rows, subjects=subjects, target=deleted, signs_in={"alice@x": ["acme/alice"]})
+    p = _plan(rows, subjects=subjects, target=deleted, signs_in={"alice@x": [("acme", "alice")]})
     assert p.proposals == renamed
     # Someone signed up as alice since, with her email: it signs in to their account now.
     signed_up = TargetOrg(
@@ -750,7 +1106,7 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
         landed.subjects,
         landed=dict.fromkeys(marks, AT),
     )
-    p = _plan(rows, subjects=subjects, target=signed_up, signs_in={"alice@x": ["acme/alice"]})
+    p = _plan(rows, subjects=subjects, target=signed_up, signs_in={"alice@x": [("acme", "alice")]})
     assert p.proposals == {"subjects": {"acme/alice": "drop", "acme/user:7": "drop"}}
     # The landing is still the import's, but under another handle than the map's now.
     moved = {"acme/alice": {"claim": "alice-2"}}
@@ -758,13 +1114,13 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
         rows,
         subjects=subjects,
         target=landed,
-        signs_in={"alice@x": ["acme/alice"]},
+        signs_in={"alice@x": [("acme", "alice")]},
         rules={"subjects": moved},
     )
     assert any("already signs in as 'acme/alice'" in s for s in p.problems), p.problems
     # A finished landing is the target's now, whatever its owners did to the row.
     done = TargetOrg(taken.namespaces, landed.subjects, landed=dict.fromkeys(marks, AT), done=marks)
-    p = _plan(rows, subjects=subjects, target=done, signs_in={"alice@x": ["acme/alice"]})
+    p = _plan(rows, subjects=subjects, target=done, signs_in={"alice@x": [("acme", "alice")]})
     assert p.problems == []
     assert _plan(rows, subjects=subjects, bundle="b2").digest != first.digest
 
@@ -780,7 +1136,7 @@ def test_names_and_flags_the_map_refuses() -> None:
     )
     assert any("no memory namespace 't'" in s for s in p.problems)
     assert any("'col-notes' is a reserved name" in s for s in p.problems)
-    with pytest.raises(MapError, match="namespaces.acme/team"):
+    with pytest.raises(MapError, match="namespaces.'acme/team'"):
         parse_map({"namespaces": {"acme/team": {"rename": "a", "merge": "b"}}})
     with pytest.raises(MapError, match="unknown map keys"):
         parse_map({"namespace": {}})
@@ -790,9 +1146,9 @@ def test_names_and_flags_the_map_refuses() -> None:
         parse_map({"namespaces": {"acme/team": {"merge": "t", "grants": "no"}}})
     # A name the map gives is a name: empty or null names nothing.
     for entry, where in (
-        ({"namespaces": {"acme/team": {"merge": ""}}}, "namespaces.acme/team.merge"),
-        ({"namespaces": {"acme/team": {"rename": None}}}, "namespaces.acme/team.rename"),
-        ({"subjects": {"acme/x": {"claim": None}}}, "subjects.acme/x.claim"),
+        ({"namespaces": {"acme/team": {"merge": ""}}}, "namespaces.'acme/team'.merge"),
+        ({"namespaces": {"acme/team": {"rename": None}}}, "namespaces.'acme/team'.rename"),
+        ({"subjects": {"acme/x": {"claim": None}}}, "subjects.'acme/x'.claim"),
     ):
         with pytest.raises(MapError, match=f"{re.escape(where)}: expected a name"):
             parse_map(entry)
@@ -987,7 +1343,7 @@ def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
     """Its email never lands, so another account signing in with it is no collision; its
     content may still move, but never onto a target account by a mapping."""
     rows = [_account("acme", "carol", "c@x")]
-    p = _plan(rows, signs_in={"c@x": ["acme/carla"]}, revoked={"carol"})
+    p = _plan(rows, signs_in={"c@x": [("acme", "carla")]}, revoked={"carol"})
     assert p.problems == []
     assert [s.note for s in p.subjects] == ["revoked on the source: lands with no way to sign in"]
     mapped = _plan(
@@ -1025,7 +1381,7 @@ def test_an_account_revoked_since_an_earlier_landing_is_revoked_on_the_target_fi
     marks = dict.fromkeys([("carol", f"{SOURCE}/acme/carol")], AT)
     claimable = {"carol": {**LANDED, "password_hash": True}}
     target = TargetOrg(claimable, frozenset({"carol"}), landed=marks)
-    p = _plan(rows, target=target, signs_in={"c@x": ["acme/carol"]}, revoked={"carol"})
+    p = _plan(rows, target=target, signs_in={"c@x": [("acme", "carol")]}, revoked={"carol"})
     assert any("revoke-token --subject carol" in s for s in p.problems), p.problems
     # Dropped now, or claimed under another handle: the earlier landing still signs in.
     for rule in ("drop", {"claim": "carol-2"}):
@@ -1312,18 +1668,18 @@ async def test_the_export_refuses_before_it_writes(
 
     monkeypatch.setattr(exp, "stream_rows", stream_rows)
     out = tmp_path / "bundle"
-    with pytest.raises(SystemExit, match="erasures that have not completed") as refused:
+    with pytest.raises(TransferRefused, match="erasures that have not completed") as refused:
         await exp.export(Local(), orgs=["held", "acme"], namespaces=None, out=out)
     assert "queued" in str(refused.value) and "failed" in str(refused.value)
     assert "acme" not in str(refused.value)  # its erasure completed
-    with pytest.raises(SystemExit, match="no memory namespace to export: ghost$"):
+    with pytest.raises(TransferRefused, match="no memory namespace to export: ghost$"):
         await exp.export(Local(), orgs=["acme", "ghost"], namespaces=None, out=out)
-    with pytest.raises(SystemExit, match="no memory namespace to export: nope$"):
+    with pytest.raises(TransferRefused, match="no memory namespace to export: nope$"):
         await exp.export(Local(), orgs=["acme"], namespaces=["team", "nope"], out=out)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "unpublished", unpublished)
     owed = r"document publications have not finished: acme/team \(2 owed, 1 parked\)"
-    with pytest.raises(SystemExit, match=owed):
+    with pytest.raises(TransferRefused, match=owed):
         await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
     assert not out.exists()
     monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -1367,7 +1723,7 @@ async def test_the_export_refuses_before_it_writes(
         ("_left_behind", erased_meanwhile),
     ):
         monkeypatch.setattr(exp, name, fake)
-    with pytest.raises(SystemExit, match="erasures requested while the export read"):
+    with pytest.raises(TransferRefused, match="erasures requested while the export read"):
         await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
     assert list(out.iterdir()) == []
 
@@ -1492,10 +1848,11 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
 
     class Local:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return run(setup, sql, params)
+            # A count as the server's client reads it, a number: JSON quotes 64-bit ones.
+            return run(setup, f"{sql} SETTINGS output_format_json_quote_64bit_integers = 0", params)
 
     def got(only: dict[str, list[str]] | None) -> list[tuple[str, str, int]]:
-        return [(r["kind"], r["namespace"], int(r["n"])) for r in left[str(only)]["rows"]]
+        return [(r["kind"], r["namespace"], r["n"]) for r in left[str(only)]["rows"]]
 
     left = {str(o): await exp._left_behind(Local(), ["o"], o) for o in (None, {"o": ["n"]})}
     own = [("extraction_policies", "", 1)]
@@ -1939,22 +2296,55 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     plan = SimpleNamespace(problems=[], digest="d1")
     # The orgs the plan reads are the manifest's namespaces', whatever its orgs list says.
     manifest = {"orgs": ["a"], "namespaces": {"a": ["n"], "b": ["m"]}}
-    monkeypatch.setattr(Bundle, "open", lambda _: SimpleNamespace(manifest=manifest))
+    opened = SimpleNamespace(manifest=manifest, arecords=lambda _: _aiter([]))
+    monkeypatch.setattr(Bundle, "open", lambda _: opened)
     monkeypatch.setattr(_ch, "run_connected", lambda run, orgs: asyncio.run(run(None)))
     monkeypatch.setattr(_ch, "check_acceptance", accept)
     for name, fake in (("load_target", load), ("check", nothing), ("apply", changed)):
         monkeypatch.setattr(imp, name, fake)
     monkeypatch.setattr(imp, "build_plan", lambda *_: plan)
-    monkeypatch.setattr(instance, "_print_plan", lambda *_: None)
+    monkeypatch.setattr(imp, "plan_lines", lambda *_: ["plan d1"])
     stale = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d0")
     assert instance._cmd_import(stale) == 2 and accepted == []  # `apply` would raise
     assert loaded == [["a", "b"]]
     # Outside the run the value is refused as too long to check, without the regex run.
     assert asyncio.run(blacklist_guard.find_match(org="t", namespace="n", value=over))
     said = capsys.readouterr()
-    assert not said.out and "--expect-plan 'd0' is not this plan (d1)" in said.err
+    assert said.out == "plan d1\n" and "--expect-plan 'd0' is not this plan (d1)" in said.err
     args = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")
     with pytest.raises(SystemExit, match="ab12.*the import stopped part way; run it again"):
+        instance._cmd_import(args)
+
+
+def test_the_import_command_names_the_bundle_whose_record_it_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import argparse
+    from types import SimpleNamespace
+
+    from server.cli import _ch, instance
+    from server.cli import instance_import as imp
+
+    async def refused(*_: Any) -> Any:
+        raise BundleError("section 'memories' holds a record that is not a JSON object")
+
+    monkeypatch.setattr(Bundle, "open", lambda _: SimpleNamespace(manifest={}))
+    monkeypatch.setattr(_ch, "run_connected", lambda run, orgs: asyncio.run(run(None)))
+    monkeypatch.setattr(imp, "plan_import", refused)
+    args = argparse.Namespace(bundle="b", map=None, dry_run=True, expect_plan="")
+    said = "^b: section 'memories' holds a record that is not a JSON object$"
+    with pytest.raises(SystemExit, match=said):
+        instance._cmd_import(args)
+
+
+def test_the_import_command_names_the_bundle_it_could_not_open(tmp_path: Path) -> None:
+    import argparse
+
+    from server.cli import instance
+
+    args = argparse.Namespace(bundle=tmp_path, map=None, dry_run=True, expect_plan="")
+    said = f"^{re.escape(str(tmp_path))}: the bundle has no manifest.json: "
+    with pytest.raises(SystemExit, match=said):
         instance._cmd_import(args)
 
 
@@ -2018,7 +2408,7 @@ async def test_a_landing_holds_to_its_recorded_created_at_and_its_resume_to_the_
     await imp._land(run, d, again)  # the row it wrote
     assert len(written) == 1
     held[0] = {**LANDED, "created_at": datetime(2026, 1, 1)}
-    with pytest.raises(SystemExit, match="in use on the target"):
+    with pytest.raises(TransferRefused, match="in use on the target"):
         await imp._land(run, d, again)  # a row someone registered since
     # The target org serves others since, and the map names the owner now. The new
     # version is later than the row it replaces, even one written after this host's now.
@@ -2103,6 +2493,7 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
             "classify_endpoint": "http://src/classify",
             "released_aliases": [f"{name}-old"],
             "budget_alert_inbox": "ops",
+            "reminder_inbox": "reviews",
         }
         d = NsDecision("acme", name, "acme", name, "create", account=account, approval=approval)
         await imp._land(run, d, row)
@@ -2114,6 +2505,7 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
             "classify_endpoint": "",
             "released_aliases": [],
             "budget_alert_inbox": "",
+            "reminder_inbox": "",
             "org": "acme",
             "namespace": name,
             "owner_email": owner,
@@ -2723,7 +3115,7 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     counted: Counter[str] = Counter()
     run: Any = SimpleNamespace(
         ch=ch,
-        bundle=SimpleNamespace(records=lambda section: iter(grants)),
+        bundle=SimpleNamespace(arecords=lambda section: _aiter(grants)),
         by_source={
             ("s", "n"): NsDecision("s", "n", "t", "team", "create"),
             ("s", "m"): NsDecision("s", "m", "t", "team", "merge"),
@@ -2806,7 +3198,7 @@ async def test_a_raising_grant_watermark_leaves_the_next_org_to_the_rerun(
     grants = [{"org": o, "namespace": "n", "subject": "bob", "role": "writer"} for o in "rs"]
     run: Any = SimpleNamespace(
         ch=SimpleNamespace(query_all=query_all),
-        bundle=SimpleNamespace(records=lambda section: iter(grants)),
+        bundle=SimpleNamespace(arecords=lambda section: _aiter(grants)),
         by_source={
             ("r", "n"): NsDecision("r", "n", "u", "team", "create"),
             ("s", "n"): NsDecision("s", "n", "t", "team", "create"),
@@ -2957,6 +3349,44 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(
         "acme/team memory 'demoted'",
     ], p.problems
     assert "a merge expires it by 'tombstone', not its own 'demote'" in p.problems[-1]
+
+
+async def test_a_merge_lands_a_cited_fact_without_its_grade_and_references() -> None:
+    """Fails when the dry run names an accepted fact that cites a document as one the
+    target refuses, or a merge writes its references into the target's namespace:
+    `memory.bulk_set` takes no `cited` grade, and the references name documents of the
+    source."""
+    from server.cli import instance_import as imp
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.knowledge.domain import citation_pointer
+    from server.memory.api.models_bulk import _BulkSetEntry
+    from server.memory.domain.grounding import CITED, VERBATIM
+
+    reference = {
+        "kind": "document",
+        "namespace": "team",
+        "key": "handbook",
+        "version": 1,
+        "sha256": "a" * 64,
+        "doc_sha256": "d" * 64,
+        "recheck": [f"21:32:{'b' * 64}"],
+        "missed": 0,
+    }
+    stored = citation_pointer.wrap([reference])
+    cited = _SnapshotMemoryRow.model_validate(
+        _head("team", "cited", grounding=CITED, evidence=stored)
+    )
+    assert citation_pointer.parse(cited.grounding, cited.evidence, "team") == [reference]
+    merge = NsDecision("acme", "team", "acme", "team", "merge")
+    assert await imp._landing_problem(merge, cited, datetime(2026, 1, 1)) is None
+    landed = _BulkSetEntry.model_validate(imp._bulk_entry(cited))
+    assert (landed.grounding, landed.evidence) == ("", "")
+    # Another grade's evidence lands as the source holds it.
+    quoted = _SnapshotMemoryRow.model_validate(
+        _head("team", "quoted", grounding=VERBATIM, evidence="we said so")
+    )
+    kept = _BulkSetEntry.model_validate(imp._bulk_entry(quoted))
+    assert (kept.grounding, kept.evidence) == (VERBATIM, "we said so")
 
 
 async def test_the_dry_run_names_a_document_address_postgres_cannot_store(

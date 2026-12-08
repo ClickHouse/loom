@@ -116,9 +116,15 @@ def _login_token(namespaces=("u-avery",)) -> AuthInfo:
 
 
 @pytest.mark.asyncio
-async def test_unreadable_restricted_row_says_maintained_by_me_under_token_scope(plane) -> None:
+@pytest.mark.parametrize("policy", ["approval", "open"])
+async def test_unreadable_restricted_row_says_maintained_by_me_under_token_scope(
+    plane, policy: str
+) -> None:
+    """Under `approval` or `open`, a maintainer whose token does not name the repository
+    keeps its request-only row, as `namespace.join` takes a caller holding a grant there."""
     from server.code.api.models_repos import CodeReposInput
 
+    plane["policies"][(ORG, PRIVATE)] = policy
     set_current_auth(_login_token())
     by = {
         r.namespace: r for r in (await repos_mod.handle_code_repos(CodeReposInput(org=ORG))).repos
@@ -131,6 +137,23 @@ async def test_unreadable_restricted_row_says_maintained_by_me_under_token_scope
     assert private.git_head == "" and private.counts == {}, "still request-only: no contents"
     master = by[MASTER]
     assert master.readable and master.has_maintainer and master.unreadable_reason == ""
+
+
+@pytest.mark.asyncio
+async def test_a_request_on_a_restricted_open_repository_stays_listed_to_its_requester(
+    plane,
+) -> None:
+    """A pending request there keeps the request-only row, with its Cancel."""
+    from server.code.api.models_repos import CodeReposInput
+
+    plane["policies"][(ORG, PRIVATE)] = "open"
+    plane["standing"][(ORG, PRIVATE)] = "pending"
+    del plane["roles"][(ORG, PRIVATE)]
+    set_current_auth(_login_token())
+    by = {
+        r.namespace: r for r in (await repos_mod.handle_code_repos(CodeReposInput(org=ORG))).repos
+    }
+    assert (by[PRIVATE].readable, by[PRIVATE].my_status) == (False, "pending")
 
 
 @pytest.mark.asyncio

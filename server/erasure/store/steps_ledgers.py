@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
@@ -30,6 +31,7 @@ from server.erasure.store.mutations import (
 from server.erasure.store.predicates import (
     COPY_RULE_NS_EQ,
     CORRECTION_DECIDED,
+    CORRECTION_IDS,
     CORRECTION_PEOPLE,
     LABEL_ACTOR,
     MISS_ASKER,
@@ -40,6 +42,7 @@ from server.erasure.store.predicates import (
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
     RECEIPT_READER_UP_TO,
+    REMINDER_ACCOUNTS,
     REPORT_FILED,
     REPORT_MAINTAINED,
     REPORT_REASON_BY,
@@ -51,6 +54,7 @@ from server.erasure.store.predicates import (
     label_actors,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
+from server.identity.domain.instance_map import DELETED_VERSION
 from server.knowledge.domain.corrections import (
     writer_lease_name as correction_writer_lease_name,
 )
@@ -191,6 +195,81 @@ async def delete_idempotency_by_namespace(
     n += await delete_pg_idempotency(org)
     await _drop_vectors(org, ch=ch)
     return n
+
+
+async def drop_instance_transfers(
+    org: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every instance transfer that names the org, whatever the scope: a bundle is one tar
+    of many namespaces' and users' rows, none of which can be taken out of it, and an
+    import's map and plan name its subjects, so any erasure in the org ends the transfer
+    whole. Its parts are deleted, and its ledger row is left as `instance.transfer.delete`
+    leaves it: `deleted`, at the version no later write replaces (a run still under way
+    ends without an outcome), with no map, result or error, and no older version. The rows
+    naming the transfers' orgs, which the census counts, go last: a step cut off part way
+    finds the transfers again. A transfer's ledger row is written before its org rows, and
+    the statements name the transfers read here as parameters (a mutation with a subquery
+    is refused on a replicated table), so a transfer named after the read keeps its org
+    row and fails the census. Every read is sequential: the rows were written on any
+    replica. Returns the org rows deleted."""
+    del scope  # a bundle is dropped whole
+    ch = ch or _default_client()
+    total = 0
+    with sequential_reads():
+        found = await ch.query_all(
+            "SELECT DISTINCT transfer_id FROM loom.instance_transfer_orgs WHERE org = {org:String}",
+            params={"org": org},
+        )
+        for ids in chunks(sorted(str(r["transfer_id"]) for r in found)):
+            params = {"ids": ids, "deleted": DELETED_VERSION}
+            named = "transfer_id IN {ids:Array(String)}"
+            await count_then_mutate(
+                "loom.instance_transfer_parts",
+                count_where=named,
+                mutation="DELETE",
+                mutation_where=named,
+                params=params,
+                final=False,
+                lightweight=True,
+                ch=ch,
+            )
+            await ch.execute(
+                "INSERT INTO loom.instance_transfers SELECT * REPLACE ("
+                "{deleted:UInt64} AS version, 'deleted' AS status, '' AS map_yaml, "
+                "'' AS result, '' AS error) FROM (SELECT * FROM loom.instance_transfers FINAL "
+                "WHERE id IN {ids:Array(String)})",
+                params=params,
+            )
+            # The org rows are the only way back to a transfer: keep them until every
+            # transfer reads as deleted.
+            live = await ch.query_one(
+                "SELECT count() AS n FROM loom.instance_transfers FINAL "
+                "WHERE id IN {ids:Array(String)} AND status != 'deleted'",
+                params=params,
+            )
+            if live and live["n"]:
+                raise BackendUnavailableError(
+                    f"{live['n']} instance transfers are not deleted yet; retry erasure"
+                )
+            older = "id IN {ids:Array(String)} AND version < {deleted:UInt64}"
+            await count_then_mutate(
+                "loom.instance_transfers",
+                count_where=older,
+                mutation="DELETE",
+                mutation_where=older,
+                params=params,
+                final=False,
+                lightweight=True,
+                ch=ch,
+            )
+            total += await delete_scoped(
+                "loom.instance_transfer_orgs",
+                org=org,
+                scope_where=named,
+                params=params,
+                ch=ch,
+            )
+    return total
 
 
 async def delete_idempotency_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
@@ -524,19 +603,38 @@ _CORRECTION_SCRUB = (
 async def delete_corrections_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every version of the corrections that rest on the user: opened by them, on a report
-    they filed or a row stored for them, or under their user id. On a correction the user
-    only decided, every version loses their name and their words; the rest stays. Runs
-    inside the corrections' write fence, after any write in flight, and counts in
-    sequence: a replica behind an acknowledged correction counts none."""
+    """Every version of the corrections that rest on the user in any version: opened by
+    them, on a report they filed or a row stored for them, or under their user id. A
+    stage adds the people of the records it read, so a version stored before it names
+    none of them: the corrections are read first and deleted by id, never by the names
+    on each version. On a correction the user only decided, every version loses their
+    name and their words; the rest stays. Runs inside the corrections' write fence,
+    after any write in flight, and reads in sequence: a replica behind an acknowledged
+    correction finds none."""
+    client = ch or _default_client()
     params = {"spellings": list(spellings)}
     where = f"org = {{org:String}} AND {CORRECTION_DECIDED}"
     async with lease_writes.fenced(correction_writer_lease_name(org), ch=ch) as uncertain:
         uncertain(True)
         with sequential_reads():
-            n = await delete_scoped(
-                "loom.corrections", org=org, scope_where=CORRECTION_PEOPLE, params=params, ch=ch
+            resting = await client.query_all(
+                "SELECT DISTINCT namespace, correction_id FROM loom.corrections"
+                f" WHERE org = {{org:String}} AND {CORRECTION_PEOPLE}",
+                params={"org": org, **params},
             )
+            # Sorted: the mutation's tag hashes the values bound, so a rerun over the
+            # same corrections matches its own pending mutation.
+            ids = sorted((str(r["namespace"]), str(r["correction_id"])) for r in resting)
+            n = 0
+            for pairs in chunks(ids):
+                # The ids are bound: a mutation takes no subquery.
+                n += await delete_scoped(
+                    "loom.corrections",
+                    org=org,
+                    scope_where=CORRECTION_IDS,
+                    params={"pairs": pairs},
+                    ch=ch,
+                )
             n += await count_then_mutate(
                 "loom.corrections",
                 count_where=where,
@@ -651,6 +749,28 @@ async def delete_group_members_by_namespace(
         params={"ns": namespace},
         ch=ch,
     )
+
+
+async def delete_chunk_vector_state_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The state of the namespace's document vector index: its method, its reset
+    requests and its build row (names, a method word, counters and a cursor that is a
+    copy of a `loom.chunks` key). A lightweight delete: the rows leave every read at
+    once, so no process reads the method of an erased namespace after the step."""
+    ch = ch or _default_client()
+    one = isinstance(namespace, str)
+    where = "org = {org:String} AND " + (NS_EQ if one else NS_IN)
+    params = {"org": org, "ns": namespace if one else namespaces_of(namespace)}
+    row = await ch.query_one(
+        f"SELECT count() AS n FROM loom.chunk_vector_state WHERE {where}", params=params
+    )
+    n = int(row["n"]) if row else 0
+    if n:
+        await erasure_mutations.run_lightweight_delete(
+            "loom.chunk_vector_state", where=where, params=params, ch=ch
+        )
+    return n
 
 
 async def delete_memory_drops_by_namespace(
@@ -785,7 +905,13 @@ async def delete_memory_webhook_outbox_by_user(
 _TASK_TABLES = ("loom.tasks", "loom.task_events")
 
 
-async def delete_task_events_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+@asynccontextmanager
+async def _tasks_writer_lease(org: str, ch: _CHClient | None) -> AsyncIterator[None]:
+    """The lease Loom's own task writers fence their rows with, held for one erasure
+    step: the org's budget-warning writer (`loom.task_events`) and the reminder's post
+    and cancel (`loom.tasks` and its events). A write of theirs in flight would land
+    behind the step's mutation. A caller's task write does not take it. Not held: the
+    step is retried."""
     async with leases.holding(
         writer_lease_name(org),
         ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
@@ -793,7 +919,12 @@ async def delete_task_events_by_user(org: str, user_id: str, *, ch: _CHClient | 
         ch=ch,
     ) as held:
         if not held:
-            raise BackendUnavailableError("budget warning writes have not settled; retry erasure")
+            raise BackendUnavailableError("Loom's task writes have not settled; retry erasure")
+        yield
+
+
+async def delete_task_events_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+    async with _tasks_writer_lease(org, ch):
         return await delete_scoped(
             "loom.task_events", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
         )
@@ -804,15 +935,27 @@ async def delete_tasks_by_namespace(
 ) -> int:
     """Task briefs, notes and outcomes quote code and issue text.
     Both tables key on the inbox's owner namespace."""
-    async with leases.holding(
-        writer_lease_name(org),
-        ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
-        wait_s=30,
-        ch=ch,
-    ) as held:
-        if not held:
-            raise BackendUnavailableError("budget warning writes have not settled; retry erasure")
+    async with _tasks_writer_lease(org, ch):
         return await _delete_many(_TASK_TABLES, org, NS_EQ, {"ns": namespace}, ch)
+
+
+async def delete_reminder_tasks_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row version of every reminder task whose brief names the user under any of
+    their spellings (`REMINDER_ACCOUNTS`), in every namespace of the org: one mutation by
+    predicate, under the lease `delete_tasks_by_namespace` holds. A reminder's events
+    stay: they hold no brief."""
+    async with _tasks_writer_lease(org, ch):
+        return await delete_scoped(
+            "loom.tasks",
+            org=org,
+            scope_where=REMINDER_ACCOUNTS,
+            # Sorted, as the label scrub's: a rerun's tag then matches its own pending
+            # mutation.
+            params={"spellings": sorted(set(spellings))},
+            ch=ch,
+        )
 
 
 _LEARNINGS_TABLES = ("loom.learnings_supporters", "loom.learnings_queue")

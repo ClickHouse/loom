@@ -28,10 +28,11 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import dns.asyncresolver
 import pytest
+import pytest_asyncio
 
 # A run from a git hook exports GIT_DIR; drop it so every test's git uses the
 # repository the test made.
@@ -57,6 +58,9 @@ os.environ["LOOM_ENV_FILE"] = ""
 from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
 from server.settings import settings  # noqa: E402
+
+if TYPE_CHECKING:
+    from tests.unit.clock_fake import ManualClock
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -90,6 +94,18 @@ def auth_account_lifecycle(monkeypatch):
     from server.knowledge.app.connected_accounts import stop_subjects
 
     monkeypatch.setattr(account_lifecycle, "_stopper", stop_subjects)
+
+
+@pytest.fixture(autouse=True)
+def _no_vector_index_state() -> Iterator[None]:
+    """A knowledge write asks which namespaces have a vector index, and the answer is
+    kept per org for a cache period: without this a test would be served the state
+    another test's fake answered, and only the first write of an org would read it."""
+    from server.knowledge.app import vector_index_state
+
+    vector_index_state.reset_cache()
+    yield
+    vector_index_state.reset_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -301,6 +317,44 @@ def settings_override() -> Iterator[Callable[..., None]]:
     yield _override
     for name, value in saved.items():
         setattr(settings, name, value)
+
+
+@pytest_asyncio.fixture(loop_scope="function")
+async def pg_clock(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[ManualClock]:
+    """Postgres cleanup deadlines and the test's loop on one manual clock that moves only
+    while every task waits, so a paused process cannot spend a deadline before the close or
+    drain it bounds has started. `pg`, `pg_migrate`, `cell_control` and `provider_barrier`
+    read it.
+
+    It drives the test's own loop, so a test that uses it runs on a function loop
+    (`pytest.mark.asyncio(loop_scope="function")`): on the session loop those clocks would
+    never move. A task the test leaves on that loop is cancelled and fails the test."""
+    marker = request.node.get_closest_marker("asyncio")
+    if marker is None or marker.kwargs.get("loop_scope") != "function":
+        pytest.fail("pg_clock needs pytest.mark.asyncio(loop_scope='function')")
+    from server.cli import cell_control
+    from server.core import pg
+    from server.core.schema import pg_migrate
+    from server.insights.app import provider_barrier
+
+    # Not imported at module level: the import-binding guard's tests import it first.
+    from tests.unit.clock_fake import ManualClock, idle_time
+
+    # Not 0: a deadline read before any wait must not be falsy (`end or default`).
+    clock = ManualClock(t=1000.0)
+    for module in (pg, pg_migrate, cell_control):
+        monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(provider_barrier, "monotonic", clock.monotonic)
+    before = asyncio.all_tasks()
+    with idle_time(asyncio.get_running_loop(), clock):
+        yield clock
+        leaked = asyncio.all_tasks() - before - {asyncio.current_task()}
+        for task in leaked:
+            task.cancel()
+        await asyncio.gather(*leaked, return_exceptions=True)
+    assert not leaked, f"the test left tasks on its loop: {leaked}"
 
 
 @pytest.fixture(autouse=True)
@@ -560,6 +614,27 @@ def _no_deleted_value_read(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Every memory commit reads the required regression suites for the rows it would
+    serve (`suite_gate.read`). A unit test's client holds no suite, so the read answers
+    every pair as covered by none unless a test is marked `suite_gate`. No `monkeypatch`:
+    requesting it would set it up ahead of the settings guard."""
+    if request.node.get_closest_marker("suite_gate"):
+        yield
+        return
+    from server.memory.domain.suite_gate import SuiteAnswer
+    from server.memory.store import suite_gate
+
+    async def _none_covered(org: str, namespace: str, pairs: Any) -> SuiteAnswer:
+        return SuiteAnswer(answered=frozenset((org, namespace, k, sha) for k, sha in pairs))
+
+    before = suite_gate._reader
+    suite_gate.use_reader(_none_covered)
+    yield
+    suite_gate.use_reader(before)
+
+
+@pytest.fixture(autouse=True)
 def _no_code_lead(request: pytest.FixtureRequest) -> Iterator[None]:
     """code.symbol and code.grep lead with three op reads per definition, each run
     in-process through its own handler and repository (`server.code.app.lead`). A unit
@@ -634,20 +709,24 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     """Platform authority covers a check at writer or above only where the repository
     registry holds no active row for the namespace that is not a maintainer's access row
-    (`repo_registry.registered`, read at the check). Unit fakes answer statements by
-    shape, so the registry holds no row beyond the configured entries unless a test is
-    marked `registry_rows`."""
+    (`repo_registry.registered`, read at the check, or `registered_namespaces` once per
+    org for a rollup). Unit fakes answer statements by shape, so the registry holds no
+    row beyond the configured entries unless a test is marked `registry_rows`."""
     from server.code.app.index import repo_registry
 
-    before = repo_registry.registered
+    before = repo_registry.registered, repo_registry.registered_namespaces
     if not request.node.get_closest_marker("registry_rows"):
 
         async def _none(org: str, namespace: str) -> bool:
             return False
 
+        async def _no_namespaces(org: str) -> frozenset[str]:
+            return frozenset()
+
         repo_registry.registered = _none  # type: ignore[assignment]
+        repo_registry.registered_namespaces = _no_namespaces  # type: ignore[assignment]
     yield
-    repo_registry.registered = before  # type: ignore[assignment]
+    repo_registry.registered, repo_registry.registered_namespaces = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

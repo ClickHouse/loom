@@ -58,6 +58,27 @@ def test_each_kind_is_read_as_its_own_op_reads_it(held: list[tuple[str, ...]]) -
     assert ("memory", "bob", "s1", "reflection:r1") in held
 
 
+def test_read_each_holds_at_most_the_reads_one_request_opens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the references of a whole plan are read at once."""
+    open_now = peak = 0
+
+    async def read(scope: Any, ref: str, **who: Any) -> RefRead:
+        nonlocal open_now, peak
+        open_now += 1
+        peak = max(peak, open_now)
+        await asyncio.sleep(0)
+        open_now -= 1
+        return RefRead(0, "", ref)
+
+    monkeypatch.setattr(report_refs, "_read", read)
+    refs = [f"run:r{n}" for n in range(5 * report_refs.READS_AT_ONCE)]
+    got = asyncio.run(report_refs.read_each(ROW, refs, admin=True, person=None))
+    assert [read.person for read in got if read is not None] == refs
+    assert peak == report_refs.READS_AT_ONCE
+
+
 def test_a_gap_is_read_only_by_an_admin(held: list[tuple[str, ...]]) -> None:
     assert asyncio.run(report_refs.readable(ROW, ["gap:g1", "run:r1"], admin=False)) == ["run:r1"]
     # Not even looked up for a caller who may not read it.

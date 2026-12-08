@@ -12,8 +12,11 @@ import uuid
 from contextvars import ContextVar
 from typing import Any
 
+from server.auth import tenancy
 from server.auth.authz import acts_in_other_orgs
 from server.auth.context import readable_named_claims
+from server.core import cell, cell_router
+from server.core.errors import WrongCellError
 from server.core.naming import slugify
 from server.identity.app.caller_home import (
     caller_org,
@@ -146,10 +149,29 @@ async def _caller_defaults(
     org = caller_org(auth)
     if org is None:
         return None
-    namespace, readable = await default_and_readable(auth, org)
+    # A platform admin or org-wide token places no org: where the cell does not hold its
+    # own org, the cell check refuses it there (WRONG_CELL, or a 503), so it has no default
+    # here and the gate authorizes the org each call acts in. A cell recording new orgs (in
+    # `recording`, its directory answering `attaching`) records the org instead, at its
+    # defaults read as at its first call; one that cannot read the org's row answers 503.
+    here = (
+        auth is None
+        or tenancy.scoped_to(auth, org)
+        or (
+            cell.mode() == "recording"
+            and await cell_router.directory_answer() == cell_router.ATTACHING
+        )
+        or await tenancy.is_held(org, unread_raises=True)
+    )
+    namespace, readable = await default_and_readable(auth, org) if here else ("", [])
     on_assistant = assistant_call() if assistant is None else assistant
-    if on_assistant:
-        claimed = await readable_named_claims(auth, org)
+    if on_assistant and here:
+        try:
+            claimed = await readable_named_claims(auth, org)
+        except WrongCellError:
+            # The token's own org is not held here, so none of its claims reads here (as
+            # in default_and_readable); the gate authorizes the org the call acts in.
+            claimed = []
         if claimed:
             namespace = claimed[0]
     defaults: dict[str, Any] = {
@@ -173,8 +195,14 @@ def other_orgs_note(defaults: dict[str, Any]) -> str:
 
 
 def no_default_namespace_line(defaults: dict[str, Any]) -> str:
-    """What a token with no default namespace names on its calls."""
+    """What a token with no default namespace names on its calls. One that may act in other
+    orgs and reads nothing in its own (not held here, say) names the org too."""
     readable = defaults.get("readable") or []
+    if not readable and defaults.get("crosses_orgs"):
+        return (
+            "This token has no default namespace and can read no namespace of its own org "
+            f"`{defaults['org']}` here: name the org and the namespace on each call."
+        )
     if not readable:
         return "This token has no default namespace and can read no namespace."
     names = ", ".join(f"`{ns}`" for ns in readable)

@@ -149,6 +149,15 @@ class NamespaceRegisterInput(BaseModel):
     daily_user_cost_cap_usd: float | None = Field(default=None, ge=0.0)
     # Existing task inbox owned by this namespace for budget warnings; empty disables them.
     budget_alert_inbox: str | None = Field(default=None, max_length=128)
+    reminder_inbox: str | None = Field(
+        default=None,
+        max_length=128,
+        description=(
+            "Task inbox owned by this namespace that receives its weekly reminder, where "
+            "every reader of the inbox sees how much waits and which accounts should act; "
+            "empty turns the reminder off and None, the default, keeps the stored inbox."
+        ),
+    )
     # Omitted keeps the stored threshold; an explicit null inherits LOOM_CONFLICT_THRESHOLD.
     conflict_threshold: float | None = None
     # Days rows are kept, except memory, document and chunk rows under the Postgres
@@ -256,6 +265,8 @@ class _NamespaceEntry(BaseModel):
     daily_cost_cap_usd: float = 0.0
     daily_user_cost_cap_usd: float = 0.0
     budget_alert_inbox: str = ""
+    # Task inbox that receives the namespace's weekly reminder; empty for none.
+    reminder_inbox: str = ""
     conflict_threshold: float | None = None
     retention_days: int = 0
     warm_days: int = 0
@@ -305,6 +316,8 @@ class NamespaceGetOutput(BaseModel):
     daily_user_cost_cap_usd: float | None = None
     # Task inbox owned by this namespace for budget warnings; empty disables them.
     budget_alert_inbox: str | None = None
+    # Task inbox owned by this namespace that receives its weekly reminder; empty for none.
+    reminder_inbox: str | None = None
     # Cosine at which a write is flagged `conflicted`; None inherits the server threshold.
     conflict_threshold: float | None = None
     # Rows older than this many days are deleted, except memory, document and chunk rows
@@ -421,11 +434,11 @@ class NamespaceBrowseOutput(BaseModel):
 class NamespaceJoinInput(BaseModel):
     org: str
     namespace: str
-    # Role to self-grant or ask for, writer by default: viewer on an open namespace that is
-    # not restricted is active at once, and a join for more than the caller holds waits for
-    # an admin's grants.approve. A closed namespace takes none, nor does a restricted one
-    # (by its directory row, or a repository by its entry) from a caller with no grant or
-    # request there, unless it is a repository (a code directory row) whose rule resolves to
+    # Role to self-grant or ask for, writer by default. Viewer on an open namespace that is
+    # not restricted (by its directory row or its repository config) is active at once, and
+    # a join for more than the caller holds waits for an admin's grants.approve. A closed
+    # namespace takes none, nor does a restricted one from a caller with no grant or request
+    # there, unless it is a repository (a code directory row) whose rule resolves to
     # approval. The creator is auto-granted admin at register time.
     role: GrantRoleStr = "writer"
     # Dev-mode override; ignored when a JWT is present.
@@ -445,7 +458,8 @@ class NamespaceJoinOutput(BaseModel):
     status: str = "active"
     # The role a waiting request asks for; None when no request waits.
     requested_role: GrantRoleStr | None = None
-    # Active admins who can approve the pending request; empty when nothing is pending.
+    # Active admins who can approve the pending request; empty when nothing is pending, or
+    # when the namespace has no admin and the request waits on the org's admins.
     pending_admins: list[str] = Field(default_factory=list)
     # When the call ran, which is the written row's `granted_at` when it wrote one.
     joined_at: datetime
@@ -505,7 +519,8 @@ class _MineEntry(BaseModel):
     # Role queued for on a gated namespace; None when no request is outstanding.
     pending_role: str | None = None
     pending_since: datetime | None = None
-    # Admins who could approve; populated only when pending_role is set.
+    # Admins who could approve; populated only when pending_role is set, and empty when the
+    # namespace has no admin and the request waits on the org's admins.
     pending_admins: list[str] = Field(default_factory=list)
     visibility: VisibilityStr = "private"
     # `memory`, `code`, `tracker`, `qa`, `bench`, `collection` or `personal` (a `col-` name).

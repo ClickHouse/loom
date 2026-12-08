@@ -1,11 +1,12 @@
 // The launcher: at a prompt, after a tool call, at Stop and at SessionEnd the
 // host waits for a hand-off, not for a recording request; it also waits, in
 // the same process, for the scripts whose answer it reads (a prompt's two
-// lookups, a tool call's context and test line, the gates at Stop); before a
-// compaction it waits for the records.
-// Each case runs hooks/loom-record.mjs as the host does against a fake Loom
-// that keeps its answers back until the test lets them go, so "the hook
-// returned" and "the record arrived" are observed apart.
+// lookups, a bug report's test cost and command conventions lines, a tool
+// call's context and test line, the gates at Stop); before a compaction it
+// waits for the records. Each case runs hooks/loom-record.mjs as the host
+// does against a fake Loom that keeps its answers back until the test lets
+// them go, so "the hook returned" and "the record arrived" are observed
+// apart.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -1486,8 +1487,8 @@ test("the SessionEnd hook does not wait on a stdin its host leaves open", async 
   }
 });
 
-// SessionEnd: five scripts in the copy ask for the scope. A prompt: two
-// lookups in the hook, two recorders in the copy. Asked once per script,
+// SessionEnd: five scripts in the copy ask for the scope. A prompt: three
+// scripts in the hook, two recorders in the copy. Asked once per script,
 // their git calls would keep the first script's request from leaving.
 for (const [event, processes] of [
   ["SessionEnd", 1],

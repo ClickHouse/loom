@@ -364,13 +364,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.join": (
         "Self-join a namespace or ask its admins for a role, writer unless "
         "role names another. Viewer on an "
-        "open namespace that is not restricted (by its directory row, or a "
-        "repository by its entry) is granted at once, and a join for more than "
-        "the caller holds waits for an admin's grants.approve. A closed "
-        "namespace, a restricted one where the caller has no grant or request "
-        "(unless a repository, a code directory row, whose rule resolves to "
-        "approval), a collection and a repository writer join are refused; to "
-        "a closed or restricted namespace an admin adds a person "
+        "open namespace that is not restricted is granted at "
+        "once, and a join for more than the caller holds waits for an admin's "
+        "grants.approve. A closed namespace, one that is restricted where "
+        "the caller has no grant or request (unless a repository, a code "
+        "directory row, whose rule resolves to approval), a request on a "
+        "restricted namespace with no admin, a collection and a repository "
+        "writer join are refused; to a closed or restricted namespace an admin adds a person "
         "with grants.invite or a service account with grants.create."
     ),
     "namespace.leave": (
@@ -441,7 +441,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "**Call this once per category at namespace setup time.** "
         "Examples of useful categories: 'patterns', 'procedures', "
         "'decisions', 'incidents', 'task_domain', 'contacts'. "
-        "Re-registering the same name updates description/summary."
+        "Send `if_match_sha256`: 'absent' to create only, or the SHA-256 of "
+        "the description read to replace only that; without it a "
+        "registered name is replaced."
     ),
     "namespace.list_categories": (
         "Enumerate registered categories with item counts. **Call this "
@@ -2084,13 +2086,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`complete: false`). `read_scope=own_user` with `user_id` counts one user."
     ),
     "namespace.worklist": (
-        "The live memories of a namespace that wait for a person's decision, read-only, "
-        "by kind (conflicts, proposals, then rows whose verification went stale), each "
-        "kind's most served key first. Items name the row, who verified it and its served "
-        "reads over `window_days`, never its value; a kind "
-        "gives its total, why its rows wait, and the op and role that settle them "
-        "(`settle_op`, `settle_role`). `served_recorded: false`: the namespace recorded no "
-        "served read, so the order is by last write."
+        "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
+        "order: conflicts, rows whose verification went stale, then proposals. A kind gives "
+        "its total, why its rows wait, and the op and role that settle them (`settle_op`, "
+        "`settle_role`). `kinds` names the kinds to list (omitted: all; `[]`: totals only). "
+        "`items` are memory rows, each kind's most served key first, with who verified the "
+        "row and its served reads over `window_days`, never its value; `entries` are waiting "
+        "things that are not memory rows. `not_listed` names a kind that was not read, by "
+        "role or by a failed read, with no total. `served_recorded: false`: the namespace "
+        "recorded no served read, so the order is by last write."
     ),
     "namespace.summary": (
         "One namespace at a glance: memory counts by type, top entities, "
@@ -2472,17 +2476,21 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "that did not run. The `detail` names the op that would repair a hit; report it as "
         "a step for the person to review, never as something done."
     ),
-    # The connection lists five rows of each kind (`ASSISTANT_FORCED_ARGS`), so the text
-    # offers no limit and sends the reader to each kind's count.
+    # The connection lists five rows of one kind a call (`ASSISTANT_FORCED_ARGS`,
+    # `ASSISTANT_LIST_CAPS`), so the text offers no limit and sends the reader to each
+    # kind's count.
     "namespace.worklist": (
-        "The live memories of a namespace that wait for a person's decision, read-only, "
-        "by kind (conflicts, proposals, then rows whose verification went stale): each "
-        "kind's `total`, why its rows wait and the role that settles them (`settle_role`), "
-        "then at most five of its rows, the most served key first. A kind is listed whole "
-        "only when its `truncated` is false. Items name the row, who verified it and its "
-        "key's served reads over `window_days`, never its value. "
-        "`served_recorded: false`: the namespace recorded no served read, so the "
-        "order is by last write; it does not say that nothing was read."
+        "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
+        "order: conflicts, rows whose verification went stale, then proposals. A call lists "
+        "one kind at most: with no `kinds` it returns each kind's `total`, why it waits and "
+        "the role that settles it (`settle_role`), and no rows; `kinds` set to one kind's "
+        "name adds at most five of its rows. A kind is listed whole only when its "
+        "`truncated` is false. `items` are memory rows, the most served key first: the row, "
+        "who verified it and its key's served reads over `window_days`, never its value. "
+        "`entries` are waiting things that are not memory rows. `not_listed` names a kind "
+        "that was not read, by role or by a failed read; it has no total. "
+        "`served_recorded: false`: the namespace recorded no served read, so the order is "
+        "by last write; it does not say that nothing was read."
     ),
     "namespace.guide_get": (
         "The namespace's guide: Markdown its writers keep on what it holds, its key layout "

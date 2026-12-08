@@ -421,3 +421,40 @@ def test_tool_text_starts_with_the_coverage_sentence() -> None:
     assert json.loads(body) == full
     today = {"found": True, "value": "v"}
     assert tool_text(MemoryGetOutput, today) == json.dumps(today)
+
+
+def test_lean_keeps_item_times_on_list_entries() -> None:
+    """The lean result of a list at another time keeps, on each entry, what says which
+    version it is and what happened to the key since, and keeps the coverage whole."""
+    from datetime import UTC, datetime
+
+    from server.memory.api.models_crud import MemoryListOutput, _MemoryListEntry
+    from server.transport.lean_results import coverage_field, keep_coverage, tool_text
+
+    at = datetime(2030, 3, 1, tzinfo=UTC)
+    entry = _MemoryListEntry(
+        memory_key="k",
+        memory_type="semantic",
+        confidence=1.0,
+        version=1_900_000_000_000_000_000,
+        created_at=at,
+        value="the text of then",
+        verdict="value",
+        recorded_at=at,
+        superseded_at=at,
+        since="deleted",
+    )
+    coverage = _past_answer()["coverage"]
+    full = MemoryListOutput(
+        entries=[entry], truncated=True, coverage=coverage, next_cursor="next"
+    ).model_dump(mode="json")
+    assert coverage_field(MemoryListOutput) == "coverage"
+    leaned = keep_coverage(MemoryListOutput, full, lean_result(full, {}))
+    assert leaned["coverage"] == full["coverage"] and leaned["next_cursor"] == "next"
+    for name in ("verdict", "version", "recorded_at", "since", "superseded_at", "value"):
+        assert leaned["entries"][0][name] == full["entries"][0][name], name
+    assert tool_text(MemoryListOutput, full).startswith(full["coverage"]["summary"])
+    today = MemoryListOutput(entries=[entry.model_copy(update={"verdict": None})], truncated=False)
+    dumped = today.model_dump(mode="json")
+    assert "coverage" not in dumped and "next_cursor" not in dumped
+    assert not {"verdict", "since", "actor", "valid_to"} & set(dumped["entries"][0])

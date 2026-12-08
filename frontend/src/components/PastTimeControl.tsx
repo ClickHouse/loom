@@ -6,7 +6,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { getMemory, type Coverage, type CoverageGap, type Identity, type MemoryDetail } from "../api";
 import { errorLine } from "../lib/errorWords";
 import { formatValue } from "../lib/format";
-import { setViewParam } from "../lib/state";
+import { setViewParam, useStore } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
 import { Alert } from "./ui";
 import { PopoverTrigger } from "./ui/Menu";
@@ -23,15 +23,18 @@ const KNOWN_AS_OF = "known_as_of";
 const AS_OF = "as_of";
 
 /** The chosen times, kept in the address as `?known_as_of=` and `?as_of=`, so a reload, a
- *  copied link and Back show the same read. The setter rewrites the current entry. */
+ *  copied link and Back show the same read. The setter rewrites the current entry, and
+ *  every reader of the two times is drawn again: a time chosen under a memory's History
+ *  is the time of the Memories list behind it. */
 export function usePastTime(): [PastTime, (next: PastTime) => void] {
   const knownAsOf = useUrlParam(KNOWN_AS_OF);
   const asOf = useUrlParam(AS_OF);
-  const [, setWrites] = useState(0);
+  useStore((s) => s.pastTimeSeq);
   const set = (next: PastTime) => {
     setViewParam(KNOWN_AS_OF, next.knownAsOf);
     setViewParam(AS_OF, next.asOf);
-    setWrites((n) => n + 1); // the address moved without a navigation: read it again
+    // The address moved without a navigation: each reader reads it again.
+    useStore.setState((s) => ({ pastTimeSeq: s.pastTimeSeq + 1 }));
   };
   return [{ knownAsOf: knownAsOf || null, asOf: asOf || null }, set];
 }
@@ -189,7 +192,8 @@ const SINCE: Record<string, { text: string; state: BadgeState }> = {
   deleted: { text: "deleted since", state: "danger" },
 };
 
-const VERDICT_WORDS: Record<string, string> = {
+/** What a read at a time or of a version says when it serves no text, by its verdict. */
+export const VERDICT_WORDS: Record<string, string> = {
   no_recorded_assertion: "Nothing was recorded under this key at that time.",
   not_retained: "This key is past its retention window, so what it held is not kept.",
   withdrawn: "What was recorded then was withdrawn.",

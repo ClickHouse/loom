@@ -152,6 +152,7 @@ from server.memory.store.reads import (
     session_writers,
     statuses_by_ids,
     versions_above,
+    versions_by_ids,
     whole_rows,
 )
 from server.memory.store.records import (
@@ -386,6 +387,7 @@ __all__ = [
     "uuid_or_none",
     "version_second",
     "versions_above",
+    "versions_by_ids",
     "write_versions_by_ids",
     "written_now",
     "ZERO_UUID",

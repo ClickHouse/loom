@@ -32,6 +32,7 @@ from server.operations.toolsets import (
     ASSISTANT_NAMED_AGENT_OPS,
     SYNTHETIC_TOOL_OPS,
     assistant_ops,
+    capped_list_properties,
     curated_roster,
     hidden_from_mcp,
     is_assistant,
@@ -738,6 +739,10 @@ async def _tools_descriptor(
             input_schema = _without(
                 input_schema, set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS
             )
+            if isinstance(input_schema.get("properties"), dict):
+                input_schema["properties"] = capped_list_properties(
+                    op.name, input_schema["properties"]
+                )
             input_schema = _with_identity(input_schema, op, _ASSISTANT_IDENTITY_ARGS)
         elif op.name == "memory.get":
             # A search hit's `next` names the row's agent, user and session: one key holds a

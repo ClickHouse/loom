@@ -7,25 +7,10 @@ import time
 from typing import Any
 
 import pytest
-import pytest_asyncio
 
 from server.core import pg
-from tests.unit.clock_fake import ManualClock, idle_time
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
-
-
-@pytest_asyncio.fixture(loop_scope="function")
-async def pg_clock(monkeypatch):
-    """pg's deadlines and the loop on one manual clock that moves only while every task waits,
-    so a paused process cannot spend a deadline before the close it bounds has started.
-
-    It drives the test's own loop, so a module that uses it runs its tests on function loops
-    (`pytestmark`): a test on the session loop would see pg's clock never move."""
-    clock = ManualClock()
-    monkeypatch.setattr(pg, "time", clock)
-    with idle_time(asyncio.get_running_loop(), clock):
-        yield clock
 
 
 class Connection:
@@ -299,7 +284,6 @@ async def test_second_cancellation_during_migration_context_exit_keeps_first_fai
 
     from server.core.schema import pg_migrate
 
-    monkeypatch.setattr(pg_migrate, "time", pg_clock)
     conn = Connection()
     conn.finished.set()
     started, exiting = asyncio.Event(), asyncio.Event()
@@ -341,7 +325,7 @@ async def test_second_cancellation_during_migration_context_exit_keeps_first_fai
         if cancel_work
         else result.value is original
     )
-    assert conn.timeouts == [0.1]
+    assert conn.timeouts == [pytest.approx(0.1)]
     assert conn.aborted
 
 

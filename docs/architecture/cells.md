@@ -1010,23 +1010,41 @@ read-only scope, lists any tenancy row the directory does not place.
   (`gates.authorize`) checks the org the transport resolves (`gates.resolve_org`, with
   its caller defaults and plane orgs) after `check_acted_for` and before
   personal-namespace provisioning, for HTTP and MCP alike (over MCP a call for another
-  cell's org answers `isError`, so a batch keeps its other answers; a call in the
-  token's own org, as `gates.resolve_org` resolves it, is checked before the caller's
-  defaults are read, since they live in that org, and a `loom_search` naming another org
-  and no namespace before its fan-out there, in the gate's order, since that org's
-  grants live in its cell). The routes outside the registry check through
-  `check_authorized`, `admit_org` or the check itself, and a middleware checks the
-  verified bearer's own org on those that act in it (the routes the census marks
+  cell's org answers `isError`, so a batch keeps its other answers). MCP checks two
+  calls earlier, in the gate's order (`tenancy.acted_for_and_held`). A call acting in
+  the caller's own org (an org-wide token's sign-up org), which a call naming no org
+  acts in once its defaults fill it in (a code.* call acts in the code plane's org), is
+  checked before the caller's defaults are read, since they live in that org. A
+  `loom_search` naming another org and no namespace is checked before its fan-out
+  there, since that org's grants live in its cell. A token whose own org this cell does
+  not hold has no default namespace here. A platform admin's or org-wide token's
+  defaults read asks only whether this cell holds that org (`tenancy.is_held`, which
+  knows an org placed elsewhere without a read), placing and recording nothing, and
+  answers 503 when the row cannot be read; on a cell in `recording` whose directory
+  answers `attaching` it reads them through the gate, which records the org, as its
+  first call in that org would. That first call is checked as above, and its call in an
+  org this cell holds goes on to the gate. A middleware checks the verified bearer's own
+  org on the routes outside the registry that act in it (the routes the census marks
   `token`; for an org-wide or org-less token on the caller's routes that fall back to
   it, the sign-up org, checked with no principal, so it is recorded or refused, never
   placed). A principal that may not act in the org (a token of another org) is refused
   first, with the gate's 403, so it records, places and learns nothing: not whether the
-  cell holds the org, nor where it is placed. An op whose org field is named otherwise
-  (`from_org`) reaches the same check through `check_authorized`, and a census test
-  lists every such field. A refusal written before the check (malformed JSON, an unknown
-  argument, a validation failure) names no org the cell does not hold in its telemetry
-  or code trace. A unit test lists every route of the app and fails unless it is marked
-  tenancy-checked or org-free.
+  cell holds the org, nor where it is placed. The other routes outside the registry that
+  name an org check it in the gate's order, directly (the task watch) or through
+  `check_authorized` or `admit_org` (the admin routes, `ratelimit.set` among them; a bot
+  route, and an SSO account route naming no org, admit the org of each row they act on
+  once it is read, and a bot route reads the bot again under its lock and answers 503
+  `GRANT_BUSY`, to retry, when a replace moved it to another org meanwhile), so a
+  subject `check_acted_for` refuses there gets a 403 that names
+  no cell; the platform-admin reads that name no org read every org's rows with no
+  subject check per org. Only those with no verified principal (a sign-up, an agent
+  claim, a signed push, a provider's redirect) check the cell alone, and the census
+  lists them. An op whose org field is named otherwise (`from_org`) reaches the same
+  check through `check_authorized`, and a census test lists every such field. A
+  refusal written before the check (malformed JSON, an unknown argument, a validation
+  failure) names no org the cell does not hold in its telemetry or code trace. A unit
+  test lists every route of the app and fails unless it is marked tenancy-checked or
+  org-free.
 - **The CLI declares its orgs.** Every CLI command that connects goes through
   `run_connected`, `connect_checked` or `connect_declared` (`server/cli/_ch.py`), which take
   the orgs the command writes, or why it writes for none. A command that declares an org
@@ -1951,7 +1969,12 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
   `loom sso unlink`) with `LOOM_CELL` set whose read of the cell's `first` row fails for a
   Postgres that does not answer runs and prints that the cell was not checked, since a
   revocation must work through an outage; any other failed read, a missing grant among them,
-  refuses.
+  refuses. The API's revocations (`/v1/admin/bots.disable`, `/v1/admin/sso.unlink`) are not
+  exempt: no request runs through a Postgres outage on a cell, since every one but the health
+  probes answers 503 once the cell's rows are older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
+  (`cell.gate_reason`, which bearer verification also reads). Until then they check the
+  org's cell as every admin route does, and answer 503 for an org this process has not seen
+  held.
 
 ## Source entry points
 
@@ -1983,10 +2006,14 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
 - `schemas/pg_migrations/008_cells.sql`, `schemas/pg_migrations/009_cell_probe.sql` and
   `schemas/migrations/094_cell_heartbeats.sql`: the cell's tables;
 - `server/auth/tenancy.py` (`ensure_held`): the tenancy check and the placement call,
-  run by the op gate (`server/transport/gates.py`), `check_authorized`, `admit_org` and
-  the routes that name an org; `server/transport/tenancy_gate.py` checks the token's own
-  org on the routes outside the registry that act in it, and
-  `tests/unit/test_cell_tenancy.py` holds the census of every route;
+  run after `check_acted_for` (`acted_for_and_held`, the gate's order) by the op gate
+  (`server/transport/gates.py`), MCP's checks of a call in the token's own org and of a
+  search's fan-out, `check_authorized`, `admit_org` and the task watch; alone only by the
+  callers with no verified principal (the sign-ups, the agent claim, JIT sign-in, the
+  CLI) and by `authz._check_restricted`, which runs after the gate's acted-for check;
+  `server/transport/tenancy_gate.py` checks the token's own org on the routes outside the
+  registry that act in it, and `tests/unit/test_cell_tenancy.py` holds the census of
+  every route and fails if a transport calls `ensure_held` itself;
 - `server/router/app.py` (`loom router serve`): the placement API, the first cell's state
   read (which `server/core/cell_router.py` makes on a first cell), routing by rules 1 to 4
   (`server/router/routing.py`, which decides, and the forward), the org lookup with its

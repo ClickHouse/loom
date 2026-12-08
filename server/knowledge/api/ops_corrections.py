@@ -4,8 +4,14 @@
 from __future__ import annotations
 
 from server.knowledge.api.models_corrections import (
+    KnowledgeCorrectionsApplyInput,
+    KnowledgeCorrectionsApplyOutput,
     KnowledgeCorrectionsCancelInput,
     KnowledgeCorrectionsCancelOutput,
+    KnowledgeCorrectionsCheckpointInput,
+    KnowledgeCorrectionsCheckpointOutput,
+    KnowledgeCorrectionsCloseInput,
+    KnowledgeCorrectionsCloseOutput,
     KnowledgeCorrectionsGetInput,
     KnowledgeCorrectionsGetOutput,
     KnowledgeCorrectionsListInput,
@@ -15,10 +21,13 @@ from server.knowledge.api.models_corrections import (
 )
 from server.knowledge.app.corrections import (
     handle_knowledge_corrections_cancel,
+    handle_knowledge_corrections_checkpoint,
+    handle_knowledge_corrections_close,
     handle_knowledge_corrections_get,
     handle_knowledge_corrections_list,
     handle_knowledge_corrections_open,
 )
+from server.knowledge.app.corrections_apply import handle_knowledge_corrections_apply
 from server.operations.base import Operation, Role
 
 # A repeat finds the stored correction by its id base and answers it with `resumed`, so a
@@ -70,9 +79,52 @@ knowledge_corrections_cancel = Operation(
     audit=True,
 )
 
+# Writer: the handler lets the opener alone record a stage, refuses an admin who is not
+# the opener and answers anyone else as for a missing id. A repeat of a stored stage is
+# answered without a write. Not audited: the stage is its own record.
+knowledge_corrections_checkpoint = Operation(
+    name="knowledge.corrections.checkpoint",
+    maturity="experimental",
+    input_model=KnowledgeCorrectionsCheckpointInput,
+    output_model=KnowledgeCorrectionsCheckpointOutput,
+    handler=handle_knowledge_corrections_checkpoint,
+    idempotent=True,
+    required_role=Role.WRITER,
+)
+
+# Writer: the opener alone closes, as for a stage. A repeat with the stored result is
+# answered without a write. Not audited: the result is on the record.
+knowledge_corrections_close = Operation(
+    name="knowledge.corrections.close",
+    maturity="experimental",
+    input_model=KnowledgeCorrectionsCloseInput,
+    output_model=KnowledgeCorrectionsCloseOutput,
+    handler=handle_knowledge_corrections_close,
+    idempotent=True,
+    required_role=Role.WRITER,
+)
+
+# Admin: the handler passes a person who administers the namespace, did not prepare the
+# plan and filed no report an item rests on alone. A repeat finds each published item by
+# its trace and content hash, so a retry with or without an Idempotency-Key publishes
+# nothing twice.
+knowledge_corrections_apply = Operation(
+    name="knowledge.corrections.apply",
+    maturity="experimental",
+    input_model=KnowledgeCorrectionsApplyInput,
+    output_model=KnowledgeCorrectionsApplyOutput,
+    handler=handle_knowledge_corrections_apply,
+    idempotent=True,
+    required_role=Role.ADMIN,
+    audit=True,
+)
+
 OPERATIONS = [
     knowledge_corrections_open,
     knowledge_corrections_get,
     knowledge_corrections_list,
     knowledge_corrections_cancel,
+    knowledge_corrections_checkpoint,
+    knowledge_corrections_close,
+    knowledge_corrections_apply,
 ]

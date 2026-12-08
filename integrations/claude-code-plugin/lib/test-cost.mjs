@@ -21,8 +21,8 @@
 // empties it (`startReport`). The run that outlived its call is then not
 // counted.
 //
-// hooks/loom-prompt-pack.mjs reads the repository's one memory row by its key
-// beside a bug report's search and prints one line, under the pointers or alone
+// hooks/loom-prompt-rows.mjs reads the repository's one memory row by its key
+// at a bug report and prints one line, under the code pointers or alone
 // (`costLine`). At the session's end hooks/loom-session-memory.mjs hands the
 // row to the flusher (`costPost`), where the session ends in the checkout of
 // the row it read last and its runs say something that row does not

@@ -235,6 +235,11 @@ module ClickHouse
       CODE = "CHAR_LIMIT_EXCEEDED"
     end
 
+    # `CHECKS_REQUIRED`: HTTP 409. 409 — a write holds new served text under a memory key a required regression suite covers, and the suite holds no satisfied checks for that exact text at its current revision.
+    class ChecksRequired < Error
+      CODE = "CHECKS_REQUIRED"
+    end
+
     # `CLAIM_LOST`: HTTP 409. 409 — the turn a worker subject claimed on a document source is no longer its own: the turn ran past its bound, the source's registration was rewritten (changed, paused or removed), the claim is not…
     class ClaimLost < Error
       CODE = "CLAIM_LOST"
@@ -1095,7 +1100,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (218 codes); a code not
+    # The Error subclass for each server code (219 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1144,6 +1149,7 @@ module ClickHouse
       "CATEGORY_NOT_FOUND" => CategoryNotFound,
       "CELL_NOT_READY" => CellNotReady,
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
+      "CHECKS_REQUIRED" => ChecksRequired,
       "CLAIM_LOST" => ClaimLost,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,

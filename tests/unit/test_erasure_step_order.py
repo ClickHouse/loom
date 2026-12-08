@@ -3,8 +3,8 @@
 Each saga runs end to end against a recording ClickHouse stub that reports
 one live row for every count, so every step reaches its mutation. The trace
 is the ordered step names with the statements each one submitted, reduced to
-(kind, table): `UPDATE` / `DELETE` for an `ALTER TABLE`, `LIGHTWEIGHT` for a
-`DELETE FROM`. A refactor of how the steps are declared or submitted must
+(kind, table): `UPDATE` / `DELETE` / `DROP PARTITION` for an `ALTER TABLE`,
+`LIGHTWEIGHT` for a `DELETE FROM`. A refactor of how the steps are declared or submitted must
 leave the trace unchanged; a change to the trace is a change to what erasure
 does. Step names are stored in the ledger's `steps_completed`, so a rename is
 a resume break too. CH-free.
@@ -27,6 +27,12 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 U, D, L = "UPDATE", "DELETE", "LIGHTWEIGHT"
+# the index table's partitions: a drop in every mode, never a row delete. A user
+# erasure writes a reset request before the drop and after it; a namespace erasure
+# deletes the namespace's index state after the drop, lightweight under a purge too.
+_DROP = ("DROP PARTITION", "loom.chunk_vectors")
+_CHUNK_VECTORS_USER = ("chunk_vectors.drop", (("OTHER", "INSERT"), _DROP, ("OTHER", "INSERT")))
+_CHUNK_VECTORS_NS = ("chunk_vectors.drop", (_DROP, (L, "loom.chunk_vector_state")))
 USER_BACKENDS = ["langfuse.delete_user", "clickstack.delete_user"]
 NS_BACKENDS = [
     "langfuse.delete_namespace",
@@ -136,6 +142,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("chunks.supersede", ((U, "loom.chunks"),)),
+    _CHUNK_VECTORS_USER,
     (
         "documents.tombstone",
         (
@@ -153,6 +160,10 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),  # revoked rows of the user, deleted
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
+    (
+        "tasks.reminder_delete",
+        (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),
+    ),
     ("groups.remove_member", (("OTHER", "INSERT"),)),
     ("personal.retire", (("OTHER", "INSERT"),)),
     ("collections.forget_owner", (("OTHER", "INSERT"), ("OTHER", "INSERT"))),
@@ -199,6 +210,15 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("consolidation_runs.delete", ((D, "loom.consolidation_runs"),)),
     ("projection_failures.delete", ((D, "loom.memory_projection_failures"),)),
     ("idempotency.delete", ((D, "loom.idempotency"), (L, "loom.embedding_cache"))),
+    (
+        "instance_transfers.drop",
+        (
+            (L, "loom.instance_transfer_parts"),
+            ("OTHER", "INSERT"),  # each transfer's deleted version
+            (L, "loom.instance_transfers"),  # its older versions
+            (D, "loom.instance_transfer_orgs"),
+        ),
+    ),
 ]
 
 NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
@@ -260,6 +280,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ((D, "loom.memory_term_freq"), (D, "loom.memory_doc_stats"), (D, "loom.chunk_term_freq")),
     ),
     ("chunks.supersede", ((U, "loom.chunks"),)),
+    _CHUNK_VECTORS_NS,
     (
         "documents.tombstone",
         (
@@ -340,6 +361,15 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("consolidation_runs.delete", ((D, "loom.consolidation_runs"),)),
     ("projection_failures.delete", ((D, "loom.memory_projection_failures"),)),
     ("idempotency.delete", ((D, "loom.idempotency"), (L, "loom.embedding_cache"))),
+    (
+        "instance_transfers.drop",
+        (
+            (L, "loom.instance_transfer_parts"),
+            ("OTHER", "INSERT"),  # each transfer's deleted version
+            (L, "loom.instance_transfers"),  # its older versions
+            (D, "loom.instance_transfer_orgs"),
+        ),
+    ),
     ("code_index.purge", ()),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
@@ -406,6 +436,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ((D, "loom.memory_term_freq"), (D, "loom.memory_doc_stats"), (D, "loom.chunk_term_freq")),
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
+    _CHUNK_VECTORS_NS,
     (
         "documents.tombstone",
         (
@@ -486,6 +517,15 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("consolidation_runs.delete", ((D, "loom.consolidation_runs"),)),
     ("projection_failures.delete", ((D, "loom.memory_projection_failures"),)),
     ("idempotency.delete", ((D, "loom.idempotency"), (L, "loom.embedding_cache"))),
+    (
+        "instance_transfers.drop",
+        (
+            (L, "loom.instance_transfer_parts"),
+            ("OTHER", "INSERT"),  # each transfer's deleted version
+            (L, "loom.instance_transfers"),  # its older versions
+            (D, "loom.instance_transfer_orgs"),
+        ),
+    ),
     ("code_index.purge", ()),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
@@ -603,6 +643,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
+    _CHUNK_VECTORS_USER,
     (
         "documents.tombstone",
         (
@@ -621,6 +662,10 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
+    (
+        "tasks.reminder_delete",
+        (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),
+    ),
     ("groups.remove_member", (("OTHER", "INSERT"),)),
     ("personal.retire", (("OTHER", "INSERT"),)),
     (
@@ -688,6 +733,15 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         (
             (D, "loom.idempotency"),
             (L, "loom.embedding_cache"),
+        ),
+    ),
+    (
+        "instance_transfers.drop",
+        (
+            (L, "loom.instance_transfer_parts"),
+            ("OTHER", "INSERT"),  # each transfer's deleted version
+            (L, "loom.instance_transfers"),  # its older versions
+            (D, "loom.instance_transfer_orgs"),
         ),
     ),
 ]

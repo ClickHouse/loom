@@ -314,16 +314,16 @@ def _browse_ch() -> RecordingCH:
 
 
 def _hidden(monkeypatch: pytest.MonkeyPatch, names: set[str] | None) -> None:
-    async def _names(org: str, entries: set[str]) -> set[str] | None:
+    async def _names(org: str) -> set[str] | None:
         return names
 
     monkeypatch.setattr("server.identity.app.namespace._restricted_names", _names)
 
 
-def test_browse_shows_no_guide_of_a_repository_its_entry_restricts(
+def test_browse_shows_no_guide_of_a_repository_its_config_restricts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Browse shows no guide of a repository its entry restricts, to its members too, as
+    """Browse shows no guide of a repository its config restricts, to its members too, as
     for a row the directory restricts, and shows none while the directory cannot be read."""
     import server.auth.directory as directory_mod
     from server.identity.api.models import NamespaceBrowseInput
@@ -354,7 +354,7 @@ def test_browse_shows_no_guide_of_a_repository_its_entry_restricts(
 
     assert guides() == {"billing": (3, "per-account plans"), "code-private": (0, "")}
     browse = ch.statements("FROM (SELECT * FROM loom.namespaces FINAL)")[0]
-    assert browse.params["restricted_entries"] == ["code-private"]
+    assert browse.params["config_restricted"] == ["code-private"]
     unread = True
     assert guides() == {"billing": (0, ""), "code-private": (0, "")}
 

@@ -9,25 +9,30 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
-import { OPEN_STATES } from "../../lib/reportWords";
+import { TARGET_ROW_UNSERVED, TARGET_UNREADABLE } from "../../lib/reportReasons";
+import { CHANGED_ELSEWHERE, OPEN_STATES, WRITING } from "../../lib/reportWords";
 import { useOpReason } from "../../lib/useOpReason";
+import { ReportResolveDialog } from "./ReportResolveDialog";
 
-/** What an opened report offers: a maintainer's five actions, a link to another report,
+/** What an opened report offers: a maintainer's six actions, a link to another report,
  *  and the reporter's evidence. */
-type Control = "take" | "release" | "request_evidence" | "dismiss" | "reopen" | "link" | "evidence";
+type Control = "take" | "release" | "request_evidence" | "resolve" | "dismiss" | "reopen" | "link" | "evidence";
+/** The controls this component sends itself. Resolve opens a dialog, which sends its own. */
+type Sent = Exclude<Control, "resolve">;
 type Reasoned = "request_evidence" | "dismiss" | "reopen";
 type EvidenceKind = "run" | "gap";
 
 /** The maintainer's controls in the order they are drawn, each with the states it is
  *  offered in (null for every state). The server holds the rule
  *  (`server/knowledge/domain/reports.py`): this only keeps a button it would refuse out of
- *  view, and a state this build does not know is offered none of the five actions. Take is
+ *  view, and a state this build does not know is offered none of the six actions. Take is
  *  left off a taken report, where the server would write a version that changes nothing
  *  for its assignee. */
 const MAINTAINER: readonly [Exclude<Control, "evidence">, readonly ReportState[] | null][] = [
   ["take", ["open", "needs_evidence"]],
   ["release", ["taken"]],
   ["request_evidence", OPEN_STATES],
+  ["resolve", OPEN_STATES],
   ["dismiss", OPEN_STATES],
   ["reopen", ["resolved", "dismissed"]],
   ["link", null],
@@ -37,13 +42,14 @@ const LABEL: Record<Control, string> = {
   take: "Take",
   release: "Release",
   request_evidence: "Ask for evidence",
+  resolve: "Resolve",
   dismiss: "Dismiss",
   reopen: "Reopen",
   link: "Link a related report",
   evidence: "Add evidence",
 };
 
-const DONE: Record<Control, string> = {
+const DONE: Record<Sent, string> = {
   take: "Taken",
   release: "Released",
   request_evidence: "Evidence requested",
@@ -54,7 +60,7 @@ const DONE: Record<Control, string> = {
 };
 
 /** What a refusal starts with; the server's words follow. */
-const REFUSED: Record<Control, string> = {
+const REFUSED: Record<Sent, string> = {
   take: "Couldn't take this report:",
   release: "Couldn't release this report:",
   request_evidence: "Couldn't ask for evidence:",
@@ -91,9 +97,6 @@ const EVIDENCE_KINDS = [
   { value: "gap", label: "Knowledge gap" },
 ] as const;
 
-/** Why every other control is unavailable while one write runs. */
-const WRITING = "Wait for the change that is being made.";
-const CHANGED_ELSEWHERE = "This report changed elsewhere. Check it and try again.";
 const GONE_REASON = "The reason will not be shown while the item is gone.";
 
 const isReasoned = (control: Control): control is Reasoned => control in REASON_LABEL;
@@ -118,8 +121,11 @@ export interface ReportActionsProps {
 
 /**
  * The acts on one opened report: a row of buttons and at most one open form. An
- * administrator takes, releases, asks for evidence on, dismisses and reopens the report and
- * links another to it; its reporter adds evidence while the report waits for it.
+ * administrator takes, releases, asks for evidence on, resolves, dismisses and reopens the
+ * report and links another to it; its reporter adds evidence while the report waits for it.
+ * Resolve opens its own dialog (`ReportResolveDialog`), which reads the reported item and
+ * sends the resolve. It is unavailable, with the reason, for a report whose item the caller
+ * cannot read and for a memory report whose row the server does not name.
  *
  * The server holds every rule. A button is in view for what the report's state allows, and
  * the reporter's for a report the server says the caller filed (`filed_by_me`): no name is
@@ -143,12 +149,14 @@ export interface ReportActionsProps {
 export function ReportActions({ org, namespace, report, onChanged }: ReportActionsProps) {
   const updateReason = useOpReason("knowledge.reports.update", namespace);
   const evidenceReason = useOpReason("knowledge.reports.evidence", namespace);
-  const [form, setForm] = useState<Exclude<Control, "take" | "release"> | null>(null);
+  const [form, setForm] = useState<Exclude<Sent, "take" | "release"> | null>(null);
+  const [resolving, setResolving] = useState(false);
   const [text, setText] = useState("");
   const [kind, setKind] = useState<EvidenceKind>("run");
   const [invalid, setInvalid] = useState(false);
   const [line, setLine] = useState<string | null>(null);
-  // The control whose write, or the read after it, is running.
+  // The control whose write, or the read after it, is running: for Resolve, the read after
+  // its dialog's write.
   const [sending, setSending] = useState<Control | null>(null);
   // Set before the first render that shows `sending`: a second press in the same turn sends nothing.
   const inFlight = useRef(false);
@@ -173,6 +181,42 @@ export function ReportActions({ org, namespace, report, onChanged }: ReportActio
       setText("");
     }
   }, [form, open]);
+  // Why no revision of the reported item can be named, so Resolve is unavailable. A memory
+  // report that is readable and carries no agent comes from a server one release behind.
+  const unresolvable =
+    report.target_readable === false
+      ? TARGET_UNREADABLE
+      : report.target_kind === "memory" && !report.target_agent
+        ? TARGET_ROW_UNSERVED
+        : null;
+  // The dialog stays over a report read again while that report still offers Resolve. One
+  // that stopped offering it changed under the dialog: the dialog closes and the row says so.
+  const resolveOpen = resolving && maintainer.includes("resolve") && unresolvable === null;
+  useEffect(() => {
+    if (resolving && !resolveOpen) {
+      held.current = "resolve";
+      setResolving(false);
+      setLine(CHANGED_ELSEWHERE);
+    }
+  }, [resolving, resolveOpen]);
+  /** Close the resolve dialog. The row holds the focus for the button that opened it: the
+   *  read after a resolve can take that button away before the dialog has handed the focus
+   *  back, and the row then takes it. */
+  const closeResolve = () => {
+    held.current = "resolve";
+    setResolving(false);
+  };
+  /** The read after the dialog's write, with the row locked as after a write of its own. */
+  const readAfterResolve = async () => {
+    inFlight.current = true;
+    setSending("resolve");
+    try {
+      await onChanged();
+    } finally {
+      inFlight.current = false;
+      setSending(null);
+    }
+  };
 
   // The field of a form that opened takes the focus.
   useEffect(() => {
@@ -187,24 +231,28 @@ export function ReportActions({ org, namespace, report, onChanged }: ReportActio
     if (document.activeElement && document.activeElement !== document.body) return;
     (row.querySelector<HTMLElement>(`button[data-control="${held.current}"]`) ?? row).focus();
   });
+  // The resolve dialog is drawn outside the group, and React still passes its focus events
+  // through here: they are the dialog's, and say nothing of where the focus is in the row.
   const noteFocus = (e: FocusEvent<HTMLElement>) => {
+    if (!e.currentTarget.contains(e.target)) return;
     const at = e.target.closest<HTMLElement>("[data-control], [data-form]");
     held.current = at?.dataset.control ?? at?.dataset.form ?? "";
   };
   const noteBlur = (e: FocusEvent<HTMLElement>) => {
+    if (!e.currentTarget.contains(e.target)) return;
     // Focus that went elsewhere is not handed back; focus that went nowhere may be a
     // control that was removed.
     if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) held.current = null;
   };
 
-  const show = (control: Exclude<Control, "take" | "release">) => {
+  const show = (control: Exclude<Sent, "take" | "release">) => {
     setForm(open === control ? null : control);
     setText("");
     setInvalid(false);
     setLine(null);
   };
 
-  const send = async (control: Control) => {
+  const send = async (control: Sent) => {
     if (inFlight.current) return;
     const scope = { org, namespace };
     const typed = text.trim();
@@ -290,6 +338,21 @@ export function ReportActions({ org, namespace, report, onChanged }: ReportActio
               >
                 {LABEL[control]}
               </BusyButton>
+            </Unavailable>
+          ) : control === "resolve" ? (
+            <Unavailable key={control} reason={updateReason ?? unresolvable ?? (locked ? WRITING : null)}>
+              <Button
+                type="secondary"
+                htmlType="button"
+                data-control={control}
+                aria-haspopup="dialog"
+                onClick={() => {
+                  setLine(null);
+                  setResolving(true);
+                }}
+              >
+                {LABEL[control]}
+              </Button>
             </Unavailable>
           ) : (
             <Unavailable key={control} reason={reasonOf(control) ?? (locked ? WRITING : null)}>
@@ -388,6 +451,15 @@ export function ReportActions({ org, namespace, report, onChanged }: ReportActio
         </form>
       )}
       {line && <Alert role="alert" state="danger" text={line} />}
+      {resolveOpen && (
+        <ReportResolveDialog
+          org={org}
+          namespace={namespace}
+          report={report}
+          onChanged={readAfterResolve}
+          onClose={closeResolve}
+        />
+      )}
     </fieldset>
   );
 }

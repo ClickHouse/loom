@@ -397,6 +397,42 @@ def test_list_prints_no_hash_for_a_sensitive_row(
     assert out.split("\n")[-2] == "1 of 2 pending"
 
 
+def test_list_json_carries_the_citation_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--json` drops the citation check the operation answered, or the
+    printed listing changes for a proposal that carries one."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    check = {
+        "checked": True,
+        "reason": "",
+        "verdict_counts": {"found": 1, "not_in_cited_revision": 1, "unchecked": 0},
+        "reason_counts": {"partial_word": 1},
+        "note": "what the verdicts mean",
+        "documents": [
+            {
+                "namespace": "ops",
+                "key": "handbook/returns.md",
+                "revision": 3,
+                "verdict": "found",
+                "reason": "",
+                "missed": 1,
+            }
+        ],
+    }
+    pending = [_proposal("returns_window", citation_check=check), _proposal("deploy_window")]
+    _wired(monkeypatch, tmp_path, _Server(pending=pending))
+    code, out, err = _run(capsys, "list", "--json")
+    assert (code, err) == (0, "")
+    listed = {p["memory_key"]: p["citation_check"] for p in json.loads(out)["proposals"]}
+    assert listed == {"returns_window": check, "deploy_window": None}
+    code, out, _ = _run(capsys, "list")
+    assert out.split("\n")[:2] == [
+        f"returns_window  process:release-bot  3d  0 pass, 0 fail  -  -  {LISTED}",
+        f"deploy_window   process:release-bot  3d  0 pass, 0 fail  -  -  {LISTED}",
+    ]
+
+
 def test_no_pending_proposal_prints_so_and_exits_0(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

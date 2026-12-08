@@ -396,6 +396,7 @@ async def list_tasks(
     namespace: str | None = None,
     statuses: list[str] | None = None,
     kinds: list[str] | None = None,
+    exclude_kinds: list[str] | None = None,
     posted_by: str | None = None,
     from_subject: str | None = None,
     owner: str | None = None,
@@ -405,7 +406,8 @@ async def list_tasks(
     ch: _CHClient | None = None,
 ) -> list[TaskRow]:
     """`posted_by` matches a task's poster subject or its agent label, for a caller that may
-    read `inbox`; `from_subject` matches the poster subject alone, as a token answers for it."""
+    read `inbox`; `from_subject` matches the poster subject alone, as a token answers for it.
+    `exclude_kinds` leaves out the tasks of those kinds."""
     ch = ch or _default_client()
     where = ["org = {org:String}", "is_deleted = 0"]
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
@@ -421,6 +423,9 @@ async def list_tasks(
     if kinds:
         where.append("kind IN {kinds:Array(String)}")
         params["kinds"] = list(kinds)
+    if exclude_kinds:
+        where.append("kind NOT IN {exclude_kinds:Array(String)}")
+        params["exclude_kinds"] = list(exclude_kinds)
     if posted_by:
         where.append("(from_subject = {by:String} OR from_agent = {by:String})")
         params["by"] = posted_by
@@ -453,11 +458,13 @@ async def claimable_candidates(
     kinds: list[str] | None,
     now: datetime,
     limit: int,
+    exclude_kinds: list[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[TaskRow]:
     """``todo`` rows a pull may try to claim: ``not_before`` passed, ordered
-    by priority then age. Read with sequential consistency so a task created
-    a moment ago on another replica is offered."""
+    by priority then age, without the tasks of ``exclude_kinds``. Read with
+    sequential consistency so a task created a moment ago on another replica
+    is offered."""
     ch = ch or _default_client()
     where = [
         "org = {org:String}",
@@ -470,6 +477,9 @@ async def claimable_candidates(
     if kinds:
         where.append("kind IN {kinds:Array(String)}")
         params["kinds"] = list(kinds)
+    if exclude_kinds:
+        where.append("kind NOT IN {exclude_kinds:Array(String)}")
+        params["exclude_kinds"] = list(exclude_kinds)
     return cast(
         "list[TaskRow]",
         await ch.query_all(

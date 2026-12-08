@@ -1,5 +1,5 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections`:
+copy-rule | proposals | history | corrections | worklist`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -18,8 +18,8 @@ SDK_COMMANDS = {
     "token": "Make, list and revoke your own tokens for CI and agents (`loom token --help`).",
     "connect": "Print the dashboard link to connect your own Google, Notion or Linear account.",
     "pointers": "Print the code pointer block for the task prompt on standard input.",
-    "curator": "Report what in a namespace needs a person, and set its curator mode "
-    "(`loom curator --help`).",
+    "curator": "Report what in a namespace needs a person, set its curator mode and name its "
+    "reminders inbox (`loom curator --help`).",
     "skill": "List and read the server's skills, check a skill folder, save one as a draft, "
     "publish, reject, archive or delete it, write a published skill to a folder, and "
     "report which revisions were fetched (`loom skill --help`).",
@@ -27,10 +27,12 @@ SDK_COMMANDS = {
     "(`loom copy-rule --help`).",
     "proposals": "List a namespace's pending proposals, read one whole, and accept or reject "
     "by the hash of the text that was read (`loom proposals --help`).",
-    "history": "Read what a memory key held at another time, with what the answer covers "
-    "(`loom history --help`).",
-    "corrections": "List a namespace's corrections, read one, and cancel an open one "
-    "(`loom corrections --help`).",
+    "history": "Read what a memory key or a namespace held at another time, with what the "
+    "answer covers (`loom history --help`).",
+    "corrections": "List a namespace's corrections, read one, cancel an open one, and accept "
+    "or reject a change plan (`loom corrections --help`).",
+    "worklist": "Print what waits for a person's decision in a namespace, by kind, and one "
+    "kind's rows (`loom worklist --help`).",
 }
 
 

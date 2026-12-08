@@ -5,7 +5,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { getReport, type ReportDetail } from "../../api/reports";
 import { AgentBadge, NameBadge } from "../../components/AgentBadge";
 import { CopyButton } from "../../components/CopyButton";
-import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading, Tip } from "../../components/ui";
 import { Modal } from "../../components/ui/Modal";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -200,9 +200,14 @@ const REFERENCE_LABEL: Record<string, string> = {
   document: "Document",
 };
 
+/** No read serves a shared copy by its key, so a shared reference opens the memory at the
+ *  key under any agent: the tip says what opens, which is not the copy the label names. */
+const SHARED_OPENS = "Open the memory at this key";
+
 /** What a report with no target was resolved with: the memory or document that holds the
- *  knowledge, and the revision the server read there, a memory's as its write time. */
-function resolvedBy(report: ReportDetail): ReactNode {
+ *  knowledge, and the revision the server read there, a memory's as its write time. The
+ *  key opens the item with `open`; a kind this build does not know has none. */
+function resolvedBy(report: ReportDetail, open: (() => void) | null): ReactNode {
   const kind = report.resolution_kind;
   if (!kind) return null;
   const text = report.resolution_revision ?? "";
@@ -210,7 +215,22 @@ function resolvedBy(report: ReportDetail): ReactNode {
   return (
     <span className="flex flex-wrap items-center gap-x-2">
       <span>{REFERENCE_LABEL[kind] ?? kind}</span>
-      <span className="break-all font-mono">{report.resolution_key}</span>
+      {open ? (
+        <Tip content={SHARED_OPENS} disabled={kind !== "shared"}>
+          <Link
+            component="button"
+            type="button"
+            size="sm"
+            weight="mono"
+            className="max-w-full break-all text-left"
+            onClick={open}
+          >
+            {report.resolution_key}
+          </Link>
+        </Tip>
+      ) : (
+        <span className="break-all font-mono">{report.resolution_key}</span>
+      )}
       {report.resolution_agent && <AgentBadge agent={report.resolution_agent} />}
       {written ? <ListTime time={written} /> : /^[1-9]\d*$/.test(text) && <span>Revision {text}</span>}
     </span>
@@ -293,8 +313,19 @@ function ReportBody({
           ? REASON_CHANGED
           : null
       : null;
+  // What the key of a reference opens. A memory reference names the row under its agent and
+  // no user or session: that row is opened, and no other holder of the key.
+  const named = report.resolution_key ?? "";
+  const openReference =
+    report.resolution_kind === "memory"
+      ? () => inspect(named, { agent: report.resolution_agent, userId: "-", sessionId: "-", namespace, exact: true })
+      : report.resolution_kind === "shared"
+        ? () => inspect(named, { agent: "*", namespace })
+        : report.resolution_kind === "document"
+          ? () => openDocument(named)
+          : null;
   const resolution =
-    resolvedBy(report) ??
+    resolvedBy(report, openReference) ??
     (report.resolution_revision ? resolvedWith(report.target_kind, report.resolution_revision) : null);
   const reasonLabel = REASON_LABEL[report.state] ?? "Reason";
 

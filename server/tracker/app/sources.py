@@ -896,7 +896,7 @@ async def _admits(auth: AuthInfo, org: str, namespace: str, *, flagged: bool) ->
 async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> bool:
     """`authz._check_restricted` at admin, mirrored rule for rule but the naming
     rule; the rules and why: docs/architecture/security.md, Restricted namespaces."""
-    from server.auth.delegation import ceiling_role, creator_account_active
+    from server.auth.delegation import creator_account_active, write_ceiling
 
     if not settings.restricted_serve or auth.org != org:
         return False
@@ -904,9 +904,7 @@ async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> b
     # subject's: it is held to the naming rule the subject's registration lifts.
     if auth.impersonated_by and not authz.names_namespace(auth, org, namespace):
         return False
-    if auth.write_namespaces and not auth.can_write(org, namespace):
-        return False
-    own = ceiling_role(auth, org, namespace, write=True)
+    own = write_ceiling(auth, org, namespace)
     if own is None or own.value < Role.ADMIN.value:
         return False
     if not await _holds_admin(org, namespace, auth.subject):

@@ -221,13 +221,14 @@ async def link_rows(input: Any, links: Sequence[tfr.RowLink], *, ch: Any) -> Non
         await ch.insert("loom.entity_triple_rows", [_link_row(input, link) for link in links])
 
 
-async def link_carried_facts(input: Any, ids: list[str], *, ch: Any) -> None:
+async def link_carried_facts(input: Any, ids: list[str], *, ch: Any) -> int:
     """Link the facts the rows `ids` carry from a value they were revised from to the
     value each holds now, for a write that gives a row a new value and reconciles
-    nothing. It closes nothing."""
+    nothing. It closes nothing. Returns the number of links written."""
     linked = await linked_triples(input, ids, ch=ch)
     found = await graph_holders.live_holders(input.org, input.namespace, linked, ch=ch, rows=ids)
     await link_rows(input, found.owed, ch=ch)
+    return len(found.owed)
 
 
 async def close_dropped_facts(input: Any, ids: list[str], *, ch: Any) -> None:

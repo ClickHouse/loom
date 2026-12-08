@@ -7,8 +7,10 @@ on trial and how are they doing": each row carries the graded runs that
 relied on it (from `run.grade`), the self-reported usage counters, what the
 namespace owner's policy thresholds say (`ready`), `advice` with the reasons
 for it: advice, not a decision, the state of the checks of the regression suite
-that covers its key (`checks`), and for text a copy rule's run wrote the namespace and
-the rule it came from (`copied_from`, `copy_rule`). `memory.proposal_decide`
+that covers its key (`checks`), for text a copy rule's run wrote the namespace and
+the rule it came from (`copied_from`, `copy_rule`), and for a proposal written with
+`citations` their verdicts as the caller's own check reads them (`citation_check`).
+`memory.proposal_decide`
 requires an administrator; acceptance requires an authenticated human independent
 of the proposer, and satisfied checks where the suite that covers the key is required.
 An automatic policy may reject, but cannot accept.
@@ -40,9 +42,10 @@ class MemoryProposalsInput(BaseModel):
     only: Literal["", "ready"] = ""
     # At most this many proposals returned, from the end `order` names.
     limit: int = Field(default=50, ge=1, le=500)
-    # Which end of the queue is listed first, by when each proposal was first written:
-    # `newest` (the default) or `oldest`, the proposals that waited longest. Past the scan
-    # cap the listing reads that end only. `count_only` counts the same rows either way.
+    # Which end of the queue is listed first: `newest` (the default) or `oldest`, the
+    # proposals that waited longest; both go by first write, to the second, then by last
+    # write in the same direction, then by id in one order for both. Past the scan cap
+    # the listing reads that end only. `count_only` counts the same rows either way.
     order: Literal["newest", "oldest"] = "newest"
     # Answer `total`, the exact number of pending proposals that match prefix, tags and
     # memory_keys, and the namespace's `policy`, with no proposal or graded count read;
@@ -74,6 +77,43 @@ class ProposalChecks(BaseModel):
     # True when the suite is required: `memory.proposal_decide` then accepts the proposal
     # only in the state `satisfied`.
     required: bool = False
+
+
+class CitedDocument(BaseModel):
+    # The namespace that holds the cited document, and the document's address.
+    namespace: str
+    key: str
+    # The revision the proposal cites.
+    revision: int
+    # What the caller's check read for the citations to this revision: `found`,
+    # `not_in_cited_revision`, or `unchecked` when the cited revision was replaced
+    # (`superseded`) or its text is too large to compare (`too_large`).
+    verdict: Literal["found", "not_in_cited_revision", "unchecked"]
+    reason: str = ""
+    # Citations to this revision that did not read `found` when the proposal was written.
+    missed: int = 0
+
+
+class ProposalCitationCheck(BaseModel):
+    # False when no check ran for this row; `reason` then says why.
+    checked: bool
+    # "" when checked; `over_budget` (the rows before it used the check's 50 citations:
+    # list the proposal alone by `memory_keys`) or `unavailable` (the check failed).
+    reason: str = ""
+    # The proposal's citations by verdict, checked now under the caller's token: always
+    # `found`, `not_in_cited_revision` and `unchecked` when checked. A citation that did
+    # not read `found` when the proposal was written counts as `not_in_cited_revision`.
+    verdict_counts: dict[str, int] = Field(default_factory=dict)
+    # The citations by each reason that occurred, as `knowledge.citations.check` names
+    # them.
+    reason_counts: dict[str, int] = Field(default_factory=dict)
+    # What the verdicts mean and do not mean; the fixed text of
+    # `knowledge.citations.check`.
+    note: str = ""
+    # One entry per cited document the caller's check read. A document the caller
+    # cannot read, an absent one and one the check did not reach are counted above and
+    # not named here.
+    documents: list[CitedDocument] = Field(default_factory=list)
 
 
 class MemoryProposal(BaseModel):
@@ -127,6 +167,10 @@ class MemoryProposal(BaseModel):
     # `<rule_id>@<revision>` of the copy rule whose run wrote the proposal's text. Set
     # and "" with `copied_from`.
     copy_rule: str = ""
+    # The proposal's citations, checked now under the caller's token. None for a
+    # proposal that cites nothing and for a `high` row. Advice for the reviewer: it
+    # changes no `advice` and nothing `memory.proposal_decide` allows.
+    citation_check: ProposalCitationCheck | None = None
 
 
 class MemoryProposalsOutput(BaseModel):
@@ -175,6 +219,10 @@ class MemoryProposalDecision(BaseModel):
     code: str = ""
     # The row decided or judged; "" when the key named none.
     memory_id: str = ""
+    # The accepted row's citations, checked after the decision under the caller's
+    # token. None for a rejection, a key left undecided and a row that cites nothing.
+    # It reports; it holds no acceptance back.
+    citation_check: ProposalCitationCheck | None = None
 
 
 class MemoryProposalDecideOutput(BaseModel):

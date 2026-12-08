@@ -190,7 +190,8 @@ async def test_a_restricted_namespace_answers_a_stranger_as_an_absent_one(
 ) -> None:
     """A restricted row is kept out of the directory; a stranger's join must neither
     pend a request nor list its admins, which would confirm the name. The one listed
-    shape, a restricted repository whose rule is approval, still takes a request."""
+    shape, a restricted repository whose rule is approval, still takes a request for its
+    maintainer."""
     import server.identity.app.namespace_membership as ns
     from server.core.errors import NotFoundError
 
@@ -202,71 +203,15 @@ async def test_a_restricted_namespace_answers_a_stranger_as_an_absent_one(
     assert ch.inserted == []
 
     ch = _wire(monkeypatch, _row(kind="code", join_policy="approval", classification="restricted"))
+    ch.admins = ["ann"]
     out = await ns.handle_namespace_join(_join("viewer"))
     assert out.status == "pending" and ch.inserted[0]["status"] == "pending"
 
 
-def _restricted_entry(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The repository's entry says restricted, before an ingest pass writes it to the row."""
-    import server.code.domain.index.repos as repos
-
-    class _Entry:
-        classification = "restricted"
-
-    monkeypatch.setattr(repos, "config_entry", lambda org, namespace: _Entry())
-
-
-@pytest.mark.asyncio
-async def test_a_repository_restricted_by_its_entry_alone_grants_a_stranger_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Its row still reads standard: on `open`, the join answers as for an absent name
-    meanwhile; on `approval`, it takes the stranger's request, as for a restricted row,
-    unless the row is not a repository's, which answers as an absent name does."""
-    import server.identity.app.namespace_membership as ns
-    from server.core.errors import NotFoundError
-
-    _restricted_entry(monkeypatch)
-    ch = _wire(monkeypatch, _row(kind="code", join_policy="open", classification="standard"))
-    with pytest.raises(NotFoundError):
-        await ns.handle_namespace_join(_join("viewer"))
-    assert ch.inserted == []
-
-    ch = _wire(monkeypatch, _row(kind="code", join_policy="approval", classification="standard"))
-    out = await ns.handle_namespace_join(_join("viewer"))
-    assert out.status == "pending" and ch.inserted[0]["status"] == "pending"
-
-    ch = _wire(monkeypatch, _row(kind="memory", join_policy="approval", classification="standard"))
-    with pytest.raises(NotFoundError):
-        await ns.handle_namespace_join(_join("viewer"))
-    assert ch.inserted == []
-
-
-@pytest.mark.asyncio
-async def test_a_repository_restricted_by_its_entry_alone_holds_a_request_for_an_admin(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A caller whose request for maintainer waits there asks for reader on its `open`
-    row: that waits for an admin too."""
-    import server.identity.app.namespace_membership as ns
-    from server.identity.store import grants as grants_repo
-
-    _restricted_entry(monkeypatch)
-    ch = _wire(monkeypatch, _row(kind="code", join_policy="open", classification="standard"))
-
-    async def _pending_admin(*_: Any, **__: Any) -> GrantState:
-        return GrantState.from_row({"role": "admin", "status": "pending", "granted_by": "alice"})
-
-    monkeypatch.setattr(grants_repo, "find_any_grant", _pending_admin)
-    out = await ns.handle_namespace_join(_join("viewer"))
-    assert (out.joined, out.status, out.requested_role) == (False, "pending", "viewer")
-    (row,) = ch.inserted
-    assert (row["status"], row["role"]) == ("pending", "viewer")
-
-
-# (namespace, kind, visibility, join_policy, requires_approval, classification): twelve
-# restricted shapes, by the row or, for the `*-e-*` rows, by a repository's entry (one
-# over a row that is not a repository's), and two that are not.
+# (namespace, kind, visibility, join_policy, requires_approval, classification): seven
+# shapes restricted by the directory row, three by the repository config alone
+# (`_CONFIG_RESTRICTED`, one over a row that is not a repository's), and two that are not
+# restricted.
 _SHAPES = [
     ("mem-r", "memory", "public", "approval", 0, "restricted"),
     ("code-r-approval", "code", "private", "approval", 0, "restricted"),
@@ -275,30 +220,25 @@ _SHAPES = [
     ("code-r-public-inherit", "code", "public", "inherit", 0, "restricted"),
     ("code-r-public-asks", "code", "public", "inherit", 1, "restricted"),
     ("code-r-closed", "code", "private", "closed", 0, "restricted"),
-    ("code-e-approval", "code", "private", "approval", 0, "standard"),
-    ("code-e-inherit", "code", "private", "inherit", 0, "standard"),
-    ("code-e-open", "code", "private", "open", 0, "standard"),
-    ("code-e-closed", "code", "private", "closed", 0, "standard"),
-    ("mem-e-approval", "memory", "public", "approval", 0, "standard"),
+    ("code-config-open", "code", "private", "open", 0, "standard"),
+    ("code-config-approval", "code", "private", "approval", 0, "standard"),
+    ("mem-config-approval", "memory", "public", "approval", 0, "standard"),
     ("code-plain", "code", "private", "open", 0, "standard"),
     ("mem-public", "memory", "public", "inherit", 0, "standard"),
 ]
-_ENTRIES = frozenset(
-    {"code-e-approval", "code-e-inherit", "code-e-open", "code-e-closed", "mem-e-approval"}
-)
+_CONFIG_RESTRICTED = {"code-config-open", "code-config-approval", "mem-config-approval"}
 
 
-@pytest.mark.parametrize("named", [_ENTRIES, frozenset()], ids=["entries", "no-entries"])
 def test_browse_lists_a_restricted_namespace_exactly_where_the_join_takes_a_stranger(
-    monkeypatch: pytest.MonkeyPatch, named: frozenset[str]
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Browse decides in SQL, before the LIMIT, what the join decides in Python: for each
     shape it lists the row exactly where `listed_when_restricted` holds over the resolved
-    rule, and a page as long as the listed rows holds every one of them, with repository
-    entries that restrict their rows and with none (an empty list in the statement)."""
+    rule, and a page as long as the listed rows holds every one of them. Restricted means
+    by its directory row or by its repository config, as the join reads both."""
     import asyncio
-    from types import SimpleNamespace
 
+    from server.auth.directory import directory
     from server.identity.api.models import NamespaceBrowseInput
     from server.identity.app import namespace as ns_app
     from server.identity.store import namespace_guides
@@ -325,33 +265,24 @@ def test_browse_lists_a_restricted_namespace_exactly_where_the_join_takes_a_stra
 
     for target in ("server.core.ch", "server.identity.app.namespace"):
         monkeypatch.setattr(f"{target}.get_client", lambda: ch)
-    # The repository entries every reader of a classification reads.
-    entries = [SimpleNamespace(org="o", namespace=n, classification="restricted") for n in named]
-    monkeypatch.setattr("server.code.domain.index.repos.config_entries", lambda: entries)
     monkeypatch.setattr(ns_app, "_restricted_names", _none)
     monkeypatch.setattr(namespace_guides, "summaries", _no_guides)
     monkeypatch.setattr(ns_app, "resolve_subject", lambda _: None)
+    monkeypatch.setattr(
+        directory(), "restricted_code_namespaces", lambda org: set(_CONFIG_RESTRICTED)
+    )
 
-    def listed(include_closed: bool) -> list[str]:
-        shown = []
-        for name, kind, vis, policy, asks, cls in _SHAPES:
-            row = {"visibility": vis, "join_policy": policy, "requires_approval": bool(asks)}
-            rule = jp.effective_join_policy(row)
-            if cls == "restricted" or name in named:
-                ok = jp.listed_when_restricted(kind, rule)
-            else:
-                ok = include_closed or rule != "closed"
-            if ok:
-                shown.append(name)
-        return sorted(shown)
+    def joinable(name: str, kind: str, vis: str, policy: str, asks: int, cls: str) -> bool:
+        row = {"visibility": vis, "join_policy": policy, "requires_approval": bool(asks)}
+        restricted = cls == "restricted" or name in _CONFIG_RESTRICTED
+        return not restricted or jp.listed_when_restricted(kind, jp.effective_join_policy(row))
 
-    # A restricted `closed` repository is hidden with `include_closed` too. The page as long
-    # as the listed rows asks for closed ones too: a standard closed row is dropped after the
-    # LIMIT.
-    for limit, include_closed in ((100, False), (100, True), (len(listed(True)), True)):
+    listed = sorted(s[0] for s in _SHAPES if joinable(*s))
+    # A restricted `closed` repository is hidden with `include_closed` too.
+    for limit, include_closed in ((100, False), (len(listed), False), (100, True)):
         body = NamespaceBrowseInput(org="o", limit=limit, include_closed=include_closed)
         out = asyncio.run(ns_app.handle_namespace_browse(body))
-        assert sorted(r.namespace for r in out.rows) == listed(include_closed)
+        assert sorted(r.namespace for r in out.rows) == listed
 
 
 @pytest.mark.asyncio
@@ -547,7 +478,13 @@ async def test_the_request_kept_beside_an_open_viewer_join_waits_for_the_admins(
         "pending_since": datetime(2026, 1, 2, 3, 4, 5),
     }
     assert granted_at >= before and version > 1
-    (row,) = await grants_repo.pending_for_admins("clickhouse", ["ann"], ch=ch)  # type: ignore[arg-type]
+    (row,), _ = await grants_repo.pending_to_decide(
+        "clickhouse",
+        ["ann"],
+        without_admin=False,
+        claim=[],
+        ch=ch,  # type: ignore[arg-type]
+    )
     assert (row.subject, row.role, row.status, row.pending_role) == (
         "alice",
         "viewer",
@@ -568,6 +505,7 @@ async def test_a_restricted_namespace_grants_nothing_by_itself(
     from server.identity.store import grants as grants_repo
 
     ch = _wire(monkeypatch, _row(kind="memory", join_policy="open", classification="restricted"))
+    ch.admins = ["ann"]
 
     async def _pending_writer(*_: Any, **__: Any) -> GrantState:
         return GrantState.from_row({"role": "writer", "status": "pending", "granted_by": "alice"})
@@ -577,6 +515,179 @@ async def test_a_restricted_namespace_grants_nothing_by_itself(
     assert (out.joined, out.status, out.requested_role) == (False, "pending", "viewer")
     (row,) = ch.inserted
     assert (row["status"], row["role"]) == ("pending", "viewer")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "held"),
+    [
+        ("code", None),  # a stranger asking a listed restricted repository
+        ("memory", {"role": "viewer", "status": "active"}),  # a member asking for more
+        ("memory", {"role": "viewer", "status": "pending"}),  # a request replaced
+    ],
+)
+async def test_a_restricted_namespace_with_no_admin_refuses_a_request_no_one_could_decide(
+    monkeypatch: pytest.MonkeyPatch, kind: str, held: dict[str, Any] | None
+) -> None:
+    """No org authority reaches a restricted namespace, so with no admin of its own, a
+    request there could only wait unseen: it is refused, and nothing is written."""
+    import server.identity.app.namespace_membership as ns
+    from server.core.errors import PreconditionFailedError
+    from server.identity.store import grants as grants_repo
+
+    ch = _wire(monkeypatch, _row(kind=kind, join_policy="approval", classification="restricted"))
+
+    async def _held(*_: Any, **__: Any) -> GrantState | None:
+        return None if held is None else GrantState.from_row({**held, "granted_by": "ann"})
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", _held)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await ns.handle_namespace_join(_join("admin" if kind == "code" else "writer"))
+    assert refused.value.extra["reason"] == "no_admin"
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "filed",
+    [
+        {"role": "writer", "status": "pending"},  # a join request
+        {"role": "viewer", "status": "active", "pending_role": "writer"},  # an elevation
+    ],
+)
+async def test_asking_again_on_a_restricted_namespace_with_no_admin_answers_it_still_waits(
+    monkeypatch: pytest.MonkeyPatch, filed: dict[str, Any]
+) -> None:
+    """The refusal is for a new request: asking again for the role a filed request waits on
+    answers that it waits, as anywhere, and writes nothing."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.store import grants as grants_repo
+
+    ch = _wire(
+        monkeypatch, _row(kind="memory", join_policy="approval", classification="restricted")
+    )
+
+    async def _filed(*_: Any, **__: Any) -> GrantState:
+        return GrantState.from_row({**filed, "granted_by": "alice"})
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", _filed)
+    out = await ns.handle_namespace_join(_join("writer"))
+    assert (out.joined, out.status, out.requested_role, out.pending_admins) == (
+        False,
+        "pending",
+        "writer",
+        [],
+    )
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_repository_its_config_restricts_refuses_a_request_with_no_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The join reads the gate's two inputs: a repository whose config says restricted
+    while its directory row still says standard is refused as a restricted one, since no
+    org authority could decide the request either."""
+    import server.identity.app.namespace_membership as ns
+    from server.core.errors import PreconditionFailedError
+    from server.identity.store import grants as grants_repo
+
+    ch = _wire(monkeypatch, _row(kind="code", join_policy="approval", classification="standard"))
+
+    async def _none(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", _none)
+    monkeypatch.setattr(ns, "config_classification", lambda *_: "restricted")
+    with pytest.raises(PreconditionFailedError) as refused:
+        await ns.handle_namespace_join(_join("admin"))
+    assert refused.value.extra["reason"] == "no_admin"
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_repository_its_config_restricts_answers_a_stranger_as_an_absent_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its directory row standard and its rule open, a repository its config restricts is
+    kept from a stranger as a restricted one is: the join answers as for an absent name."""
+    import server.identity.app.namespace_membership as ns
+    from server.core.errors import NotFoundError
+
+    ch = _wire(monkeypatch, _row(kind="code", join_policy="open", classification="standard"))
+    monkeypatch.setattr(ns, "config_classification", lambda *_: "restricted")
+    with pytest.raises(NotFoundError) as hidden:
+        await ns.handle_namespace_join(_join("viewer"))
+    _wire(monkeypatch, None)
+    with pytest.raises(NotFoundError) as absent:
+        await ns.handle_namespace_join(_join("viewer"))
+    assert str(hidden.value) == str(absent.value)
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_config_restriction_over_a_memory_row_answers_a_stranger_as_an_absent_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A repository's request path is a `code` directory row's: on a memory row the config
+    restricts, `approval` takes no stranger's request, as on a restricted memory row."""
+    import server.identity.app.namespace_membership as ns
+    from server.core.errors import NotFoundError
+
+    ch = _wire(monkeypatch, _row(kind="memory", join_policy="approval", classification="standard"))
+    monkeypatch.setattr(ns, "config_classification", lambda *_: "restricted")
+    with pytest.raises(NotFoundError):
+        await ns.handle_namespace_join(_join("viewer"))
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_repository_its_config_restricts_grants_nothing_by_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its directory row standard and its rule open, a viewer join on a repository its
+    config restricts waits for its maintainer, as on a restricted one."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.store import grants as grants_repo
+
+    ch = _wire(monkeypatch, _row(kind="code", join_policy="open", classification="standard"))
+    ch.admins = ["ann"]
+    monkeypatch.setattr(ns, "config_classification", lambda *_: "restricted")
+
+    async def _pending_maintainer(*_: Any, **__: Any) -> GrantState:
+        return GrantState.from_row({"role": "admin", "status": "pending", "granted_by": "alice"})
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", _pending_maintainer)
+    out = await ns.handle_namespace_join(_join("viewer"))
+    assert (out.joined, out.status, out.requested_role, out.pending_admins) == (
+        False,
+        "pending",
+        "viewer",
+        ["ann"],
+    )
+    (row,) = ch.inserted
+    assert (row["status"], row["role"]) == ("pending", "viewer")
+
+
+@pytest.mark.asyncio
+async def test_a_standard_namespace_with_no_admin_files_the_request_for_the_org_admins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no admin to name, the request is still filed: it waits on the org's admins
+    (`grants.pending_for_me`), and no one is emailed."""
+    import server.identity.app.namespace_membership as ns
+
+    told: list[dict[str, Any]] = []
+
+    async def tell(*_: Any, **kw: Any) -> None:
+        told.append(kw)
+
+    ch = _wire(monkeypatch, _row(kind="memory", join_policy="approval"))
+    monkeypatch.setattr(ns, "tell_admins", tell)
+    out = await ns.handle_namespace_join(_join("writer"))
+    assert (out.status, out.requested_role, out.pending_admins) == ("pending", "writer", [])
+    assert ch.inserted[0]["status"] == "pending"
+    assert [kw["admins"] for kw in told] == [[]]
 
 
 @pytest.mark.asyncio

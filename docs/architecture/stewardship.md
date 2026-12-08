@@ -231,22 +231,190 @@ document: the item reads `missing` until an admin ends it. Loom deletes only wha
 writer asked to delete. A row holds the document's `source_uri` and the hash of the
 reviewed content, never its title or text.
 
+## Reminders
+
+A namespace names the task inbox that receives its reminder: a task that tells the
+namespace's people how much waits for them and which accounts should act. A worker
+posts it, at most one a week, while something waits. The kind of that task is reserved,
+so its brief stays the one place a reminder names an account.
+
+**The setting.** `reminder_inbox` on `namespace.register` names the inbox, and
+`namespace.get` and `namespace.list` serve it. Naming the inbox is the opt-in and the
+empty name turns the reminder off; an omitted field keeps the stored inbox. The inbox is
+a [task inbox](../features/tasks-and-decisions.md#task-inbox) the namespace itself owns:
+another namespace's inbox, and a name that is no inbox, are refused with 422, so
+everyone who reads the inbox can read the reminded namespace's tasks. A register whose
+ownership read fails stores nothing. A collection names no inbox, since
+`namespace.register` refuses a collection, and an
+[instance import](../operations/consolidation.md) lands a namespace with none. From a
+terminal, `loom curator reminders --namespace <ns> --inbox <name>` prints the row it
+would send, and sends it with `--apply`; `--off` clears the inbox.
+
+**The pass.** The worker `namespace_reminder` runs once an hour on every deployment:
+naming the inbox is the opt-in, so the pass reads neither the curator's switch nor a
+namespace's curator mode, and it calls no model. It reads the namespaces that named an
+inbox 200 at a time in key order, each under its own lease, starts no namespace later
+than 600 seconds into the pass, and continues after the cursor the worker supervisor
+stores; no replica keeps state. A namespace whose items cannot be read, whose lease
+another replica holds or whose post finds the task writer busy is left for a later
+pass, and the other namespaces go on.
+
+**What waits.** Something waits when an item under stewardship has a state other than
+`current`, or has a state and nobody to act on it: no steward that can, and no fallback
+steward that can. The counts are the ones `stewardship.list` serves (`counts.by_state`
+and `counts.nobody_to_act`): the list and the pass share one derivation.
+
+Work that waits for a decision is counted beside the items, in the brief's `waiting`
+map, zeros included:
+
+| Key                     | Counts                                                                       | Posts a reminder    |
+| ----------------------- | ---------------------------------------------------------------------------- | ------------------- |
+| `proposals_pending`     | The namespace's pending proposals, as `curator.status` counts them.          | Never by itself.    |
+| `proposals_oldest_days` | The whole days the oldest pending proposal has waited, by the store's clock. | At 14 days or more. |
+| `reports_open`          | The open [problem reports](../features/knowledge.md) of the three kinds.     | At one or more.     |
+| `drafts_pending`        | The pending definition drafts and the curator's drafted answers.             | At one or more.     |
+
+A queue in daily use always holds some proposal, so the number of pending proposals
+is shown and causes no post; the oldest one causes a post once it has waited the 14
+days a review is due in. The three reads are made side by side, each for the one
+`(org, namespace)`. A count that cannot be read ends the namespace's turn: nothing is
+posted from a partial read, and a later pass reads the namespace again.
+
+A draft is listed only to the namespace's admins, and the pass counts every one that
+still holds its text: a draft a redaction blanked is not open for review. Only
+the number reaches the task: no key, term or text of a proposal, a report or a draft.
+Naming the inbox is the admin's choice to send these counts, drafts included, to
+everyone who reads that inbox.
+
+**One a week.** The pass posts one task for a namespace in an ISO week (UTC, starting
+on Monday) in which something waits, under the create key
+`reminder:<namespace>:<ISO year>-W<week>`. A task it posted is never rewritten: its
+counts are those of the moment it was posted. A pass that finds something waiting
+cancels each earlier reminder of the namespace that nobody took up (reason
+`superseded`), before the week's post and in every pass after it, so at most one stays
+open. A cancel that finds the task writer busy writes nothing and the week's post does
+not wait for it: the next pass cancels that reminder. A pass that finds nothing waiting
+cancels an open one (reason `nothing waits`) and posts nothing. A reminder a person
+closed is not posted again in its week. A post is the task's row, its lease row and its
+`created` event, written in that order: a post that fails or is cancelled before the
+event takes its row back, and the next pass posts the reminder whole. A post whose
+process was killed after the row leaves a reminder with no `created` event. The next
+pass that finds it open and something waiting writes the lease row it lacks and logs
+the event, marked `backfilled` in its patch, so the inbox's webhook and `task.history`
+show it and an agent can claim it once a person unblocks it. Naming another inbox in
+the middle of a week can post once more that week, in the new inbox; the earlier task
+stays in the old inbox until someone closes it.
+
+**The task.** `blocked` with `blocked_on` `human`, priority 3, disclosure `internal`,
+titled "Weekly reminder for" and the namespace's name. `task.pull` claims `todo` tasks
+only and the sweep escalates `triage` only, so no agent takes a reminder and nothing
+escalates it; an inbox with a webhook delivers it as it delivers any task. The inbox's
+poster policies, daily caps and `accept_disclosure` do not apply: they are rules for
+posters, and the namespace's admin chose the inbox. The brief holds:
+
+| Field           | Holds                                                                               |
+| --------------- | ----------------------------------------------------------------------------------- |
+| `objective`     | One sentence with each count above zero, the items first (see below).               |
+| `namespace`     | The reminded namespace.                                                             |
+| `week`          | The ISO week, such as `2027-W03`.                                                   |
+| `stewardship`   | Each state but `current` with its count, and `nobody_to_act`.                       |
+| `responsible`   | Up to 20 accounts that should act, each with its number of items, most items first. |
+| `accounts`      | The same accounts, lower-cased: the form user erasure matches.                      |
+| `more_accounts` | How many accounts were left out of the 20.                                          |
+| `waiting`       | The four counts of what else waits, by key.                                         |
+| `url`           | The Stewardship tab of the namespace, under `public_base_url` when it is set.       |
+
+The objective reads, for example, "Waiting in support: 3 overdue, 1 due soon, 4 pending
+proposals (oldest 15 days), 1 open report, 2 drafts to review." The days of the oldest
+proposal have no clause of their own, and a `waiting` key the sentence has no words for
+is written as its count and its name.
+
+It holds no memory key, no document address, no hash and no content. The events the
+pass writes carry the actor `process:namespace_reminder` and `source_class` `derived`.
+
+**What holds a pass.** A pass reads nothing until every live replica has the migration
+that adds the setting, and until its process holds the revocation list: a steward whose
+sign-in is revoked must not read as able to act. A namespace is read only when the
+deployment's workers may read it: one whose classification cannot be read is skipped,
+and so is a restricted one while `LOOM_RESTRICTED_SERVE` is false. A restricted
+namespace that is served is read only after the pass has written its
+`namespace.restricted_access` audit row under the actor `worker:namespace_reminder`; a
+row that is not written ends the namespace's turn, and the counts of proposals, reports
+and drafts are read after that row with the items. The two reads of the pass's own
+reminder tasks come before these checks, so a namespace that holds the week's task and
+no open one costs a handful of statements. The inbox is checked to be the namespace's
+own again at each post.
+
+**Whether it works.** The `stewardship` section of
+[`curator.status`](curator.md#stewardship) serves a namespace's admin the counts the
+pass reads, the inbox, whether the namespace still owns it and the newest reminder with
+its week and status. `loom curator status` prints them.
+
+**The kind.** A reminder is a task of kind `namespace_reminder` whose poster is
+`process:namespace_reminder`. Its brief lists the accounts that should act in
+`brief.accounts`, lower-cased.
+
+| Call                          | Answer                                                                     |
+| ----------------------------- | -------------------------------------------------------------------------- |
+| `task.create` with the kind   | 422: the kind is reserved for the reminder Loom posts.                     |
+| `task.update` of a reminder   | 422, after the 404 of a caller who may not see the task: it is not edited. |
+| `task.reassign` of a reminder | 422: it is not moved to another inbox, whose readers would read its brief. |
+
+`task.cancel`, `task.wont_do`, `task.unblock` and `task.reopen` work as for any task,
+and none of them writes the brief.
+
+**Who reads one.** A caller who reads the inbox's namespace reads a reminder as any
+task. A token whose read scope is one user or one session reads none, whatever role it
+holds on the namespace: `task.get`, `task.history` and every write that answers with
+the task (`task.cancel`, `task.wont_do`, `task.unblock`, `task.reopen`, `task.claim` and
+the others that take a task id) answer as for a missing task, `task.list` leaves the
+kind out, and `task.pull` neither lists nor leases one.
+
+A reminder has no poster side: a token whose subject is spelled as the process is not
+its poster, so it reads and cancels nothing without a role on the namespace, and
+`task.list` with `posted_by_me` never lists the kind. The poster cursor of
+`task.updates` and `task.watch` refuses that subject with a 422: the cursor is keyed by
+the subject alone, and would serve the events of every reminder in the org.
+
+`task.counts` and the inbox cursor of `task.updates` and `task.watch` are not filtered:
+an event holds the task's id, inbox and statuses, the actor, reason and note of the
+transition, and no brief.
+
+**Erasure.** A namespace erasure deletes a reminder with the namespace's other tasks
+(`tasks.delete`). A user erasure deletes every row version of each reminder whose
+`brief.accounts` lists the user under any spelling the directory ties to them
+(`tasks.reminder_delete`), in every namespace of the org, as one mutation under the
+lease the namespace step holds. The reminder is deleted whole, with the other accounts
+it names. Its events stay: they hold no brief. An event of a transition a person made
+holds that person's principal, reason and note, as any task's event does. A transition
+a person makes after the step can write a row version that still holds the brief: the
+census counts it, and a resumed saga runs the step again.
+
+An erasure in flight wins over a post. The pass posts and cancels inside the lease both
+task steps hold. It posts nothing while an erasure of the namespace, or of a spelling of
+an account the brief names, is unfinished since the namespace's turn began or has
+finished since, or while the erasure ledger cannot be read. It asks again after the
+insert and deletes the task it just wrote, with its events, when the answer changed. A
+cancel reads the task again inside the lease and writes nothing for one an erasure
+removed.
+
 ## What fails closed
 
-| Condition                                                   | Answer                                                                                                                                                                                                             |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| A live replica predates the table, or the fleet is not read | `stewardship.assign` and `stewardship.review` answer 503 with a 30-second retry.                                                                                                                                   |
-| A review by a service account, or with no principal         | 403, nothing written.                                                                                                                                                                                              |
-| A review of other content than the memory holds             | 409 with the live hash; no attestation, revoke or review.                                                                                                                                                          |
-| A review of other content than the document holds           | 409 with the live hash; no review.                                                                                                                                                                                 |
-| A document belongs to one user, or its row stores no hash   | It takes no steward (404 for a user's document, 422 for one without a hash); an item that came to hold such a head reads `missing` and takes no review.                                                            |
-| The memory moves under the attestation or the revoke        | 503 from the memory's write fence; no review is recorded.                                                                                                                                                          |
-| The steward's grant is revoked or expired                   | `steward_no_grant` on the next read, never a silent pass.                                                                                                                                                          |
-| The steward cannot sign in                                  | `steward_revoked` on the next read.                                                                                                                                                                                |
-| A memory is revised while its head is read, twice           | 503 with a one-second retry, never a guessed state. A review reads its head before it writes, so it has recorded nothing.                                                                                          |
-| ClickHouse does not hold a committed write within the wait  | 503, never a state from a stale head.                                                                                                                                                                              |
-| ClickHouse trails the authority's head of a memory, twice   | 503 with a one-second retry, never `missing` or a 422 for a live memory. While the head's delivery is parked, the call answers this 503 until the delivery is retried ([delivery](storage-authority.md#delivery)). |
-| The namespace holds more items than one list reads          | The list fails instead of serving a cut list.                                                                                                                                                                      |
+| Condition                                                   | Answer                                                                                                                                                                                                                                                                                         |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A live replica predates the table, or the fleet is not read | `stewardship.assign` and `stewardship.review` answer 503 with a 30-second retry.                                                                                                                                                                                                               |
+| A review by a service account, or with no principal         | 403, nothing written.                                                                                                                                                                                                                                                                          |
+| A review of other content than the memory holds             | 409 with the live hash; no attestation, revoke or review.                                                                                                                                                                                                                                      |
+| A review of other content than the document holds           | 409 with the live hash; no review.                                                                                                                                                                                                                                                             |
+| A document belongs to one user, or its row stores no hash   | It takes no steward (404 for a user's document, 422 for one without a hash); an item that came to hold such a head reads `missing` and takes no review.                                                                                                                                        |
+| The memory moves under the attestation or the revoke        | 503 from the memory's write fence; no review is recorded.                                                                                                                                                                                                                                      |
+| The steward's grant is revoked or expired                   | `steward_no_grant` on the next read, never a silent pass.                                                                                                                                                                                                                                      |
+| The steward cannot sign in                                  | `steward_revoked` on the next read.                                                                                                                                                                                                                                                            |
+| A memory is revised while its head is read, twice           | 503 with a one-second retry, never a guessed state. A review reads its head before it writes, so it has recorded nothing.                                                                                                                                                                      |
+| ClickHouse does not hold a committed write within the wait  | 503, never a state from a stale head.                                                                                                                                                                                                                                                          |
+| ClickHouse trails the authority's head of a memory, twice   | 503 with a one-second retry, never `missing` or a 422 for a live memory. While the head's delivery is parked, the call answers this 503 until the delivery is retried ([delivery](storage-authority.md#delivery)).                                                                             |
+| The namespace holds more items than one list reads          | The list fails instead of serving a cut list.                                                                                                                                                                                                                                                  |
+| A reminder pass cannot read all it needs                    | Nothing is posted. An older live replica or an unloaded revocation list holds the pass. An unread classification, an unwritten audit row, an unread head or standing, an unread count of proposals, reports or drafts, an unreadable erasure ledger or a busy task writer skips the namespace. |
 
 ## Rolling upgrades
 
@@ -263,6 +431,12 @@ under a memory's name; the same rule says what an operator sees meanwhile. After
 rollback, an erasure the older build runs leaves the rows; the
 [rollback note](../operations/upgrades.md#rollback) says what to run again.
 
+A build without the `reminder_inbox` column resets a namespace's inbox to none on a
+`namespace.register` it serves, does not reserve the reminder's kind and has no
+user-erasure step for it, so the reminder pass posts nothing until every live replica
+has the column's migration (rule 127). A build one release behind lists and serves a
+posted reminder as any task.
+
 ## Source entry points
 
 - `server/memory/domain/stewardship.py` — the two vocabularies, the constants and the
@@ -277,7 +451,16 @@ rollback, an erasure the older build runs leaves the rows; the
 - `server/memory/store/stewardship.py` — every statement on the table.
 - `server/identity/app/direct_roles.py` — the direct grant of each subject.
 - `server/erasure/store/steps_ledgers.py` — `delete_stewardship_by_namespace`,
-  `scrub_stewardship_by_user`.
+  `scrub_stewardship_by_user`, `delete_reminder_tasks_by_user`.
+- `server/tasks/domain/reminders.py` — the reminder's kind, poster and migration.
+- `server/memory/workers/namespace_reminder.py`, `server/memory/app/reminders.py` — the
+  worker and its pass; `server/memory/domain/reminders.py` — the week, what waits and
+  the brief; `server/memory/store/reminders.py` — the selection and the read of one
+  namespace's inbox.
+- `server/tasks/app/reminders.py` — the post, the cancel and the newest reminder;
+  `server/tasks/store/reminders.py` — the removal of a task just posted.
+- `server/tasks/app/common.py`, `server/tasks/app/transitions.py`,
+  `server/tasks/app/reads.py` — the kind's refusals and who reads a reminder.
 
 ## Invariants
 

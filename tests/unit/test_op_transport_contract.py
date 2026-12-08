@@ -76,6 +76,19 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A correction's id is `cor-`, 20 hex characters, a dash and the attempt in two digits.
     "knowledge.corrections.get": {"correction_id": "cor-0123456789abcdef0123-01"},
     "knowledge.corrections.cancel": {"correction_id": "cor-0123456789abcdef0123-01"},
+    "knowledge.corrections.apply": {
+        "correction_id": "cor-0123456789abcdef0123-01",
+        "approved_sha256": "a" * 64,
+    },
+    "knowledge.corrections.checkpoint": {
+        "correction_id": "cor-0123456789abcdef0123-01",
+        "stage": "read-the-report",
+        "outcome": "completed",
+    },
+    "knowledge.corrections.close": {
+        "correction_id": "cor-0123456789abcdef0123-01",
+        "result": "no_correction_needed",
+    },
     # A rule's conditions state at least one selecting predicate.
     "memory.copy_rule.set": {"conditions": {"pinned": True}},
     # A snapshot id is a UUID, as the snapshot mints it.
@@ -261,7 +274,7 @@ def _patched_app(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
     monkeypatch.setattr(authz, "may_be_restricted", _no)
     monkeypatch.setattr(authz, "is_org_readable_code_namespace", _no)
     monkeypatch.setattr(authz, "_lookup_grant", _none)
-    monkeypatch.setattr(member_writes, "code_member_may_write", _no)
+    monkeypatch.setattr(member_writes, "is_member", _no)
     monkeypatch.setattr("server.transport.gates._admitted", _none)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _none)
     monkeypatch.setattr(access_refusal, "is_plane_op", lambda name: False)

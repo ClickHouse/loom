@@ -1337,8 +1337,8 @@ def test_the_probe_reads_the_three_new_keys_from_the_shared_sql() -> None:
     captured: list[str] = []
 
     class _Rows:
-        # mutations_pending leads the census row.
-        result_rows = [(0, 0, 0, 0, 0, 0, 0, 0, 156, 1957, 23, 1)]
+        # mutations_pending leads the census row; graph_facts_unlinked ends it.
+        result_rows = [(0, 0, 0, 0, 0, 0, 0, 0, 156, 1957, 23, 1, 4)]
 
     class _Sync:
         def query(self, sql: str, **_kwargs: Any) -> _Rows:
@@ -1351,6 +1351,7 @@ def test_the_probe_reads_the_three_new_keys_from_the_shared_sql() -> None:
         out = otel_probes._probe_invariants()
     assert out["dim0_with_vector"] == 156 and out["tombstone_status_drift"] == 1957
     assert out["active_past_valid_to"] == 23 and out["high_with_embedding"] == 1
+    assert out["graph_facts_unlinked"] == 4
     # One pass computes all four; the integration equivalence test holds each
     # equal to its shared statement (`repo.*_SQL`, what `integrity-repair` runs).
     assert repo.GAUGES and all(f"AS {g}" in captured[0] for g in repo.GAUGES)

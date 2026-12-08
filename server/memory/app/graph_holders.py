@@ -359,6 +359,15 @@ async def held_by_unlinked_rows(
     return frozenset(await _unlinked_holders(org, namespace, triples, ch=ch, rows=rows))
 
 
+async def unlinked_holders(
+    org: str, namespace: str, triples: list[tfr.Triple], *, ch: Any, rows: list[str]
+) -> dict[tfr.Triple, set[Holder]]:
+    """`held_by_unlinked_rows` for `triples` and the rows `rows`, with the rows holding
+    each triple."""
+    await own_write_published()
+    return await _unlinked_holders(org, namespace, triples, ch=ch, rows=rows)
+
+
 async def _unlinked_holders(
     org: str,
     namespace: str,

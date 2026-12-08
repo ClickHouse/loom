@@ -41,6 +41,10 @@ say what an SDK at `X.0` needs.
 An older SDK keeps working against a newer server for as long as the server serves what it calls;
 a removal follows the rule below.
 
+The TypeScript SDK requires Node 22.13.0 or later. Its optional framework peers and their own
+dependencies can need a later release, and building the SDK from source needs a later one too
+([TypeScript SDK](../reference/typescript-sdk.md)).
+
 ## Coding-agent plugins
 
 The Claude Code and Codex plugins carry their own version, and name the oldest server their

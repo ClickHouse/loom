@@ -21,10 +21,10 @@ from server.identity.domain.read_scope import (
     scope_where,
 )
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
-from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
-from server.memory.domain.temporal_sql import as_of_predicate, served_status_sql, served_statuses
+from server.memory.domain.temporal_sql import served_status_sql, served_statuses
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.store import pg_memory
 from server.memory.store.rows import (
@@ -223,6 +223,39 @@ async def statuses_by_ids(
         }
         for r in await query_all_sliced(ch, sql, params, "ids")
     ]
+
+
+# `_STATUSES_SQL`'s shape for the newest version alone. `lapsed` is a `high` row past
+# its retention, which a read by id serves to nobody.
+_LIVE_VERSIONS_SQL = """
+        SELECT toString(memory_id) AS id,
+               max(version) AS newest,
+               argMax(tombstoned_at IS NOT NULL, version) AS deleted,
+               argMax(sensitivity = 'high' AND ifNull(expires_at <= now(), 0), version) AS lapsed
+        FROM loom.memory
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+        WHERE memory_id IN {ids:Array(UUID)}%s
+        GROUP BY memory_id
+        SETTINGS select_sequential_consistency = 1
+        """
+
+
+async def versions_by_ids(
+    org: str, namespace: str, ids: list[str], *, scope: ReadFilters, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """The newest version of each id among `ids` whose row the namespace holds live
+    inside `scope`, read strongly: a tombstoned id, one outside the scope and a `high`
+    row past its retention are absent, as a read by id finds none of them. ClickHouse
+    answers under either storage authority, as `statuses_by_ids` does, so under the
+    Postgres authority a version not yet published reads as the one before it."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "ids": ids}
+    sql = _LIVE_VERSIONS_SQL % scope_and(scope, params)
+    return {
+        str(r["id"]): int(r["newest"])
+        for r in await query_all_sliced(ch, sql, params, "ids")
+        if not r["deleted"] and not r["lapsed"]
+    }
 
 
 # The rows a memory was derived from: the `derived_from` links under its key that name
@@ -1297,13 +1330,13 @@ async def list_by_namespace(
     limit: int = 200,
     offset: int = 0,
     include_tombstoned: bool = False,
-    as_of: datetime | None = None,
     ch: _CHClient | None = None,
     preview: bool = False,
     exclude_high_sensitivity: bool = False,
     include_duplicates: bool = True,
     include_superseded: bool = True,
     include_proposed: bool = True,
+    include_lapsed: bool = True,
     exclude_transcripts: bool = False,
     exclude_memory_types: Sequence[str] = (),
 ) -> list[MemoryRow]:
@@ -1319,6 +1352,9 @@ async def list_by_namespace(
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
+      - include_lapsed: False leaves out a row past its `expires_at` or its
+                     `valid_to`, and the shell an `anonymize` expiry left, none of
+                     which search serves
       - exclude_transcripts: no trajectory transcript rows (`TRANSCRIPT_ROW_SQL`)
       - exclude_memory_types: none of these types
 
@@ -1360,6 +1396,11 @@ async def list_by_namespace(
     if not include_proposed:
         # A fact on trial is served only when asked.
         where.append("status != 'proposed'")
+    if not include_lapsed:
+        where.append("(expires_at IS NULL OR expires_at > now())")
+        where.append("(valid_to IS NULL OR valid_to > now())")
+        where.append("NOT startsWith(redaction_reason, {anonymized:String})")
+        params["anonymized"] = ANONYMIZED_REASON
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
     if memory_type is not None:
@@ -1385,9 +1426,6 @@ async def list_by_namespace(
     if exclude_memory_types:
         where.append("memory_type NOT IN {xmt:Array(String)}")
         params["xmt"] = list(exclude_memory_types)
-    if as_of is not None:
-        where.append(as_of_predicate("valid_time"))
-        params["as_of"] = as_of
 
     order_clause = _LIST_ORDER.get(order_by)
     if order_clause is None:
@@ -1601,7 +1639,6 @@ async def count_by_namespace(
     tag_filter: TagFilter | None = None,
     contains: str | None = None,
     include_tombstoned: bool = False,
-    as_of: datetime | None = None,
     created_since: datetime | None = None,
     ch: _CHClient | None = None,
     include_duplicates: bool = True,
@@ -1651,9 +1688,6 @@ async def count_by_namespace(
     if contains:
         where.append(CONTAINS_PREDICATE)
         params["contains"] = contains
-    if as_of is not None:
-        where.append(as_of_predicate("valid_time"))
-        params["as_of"] = as_of
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")
         params["since"] = created_since

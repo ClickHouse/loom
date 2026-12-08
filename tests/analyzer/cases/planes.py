@@ -667,6 +667,32 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement on the index table's state and every index insert made inside
+    ClickHouse."""
+    from server.knowledge.store import vector_index as V
+
+    await V.read_state(ORG, ch=ch)
+    await V.declared_width(ch=ch)
+    await V.write_reset(ORG, [NS, "n2"], detail='{"reason": "erasure"}', actor="process:x", ch=ch)
+    await V.write_reset_every_index(detail='{"reason": "reembed"}', actor="process:x", ch=ch)
+    await V.pending_drops(ORG, ch=ch)
+    await V.fill_wait_seconds(ORG, [NS, "n2"], ch=ch)
+    await V.copy_revision_rows(
+        ORG,
+        NS,
+        "doc://a",
+        revision=2,
+        upto_version=5,
+        to_namespace="n2",
+        to_version=7,
+        model="m",
+        dim=8,
+        ch=ch,
+    )
+    await V.fill_versions(ORG, NS, "doc://a", [5, 6], model="m", dim=8, ch=ch)
+
+
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A citation check's identifier read. Under the Postgres authority it reads deleted
     rows too and then asks Postgres for the heads, which this drive answers with none."""
@@ -960,6 +986,19 @@ async def _conversation_threads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """namespace.register_category with a precondition: the read of the live category,
+    which a register without one never makes."""
+    from server.identity.api.models_namespace_catalog import NamespaceRegisterCategoryInput
+    from server.identity.app.namespace_catalog import handle_namespace_register_category
+
+    await handle_namespace_register_category(
+        NamespaceRegisterCategoryInput(
+            org=ORG, namespace=NS, name="ticket", if_match_sha256="absent"
+        )
+    )
+
+
 async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
     from server.tasks.store import budget_notifications
 
@@ -967,6 +1006,27 @@ async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
     row = {"org": ORG, "inbox": "warnings", "task_id": _UUID, "seq": 1}
     await budget_notifications.insert_event(row, ch=ch)
     await budget_notifications.remove_event(row, ch=ch)
+
+
+async def _reminder_statements(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """The reminder worker's selection, from the start and from a stored cursor, one
+    namespace's inbox, the count of its drafts as the pass asks for it, and the removal
+    of a task it just posted."""
+    from server.memory.app import reminders as reminder_pass
+    from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
+    from server.memory.store import learnings
+    from server.memory.store import reminders as selection
+    from server.tasks.store import reminders as posted
+
+    await selection.named_inboxes(("", ""), 200, ch=ch)
+    await selection.named_inboxes((ORG, NS), 200, ch=ch)
+    await selection.reminder_inbox(ORG, NS, ch=ch)
+    await learnings.quality_by_namespace(
+        reminder_pass._DRAFTS,
+        {"org": ORG, "ns": NS, "kinds": list(PRIVATE_CANDIDATE_KINDS)},
+        None,
+    )
+    await posted.remove_posted(ORG, "reviews", _UUID, ch=ch)
 
 
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1132,13 +1192,22 @@ async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The grants `collection.create` reads to find another holder of the name, and the
-    member count `namespace.inventory` takes over a collection's lineage; `grants.list`
-    reads through its handler."""
+    """The grants `collection.create` reads to find another holder of the name, the
+    member count `namespace.inventory` takes over a collection's lineage, and the requests
+    `grants.pending_for_me` reads, here an org admin's second window under a claim;
+    `grants.list` reads through its handler."""
     from server.identity.store import grants as grants_repo
 
     await grants_repo.list_active(ORG, NS, ch=ch)
     await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
+    await grants_repo.pending_to_decide(
+        ORG,
+        ["alice", "alice@x.io"],
+        without_admin=True,
+        claim=[NS],
+        after=(1_700_000_000, NS, "bob"),
+        ch=ch,
+    )
 
 
 async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1310,6 +1379,14 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The model step's reads: the proposals a model may be sent, then their cut text.
     await store.opinion_rows(ORG, NS, limit=20, ch=ch)
     await store.opinion_texts(ORG, NS, [{"id": pin, "version": 1}], chars=2000, ch=ch)
+
+
+async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A namespace's open reports: the count by kind, then the targets they are about."""
+    from server.knowledge.store import reports as store
+
+    await store.open_counts(ORG, NS, ch=ch)
+    await store.open_on_targets(ORG, NS, 20, ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1495,6 +1572,47 @@ async def _recent_search_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
         await answered_before(query, [(NS, "policies/returns.md")], ch=ch)
 
 
+def _ranked_lexical_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The ranking's answer: a full window of one score, so the leg also orders the
+    tie group and reads the page's rows."""
+    key = {"namespace": NS, "source_uri": "policies/refunds.md", "doc_version": 2}
+    if "lexical_bits" in sql:
+        return [
+            {**key, "chunk_idx": i, "lexical": 1.0, "lexical_bits": 7}
+            for i in range(params["window"])
+        ]
+    if "{bits:UInt64}" in sql:
+        return [{**key, "chunk_idx": 0, "distance": 0.5}]
+    return []
+
+
+async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The three statements of knowledge.search's ranked lexical leg (the ranking, the
+    one that orders a tie group at the page's cut and the row read at the page's keys),
+    bare and narrowed by every tag, by the time Loom wrote the chunk and by the
+    document's date."""
+    from server.knowledge.app import lexical_leg
+    from server.knowledge.app.search import HybridSearchQuery
+
+    at = _DT.replace(tzinfo=None)
+    f = c["filtered"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tags=["team"] if f else [],
+        tags_every=f,
+        since_seconds=3600 if f else None,
+        dated=DateRange(at, at) if f else None,
+        tokens=["refund"],
+        idfs=[1.0],
+        avgdl=10.0,
+    )
+    await lexical_leg.rank(query, ch=ch)
+
+
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
     and the read that says which origin runs still exist."""
@@ -1560,6 +1678,15 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "handlers.category_guard",
+            "server.identity.app.namespace_catalog",
+            _category_guard,
+            {},
+            rows=_HANDLER_ROWS,
+        )
+    )
+    out.append(
+        Case(
             "memory_proposals",
             "server.memory.store.proposals",
             _proposals,
@@ -1597,6 +1724,15 @@ def cases() -> list[Case]:
             {"filtered": (False, True), "paged": (False, True)},
         )
     )
+    out.append(
+        Case(
+            "knowledge_search.ranked_lexical_leg",
+            "server.knowledge.store.lexical",
+            _ranked_lexical_leg,
+            {"filtered": (False, True)},
+            rows=_ranked_lexical_rows,
+        )
+    )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
     out.append(
         Case(
@@ -1613,6 +1749,14 @@ def cases() -> list[Case]:
             "budget_warnings.events",
             "server.tasks.store.budget_notifications",
             _budget_warning_events,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "namespace_reminder.statements",
+            "server.memory.store.reminders",
+            _reminder_statements,
             {},
         )
     )
@@ -1641,6 +1785,16 @@ def cases() -> list[Case]:
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
+    out.append(
+        Case(
+            "report_counts",
+            "server.knowledge.store.reports",
+            _report_reads,
+            {},
+            # The count is an aggregate that unpacks exactly one row.
+            rows=lambda sql, params: [{}],
+        )
+    )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
     out.append(
         Case(
@@ -1757,6 +1911,7 @@ def cases() -> list[Case]:
                 }
             ),
         ),
+        Case("vector_index", "server.knowledge.store.vector_index", _vector_index, {}),
         Case(
             "knowledge_revision_heads",
             "server.knowledge.store.documents",

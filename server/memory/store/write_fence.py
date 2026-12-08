@@ -11,7 +11,8 @@ from typing import Any
 from server.core import lease_writes
 from server.core.ch import write_limit_s
 from server.core.repo_base import _CHClient
-from server.memory.domain.proposal_review import enforce_review
+from server.memory.domain.admission import admit
+from server.memory.store import suite_gate
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, memory_head_state
@@ -53,13 +54,15 @@ async def checked_write(
             [lease_name(key) for key in keys] + refusals.fence_names(rows, forgetting=refuse_values)
         )
     )
+    # Before the fences: no fence is held across the read of the suites.
+    required = await suite_gate.read(rows)
     async with lease_writes.fenced_many(
         names, ch=_lease_client(ch), wait_s=_admission_wait_s()
     ) as mark:
         current = await memory_rows_by_identity_keys(
             list(keys), ch=ch, sequential=True, include_tombstoned=True
         )
-        enforce_review(rows, current)
+        admit(rows, current, suite=required)
         if expected_heads is not None:
             # Clock skew lets independent writers choose the same head+2 version.
             if any(

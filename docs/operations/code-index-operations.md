@@ -252,8 +252,9 @@ Who can read an index is governed by the namespace's join policy and grants ([to
 grants](../guides/tokens-and-grants.md)). `LOOM_CODE_ORG_READABLE=true` lets
 authenticated org members read standard code namespaces without a grant; the default is
 off. Restricted namespaces still need a token naming the namespace and a live direct
-grant, except for a platform administrator's own unscoped authority; see [restricted
-namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
+grant, except for a token that wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)); see
+[restricted namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 
 ## First index
 
@@ -482,15 +483,20 @@ index does.
 | Python     | `python`        | `LOOM_CODE_SCIP_PY_DELTA_ENABLED`                             | scip-python (in the image)                                                                                          |
 | Go         | `go`            | `LOOM_CODE_SCIP_GO_DELTA_ENABLED`                             | Go and scip-go (in the image)                                                                                       |
 
-An entry that names no `scip_producer` gets every tier whose build file its tree
-carries: `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or
-`package.json` at the root for TypeScript; a root `CMakeLists.txt` for C/C++;
-`pyproject.toml`, `setup.py` or `requirements.txt` at the root for Python.
-`code.index_status` lists them as `compiler_candidates`. Name the producer where a build
-file is incidental, such as a C++ repository whose `pyproject.toml` only serves its test
-tooling; `scip_extra_producers` adds tiers beside a named one. Each tier works in its own
-tree: the named producer (C/C++ when the entry names none) in `scip_checkout_dir`, every
-other one in `<scip_checkout_dir>.<producer>`.
+An entry that names no `scip_producer` gets every tier whose build file its tree carries:
+`go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the
+root for TypeScript; a root `CMakeLists.txt` for C/C++; `pyproject.toml`, `setup.py` or
+`requirements.txt` at the root for Python. `code.index_status` lists them as
+`compiler_candidates`. Name the producer where a build file is incidental, such as a C++
+repository whose `pyproject.toml` only serves its test tooling. Add tiers beside a named
+producer with `scip_extra_producers`. A tier the tree's build files identify, that the entry
+does not select and that has no watermark, is noted in `quality_warnings` with how to select
+it, and keeps that note when it is left out on purpose. A repository added from the
+dashboard keeps the producer it was added with and has no `scip_extra_producers`, so its
+note says that selecting the tiers means removing the repository, which purges its index,
+and adding it again with no producer. Each tier works in its own tree: the named producer
+(C/C++ when the entry names none) in `scip_checkout_dir`, every other one in
+`<scip_checkout_dir>.<producer>`.
 
 All the workers are enabled by default, and the Docker image carries every indexer:
 scip-python, scip-typescript, scip-go, and for C/C++ clang 22, lld, CMake, ninja and

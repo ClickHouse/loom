@@ -28,8 +28,13 @@ EXEMPT: dict[str, str] = {
     "loom.namespaces": "the registry row, which every path reads before the check",
     "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
     "loom.analysis_canary": "the analysis probe's one row, at org '' and namespace '', a scope no tenant uses",
+    "loom.instance_transfers": "a platform admin's transfer ledger, keyed by id; its namespaces name what an export copies",
     # derived
     "loom.chunk_supersessions": _DERIVED,
+    "loom.chunk_vector_state": (
+        "the method, reset requests and build state of the name's document vector index; "
+        "no content, and an index is built only from the name's own chunks"
+    ),
     "loom.chunk_term_freq": _DERIVED,
     "loom.memory_term_freq": _DERIVED,
     "loom.memory_doc_stats": _DERIVED,

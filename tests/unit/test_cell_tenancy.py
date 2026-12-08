@@ -16,11 +16,14 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from server.auth import tenancy
+from server.auth import scim, tenancy
 from server.auth.jwt import AuthInfo
 from server.core import cell, cell_router, errors
 from server.operations.base import Role
 from server.settings import settings
+
+# The SCIM deactivation read, which conftest stands in for in every test.
+_SCIM_DEACTIVATED = scim.deactivated
 
 
 def _auth(org: str, *roles: Role) -> AuthInfo:
@@ -358,6 +361,507 @@ def test_admit_org_refuses_a_foreign_org_before_the_tenancy_check(
     assert checked == ["acme"]
 
 
+async def _acted_for_refused(auth: Any, org: Any) -> None:
+    from server.auth.authz import ActedForRefused
+
+    raise ActedForRefused("the subject is deprovisioned")
+
+
+@pytest.mark.parametrize(
+    ("mode", "org"),
+    [("enforced", "placed-elsewhere"), ("recording", "new"), ("enforced", "-"), ("enforced", "*")],
+)
+def test_admit_org_refuses_a_subject_the_gate_refuses_before_the_cells_check(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, mode: str, org: str
+) -> None:
+    """A platform admin the op gate refuses in an org (`check_acted_for`) is refused there by
+    the admin routes too, before the cell's check: it learns nothing of where the org is
+    placed, and records nothing for it."""
+    from fastapi import HTTPException
+
+    from server.auth import authz
+    from server.insights.app.admin_routes import admit_org
+
+    cell_pg.mode = mode
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
+    monkeypatch.setattr(authz, "check_acted_for", _acted_for_refused)
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(admit_org(admin, org, "mint a token for"))
+    assert refused.value.status_code == 403
+    assert refused.value.detail["code"] == "AUTH_INSUFFICIENT"
+    assert "us-1" not in str(refused.value.detail)
+    assert calls == [] and cell_pg.writes == []
+
+
+@pytest.mark.parametrize(("org", "acted_in"), [("", None), ("-", None), ("*", "*")])
+def test_admit_org_checks_a_body_org_the_cell_does_not_check(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, org: str, acted_in: str | None
+) -> None:
+    """A body naming no org ("" or "-") is checked with no org, which `check_acted_for`
+    scopes to the token's own (`auth.org`), and `*` in `*`; the cell checks neither."""
+    from server.auth import authz
+    from server.insights.app.admin_routes import admit_org
+
+    seen: list[str | None] = []
+
+    async def _acted_for(auth: Any, org: Any) -> None:
+        seen.append(org)
+
+    monkeypatch.setattr(authz, "check_acted_for", _acted_for)
+    calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
+    asyncio.run(admit_org(_auth("ops", Role.PLATFORM_ADMIN), org, "mint a token for"))
+    assert seen == [acted_in]
+    assert calls == [] and cell_pg.writes == []
+
+
+def test_an_allowed_rate_limit_is_written_after_the_cells_check(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform admin's org limit checks the subject, then the cell with the admin as the
+    principal, then writes the override; for another cell's org nothing is written."""
+    from unittest.mock import MagicMock
+
+    from server.auth import authz
+    from server.core import ratelimit, runtime_overrides
+    from server.insights.app import admin_routes
+
+    order: list[tuple[str, Any]] = []
+
+    async def _acted_for(auth: Any, org: Any) -> None:
+        order.append(("acted_for", org))
+
+    ensure_held = tenancy.ensure_held
+
+    async def _held(org: Any, auth: Any) -> None:
+        order.append(("cell", (org, auth)))
+        await ensure_held(org, auth)
+
+    async def _put(kind: str, key: tuple[str, ...], value: Any, **_kw: Any) -> None:
+        order.append(("put", (kind, key, value)))
+
+    monkeypatch.setattr(authz, "check_acted_for", _acted_for)
+    monkeypatch.setattr(tenancy, "ensure_held", _held)
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    monkeypatch.setattr(runtime_overrides, "put", _put)
+    monkeypatch.setattr(ratelimit, "get_limiter", MagicMock())
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    body = {"op_class": "read", "capacity": 1, "rate": 1}
+    limit = admin_routes.RatelimitSetInput(org="held", **body)
+    assert asyncio.run(admin_routes.admin_ratelimit_set(limit, admin)).ok
+    assert order == [
+        ("acted_for", "held"),
+        ("cell", ("held", admin)),
+        ("put", (runtime_overrides.RATELIMIT_ORG, ("held", "read"), {"capacity": 1, "rate": 1})),
+    ]
+    elsewhere = admin_routes.RatelimitSetInput(org="placed-elsewhere", **body)
+    with pytest.raises(errors.WrongCellError):
+        asyncio.run(admin_routes.admin_ratelimit_set(elsewhere, admin))
+    # A padded org is the org the override would be keyed by: checked as sent, which this
+    # cell does not hold.
+    monkeypatch.setattr(cell, "is_first", lambda: False)
+    padded = admin_routes.RatelimitSetInput(org=" held", **body)
+    with pytest.raises(errors.WrongCellError):
+        asyncio.run(admin_routes.admin_ratelimit_set(padded, admin))
+    assert order[-1] == ("cell", (" held", admin))
+    assert [step for step, _ in order].count("put") == 1
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_a_rate_limit_for_a_configured_org_not_placed_yet_is_refused_as_any_unheld_org(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, first: bool
+) -> None:
+    """A platform admin places no org, configured or not: its rate limit for an org this
+    cell's configuration names, not placed yet in `enforced`, answers WRONG_CELL, or 503 on
+    a first cell whose directory answers `attaching`, not the 503 a call with no principal
+    gets until attach places the org. Nothing is written or placed."""
+    from unittest.mock import MagicMock
+
+    from server.auth import authz
+    from server.core import ratelimit, runtime_overrides
+    from server.insights.app import admin_routes
+
+    monkeypatch.setattr(settings, "oidc_jit_org", "acme-jit")
+    monkeypatch.setattr(cell, "is_first", lambda: first)
+    monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
+    put = AsyncMock()
+    monkeypatch.setattr(runtime_overrides, "put", put)
+    monkeypatch.setattr(ratelimit, "get_limiter", MagicMock())
+    calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
+    limit = admin_routes.RatelimitSetInput(org="acme-jit", op_class="read", capacity=1, rate=1)
+    call = admin_routes.admin_ratelimit_set(limit, _auth("ops", Role.PLATFORM_ADMIN))
+    if first:
+        with pytest.raises(errors.BackendUnavailableError, match="attach in progress"):
+            asyncio.run(call)
+    else:
+        with pytest.raises(errors.WrongCellError):
+            asyncio.run(call)
+    assert put.await_count == 0 and calls == [] and cell_pg.writes == []
+
+
+# Each platform-admin route that acts in, or reads, the org its body names: its module,
+# input model and body.
+_ACCOUNTS = "server.identity.app.admin_account_routes"
+_INSIGHTS = "server.insights.app.admin_routes"
+_ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
+    "admin_audit_summary": (_INSIGHTS, "AuditSummaryInput", {"org": "beta"}),
+    "admin_budget_violations": (_INSIGHTS, "BudgetViolationsInput", {"org": "beta"}),
+    "admin_consumers": (_INSIGHTS, "ConsumersInput", {"org": "beta"}),
+    "admin_events_tail": (_INSIGHTS, "EventsTailInput", {"org": "beta"}),
+    "sso_adopt": (_ACCOUNTS, "AdoptInput", {"domain": "example.com", "org": "beta"}),
+    "sso_link": (
+        _ACCOUNTS,
+        "LinkInput",
+        {"email": "a@example.com", "org": "beta", "namespace": "ns"},
+    ),
+    "sso_unlink": (_ACCOUNTS, "EmailInput", {"email": "a@example.com", "org": "beta"}),
+    "sso_password_link": (_ACCOUNTS, "EmailInput", {"email": "a@example.com", "org": "beta"}),
+    "bots_create": (_ACCOUNTS, "BotInput", {"name": "b", "org": "beta", "namespace_roles": []}),
+    "revoke_subject": (
+        _ACCOUNTS,
+        "RevokeSubjectInput",
+        {"org": "beta", "subject": "a@example.com"},
+    ),
+    "admin_ratelimit_set": (
+        _INSIGHTS,
+        "RatelimitSetInput",
+        {"org": "beta", "op_class": "read", "capacity": 1, "rate": 1},
+    ),
+}
+
+
+class _CellChecked(Exception):
+    pass
+
+
+@pytest.mark.parametrize("route", sorted(_ADMIN_ROUTE_BODIES))
+def test_an_admin_route_refuses_a_subject_the_gate_refuses_before_the_cells_check(
+    monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    import importlib
+
+    from fastapi import HTTPException
+
+    from server.auth import authz
+
+    async def _held(org: Any, auth: Any) -> None:
+        raise _CellChecked(org)
+
+    monkeypatch.setattr(tenancy, "ensure_held", _held)
+    monkeypatch.setattr(authz, "check_acted_for", _acted_for_refused)
+    module, model, body = _ADMIN_ROUTE_BODIES[route]
+    routes = importlib.import_module(module)
+    args: list[Any] = [getattr(routes, model)(**body), _auth("ops", Role.PLATFORM_ADMIN)]
+    if route == "sso_password_link":
+        args.append(None)  # the request, read only after the checks
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(getattr(routes, route)(*args))
+    assert refused.value.status_code == 403
+    assert refused.value.detail["code"] == "AUTH_INSUFFICIENT"
+    assert "beta" in refused.value.detail["message"]
+    assert "refused" in refused.value.detail["message"]
+
+
+_ADMIN_READS = (
+    "admin_audit_summary",
+    "admin_budget_violations",
+    "admin_consumers",
+    "admin_events_tail",
+)
+
+
+@pytest.mark.parametrize("mode", ["enforced", "recording"])
+@pytest.mark.parametrize("route", _ADMIN_READS)
+def test_an_allowed_admin_read_naming_an_org_checks_its_cell_before_it_reads(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, route: str, mode: str
+) -> None:
+    """A platform admin the gate allows reads an org through the cell's check: one placed
+    elsewhere answers WRONG_CELL and nothing is read, and on a first cell in `recording`
+    whose directory answers `attaching` a new org is recorded, as its first call there
+    would record it, and the read runs."""
+    import importlib
+
+    from server.auth import authz
+    from server.insights.store import admin as admin_repo
+
+    cell_pg.mode = mode
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
+    read = AsyncMock(return_value=[])
+    for name in (
+        "audit_summary",
+        "budget_violations",
+        "consumers",
+        "consumer_outcomes",
+        "consumer_tagging",
+        "events_tail",
+    ):
+        monkeypatch.setattr(admin_repo, name, read)
+    calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
+    org = "placed-elsewhere" if mode == "enforced" else "new"
+    module, model, body = _ADMIN_ROUTE_BODIES[route]
+    routes = importlib.import_module(module)
+    call = getattr(routes, route)(
+        getattr(routes, model)(**{**body, "org": org}), _auth("ops", Role.PLATFORM_ADMIN)
+    )
+    if mode == "enforced":
+        with pytest.raises(errors.WrongCellError, match="us-1"):
+            asyncio.run(call)
+        assert read.await_count == 0 and cell_pg.writes == []
+    else:
+        asyncio.run(call)
+        assert read.await_count > 0 and cell_pg.writes == ["new"]
+    assert calls == []
+
+
+def _acted_for_refused_in(monkeypatch: pytest.MonkeyPatch, refused_in: str) -> list[Any]:
+    """The orgs `check_acted_for` is asked, refusing `refused_in`; every cell check passes."""
+    from server.auth import authz
+
+    asked: list[Any] = []
+
+    async def _acted_for(auth: Any, org: Any) -> None:
+        asked.append(org)
+        if org == refused_in:
+            await _acted_for_refused(auth, org)
+
+    async def _held(org: Any, auth: Any) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "check_acted_for", _acted_for)
+    monkeypatch.setattr(tenancy, "ensure_held", _held)
+    return asked
+
+
+def _refused_or_run(call: Any, refused: bool) -> Any:
+    from fastapi import HTTPException
+
+    if not refused:
+        return asyncio.run(call)
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(call)
+    assert e.value.status_code == 403 and "refused" in e.value.detail["message"]
+    return None
+
+
+# An SSO account route naming no org acts in every org that holds the email's accounts.
+@pytest.mark.parametrize("refused", [True, False])
+def test_an_sso_unlink_naming_no_org_checks_each_org_it_unlinks_in(
+    monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    from server.auth import sso_links
+    from server.identity.app import admin_account_routes as routes
+    from server.observability import audit
+
+    asked = _acted_for_refused_in(monkeypatch, "beta" if refused else "")
+    monkeypatch.setattr(
+        sso_links, "linked", AsyncMock(return_value=[("acme", "lee"), ("beta", "lee-b")])
+    )
+    unlinked = AsyncMock()
+    monkeypatch.setattr(sso_links, "unlink", unlinked)
+    monkeypatch.setattr(audit, "emit", AsyncMock())
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    out = _refused_or_run(routes.sso_unlink(routes.EmailInput(email="lee@acme.io"), admin), refused)
+    assert asked == [None, "acme", "beta"]
+    assert unlinked.await_count == (0 if refused else 1)
+    if not refused:
+        assert [a["org"] for a in out["unlinked"]] == ["acme", "beta"]
+
+
+@pytest.mark.parametrize("orgs", [["beta"], ["acme", "beta"]])
+@pytest.mark.parametrize("refused", [True, False])
+def test_an_sso_password_link_naming_no_org_checks_the_org_it_links(
+    monkeypatch: pytest.MonkeyPatch, refused: bool, orgs: list[str]
+) -> None:
+    """Each org of the email's accounts is admitted before the code is made, and before
+    the refusal of accounts in several orgs names them."""
+    from fastapi import HTTPException
+
+    from server.identity.app import admin_account_routes as routes
+    from server.identity.app import password_link as links
+
+    asked = _acted_for_refused_in(monkeypatch, "beta" if refused else "")
+    accounts = [{"org": org, "namespace": f"lee-{org}"} for org in orgs]
+    monkeypatch.setattr(links, "sso_accounts", AsyncMock(return_value=accounts))
+    made = AsyncMock(return_value="the-code")
+    monkeypatch.setattr(links, "make_link", made)
+    monkeypatch.setattr(routes.oauth.settings, "oauth_issuer", "https://loom.example")
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    call = routes.sso_password_link(routes.EmailInput(email="lee@acme.io"), admin, None)  # type: ignore[arg-type]
+    if refused or len(orgs) == 1:
+        out = _refused_or_run(call, refused)
+    else:
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(call)
+        assert e.value.status_code == 422 and "name the org" in e.value.detail["message"]
+        out = None
+    assert asked == [None, *orgs]
+    assert made.await_count == (1 if out else 0)
+    if out:
+        assert out["namespaces"] == ["lee-beta"]
+
+
+@pytest.mark.parametrize("apply", [True, False])
+@pytest.mark.parametrize("refused", [True, False])
+def test_an_sso_adopt_naming_no_org_checks_each_org_of_its_plan(
+    monkeypatch: pytest.MonkeyPatch, refused: bool, apply: bool
+) -> None:
+    from server.identity.app import account_admin
+    from server.identity.app import admin_account_routes as routes
+
+    asked = _acted_for_refused_in(monkeypatch, "beta" if refused else "")
+    plan = [
+        {"email": "lee@acme.io", "org": "beta", "namespace": "lee-b", "skip": ""},
+        {"email": "kim@acme.io", "org": "acme", "namespace": "kim", "skip": ""},
+    ]
+    monkeypatch.setattr(account_admin, "adopt_plan", AsyncMock(return_value=plan))
+    adopted = AsyncMock(return_value=2)
+    monkeypatch.setattr(account_admin, "adopt", adopted)
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    body = routes.AdoptInput(domain="acme.io", apply=apply)
+    out = _refused_or_run(routes.sso_adopt(body, admin), refused)
+    assert asked == [None, "acme", "beta"]
+    assert adopted.await_count == (1 if apply and not refused else 0)
+    if not refused:
+        assert out["accounts"] == plan
+
+
+@pytest.mark.parametrize("mode", ["enforced", "recording"])
+def test_an_sso_unlink_naming_no_org_checks_each_orgs_cell_as_naming_it_would(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """With no org named, each org of the email's accounts goes through the real cell check
+    with the admin as the principal: an org placed elsewhere answers WRONG_CELL and nothing
+    is unlinked, and on a first cell in `recording` whose directory answers `attaching` a
+    new org is recorded and the unlink runs."""
+    from server.auth import authz, sso_links
+    from server.identity.app import admin_account_routes as routes
+    from server.observability import audit
+
+    cell_pg.mode = mode
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
+    monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
+    other = "placed-elsewhere" if mode == "enforced" else "new"
+    accounts = [("held", "lee"), (other, "lee-b")]
+    monkeypatch.setattr(sso_links, "linked", AsyncMock(return_value=accounts))
+    unlinked = AsyncMock()
+    monkeypatch.setattr(sso_links, "unlink", unlinked)
+    monkeypatch.setattr(audit, "emit", AsyncMock(return_value=""))
+    call = routes.sso_unlink(
+        routes.EmailInput(email="lee@acme.io"), _auth("ops", Role.PLATFORM_ADMIN)
+    )
+    if mode == "enforced":
+        with pytest.raises(errors.WrongCellError):
+            asyncio.run(call)
+        assert unlinked.await_count == 0 and cell_pg.writes == []
+    else:
+        assert asyncio.run(call) == {
+            "unlinked": [{"org": org, "namespace": ns} for org, ns in accounts]
+        }
+        assert unlinked.await_count == 1 and cell_pg.writes == ["new"]
+    assert calls == []
+
+
+@pytest.mark.parametrize("refused", [True, False])
+def test_a_bot_route_checks_the_org_of_the_bot_it_changes(
+    monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    """`bots.disable` and `bots.provision_agent` name a bot, not an org: the org its row
+    names is checked once the bot is read, before it is disabled or an agent's namespace
+    is made there."""
+    from server.auth import agents, machines, revocation
+    from server.identity.app import account_admin
+    from server.identity.app import admin_account_routes as routes
+
+    asked = _acted_for_refused_in(monkeypatch, "beta" if refused else "")
+    bot = {"name": "fleet", "org": "beta", "agent_claim": "sub", "active": 1}
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=bot))
+    saved = AsyncMock()
+    monkeypatch.setattr(machines, "save", saved)
+    made = AsyncMock(return_value="fleet-a1")
+    monkeypatch.setattr(agents, "ensure_namespace", made)
+    monkeypatch.setattr(account_admin, "end_tokens", AsyncMock())
+    monkeypatch.setattr(revocation, "wait_out", AsyncMock())
+    monkeypatch.setattr(account_admin.audit, "emit", AsyncMock(return_value=""))
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    disable = routes.bots_disable(routes.NameInput(name="fleet"), admin)
+    agent = routes.ProvisionAgentInput(name="fleet", agent="a1")
+    out = [_refused_or_run(disable, refused)]
+    out.append(_refused_or_run(routes.bots_provision_agent(agent, admin), refused))
+    assert asked == ["beta", "beta"]
+    assert saved.await_count == made.await_count == (0 if refused else 1)
+    if not refused:
+        subject = agents.subject("fleet", "a1")
+        assert out == [
+            {"disabled": True},
+            {"org": "beta", "namespace": "fleet-a1", "subject": subject},
+        ]
+
+
+@pytest.mark.parametrize("org", ["placed-elsewhere", "held"])
+def test_a_task_watch_for_a_subject_the_gate_refuses_is_refused_before_the_cells_check(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, org: str
+) -> None:
+    """`GET /v1/task/watch` checks the subject the token acts for, then the org's cell, as
+    the op gate does: a refused subject learns nothing of where the org is placed, and
+    gets no stream of the tasks it posted in an org this cell holds. The caller acts in
+    another org than its token's, where authentication did not check its subject."""
+    from fastapi import HTTPException
+
+    from server.auth import authz
+    from server.auth.context import set_current_auth
+    from server.tasks.app import watch_routes
+
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    monkeypatch.setattr(authz, "check_acted_for", _acted_for_refused)
+    token = _auth("ops", Role.PLATFORM_ADMIN)
+
+    async def _watch_posted() -> Any:
+        set_current_auth(token)
+        return await watch_routes._resolve_key(org, "", True, "", token)
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(_watch_posted())
+    assert refused.value.status_code == 403
+    assert refused.value.detail["code"] == "AUTH_INSUFFICIENT"
+    assert "us-1" not in str(refused.value.detail)
+    assert "the subject this token acts for is refused" in refused.value.detail["message"]
+    assert cell_pg.writes == []
+
+
+def test_an_allowed_task_watch_on_a_cell_reaches_its_stream(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform admin's watch of its posted tasks in an org this cell holds passes both
+    checks and is keyed in that org."""
+    from server.auth.context import set_current_auth
+    from server.tasks.app import wakeups as task_wakeups
+    from server.tasks.app import watch_routes
+
+    token = _auth("ops", Role.PLATFORM_ADMIN)
+
+    async def _watch_posted() -> Any:
+        set_current_auth(token)
+        return await watch_routes._resolve_key("held", "", True, "", token)
+
+    assert asyncio.run(_watch_posted()) == (task_wakeups.poster_key("held", "alice"), None, "alice")
+
+
+def test_a_task_watch_of_another_orgs_token_says_so() -> None:
+    from fastapi import HTTPException
+
+    from server.tasks.app import watch_routes
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(watch_routes._resolve_key("beta", "", True, "", _auth("acme")))
+    assert refused.value.status_code == 403
+    assert (
+        refused.value.detail["message"] == "cannot watch org 'beta': the token is for another org"
+    )
+
+
 @pytest.mark.asyncio
 async def test_the_middleware_checks_a_raw_routes_token_org(
     monkeypatch: pytest.MonkeyPatch,
@@ -391,8 +895,12 @@ async def test_the_middleware_checks_a_raw_routes_token_org(
 
 # Every route outside the op registry, and how the org it acts in is checked:
 #   "token": it acts only in the verified token's own org, which the middleware checks;
-#   "named": its request names the org, and its module checks that org itself
-#            (check_authorized, admit_org, ensure_held or a fail-closed is_held);
+#   "named": its request names the org, or a row it names does (a bot's, an SSO
+#            account's), and its module checks that org itself through a check that
+#            runs the gate's order (check_authorized, admit_org or acted_for_and_held)
+#            and calls no cell check of its own, or, on a route with no verified
+#            principal (`_NO_PRINCIPAL`), with the cell check alone (ensure_held with
+#            none, or a fail-closed is_held);
 #   anything else: why it acts in no org.
 _ORG_FREE_MODULES = {
     "server.identity.app.dashboard_routes": "the dashboard's pages and assets: no data",
@@ -425,13 +933,13 @@ ROUTES: dict[str, str] = {
     "/scim/v2/Groups/{group_id} PUT": "token",
     "/v1/.well-known/jwks.json GET": "this cell's public keys",
     "/v1/.well-known/openid-configuration GET": "discovery document: no data",
-    "/v1/admin/audit.summary POST": "a platform admin's read: an org the cell does not hold has no rows",
+    "/v1/admin/audit.summary POST": "named",
     "/v1/admin/bots.create POST": "named",
-    "/v1/admin/bots.disable POST": "a bot of this cell, by name",
+    "/v1/admin/bots.disable POST": "named",
     "/v1/admin/bots.list POST": "lists this cell's bots",
-    "/v1/admin/bots.provision_agent POST": "a bot of this cell, by name",
+    "/v1/admin/bots.provision_agent POST": "named",
     "/v1/admin/budget.set POST": "a per-cell budget setting row, not tenant data",
-    "/v1/admin/budget.violations POST": "a platform admin's read: an org the cell does not hold has no rows",
+    "/v1/admin/budget.violations POST": "named",
     "/v1/admin/cell.capabilities POST": "the verified cell's administration contract, not tenant data",
     "/v1/admin/cell.bot_identity POST": "the calling bot's own public identity, not tenant data",
     "/v1/admin/cell.settings_list POST": "the cell's non-secret runtime settings",
@@ -446,8 +954,8 @@ ROUTES: dict[str, str] = {
     "/v1/admin/cell.blacklist_global_add POST": "one global policy row with fixed wildcard scope",
     "/v1/admin/cell.blacklist_global_list POST": "the cell's exact global policy rows",
     "/v1/admin/claim_release POST": "named",
-    "/v1/admin/consumers POST": "a platform admin's read: an org the cell does not hold has no rows",
-    "/v1/admin/events.tail POST": "a platform admin's read: an org the cell does not hold has no rows",
+    "/v1/admin/consumers POST": "named",
+    "/v1/admin/events.tail POST": "named",
     "/v1/admin/fleet.cost POST": "the cell's own fleet cost",
     "/v1/admin/models GET": "the cell's model configuration",
     "/v1/admin/models POST": "the cell's model configuration",
@@ -495,7 +1003,25 @@ ROUTES: dict[str, str] = {
 # SCIM's user routes, mounted only with SCIM on: the accounts are this cell's, in the
 # org it was attached with (`oidc_jit_org`, placed at attach).
 SCIM_USERS = "server.auth.scim_routes"
-_CHECKS = {"check_authorized", "admit_org", "ensure_held", "is_held"}
+# A route that verifies a bearer checks the subject it acts for before the org's cell.
+_GATE_CHECKS = {"acted_for_and_held", "check_authorized", "admit_org"}
+_CELL_CHECKS = {"ensure_held", "is_held"}
+# The "named" routes with no verified principal, which check the org's cell alone.
+_NO_PRINCIPAL = {
+    "/hooks/knowledge/{namespace}/{source_id}/{generation} POST": "a push signed by the source's secret",
+    "/oauth/agent-claim POST": "an agent claim proven by its one-time code",
+    "/v1/auth/agent-signup POST": "a sign-up: the account does not exist yet",
+    "/v1/auth/self-signup POST": "a sign-up: the account does not exist yet",
+    "/v1/connect/{kind}/callback GET": "the provider's redirect, bound by its state and cookie",
+}
+# The "named" platform-admin reads that, with no org named, read every org this cell
+# holds rows of, checking the subject the token acts for in none of them.
+_EVERY_ORG_UNNAMED = {
+    "/v1/admin/audit.summary POST": "every org's audit counts, no subject check per org",
+    "/v1/admin/budget.violations POST": "every org's budget violations, no subject check per org",
+    "/v1/admin/consumers POST": "every org's consumer aggregates, no subject check per org",
+    "/v1/admin/events.tail POST": "every org's recent events, no subject check per org",
+}
 
 
 def _routes(routes: list[Any], prefix: str = "") -> list[tuple[str, str]]:
@@ -548,16 +1074,16 @@ def _calls(fn: Any) -> set[str]:
     return out
 
 
-def _checks(endpoint: Any) -> bool:
+def _checks(endpoint: Any, checks: set[str]) -> bool:
     """Whether a route's handler, or a function of its module it calls, calls a check."""
     called = _calls(endpoint)
-    if called & _CHECKS:
+    if called & checks:
         return True
     module = sys.modules[endpoint.__module__]
     for name in called:
         fn = getattr(module, name, None)
         if callable(fn) and getattr(fn, "__module__", "") == module.__name__:
-            if _calls(fn) & _CHECKS:
+            if _calls(fn) & checks:
                 return True
     return False
 
@@ -583,9 +1109,42 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
         key for key in ROUTES if acts_in_token_org(key.split(" ")[0]) != (ROUTES[key] == "token")
     )
     assert not drift, f"the middleware and the census disagree on: {drift}"
+    named = {key for key, how in ROUTES.items() if how == "named"}
+    assert not set(_NO_PRINCIPAL) - named, f"not named routes: {set(_NO_PRINCIPAL) - named}"
+    assert not set(_EVERY_ORG_UNNAMED) - named, f"not named: {set(_EVERY_ORG_UNNAMED) - named}"
     endpoints = {key: ep for key, ep in _endpoints(app.routes)}
-    missing = [key for key, how in ROUTES.items() if how == "named" and not _checks(endpoints[key])]
-    assert not missing, f"these routes name an org but check none: {missing}"
+    gated = sorted(named - set(_NO_PRINCIPAL))
+    missing = [key for key in sorted(_NO_PRINCIPAL) if not _checks(endpoints[key], _CELL_CHECKS)]
+    missing += [key for key in gated if not _checks(endpoints[key], _GATE_CHECKS)]
+    assert not missing, (
+        f"these routes name an org but call none of {sorted(_GATE_CHECKS)} (with no "
+        f"principal, {sorted(_CELL_CHECKS)}): {missing}"
+    )
+    # The cell check, called beside a gate check, could run before the subject check.
+    bare = [key for key in gated if _checks(endpoints[key], _CELL_CHECKS)]
+    assert not bare, (
+        f"these routes call {sorted(_CELL_CHECKS)} themselves, not through "
+        f"{sorted(_GATE_CHECKS)}: {bare}"
+    )
+
+
+def test_the_transports_check_the_cell_only_after_the_subject() -> None:
+    """The transports (the op gate, MCP's pre-checks, the tenancy middleware) check a
+    verified call's cell only through `acted_for_and_held`, never `ensure_held` itself,
+    so the subject the token acts for is always checked first."""
+    import ast
+    from pathlib import Path
+
+    import server.transport
+
+    bare = [
+        f"{path.name}:{n.lineno}"
+        for path in sorted(Path(server.transport.__file__).parent.rglob("*.py"))
+        for n in ast.walk(ast.parse(path.read_text()))
+        if isinstance(n, ast.Call)
+        and (getattr(n.func, "id", None) or getattr(n.func, "attr", None)) == "ensure_held"
+    ]
+    assert not bare, f"these transport lines call ensure_held, not acted_for_and_held: {bare}"
 
 
 def test_every_route_is_tenancy_checked_or_org_free() -> None:
@@ -739,6 +1298,7 @@ ORG_FIELDS = {
     "memory.copy_to.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "memory.cross_promote.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "procedure.fork.from_org": "the source row's scope through check_authorized (row_in_scope)",
+    "instance.export.orgs": "a platform admin's; handle_export refuses an org is_held denies",
 }
 
 
@@ -1191,6 +1751,216 @@ def test_the_mcp_pre_checks_refusal_row_names_no_tenant(monkeypatch: pytest.Monk
     (row,) = rows
     assert (row.org, row.namespace, row.agent, row.subject, row.args) == ("-", "-", "-", "", {})
     assert row.error_code == "WRONG_CELL"
+
+
+@pytest.mark.parametrize(
+    ("mode", "org"),
+    [("enforced", "placed-elsewhere"), ("enforced", "new"), ("recording", "new")],
+)
+def test_the_mcp_pre_check_refuses_a_subject_the_gate_refuses_before_the_cells_check(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, mode: str, org: str
+) -> None:
+    """A token whose subject the gate refuses (revoked, deprovisioned) gets the gate's
+    refusal over MCP, as over HTTP: it learns nothing of where its org is placed, and
+    places or records nothing for it."""
+    from server.auth import authz
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+
+    cell_pg.mode = mode
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
+    ledgered: list[str] = []
+
+    async def _refused(auth: Any, org: Any) -> None:
+        raise authz.ActedForRefused("the subject is deprovisioned")
+
+    monkeypatch.setattr(authz, "check_acted_for", _refused)
+    monkeypatch.setattr(
+        mcp_call, "emit_token_refusal", lambda *_a, **k: ledgered.append(k["error_code"])
+    )
+    op = OPERATIONS_BY_NAME["memory.set"]
+    answer = asyncio.run(mcp_call._another_cells_org(1, op, {"memory_key": "k"}, _auth(org)))
+    assert answer is not None
+    result = answer["result"]
+    assert result["isError"] is True
+    assert result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert "us-1" not in str(result)
+    assert calls == [] and cell_pg.writes == [] and ledgered == ["AUTH_INSUFFICIENT"]
+
+
+def _pre_check_rows(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, bool]]:
+    """The refusal rows `_another_cells_org` writes, as (code, org, server fault). The
+    sign-up org is `placed-elsewhere`, which `us-1` holds."""
+    from server.auth import authz
+    from server.transport import mcp_call
+
+    monkeypatch.setattr(settings, "self_signup_org", "placed-elsewhere")
+    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    monkeypatch.setattr(authz, "_ENDED", {})
+    rows: list[tuple[str, str, bool]] = []
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda *_a, **k: rows.append((k["error_code"], k["org"], k.get("server_fault", False))),
+    )
+    return rows
+
+
+def _pre_check(
+    token: AuthInfo, args: dict[str, Any], op_name: str = "memory.set"
+) -> dict[str, Any] | None:
+    """`_another_cells_org`'s answer to a call of the op named `op_name`."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+
+    op = OPERATIONS_BY_NAME[op_name]
+    return asyncio.run(mcp_call._another_cells_org(1, op, args, token))
+
+
+def _scim_users(monkeypatch: pytest.MonkeyPatch, answer: Any) -> Any:
+    """The real SCIM deactivation read over a fake `loom.scim_users` answering `answer`."""
+    from tests.unit.ch_fake import RecordingCH
+
+    monkeypatch.setattr(scim, "deactivated", _SCIM_DEACTIVATED)
+    return RecordingCH().on("FROM loom.scim_users", answer).install(monkeypatch, "server.auth.scim")
+
+
+def _person(org: str) -> AuthInfo:
+    """A token whose subject is an email, which the SCIM deactivation read checks."""
+    from dataclasses import replace
+
+    return replace(_auth(org), subject="alice@example.com")
+
+
+def test_the_mcp_pre_check_checks_an_org_wide_tokens_sign_up_org(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org-wide token's call naming no org acts in the sign-up org its defaults fill in,
+    so on a cell that does not hold that org it answers WRONG_CELL before the defaults are
+    read, on every toolset, as the middleware answers on the routes that fall back to it.
+    So does one naming the sign-up org; a call naming another org is the gate's."""
+    rows = _pre_check_rows(monkeypatch)
+    for args in ({"memory_key": "k"}, {"memory_key": "k", "org": "placed-elsewhere"}):
+        answer = _pre_check(_auth("*"), args)
+        assert answer is not None
+        assert answer["result"]["structuredContent"]["code"] == "WRONG_CELL"
+        assert "us-1" in str(answer)
+    assert rows == [("WRONG_CELL", "placed-elsewhere", False)] * 2
+    assert _pre_check(_auth("*"), {"memory_key": "k", "org": "held"}) is None
+    assert len(rows) == 2
+
+
+@pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])
+def test_the_mcp_pre_check_checks_the_org_a_tracker_call_acts_in(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, token_org: str
+) -> None:
+    """A tracker call naming no org acts in the caller's org, which its defaults fill in
+    (`_fill_identity_defaults`), not the tracker plane's: that is the org checked."""
+    monkeypatch.setattr(settings, "tracker_org", "held")
+    rows = _pre_check_rows(monkeypatch)
+    args = {"namespace": "tracker-held", "numbers": [1]}
+    answer = _pre_check(_auth(token_org), args, "tracker.item")
+    assert answer is not None
+    assert answer["result"]["structuredContent"]["code"] == "WRONG_CELL"
+    assert "us-1" in str(answer)
+    assert rows == [("WRONG_CELL", "placed-elsewhere", False)]
+    assert _pre_check(_auth(token_org), {**args, "org": "held"}, "tracker.item") is None
+    assert len(rows) == 1
+
+
+@pytest.mark.parametrize("args", [{}, {"org": "acme"}])
+def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Any]
+) -> None:
+    """Over `_call_tool`, the org the pre-check resolves (and checks when it is the
+    caller's own) is the one the handler runs in."""
+    import dataclasses
+
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from tests.unit.ch_fake import RecordingCH
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(settings, "tracker_org", "acme")
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(tenancy, "_held", {"o", "acme"})
+    RecordingCH(strict=False).install(monkeypatch)
+    checked: list[str | None] = []
+    acting_org = mcp_call._acting_org
+
+    def _acting(*a: Any) -> str | None:
+        checked.append(acting_org(*a))
+        return checked[-1]
+
+    monkeypatch.setattr(mcp_call, "_acting_org", _acting)
+    op = OPERATIONS_BY_NAME["tracker.item"]
+    ran: list[str] = []
+
+    async def _handler(inp: Any) -> Any:
+        ran.append(inp.org)
+        return op.output_model(items=[], unknown=[])
+
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_handler)
+    )
+    admin = _auth("o", Role.PLATFORM_ADMIN)
+    arguments = {"namespace": "tracker-acme", "numbers": [1], **args}
+    params = {"name": op.mcp_tool_name, "arguments": arguments}
+    result = asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "tracker"))["result"]
+    assert result["isError"] is False, result
+    assert ran == checked == [args.get("org", "o")]
+
+
+@pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])
+def test_the_mcp_pre_check_refuses_a_scim_deactivated_subject_before_the_cells_check(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, token_org: str
+) -> None:
+    """The acted-for check as it runs: SCIM deactivated the subject, and another cell holds
+    the org the call acts in (the token's own, or an org-wide token's sign-up org). The
+    answer is the gate's refusal, which names no cell."""
+    ch = _scim_users(monkeypatch, [{"x": 1}])
+    rows = _pre_check_rows(monkeypatch)
+    answer = _pre_check(_person(token_org), {"memory_key": "k"})
+    assert ch.statements("FROM loom.scim_users")
+    assert answer is not None
+    assert answer["result"]["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert "us-1" not in str(answer)
+    assert rows == [("AUTH_INSUFFICIENT", "placed-elsewhere", False)]
+
+
+def test_the_mcp_pre_check_refuses_a_tracker_call_as_the_index_screen_does(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tracker call refused by the acted-for check gets the index refusal naming its
+    namespace, the answer the namespace screen gives, not the bare role refusal."""
+    _scim_users(monkeypatch, [{"x": 1}])
+    rows = _pre_check_rows(monkeypatch)
+    args = {"namespace": "tracker-acme", "numbers": [1]}
+    answer = _pre_check(_person("placed-elsewhere"), args, "tracker.item")
+    assert answer is not None
+    body = answer["result"]["structuredContent"]
+    assert (body["code"], body["namespace"]) == ("AUTH_INSUFFICIENT", "tracker-acme")
+    assert "us-1" not in str(answer)
+    assert rows == [("AUTH_INSUFFICIENT", "placed-elsewhere", False)]
+
+
+def test_the_mcp_pre_check_raises_the_acted_for_checks_503(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SCIM read that fails is the server's: raised as a 503 and counted against it,
+    never answered with the cell check's WRONG_CELL."""
+
+    def _down(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("clickhouse is down")
+
+    _scim_users(monkeypatch, _down)
+    rows = _pre_check_rows(monkeypatch)
+    with pytest.raises(errors.BackendUnavailableError) as raised:
+        _pre_check(_person("placed-elsewhere"), {"memory_key": "k"})
+    assert "us-1" not in str(raised.value)
+    assert rows == [(raised.value.code, "placed-elsewhere", True)]
 
 
 @pytest.mark.asyncio

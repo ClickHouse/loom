@@ -26,6 +26,8 @@ _DATA_TABLES = frozenset(
         "loom.categories",
         "loom.chunk_supersessions",
         "loom.chunk_term_freq",
+        "loom.chunk_vector_state",
+        "loom.chunk_vectors",
         "loom.chunks",
         "loom.code_answers",
         "loom.code_backport_gaps",

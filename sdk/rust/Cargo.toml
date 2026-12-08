@@ -16,6 +16,10 @@ blocking = ["tokio/rt"]
 name = "blocking"
 required-features = ["blocking"]
 
+[[example]]
+name = "assistant_stream_blocking"
+required-features = ["blocking"]
+
 [dependencies]
 base64 = "0.22"
 bytes = "1"
@@ -24,7 +28,11 @@ reqwest = { version = "0.12.28", default-features = false, features = [
   "rustls-tls",
   "http2",
   "blocking",
+  "stream",
 ] }
+sse-core = { version = "0.2", default-features = false, features = ["std", "stream"] }
+futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 rand = "0.8"

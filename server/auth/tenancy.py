@@ -1,8 +1,12 @@
 """The tenancy check: a cell serves only the orgs it holds (docs/architecture/cells.md,
 "The tenancy check and placement").
 
-With `LOOM_CELL` unset nothing here runs. With it set, the transports call `ensure_held`
-for the org a verified call acts in, before anything is written:
+The transports call `acted_for_and_held` for the org a verified call acts in, before
+anything is written: it checks the subject the token acts for (`authz.check_acted_for`) on
+every deployment, then the cell (`ensure_held`, which passes every org with `LOOM_CELL`
+unset). Only callers with no verified principal (the sign-ups, the agent claim, JIT
+sign-in, the CLI) call `ensure_held` alone, and `authz._check_restricted`, which runs after
+the gate's acted-for check. With `LOOM_CELL` set, `ensure_held` decides:
 
 - a principal that may not act in the org (a token of another org) is refused first,
   as the gate would refuse it, so it records, places and learns nothing;
@@ -80,12 +84,15 @@ def attributable(org: str) -> bool:
     return not settings.cell or org in ORG_FREE or org in _held
 
 
-async def is_held(org: str) -> bool:
+async def is_held(org: str, *, unread_raises: bool = False) -> bool:
     """Whether this cell holds `org`, read from its row on a cache miss, placing and
-    recording nothing; an unread row counts as not held, and a not-held answer may be up
-    to LOOM_TENANCY_MODE_CACHE_S old."""
+    recording nothing; an unread row counts as not held (with `unread_raises`, raises the
+    cell check's 503), and a not-held answer may be up to LOOM_TENANCY_MODE_CACHE_S old.
+    An org known placed elsewhere is not held, with no read: a placement never changes."""
     if not settings.cell or org in ORG_FREE or org in _held:
         return True
+    if org in _elsewhere:
+        return False
     read_at = _not_held.get(org)
     if read_at is not None and time.monotonic() - read_at < settings.tenancy_mode_cache_s:
         return False
@@ -93,7 +100,9 @@ async def is_held(org: str) -> bool:
 
     try:
         held = bool(await pg.fetchval(_HOLDS, org))
-    except Exception as e:  # noqa: BLE001 — not known held: the caller does nothing for it
+    except Exception as e:  # not known held: the caller does nothing for it, or answers 503
+        if unread_raises:
+            raise _unread(org, e) from e
         log.warning("tenancy: %s unread: %s", log_value(org), log_value(e))
         return False
     if held:
@@ -115,6 +124,30 @@ def scoped_to(auth: AuthorizationClaims | None, org: str) -> bool:
     if auth is None or auth.org != org or org in ORG_FREE:
         return False
     return not auth.has_role(Role.PLATFORM_ADMIN)
+
+
+async def acted_for_and_held(
+    org: str | None, auth: AuthorizationClaims | None, *, principal: bool = True
+) -> None:
+    """The op gate's order for a call in `org`: the subject `auth` acts for
+    (`authz.check_acted_for`), then this cell's check (`ensure_held`), so a refused subject
+    learns nothing of where the org is placed, and places or records nothing for it.
+    `principal=False` checks the cell with no principal, as for a sign-up: the org is
+    recorded or refused, never placed."""
+    from server.auth.authz import check_acted_for
+
+    await check_acted_for(auth, org)
+    await ensure_held(org, auth if principal else None)
+
+
+def refused_because(e: PermissionError) -> str:
+    """Why `acted_for_and_held` refused, for the caller, read from the refusal's kind
+    rather than its text."""
+    from server.auth.authz import ActedForRefused
+
+    if isinstance(e, ActedForRefused):
+        return "the subject this token acts for is refused there"
+    return "the token is for another org"
 
 
 async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None:

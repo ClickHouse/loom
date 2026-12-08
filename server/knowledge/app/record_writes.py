@@ -81,6 +81,16 @@ def claim(name: str) -> AbstractAsyncContextManager[bool]:
     return leases.holding(name, ttl_s=CLAIM_TTL_S, wait_s=CLAIM_WAIT_S)
 
 
+async def refuse_erased(org: str, namespace: str, started_s: int, people: set[str]) -> None:
+    """Refuse while an erasure reaching one of `people`, or the namespace, is unfinished
+    or has finished since `started_s`."""
+    from server.knowledge.app.gaps import erasure_since
+
+    reaching = {p for p in people if p and p != "-"}
+    if await erasure_since(org, namespace, started_s, reaching):
+        raise ErasureRunningError("an erasure reaching this record is running; retry after it")
+
+
 async def fenced_insert(
     row: dict[str, Any],
     started_s: int,
@@ -93,13 +103,8 @@ async def fenced_insert(
     refusing while an erasure reaching the record is unfinished or has finished since
     `started_s`. A send whose outcome is unknown keeps the fence until it settles, so an
     eraser never runs before it lands. `people`: everyone the version names and its writer."""
-    from server.knowledge.app.gaps import erasure_since
-
-    org, namespace = row["org"], row["namespace"]
-    reaching = {p for p in people if p and p != "-"}
     async with lease_writes.fenced_many([lease], wait_s=CLAIM_WAIT_S) as uncertain:
-        if await erasure_since(org, namespace, started_s, reaching):
-            raise ErasureRunningError("an erasure reaching this record is running; retry after it")
+        await refuse_erased(row["org"], row["namespace"], started_s, people)
         uncertain(True)
         await insert(row)
         uncertain(False)

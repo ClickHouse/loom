@@ -63,64 +63,64 @@ def _memory_row(
     )
 
 
-# The namespace `n`: four pending proposals, and beside them every row a listing leaves
-# out. `lesson_deploy` holds an older version with another value, so a fetch that read
-# the key and not the located version would answer the wrong text.
-_MEMORY = (
+_INSERT_MEMORY = (
     "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
     "memory_key, memory_type, value, status, sensitivity, actor, content_sha256, tags, "
     "conflict_with, created_at, version, tombstoned_at) VALUES "
-    + ", ".join(
-        [
-            _memory_row(
-                _DEPLOY,
-                "lesson_deploy",
-                "an earlier draft",
-                user="u",
-                session="s1",
-                created="2026-01-05 00:00:00",
-                version=2,
-            ),
-            _memory_row(
-                _DEPLOY,
-                "lesson_deploy",
-                "deploy on Tuesday",
-                user="u",
-                session="s1",
-                tags=("deploy", "ops"),
-                conflict_with=(_MINE, _THEIRS),
-                created="2026-01-05 00:00:00",
-                version=3,
-            ),
-            _memory_row(
-                _SECRET,
-                "lesson_secret",
-                "door code 4412",
-                sensitivity="high",
-                actor="process:session_contrast",
-                created="2026-01-04 00:00:00",
-            ),
-            _memory_row(
-                _TEA,
-                "fact_tea",
-                '"likes tea"',
-                agent="b",
-                user="v",
-                session="s9",
-                kind="fact",
-                actor="human:bob",
-                created="2026-01-03 00:00:00",
-            ),
-            _memory_row(_LONG, "lesson_long", _LONG_VALUE, created="2026-01-02 00:00:00"),
-            _memory_row(_MINE, "mine", "decided", user="u", session="s1", status="active"),
-            _memory_row(_THEIRS, "theirs", "decided", user="v", session="s9", status="active"),
-            _memory_row(_GONE, "lesson_gone", "deleted", tombstoned=True),
-            _memory_row(_ELSEWHERE, "lesson_elsewhere", "another namespace", ns="n2"),
-            _memory_row(_REJECTED, "lesson_rejected", "turned down", status="rejected"),
-            _memory_row(_ACCEPTED, "lesson_accepted", "on trial"),
-            _memory_row(_ACCEPTED, "lesson_accepted", "accepted", status="active", version=2),
-        ]
-    )
+)
+# The namespace `n`: four pending proposals, and beside them every row a listing leaves
+# out. `lesson_deploy` holds an older version with another value, so a fetch that read
+# the key and not the located version would answer the wrong text.
+_MEMORY = _INSERT_MEMORY + ", ".join(
+    [
+        _memory_row(
+            _DEPLOY,
+            "lesson_deploy",
+            "an earlier draft",
+            user="u",
+            session="s1",
+            created="2026-01-05 00:00:00",
+            version=2,
+        ),
+        _memory_row(
+            _DEPLOY,
+            "lesson_deploy",
+            "deploy on Tuesday",
+            user="u",
+            session="s1",
+            tags=("deploy", "ops"),
+            conflict_with=(_MINE, _THEIRS),
+            created="2026-01-05 00:00:00",
+            version=3,
+        ),
+        _memory_row(
+            _SECRET,
+            "lesson_secret",
+            "door code 4412",
+            sensitivity="high",
+            actor="process:session_contrast",
+            created="2026-01-04 00:00:00",
+        ),
+        _memory_row(
+            _TEA,
+            "fact_tea",
+            '"likes tea"',
+            agent="b",
+            user="v",
+            session="s9",
+            kind="fact",
+            actor="human:bob",
+            created="2026-01-03 00:00:00",
+        ),
+        _memory_row(_LONG, "lesson_long", _LONG_VALUE, created="2026-01-02 00:00:00"),
+        _memory_row(_MINE, "mine", "decided", user="u", session="s1", status="active"),
+        _memory_row(_THEIRS, "theirs", "decided", user="v", session="s9", status="active"),
+        _memory_row(_GONE, "lesson_gone", "deleted", tombstoned=True),
+        _memory_row(_ELSEWHERE, "lesson_elsewhere", "another namespace", ns="n2"),
+        _memory_row(_REJECTED, "lesson_rejected", "turned down", status="rejected"),
+        _memory_row(_ACCEPTED, "lesson_accepted", "on trial"),
+        _memory_row(_ACCEPTED, "lesson_accepted", "accepted", status="active", version=2),
+    ]
 )
 
 
@@ -175,7 +175,7 @@ _ONE_STATEMENT = """
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String}
       AND tombstoned_at IS NULL AND status = 'proposed'
-    ORDER BY created_at DESC
+    ORDER BY created_at DESC, version DESC, memory_id
     LIMIT {cap:UInt32}
 """
 
@@ -221,6 +221,8 @@ def _answer(
         "checks": None,
         "copied_from": "",
         "copy_rule": "",
+        # No row of the fixture cites a document.
+        "citation_check": None,
     } | fields
 
 
@@ -532,6 +534,45 @@ async def test_order_oldest_lists_the_longest_waiting_first(
     assert [p.memory_key for p in newest.proposals] == ["lesson_deploy", "lesson_secret"]
 
 
+# The namespace `ties`: proposals of one `created_at` second, whose versions are not in
+# the order of their keys, and two of them at one version.
+_TIES = _INSERT_MEMORY + ", ".join(
+    _memory_row(mid, key, "a tie", ns="ties", created="2026-01-07 00:00:00", version=v)
+    for mid, key, v in (
+        ("00000000-0000-0000-0000-000000000101", "a", 2),
+        ("00000000-0000-0000-0000-000000000102", "b", 1),
+        ("00000000-0000-0000-0000-000000000103", "c", 3),
+        # One version: "e", stored after "d", has the lower id, so it comes first.
+        ("00000000-0000-0000-0000-000000000105", "d", 4),
+        ("00000000-0000-0000-0000-000000000104", "e", 4),
+    )
+)
+
+
+@needs_clickhouse
+async def test_proposals_of_one_second_are_ordered_by_version_then_id() -> None:
+    """Fails when the proposals of one `created_at` second come back in the order they are
+    stored, not by version from the end `order` names, and those of one version by id."""
+    ch = LocalCH(*_SETUP, _TIES)
+
+    async def keys(oldest_first: bool) -> list[str]:
+        rows = await store.locate_pending(
+            ch,
+            "o",
+            "ties",
+            prefix="",
+            tags=[],
+            keys=[],
+            scope=WHOLE_NAMESPACE,
+            cap=10,
+            oldest_first=oldest_first,
+        )
+        return [r["memory_key"] for r in rows]
+
+    assert await keys(oldest_first=True) == ["b", "a", "c", "e", "d"]
+    assert await keys(oldest_first=False) == ["e", "d", "c", "a", "b"]
+
+
 async def test_count_only_ignores_order(listing: Any) -> None:
     """Fails when a count sent with an `order` is refused, locates a row, or counts with
     another statement than the same count without one."""
@@ -566,11 +607,16 @@ async def test_the_locate_and_the_fetch_return_the_single_statements_rows() -> N
     assert (_SECRET, 1) in pairs and (_SECRET, 1) not in previews
     new = [
         {k: v for k, v in r.items() if k != "version"}
-        | {"preview": previews.get((r["mid"], int(r["version"])), "")}
+        | {
+            "preview": previews[at].text
+            if (at := (r["mid"], int(r["version"]))) in previews
+            else ""
+        }
         for r in located
     ]
     assert [r["memory_key"] for r in old] == list(_ANSWERS)
     assert new == old
     # The table holds the draft beside the located version, and a pair reads its own text.
     draft = await store.fetch_previews(ch, "o", "n", [(_DEPLOY, 2)], WHOLE_NAMESPACE)
-    assert draft == {(_DEPLOY, 2): "an earlier draft"}
+    # With the text come the two columns that hold a citing proposal's references.
+    assert draft == {(_DEPLOY, 2): store.Preview("an earlier draft", "", "")}

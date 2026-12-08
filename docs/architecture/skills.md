@@ -167,16 +167,16 @@ A tool name qualified by a host (a server prefix before `loom_`) is not matched,
 | `.claude/skills/loom-file-issue`                                  | 3              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/improve-loom-for-my-repo` | 4              | 1             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-code`                | 22             | 0             | 0      | 0          |
-| `integrations/claude-code-plugin/skills/loom-memory`              | 29             | 1             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-memory`              | 31             | 1             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-mentor`              | 68             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-optimize`            | 14             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-setup`               | 1              | 0             | 0      | 0          |
-| `server/transport/served_skills/loom-memory`                      | 28             | 1             | 0      | 0          |
+| `server/transport/served_skills/loom-memory`                      | 30             | 1             | 0      | 0          |
 | `skills/loom`                                                     | 118            | 0             | 0      | 0          |
 | `skills/loom-code`                                                | 24             | 0             | 0      | 0          |
-| `skills/loom-memory`                                              | 30             | 1             | 0      | 0          |
+| `skills/loom-memory`                                              | 32             | 1             | 0      | 0          |
 | `skills/loom-status`                                              | 5              | 0             | 0      | 0          |
-| Total                                                             | 349            | 4             | 0      | 0          |
+| Total                                                             | 355            | 4             | 0      | 0          |
 
 26 skill texts are measured; 12 of them name no operation and have no row. 9 more folders are copies that answer the same names as a text above and are counted once.
 
