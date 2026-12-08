@@ -343,7 +343,7 @@ async def test_the_suite_read_is_sequential(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(suite_holds.suite_checks, "for_keys", _for_keys)
     asked = [("deploy_window", "a" * 64), ("other", "b" * 64)]
-    answer = await suite_holds.read_required("o", "ns", asked)
+    answer = await suite_holds.read_required("o", "ns", asked, ch=None)
     assert seen == {"sequential": True, "required_only": True}
     assert not sequential_reads_active()
     assert answer.answered == {("o", "ns", k, sha) for k, sha in asked}
