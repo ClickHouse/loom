@@ -12,7 +12,8 @@ phase, the cursor, the counts) and ClickHouse's own clock, which computes every 
 Nothing is kept between passes, so another process continues a build where the row
 says it is. Two passes that overlap are harmless: the fill copies only rows the index
 lacks, a partition drop of an empty partition does nothing, and a row two fills both
-inserted fails the uniqueness check, which starts the build again.
+inserted fails the uniqueness check, which starts the build again. A pass that was
+stopped, or whose process no longer holds a fresh lease, writes and drops nothing more.
 
 A namespace's turn, by its `build` row:
 
@@ -24,11 +25,10 @@ A namespace's turn, by its `build` row:
   index cache, recall against the exact scan.
 - `ready`: verify. A process below the migration that beat since the stamp starts
   the build again once it is gone. A stamp older than ten minutes goes back to the
-  catch-up walk and the checks, and a recall under the floor there, in an index that
-  holds dead rows, starts the build again instead of failing it. Otherwise the pass
-  reads the parts, runs one candidate read, which keeps the graph loaded, and writes
-  the row again. Hourly it also audits: chunks the index lacks are copied and
-  counted, and dead rows past their bound start the build again.
+  catch-up walk before the row says `ready` again. Otherwise the pass reads the
+  parts, runs one candidate read, which keeps the graph loaded, and writes the row
+  again. Hourly it also audits: chunks the index lacks are copied and counted, and
+  dead rows past their bound start the build again.
 - `failed`: nothing, until a newer reset.
 
 A reset whose partition drop is still to come belongs to an erasure: the build waits
@@ -62,13 +62,21 @@ log = logging.getLogger(__name__)
 WORKER = "knowledge_vector_index"
 _ACTOR = "process:knowledge-vector-index"
 # No batch, check or audit starts after this long in a pass.
-# not a setting: the pass deadline is derived from it.
+# not a setting: the work a pass starts is bounded by it.
 PASS_BUDGET_SECONDS = 100.0
-# The statements a turn started inside the budget end inside this: a fill and a count
-# run two minutes each at most, and a recall check a few seconds per million chunks.
-MAX_PASS_SECONDS = PASS_BUDGET_SECONDS + 500.0
+# The worker's interval, as its registry row names it.
+# not a setting: the pass deadline is derived from it.
+PASS_INTERVAL_SECONDS = 60.0
+# A ready index is stamped by one pass and read at the start of the next, when its
+# stamp is as old as that pass was long plus the interval. The deadline keeps that
+# inside the stamp's freshness, with the longest statement a turn may start to spare.
+MAX_PASS_SECONDS = vi.STAMP_FRESH_SECONDS - PASS_INTERVAL_SECONDS - vi.FILL_TIME_LIMIT_SECONDS
 _CURSOR = "cursor"
 _INSERTED = "inserted"
+# The sums of the counts of the ranges a walk has passed, and where a recall check
+# that a pass's budget cut is: how many sampled vectors it searched and what it found.
+_COUNTED = "counted"
+_RECALL = "recall"
 # The times of a `build` row's `detail`, each written by ClickHouse from its own clock.
 _TIMES = (vi.FILL_STARTED_AT, *vi.BUILD_TIMES)
 
@@ -118,6 +126,13 @@ async def read_pass(states: Sequence[IndexState]) -> Pass:
     )
 
 
+async def _drop(org: str, namespace: str) -> None:
+    """Drop the namespace's partitions, unless the pass was stopped: another process
+    may be filling them by now."""
+    pass_context.check_stop()
+    await saga_steps.drop_chunk_vectors_of_build(org, namespace)
+
+
 class _Turn:
     """One namespace's turn: the `detail` it is changing and the times ClickHouse is to
     stamp into it with the next write."""
@@ -135,8 +150,15 @@ class _Turn:
     def scope(self) -> tuple[str, str]:
         return self.state.org, self.state.namespace
 
+    @property
+    def was_ready(self) -> bool:
+        """Whether the build the turn found has been ready."""
+        return not self.fresh and vi.READY_AT in self.state.ages_ms
+
     async def write(self, value: str, *stamp: str) -> str:
-        """Write the `build` row; `value` back, as the turn's outcome."""
+        """Write the `build` row; `value` back, as the turn's outcome. A stopped pass
+        writes none: the row it read may be older than the one another process wrote."""
+        pass_context.check_stop()
         if value != vi.READY:
             # Only a ready index's graphs are read: one that is being built again, or
             # failed, takes no room in the cache from the turns that follow in this pass.
@@ -164,6 +186,11 @@ class _Turn:
         self.keep, self.fresh = (vi.FILL_STARTED_AT,), True
         await self.write(vi.BUILDING, vi.STARTED_AT)
         return await _build(self)
+
+    def restart_walk(self) -> None:
+        """Send the walk back to the first address, with nothing copied or counted."""
+        self.detail.update({_CURSOR: "", _INSERTED: 0})
+        self.detail.pop(_COUNTED, None)
 
     async def still_asked(self) -> bool:
         """Whether the state, read now, still asks for this build: the method is
@@ -198,15 +225,21 @@ async def advance(state: IndexState, env: Pass) -> str:
         # Another model or width serves, or a process below the migration beat since:
         # it may have written chunks with no index row and erased without the drop.
         return await turn.begin()
-    if ready and state.build_age_ms <= vi.STAMP_FRESH_SECONDS * 1000:
+    if ready and _fresh(state):
         return await _verify(turn)
     if ready:
         # Nobody vouched for the index for ten minutes: catch up before anything else.
-        turn.detail.update({"phase": vi.PHASE_CATCH_UP, _CURSOR: "", _INSERTED: 0})
+        turn.detail["phase"] = vi.PHASE_CATCH_UP
+        turn.restart_walk()
     return await _build(turn)
 
 
-async def _walk(turn: _Turn, value: str) -> bool | None:
+def _fresh(state: IndexState) -> bool:
+    """Whether a `ready` row is one a search still trusts."""
+    return state.build_age_ms <= vi.STAMP_FRESH_SECONDS * 1000
+
+
+async def _walk(turn: _Turn, value: str, *, count: bool = False) -> bool | None:
     """Copy the chunks the index lacks, in batches along `source_uri` from the cursor
     in the turn's detail. True when the walk reached the end, False when the pass's
     budget ran out first, None when the state stopped asking for this build. A batch
@@ -214,7 +247,9 @@ async def _walk(turn: _Turn, value: str) -> bool | None:
     again and the row is written with the cursor and the fill start; what the
     statement copies is added to the detail's count. One statement copies at most a
     batch of rows, so a batch that lacks more, because one address holds more chunks
-    than a batch, is walked again before the cursor moves."""
+    than a batch, is walked again before the cursor moves. With `count` the walk also
+    counts the index rows of each batch it passes, and of every address after the
+    last that holds a chunk, into the detail's sums."""
     env, d = turn.env, turn.detail
     org, namespace = turn.scope
     while not env.spent():
@@ -222,19 +257,31 @@ async def _walk(turn: _Turn, value: str) -> bool | None:
         upto, last = await repo.batch_end(
             org, namespace, model=env.model, after=after, rows=vi.FILL_BATCH_ROWS
         )
-        if not upto:
-            return True
-        span: dict[str, Any] = {"model": env.model, "dim": env.width, "after": after, "upto": upto}
-        lacking = await repo.missing(org, namespace, **span)
-        if lacking:
-            if not await turn.still_asked():
-                return None
-            await turn.write(value, vi.FILL_STARTED_AT)
-            await repo.fill(org, namespace, rows=vi.FILL_BATCH_ROWS, **span)
-            d[_INSERTED] = int(d.get(_INSERTED) or 0) + min(lacking, vi.FILL_BATCH_ROWS)
-            if lacking > vi.FILL_BATCH_ROWS:
-                continue
-        d[_CURSOR] = upto
+        if upto:
+            span: dict[str, Any] = {
+                "model": env.model,
+                "dim": env.width,
+                "after": after,
+                "upto": upto,
+            }
+            lacking = await repo.missing(org, namespace, **span)
+            if lacking:
+                if not await turn.still_asked():
+                    return None
+                await turn.write(value, vi.FILL_STARTED_AT)
+                await repo.fill(org, namespace, rows=vi.FILL_BATCH_ROWS, **span)
+                d[_INSERTED] = int(d.get(_INSERTED) or 0) + min(lacking, vi.FILL_BATCH_ROWS)
+                if lacking > vi.FILL_BATCH_ROWS:
+                    continue
+        if count:
+            seen = await repo.counts(
+                org, namespace, model=env.model, after=after, upto=None if last else upto
+            )
+            held = d.setdefault(_COUNTED, dict.fromkeys(repo.COUNT_NAMES, 0))
+            for name in repo.COUNT_NAMES:
+                held[name] += seen[name]
+        if upto:
+            d[_CURSOR] = upto
         if last:
             return True
     return False
@@ -248,7 +295,7 @@ async def _build(turn: _Turn) -> str:
     if d.get("phase") == vi.PHASE_DROP:
         if await vector_index_state.fill_wait_seconds(org, [namespace]) > 0:
             return "waiting"  # a fill statement that read a chunk may still commit
-        await saga_steps.drop_chunk_vectors_of_build(org, namespace)
+        await _drop(org, namespace)
         d.update({"phase": vi.PHASE_FILL, _CURSOR: ""})
         turn.stamps.append(vi.DROPPED_AT)
         dropped_ms = 0
@@ -258,17 +305,25 @@ async def _build(turn: _Turn) -> str:
             return "waiting"
         if not done:
             return await turn.write(vi.BUILDING)
-        d.update({"phase": vi.PHASE_CATCH_UP, _CURSOR: "", _INSERTED: 0})
+        d["phase"] = vi.PHASE_CATCH_UP
+        turn.restart_walk()
     if d.get("phase") == vi.PHASE_CATCH_UP:
         if min(state.method_age_ms, dropped_ms or 0) < whole_after_ms():
             return await turn.write(vi.BUILDING)  # a write may still skip its index row
-        done = await _walk(turn, vi.BUILDING)
+        done = await _walk(turn, vi.BUILDING, count=True)
         if done is None:
             return "waiting"
         if not done or d.get(_INSERTED):
             # Out of budget, or the walk copied something: walk again from the start.
-            d.update({_CURSOR: "", _INSERTED: 0} if done else {})
+            if done:
+                turn.restart_walk()
             return await turn.write(vi.BUILDING)
+        if turn.was_ready:
+            # The index was checked when it was first ready, and nothing the time
+            # without a stamp can change is the checks': the walk copied what was
+            # missing, and the counts say whether it is worn.
+            await _look(turn)
+            return await _audited(turn)
         d.update({"phase": vi.PHASE_SETTLE, _CURSOR: ""})
     return await _settle(turn)
 
@@ -286,6 +341,12 @@ def _worn(turn: _Turn, counts: dict[str, int]) -> bool:
     )
 
 
+def _counted(d: dict[str, Any]) -> dict[str, int]:
+    """The sums of the last walk's counts."""
+    held = d.get(_COUNTED) or {}
+    return {name: int(held.get(name) or 0) for name in repo.COUNT_NAMES}
+
+
 async def _settle(turn: _Turn) -> str:
     """Wait for ClickHouse's merges to build the graphs, then check the index and call
     it ready, failed, or one to build again."""
@@ -295,7 +356,7 @@ async def _settle(turn: _Turn) -> str:
     d.update(rows=parts["n"], estimate=parts["estimate"], graph_bytes=parts["graph_bytes"])
     if parts["estimate"] >= vi.RESCORING_BOUND_ROWS or env.spent():
         return await turn.write(vi.BUILDING)
-    counts = await repo.counts(org, namespace, model=env.model)
+    counts = _counted(d)
     if _worn(turn, counts):
         return await turn.begin()
     graphs = parts["graph_bytes"] + sum(
@@ -307,99 +368,100 @@ async def _settle(turn: _Turn) -> str:
         d.update(reason=vi.CACHE_TOO_SMALL, graph_bytes=graphs, cache_bytes=cache)
         return await turn.write(vi.FAILED)
     checked = await _recall(turn)
+    if checked is None:
+        return await turn.write(vi.BUILDING)  # the next pass goes on with the check
     d["checked_recall"] = checked
     if checked < vi.RECALL_FLOOR:
-        if counts["dead"] and not turn.fresh and vi.READY_AT in turn.state.ages_ms:
-            # A dead row takes a candidate from a live one, and enough of them near a
-            # sampled vector leave its live neighbours out. That is the index's wear, not
-            # its graph: an index that has been ready is built again from the live
-            # chunks, and the check of that build decides.
-            return await turn.begin()
         d["reason"] = vi.RECALL_CHECK_FAILED
         return await turn.write(vi.FAILED)
     d.update(missing=0, dead=counts["dead"])
-    for key in ("phase", _CURSOR, _INSERTED):
+    for key in ("phase", _CURSOR, _INSERTED, _COUNTED):
         d.pop(key, None)
     env.ready_graphs[turn.scope] = parts["graph_bytes"]
-    # A build that only caught up keeps the time it was first ready.
-    first = (vi.READY_AT,) if turn.fresh or vi.READY_AT not in turn.state.ages_ms else ()
-    return await turn.write(vi.READY, vi.AUDITED_AT, *first)
+    return await turn.write(vi.READY, vi.AUDITED_AT, vi.READY_AT)
 
 
-async def _candidates(turn: _Turn, vector: Sequence[float]) -> list[dict[str, Any]]:
-    return await repo.candidates(
-        turn.state.org,
-        [turn.state.namespace],
-        model=turn.env.model,
-        vector=vector,
-        count=vi.CANDIDATE_COUNT,
-        candidate_list=vi.SEARCH_CANDIDATE_LIST,
-        seconds=vi.VERIFY_READ_SECONDS,
-    )
-
-
-async def _recall(turn: _Turn) -> float:
+async def _recall(turn: _Turn) -> float | None:
     """Recall@10 of the index on the namespace's own vectors: each sampled vector's
     nearest keys among its candidates against the exact scan of `loom.chunks`, the
     vector's own chunk left out of both. A search takes spare keys beyond its page,
     which the rows whose chunk is gone use up, so an exact neighbour is found when it
-    is among them."""
-    env = turn.env
+    is among them. None when the pass's budget ran out between two vectors: the
+    detail holds how many were searched and what they found, and the next pass goes on
+    from there. The sample is the same while the index holds the same keys."""
+    env, d = turn.env, turn.detail
     org, namespace = turn.scope
-    found: list[list[tuple[str, int, int]]] = []
-    exact: list[list[tuple[str, int, int]]] = []
-    for row in await repo.sample(org, namespace, model=env.model, vectors=vi.RECALL_SAMPLE_VECTORS):
-        own = (str(row["source_uri"]), int(row["chunk_idx"]), int(row["doc_version"]))
-        found.append(
-            await repo.nearest_keys(
-                org,
-                namespace,
-                model=env.model,
-                vector=row["embedding"],
-                count=vi.CANDIDATE_COUNT,
-                candidate_list=vi.SEARCH_CANDIDATE_LIST,
-                seconds=vi.VERIFY_READ_SECONDS,
-                but=own,
-                keys=vi.RECALL_NEIGHBOURS + vi.CANDIDATE_SPARE_KEYS,
-            )
+    at, hits, wanted = (int(n) for n in d.pop(_RECALL, None) or (0, 0, 0))
+    sampled = await repo.sample(org, namespace, model=env.model, vectors=vi.RECALL_SAMPLE_VECTORS)
+    for done, own in enumerate(sampled[at:], start=at):
+        if done > at and env.spent():
+            d[_RECALL] = [done, hits, wanted]
+            return None
+        found = await repo.nearest_keys(
+            org,
+            namespace,
+            model=env.model,
+            of=own,
+            count=vi.CANDIDATE_COUNT,
+            candidate_list=vi.SEARCH_CANDIDATE_LIST,
+            seconds=vi.VERIFY_READ_SECONDS,
+            keys=vi.RECALL_NEIGHBOURS + vi.CANDIDATE_SPARE_KEYS,
         )
-        exact.append(
-            await repo.exact_neighbours(
-                org,
-                namespace,
-                model=env.model,
-                dim=env.width,
-                vector=row["embedding"],
-                but=own,
-                count=vi.RECALL_NEIGHBOURS,
-            )
+        exact = await repo.exact_neighbours(
+            org, namespace, model=env.model, dim=env.width, of=own, count=vi.RECALL_NEIGHBOURS
         )
-    return vi.recall(found, exact)
+        got, of = vi.neighbours_found(found, exact)
+        hits, wanted = hits + got, wanted + of
+    return vi.recall(hits, wanted)
+
+
+async def _look(turn: _Turn) -> None:
+    """Read a ready index's parts into the detail and run one candidate read with a
+    stored vector, which keeps the graph loaded on the replica it reaches."""
+    env, d = turn.env, turn.detail
+    org, namespace = turn.scope
+    parts = await repo.parts(org, namespace, model=env.model)
+    d.update(rows=parts["n"], estimate=parts["estimate"], graph_bytes=parts["graph_bytes"])
+    env.ready_graphs[turn.scope] = parts["graph_bytes"]
+    for own in await repo.sample(org, namespace, model=env.model, vectors=1):
+        await repo.candidates_of_stored(
+            org,
+            namespace,
+            model=env.model,
+            of=own,
+            count=vi.CANDIDATE_COUNT,
+            candidate_list=vi.SEARCH_CANDIDATE_LIST,
+            seconds=vi.VERIFY_READ_SECONDS,
+        )
+
+
+async def _audited(turn: _Turn) -> str:
+    """End a walk that reached the last address of an index that has been ready: build
+    it again when the walk's counts say it is worn, else write `ready` with what the
+    walk copied and the dead rows it counted."""
+    d = turn.detail
+    counts = _counted(d)
+    if _worn(turn, counts):
+        return await turn.begin()
+    d.update(missing=int(d.get(_INSERTED) or 0), dead=counts["dead"])
+    for key in ("phase", _CURSOR, _INSERTED, _COUNTED):
+        d.pop(key, None)
+    return await turn.write(vi.READY, vi.AUDITED_AT)
 
 
 async def _verify(turn: _Turn) -> str:
     """Vouch for a ready index again: read its parts, run one candidate read with a
     stored vector, audit it when an hour has passed, and write the row. That write is
     the stamp a search checks."""
-    env, d, state = turn.env, turn.detail, turn.state
-    org, namespace = turn.scope
-    parts = await repo.parts(org, namespace, model=env.model)
-    d.update(rows=parts["n"], estimate=parts["estimate"], graph_bytes=parts["graph_bytes"])
-    env.ready_graphs[turn.scope] = parts["graph_bytes"]
-    for row in await repo.sample(org, namespace, model=env.model, vectors=1):
-        await _candidates(turn, row["embedding"])
-    audited_ms = state.ages_ms.get(vi.AUDITED_AT)
+    d = turn.detail
+    await _look(turn)
+    audited_ms = turn.state.ages_ms.get(vi.AUDITED_AT)
     if _CURSOR in d or audited_ms is None or audited_ms >= vi.AUDIT_SECONDS * 1000:
-        done = await _walk(turn, vi.READY)
+        done = await _walk(turn, vi.READY, count=True)
         if done is None:
             return "waiting"
         if done:
-            counts = await repo.counts(org, namespace, model=env.model)
-            if _worn(turn, counts):
-                return await turn.begin()
-            d.update(missing=int(d.pop(_INSERTED, 0) or 0), dead=counts["dead"])
-            d.pop(_CURSOR, None)
-            turn.stamps.append(vi.AUDITED_AT)
+            return await _audited(turn)
     return await turn.write(vi.READY)
 
 
@@ -411,7 +473,7 @@ async def turn_off(state: IndexState) -> str:
         return "waiting"
     if await vector_index_state.fill_wait_seconds(state.org, [state.namespace]) > 0:
         return "waiting"
-    await saga_steps.drop_chunk_vectors_of_build(state.org, state.namespace)
+    await _drop(state.org, state.namespace)
     await repo.write_build(state.org, state.namespace, vi.OFF, detail="{}", actor=_ACTOR)
     return vi.OFF
 
@@ -422,10 +484,11 @@ async def sweep(states: Sequence[IndexState]) -> int:
     namespace's state left behind a build. How many namespaces it cleared."""
     swept = 0
     for org, namespace in await repo.orphans():
-        await saga_steps.drop_chunk_vectors_of_build(org, namespace)
+        await _drop(org, namespace)
         swept += 1
     for state in states:
         if state.build and not state.method:
+            pass_context.check_stop()
             await saga_steps.delete_chunk_vector_build_row(state.org, state.namespace)
             swept += 1
     return swept
@@ -449,28 +512,26 @@ async def run_once() -> dict[str, int]:
         states = await repo.build_states()
     outcome: Counter[str] = Counter()
     indexed = [s for s in states if s.method == vi.HNSW]
-    env = await read_pass(states) if indexed else None
-    # Ready indexes first: vouching is a few small statements, and a search stops
-    # trusting an index whose stamp is ten minutes old.
-    for state in sorted(indexed, key=lambda s: s.build != vi.READY):
-        assert env is not None
-        try:
-            outcome[await advance(state, env)] += 1
-        except Exception as e:  # noqa: BLE001 — one namespace's failure must not cost the others their stamp
-            pass_context.note_failure(e, "vector index build")
-            log.warning(
-                "vector index build: %s/%s stays as it is: %s",
-                log_value(state.org),
-                log_value(state.namespace),
-                error_summary(e),
-            )
-            outcome["errors"] += 1
+    if indexed:
+        env = await read_pass(states)
+        # The indexes a search trusts first: vouching is a few small statements, and
+        # a search stops trusting an index whose stamp is ten minutes old.
+        for state in sorted(indexed, key=lambda s: not (s.build == vi.READY and _fresh(s))):
+            try:
+                outcome[await advance(state, env)] += 1
+            except Exception as e:  # noqa: BLE001 — one namespace's failure must not cost the others their stamp
+                pass_context.note_failure(e, "vector index build")
+                log.warning(
+                    "vector index build: %s/%s stays as it is: %s",
+                    log_value(state.org),
+                    log_value(state.namespace),
+                    error_summary(e),
+                )
+                outcome["errors"] += 1
     for state in states:
         if state.method == vi.BRUTE_FORCE and state.build != vi.OFF:
             outcome[await turn_off(state)] += 1
     if _sweep_due():
         outcome["swept"] += await sweep(states)
         pass_context.set_cursor(str(int(time.time())))
-    else:
-        pass_context.set_cursor(pass_context.resume_cursor())
     return dict(outcome)

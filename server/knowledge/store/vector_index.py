@@ -22,6 +22,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from server.core.ch import statement_timeout
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import vector_index_ddl
 from server.knowledge.domain.live_chunks import live_chunk_sql
@@ -109,15 +110,18 @@ PENDING_DROPS = (
 # row of these namespaces recorded, in milliseconds, on ClickHouse's clock. A fill
 # start that cannot be read waits the whole limit.
 _LIMIT_MS = FILL_TIME_LIMIT_SECONDS * 1000
-FILL_WAIT = (
+_FILL_WAIT = (
     "WITH parseDateTime64BestEffortOrNull("
     f"JSONExtractString(detail, '{FILL_STARTED_AT}'), 3, 'UTC') AS started "
     f"SELECT max(multiIf(NOT JSONHas(detail, '{FILL_STARTED_AT}'), 0, "
     f"started IS NULL, {_LIMIT_MS}, least({_LIMIT_MS}, greatest(0, {_LIMIT_MS} - "
     "dateDiff('millisecond', assumeNotNull(started), now64(3, 'UTC')))))) AS wait_ms "
-    "FROM loom.chunk_vector_state FINAL "
-    f"WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}} AND slot = '{BUILD}'"
+    f"FROM loom.chunk_vector_state FINAL WHERE org = {{org:String}}<of> AND slot = '{BUILD}'"
 )
+FILL_WAIT = _FILL_WAIT.replace("<of>", " AND namespace IN {ns:Array(String)}")
+# The same over every namespace of the org: a fill statement of a namespace that holds
+# no row of an erased user yet may have read that user's chunks.
+FILL_WAIT_ORG = _FILL_WAIT.replace("<of>", "")
 
 _INDEX_COLUMNS = f"({', '.join(INDEX_COLUMNS)})"
 # Rows of another model, or of another width than the index's, get no index row: a
@@ -242,17 +246,29 @@ FILL = (
 # statement stopped at its own limit has ended, with no part left to commit, by then.
 # not a setting: the wait before a drop is derived from the same limit.
 FILL_COMMIT_MARGIN_SECONDS = 20
-FILL_SETTINGS: dict[str, Any] = {
-    **INDEX_INSERT_SETTINGS,
-    "max_execution_time": FILL_TIME_LIMIT_SECONDS - FILL_COMMIT_MARGIN_SECONDS,
-}
-# The rows of an index, its distinct keys, and its dead rows: those whose chunk is no
-# longer live (retired, deleted or moved out).
-COUNTS = (
-    f"SELECT count() AS n, uniqExact({_KEY}) AS keys, countIf(({_KEY}) NOT IN ("
-    f"SELECT {_KEY} FROM loom.chunks WHERE {_OF_INDEX} AND {_LIVE})) AS dead "
-    f"FROM loom.chunk_vectors WHERE {_OF_INDEX}"
-)
+# The fill statement's limit, in ClickHouse and in this process: the client drops a
+# statement at its class deadline unless a scope names another.
+FILL_SECONDS = FILL_TIME_LIMIT_SECONDS - FILL_COMMIT_MARGIN_SECONDS
+FILL_SETTINGS: dict[str, Any] = {**INDEX_INSERT_SETTINGS, "max_execution_time": FILL_SECONDS}
+
+
+def _counts(span: str) -> str:
+    """The index rows of a range of addresses, their distinct keys, and their dead
+    rows: those whose chunk is no longer live (retired, deleted or moved out)."""
+    return (
+        f"SELECT count() AS n, uniqExact({_KEY}) AS keys, countIf(({_KEY}) NOT IN ("
+        f"SELECT {_KEY} FROM loom.chunks WHERE {_OF_INDEX} AND {_LIVE} AND {span})) AS dead "
+        f"FROM loom.chunk_vectors WHERE {_OF_INDEX} AND {span}"
+    )
+
+
+# A walk counts the index one batch of addresses at a time, so no statement reads the
+# whole partition. A key names its address, so the ranges' sums are the index's.
+COUNTS = _counts(_RANGE)
+# Past the last address that holds a chunk the range has no end: the rows of documents
+# whose chunks are gone lie there too.
+COUNTS_TAIL = _counts("source_uri > {after:String}")
+COUNT_NAMES = ("n", "keys", "dead")
 COUNTS_SETTINGS: dict[str, Any] = {"max_execution_time": FILL_TIME_LIMIT_SECONDS}
 PARTITION_IDS = (
     "SELECT DISTINCT _partition_id AS partition_id FROM loom.chunk_vectors "
@@ -272,23 +288,21 @@ INDEX_CACHE = (
     "SELECT toUInt64OrZero(value) AS bytes FROM system.server_settings "
     "WHERE name = 'vector_similarity_index_cache_size'"
 )
-_SAMPLE = (
-    f"SELECT {_KEY}, CAST(embedding AS Array(Float32)) AS embedding "
-    f"FROM loom.chunk_vectors WHERE {_OF_INDEX}"
-)
-# One stored vector, and a spread of them: the same ones while the index holds the
-# same keys.
+_SAMPLE = f"SELECT {_KEY} FROM loom.chunk_vectors WHERE {_OF_INDEX}"
+# The key of one stored vector, and of a spread of them: the same ones while the index
+# holds the same keys.
 SAMPLE_ONE = f"{_SAMPLE} LIMIT 1"
-SAMPLE = f"{_SAMPLE} ORDER BY cityHash64({_KEY}) LIMIT {{n:UInt32}}"
+SAMPLE = f"{_SAMPLE} ORDER BY cityHash64({_KEY}), {_KEY} LIMIT {{n:UInt32}}"
 # The candidates of a vector search through the index. Its `WHERE` holds partition-key
 # columns only, so ClickHouse filters nothing after the graph and cannot return a
 # short page for a reason the caller cannot see. The distance is exact: the graph's
 # candidates are rescored from the table's own full-precision column. A retired
 # version is flagged, not filtered. The settings travel beside the text: ClickHouse
 # 26.4 refuses a bound parameter in a `SETTINGS` clause.
+_REFERENCE = "{q:Array(Float32)}"
 CANDIDATES = (
     "SELECT namespace, source_uri, chunk_idx, doc_version, "
-    "cosineDistance(embedding, {q:Array(Float32)}) AS distance, "
+    f"cosineDistance(embedding, {_REFERENCE}) AS distance, "
     "(org, namespace, embedding_model, source_uri, doc_version) IN ("
     "SELECT org, namespace, embedding_model, source_uri, doc_version "
     "FROM loom.chunk_supersessions "
@@ -296,22 +310,33 @@ CANDIDATES = (
     "FROM loom.chunk_vectors WHERE org = {org:String} AND namespace IN {idx:Array(String)} "
     "AND embedding_model = {model:String} ORDER BY distance ASC LIMIT {c:UInt32}"
 )
+# The build's own reads search for a vector the index stores, named by its key. The
+# statement takes the vector itself, as a scalar subquery ClickHouse evaluates before
+# it reads the graph, so no vector passes through the process. A key that left the
+# index since it was sampled fails the statement.
+_OF_KEY = "({of_uri:String}, {of_idx:UInt32}, {of_v:UInt64})"
+_STORED_VECTOR = (
+    "(SELECT CAST(embedding AS Array(Float32)) FROM loom.chunk_vectors "
+    f"WHERE {_OF_INDEX} AND ({_KEY}) = {_OF_KEY} LIMIT 1)"
+)
+# The candidate statement with the stored vector as its reference.
+CANDIDATES_OF_STORED = f"WITH {_STORED_VECTOR} AS q {CANDIDATES.replace(_REFERENCE, 'q')}"
 # What a reader keeps of those candidates: the nearest `k` keys, each once, without the
 # retired versions and without the chunk the vector came from. The candidate statement
-# is the subquery, as it is: ClickHouse reads the graph for the inner `LIMIT` and
-# filters the rows it returned, so a retired row still takes one of the candidates.
+# is the subquery: ClickHouse reads the graph for the inner `LIMIT` and filters the
+# rows it returned, so a retired row still takes one of the candidates. Chunks at one
+# distance (one text under many addresses) order by key, as the exact scan orders them.
 NEAREST_KEYS = (
-    f"SELECT {_KEY} FROM ({CANDIDATES}) WHERE NOT retired "
-    f"AND ({_KEY}) != ({{but_uri:String}}, {{but_idx:UInt32}}, {{but_v:UInt64}}) "
-    f"ORDER BY distance ASC LIMIT 1 BY {_KEY} LIMIT {{k:UInt32}}"
+    f"SELECT {_KEY} FROM ({CANDIDATES_OF_STORED}) WHERE NOT retired "
+    f"AND ({_KEY}) != {_OF_KEY} "
+    f"ORDER BY distance ASC, {_KEY} LIMIT 1 BY {_KEY} LIMIT {{k:UInt32}}"
 )
-# The nearest live chunks of a vector by the exact scan of `loom.chunks`, without
+# The nearest live chunks of that vector by the exact scan of `loom.chunks`, without
 # codes, the chunk the vector came from left out: what the recall check compares with.
 EXACT_NEIGHBOURS = (
     f"SELECT {_KEY} FROM loom.chunks WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-    f"AND {_INDEXABLE} AND {_LIVE} "
-    f"AND ({_KEY}) != ({{uri:String}}, {{idx:UInt32}}, {{v:UInt64}}) "
-    "ORDER BY cosineDistance(embedding, {q:Array(Float32)}) ASC LIMIT {k:UInt32}"
+    f"AND {_INDEXABLE} AND {_LIVE} AND ({_KEY}) != {_OF_KEY} "
+    f"ORDER BY cosineDistance(embedding, {_STORED_VECTOR}) ASC, {_KEY} LIMIT {{k:UInt32}}"
 )
 # The namespaces that hold a row of the index table and no `method` row, read from the
 # table's partition metadata.
@@ -373,15 +398,18 @@ async def pending_drops(org: str, *, ch: _CHClient | None = None) -> list[str]:
 
 
 async def fill_wait_seconds(
-    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+    org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
 ) -> float:
-    """How long until no fill statement of these namespaces' builds can still commit;
-    0.0 with no `build` row or none that filled inside the limit."""
-    if not namespaces:
+    """How long until no fill statement of these namespaces' builds can still commit,
+    or of every namespace of the org for None; 0.0 with no `build` row or none that
+    filled inside the limit."""
+    client = ch or _default_client()
+    if namespaces is None:
+        row = await client.query_one(FILL_WAIT_ORG, params={"org": org})
+    elif namespaces:
+        row = await client.query_one(FILL_WAIT, params={"org": org, "ns": list(namespaces)})
+    else:
         return 0.0
-    row = await (ch or _default_client()).query_one(
-        FILL_WAIT, params={"org": org, "ns": list(namespaces)}
-    )
     return int((row or {}).get("wait_ms") or 0) / 1000
 
 
@@ -553,21 +581,34 @@ async def fill(
 ) -> None:
     """Copy the index rows of at most `rows` of those chunks, inside ClickHouse: no
     vector passes through the process, and the part is written without its graph."""
-    await (ch or _default_client()).execute(
-        FILL,
-        params={**_range_params(org, namespace, model, dim, after, upto), "rows": rows},
-        settings=FILL_SETTINGS,
-    )
+    with statement_timeout(FILL_SECONDS):
+        await (ch or _default_client()).execute(
+            FILL,
+            params={**_range_params(org, namespace, model, dim, after, upto), "rows": rows},
+            settings=FILL_SETTINGS,
+        )
 
 
 async def counts(
-    org: str, namespace: str, *, model: str, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    after: str,
+    upto: str | None,
+    ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """The index's rows (`n`), its distinct keys (`keys`) and its dead rows (`dead`)."""
-    rows = await (ch or _default_client()).query_all(
-        COUNTS, params={"org": org, "ns": namespace, "model": model}, settings=COUNTS_SETTINGS
-    )
-    return {name: int(rows[0][name]) for name in ("n", "keys", "dead")}
+    """The index rows of the addresses after `after` up to `upto`, or of every address
+    after `after` for None: how many (`n`), their distinct keys (`keys`) and the dead
+    rows among them (`dead`)."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "after": after}
+    with statement_timeout(FILL_TIME_LIMIT_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            COUNTS_TAIL if upto is None else COUNTS,
+            params=params if upto is None else {**params, "upto": upto},
+            settings=COUNTS_SETTINGS,
+        )
+    return {name: int(rows[0][name]) for name in COUNT_NAMES}
 
 
 async def parts(
@@ -602,38 +643,19 @@ async def index_cache_bytes(*, ch: _CHClient | None = None) -> int:
 
 async def sample(
     org: str, namespace: str, *, model: str, vectors: int, ch: _CHClient | None = None
-) -> list[dict[str, Any]]:
-    """Up to `vectors` stored vectors of the index with their keys."""
+) -> list[tuple[str, int, int]]:
+    """The keys of up to `vectors` stored vectors of the index."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "model": model}
+    client = ch or _default_client()
     if vectors == 1:
-        return await (ch or _default_client()).query_all(SAMPLE_ONE, params=params)
-    return await (ch or _default_client()).query_all(SAMPLE, params={**params, "n": vectors})
+        rows = await client.query_all(SAMPLE_ONE, params=params)
+    else:
+        rows = await client.query_all(SAMPLE, params={**params, "n": vectors})
+    return [_key(r) for r in rows]
 
 
-async def candidates(
-    org: str,
-    namespaces: Sequence[str],
-    *,
-    model: str,
-    vector: Sequence[float],
-    count: int,
-    candidate_list: int,
-    seconds: int,
-    ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """The `count` nearest index rows of `vector` in these namespaces, nearest first,
-    each with its exact distance and whether its version is retired."""
-    return await (ch or _default_client()).query_all(
-        CANDIDATES,
-        params={
-            "org": org,
-            "idx": list(namespaces),
-            "model": model,
-            "q": list(vector),
-            "c": count,
-        },
-        settings=_search_settings(candidate_list, seconds),
-    )
+def _key(row: dict[str, Any]) -> tuple[str, int, int]:
+    return str(row["source_uri"]), int(row["chunk_idx"]), int(row["doc_version"])
 
 
 def _search_settings(candidate_list: int, seconds: int) -> dict[str, Any]:
@@ -645,38 +667,66 @@ def _search_settings(candidate_list: int, seconds: int) -> dict[str, Any]:
     }
 
 
+def _stored_params(
+    org: str, namespace: str, model: str, of: tuple[str, int, int], count: int
+) -> dict[str, Any]:
+    """The parameters of a candidate read whose reference is the stored vector `of`."""
+    return {
+        "org": org,
+        "ns": namespace,
+        "idx": [namespace],
+        "model": model,
+        "of_uri": of[0],
+        "of_idx": of[1],
+        "of_v": of[2],
+        "c": count,
+    }
+
+
+async def candidates_of_stored(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    of: tuple[str, int, int],
+    count: int,
+    candidate_list: int,
+    seconds: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The `count` index rows of the namespace nearest to the stored vector of the key
+    `of`, nearest first, each with its exact distance and whether its version is
+    retired. The read has `seconds`, in ClickHouse and in this process."""
+    with statement_timeout(seconds):
+        return await (ch or _default_client()).query_all(
+            CANDIDATES_OF_STORED,
+            params=_stored_params(org, namespace, model, of, count),
+            settings=_search_settings(candidate_list, seconds),
+        )
+
+
 async def nearest_keys(
     org: str,
     namespace: str,
     *,
     model: str,
-    vector: Sequence[float],
+    of: tuple[str, int, int],
     count: int,
     candidate_list: int,
     seconds: int,
-    but: tuple[str, int, int],
     keys: int,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, int, int]]:
-    """The nearest `keys` keys among the `count` candidates of `vector` in the
-    namespace's index, nearest first and each once, without the retired versions and
-    without the chunk `but`."""
-    rows = await (ch or _default_client()).query_all(
-        NEAREST_KEYS,
-        params={
-            "org": org,
-            "idx": [namespace],
-            "model": model,
-            "q": list(vector),
-            "c": count,
-            "but_uri": but[0],
-            "but_idx": but[1],
-            "but_v": but[2],
-            "k": keys,
-        },
-        settings=_search_settings(candidate_list, seconds),
-    )
-    return [(str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])) for r in rows]
+    """The nearest `keys` keys among the `count` candidates of the stored vector of the
+    key `of` in the namespace's index, nearest first and each once, without the retired
+    versions and without the chunk `of`."""
+    with statement_timeout(seconds):
+        rows = await (ch or _default_client()).query_all(
+            NEAREST_KEYS,
+            params={**_stored_params(org, namespace, model, of, count), "k": keys},
+            settings=_search_settings(candidate_list, seconds),
+        )
+    return [_key(r) for r in rows]
 
 
 async def exact_neighbours(
@@ -685,13 +735,12 @@ async def exact_neighbours(
     *,
     model: str,
     dim: int,
-    vector: Sequence[float],
-    but: tuple[str, int, int],
+    of: tuple[str, int, int],
     count: int,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, int, int]]:
-    """The keys of the `count` live chunks nearest to `vector` by the exact scan,
-    without the chunk `but`."""
+    """The keys of the `count` live chunks nearest to the stored vector of the key `of`
+    by the exact scan, without the chunk `of`."""
     rows = await (ch or _default_client()).query_all(
         EXACT_NEIGHBOURS,
         params={
@@ -699,14 +748,13 @@ async def exact_neighbours(
             "ns": namespace,
             "model": model,
             "dim": dim,
-            "q": list(vector),
-            "uri": but[0],
-            "idx": but[1],
-            "v": but[2],
+            "of_uri": of[0],
+            "of_idx": of[1],
+            "of_v": of[2],
             "k": count,
         },
     )
-    return [(str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])) for r in rows]
+    return [_key(r) for r in rows]
 
 
 async def orphans(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:

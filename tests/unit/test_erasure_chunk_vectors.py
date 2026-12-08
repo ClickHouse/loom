@@ -4,8 +4,9 @@ A defect these fail on: a drop ClickHouse refuses above its size limit, a caller
 value rendered into the statement, a user erasure that leaves a namespace holding the
 user's vectors, a row deleted one by one (which stops the graph of its part), an
 `ALTER` issued against an empty table, a drop with no reset request before or after
-it, a drop inside a fill statement's time limit, and a namespace erasure that leaves
-its index state. CH-free; the statements run on a real ClickHouse in
+it, a drop inside a fill statement's time limit, a user erasure that reads which
+namespaces hold the user while a fill statement of the org can still commit, and a
+namespace erasure that leaves its index state. CH-free; the statements run on a real ClickHouse in
 tests/integration/test_erasure_chunk_vectors.py.
 """
 
@@ -169,10 +170,19 @@ class _SagaCH:
     pending drops, the wait and one partition per namespace; every call in order."""
 
     def __init__(
-        self, *, user: list[str] = (), pending: list[str] = (), wait_ms: int = 0, state: int = 0
+        self,
+        *,
+        user: list[str] = (),
+        pending: list[str] = (),
+        wait_ms: int = 0,
+        org_wait_ms: int = 0,
+        state: int = 0,
     ) -> None:
         self.user, self.pending, self.wait_ms, self.state = user, pending, wait_ms, state
+        self.org_wait_ms = org_wait_ms
         self.events: list[tuple[str, dict[str, Any]]] = []
+        # The reads of the wait over every namespace of the org, kept apart.
+        self.org_waits: list[dict[str, Any]] = []
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         if sql == steps.USER_NAMESPACES:
@@ -188,6 +198,9 @@ class _SagaCH:
         if sql == vector_index_repo.FILL_WAIT:
             self.events.append(("wait_read", dict(params or {})))
             return {"wait_ms": self.wait_ms}
+        if sql == vector_index_repo.FILL_WAIT_ORG:
+            self.org_waits.append(dict(params or {}))
+            return {"wait_ms": self.org_wait_ms}
         assert sql.startswith("SELECT count() AS n FROM loom.chunk_vector_state WHERE "), sql
         return {"n": self.state}
 
@@ -239,6 +252,29 @@ async def test_a_user_with_no_vector_and_no_pending_drop_writes_nothing(saga: An
     ch, slept, sleep = saga(_SagaCH())
     assert await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep) == 0
     assert ch.events == [] and slept == []
+
+
+async def test_the_user_scope_waits_out_every_fill_of_the_org_before_it_reads_the_namespaces(
+    saga: Any,
+) -> None:
+    """A fill statement that started 30 s ago in a namespace whose index holds no row
+    of the user yet may have read the user's chunks before the erasure stamped them.
+    The step waits out the statement's time limit before it reads which namespaces
+    hold the user, so the namespace the statement filled meanwhile is dropped too."""
+    ch, slept, _ = saga(_SagaCH(org_wait_ms=90_000))
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        ch.user = ["filling"]  # the statement commits the user's vectors meanwhile
+
+    assert await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep) == 2
+
+    assert slept == [90.0] and ch.org_waits == [{"org": "o"}]
+    assert ch.order() == ["reset", "wait_read", "partitions", "drop", "reset"]
+    assert ch.events[0][1]["ns"] == ["filling"]
+    assert vector_index_repo.FILL_WAIT_ORG == vector_index_repo.FILL_WAIT.replace(
+        " AND namespace IN {ns:Array(String)}", ""
+    )
 
 
 async def test_a_resumed_user_step_writes_the_second_reset(saga: Any) -> None:

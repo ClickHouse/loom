@@ -129,10 +129,11 @@ async def pending_drops(org: str) -> list[str]:
         return await vector_index_repo.pending_drops(org)
 
 
-async def fill_wait_seconds(org: str, namespaces: Sequence[str]) -> float:
-    """How long a partition drop of these namespaces waits: what is left of a fill
-    statement's time limit since the newest fill start their `build` rows hold, by
-    ClickHouse's clock. 0.0 when no build filled inside the limit."""
+async def fill_wait_seconds(org: str, namespaces: Sequence[str] | None) -> float:
+    """How long a partition drop of these namespaces waits, or an erasure's read of
+    the org's whole index for None: what is left of a fill statement's time limit
+    since the newest fill start their `build` rows hold, by ClickHouse's clock. 0.0
+    when no build filled inside the limit."""
     with own_write_reads():
         return await vector_index_repo.fill_wait_seconds(org, namespaces)
 

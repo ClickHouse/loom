@@ -123,7 +123,7 @@ DEAD_ROWS_SECONDS: Final = 7 * 86400
 INDEX_CACHE_SHARE: Final = 0.8
 # The time limit of the candidate read that verifies a ready index. It is longer than a
 # search's: the read loads the graph on the replica it reaches.
-# not a setting: a pass's budget is derived from it.
+# not a setting: the build's reads of the graph share it.
 VERIFY_READ_SECONDS: Final = 60
 
 INDEX_NOT_WRITTEN: Final = (
@@ -198,15 +198,17 @@ def index_state(row: Mapping[str, Any]) -> IndexState:
     )
 
 
-def recall(found: Iterable[Iterable[Any]], exact: Iterable[Iterable[Any]]) -> float:
-    """The share of the exact neighbours the index returned, over every sampled vector:
-    `found` and `exact` hold one list of chunk keys per vector. 1.0 when the exact
-    scans returned nothing: an index of no chunk, or of one, has nothing to miss."""
-    hits = wanted = 0
-    for mine, theirs in zip(found, exact, strict=True):
-        want = set(theirs)
-        hits += len(want & set(mine))
-        wanted += len(want)
+def neighbours_found(found: Iterable[Any], exact: Iterable[Any]) -> tuple[int, int]:
+    """How many of one vector's exact neighbours the index returned, and how many
+    exact neighbours it has: `found` and `exact` are chunk keys."""
+    want = set(exact)
+    return len(want & set(found)), len(want)
+
+
+def recall(hits: int, wanted: int) -> float:
+    """The share of the exact neighbours the index returned, over every sampled vector.
+    1.0 when the exact scans returned nothing: an index of no chunk, or of one, has
+    nothing to miss."""
     return hits / wanted if wanted else 1.0
 
 

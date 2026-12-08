@@ -678,6 +678,7 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await V.write_reset_every_index(detail='{"reason": "reembed"}', actor="process:x", ch=ch)
     await V.pending_drops(ORG, ch=ch)
     await V.fill_wait_seconds(ORG, [NS, "n2"], ch=ch)
+    await V.fill_wait_seconds(ORG, None, ch=ch)
     await V.copy_revision_rows(
         ORG,
         NS,
@@ -710,8 +711,9 @@ _INDEX_BUILD_ROWS = rows_by_substring(
 
 
 async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Every statement of the index build: its state read and write, the walk, the
-    checks, the candidate read, the fleet read and the delete of a stray `build` row."""
+    """Every statement of the index build: its state read and write, the walk and its
+    counts, the checks, the reads of a stored vector's candidates, the fleet read and
+    the delete of a stray `build` row."""
     from server.core import instances
     from server.erasure.store import steps_ledgers
     from server.knowledge.store import vector_index as V
@@ -732,36 +734,18 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     await V.batch_end(ORG, NS, model="m", after="doc://a", rows=10, ch=ch)
     await V.missing(ORG, NS, **span, ch=ch)
     await V.fill(ORG, NS, **span, rows=10, ch=ch)
-    await V.counts(ORG, NS, model="m", ch=ch)
+    await V.counts(ORG, NS, model="m", after="doc://a", upto="doc://b", ch=ch)
+    await V.counts(ORG, NS, model="m", after="doc://b", upto=None, ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)
     await V.index_cache_bytes(ch=ch)
     await V.sample(ORG, NS, model="m", vectors=1, ch=ch)
     await V.sample(ORG, NS, model="m", vectors=30, ch=ch)
-    await V.candidates(
-        ORG,
-        [NS, "n2"],
-        model="m",
-        vector=SMALL_VEC,
-        count=160,
-        candidate_list=256,
-        seconds=60,
-        ch=ch,
-    )
-    await V.nearest_keys(
-        ORG,
-        NS,
-        model="m",
-        vector=SMALL_VEC,
-        count=160,
-        candidate_list=256,
-        seconds=60,
-        but=("doc://a", 0, 1),
-        keys=20,
-        ch=ch,
-    )
-    await V.exact_neighbours(
-        ORG, NS, model="m", dim=8, vector=SMALL_VEC, but=("doc://a", 0, 1), count=10, ch=ch
-    )
+    own = ("doc://a", 0, 1)
+    read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
+    read.update(candidate_list=256, seconds=60)
+    await V.candidates_of_stored(ORG, NS, **read, ch=ch)
+    await V.nearest_keys(ORG, NS, **read, keys=20, ch=ch)
+    await V.exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
     await V.orphans(ch=ch)
     await instances.read_below(ch, 155)
     await steps_ledgers.delete_chunk_vector_build_row(ORG, NS, ch=ch)

@@ -9,10 +9,15 @@ partition dropped while a fill statement can still commit, a walk that goes on a
 erasure's reset, an index called ready before a catch-up walk copied nothing, a part
 without a graph counted as if it had one, a duplicate key, a graph larger than
 ClickHouse's cache or a recall under the floor called ready, an index vouched for after
-a process below the migration was live, a stale stamp renewed without a catch-up, a
-missing chunk the audit does not copy or count, dead rows left past their bound, an
-index that dead rows hold under the recall floor marked failed, a retired version or
-the vector's own chunk among the keys the recall check compares, a partition kept
+a process below the migration was live, a stale stamp renewed without a catch-up or
+sent through the build's checks again, a missing chunk the audit does not copy or
+count, dead rows left past their bound or past the last address that holds a chunk, a
+count that reads the whole partition in one statement, a recall check that starts at
+its first vector in every pass, a pass that may outlast a stamp's freshness, a stale
+index that takes its turn before the fresh ones, a statement the client drops at its
+class deadline, a stamp or a drop by a pass that was stopped, a stored vector read
+into the process, a retired version or the vector's own chunk among the keys the
+recall check compares, chunks of one vector that fail a sound graph, a partition kept
 after the method is turned off or its namespace has no method row, a row deleted or a
 merge asked for on the index table, and a pass that costs more than the state read
 when no namespace has an index. The statements run on a real ClickHouse in
@@ -28,14 +33,16 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import statement_timeout_var
 from server.core.schema import vector_index_ddl
 from server.erasure.app import saga_steps
 from server.erasure.store import steps_chunk_vectors
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain import vector_index as vi
 from server.knowledge.store import vector_index as repo
-from server.workers import pass_context
+from server.workers import pass_context, registry
 from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, ddl, run
+from tests.unit.clock_fake import ManualClock
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL, WIDTH = "fake-ngram-4", 4
@@ -75,6 +82,9 @@ class _CH:
         self.blind_index = False  # the candidate statement finds nothing
         self.twice = False  # the next fill inserts every row twice
         self.after_fill: Any = None  # called after each fill statement
+        self.after_search: Any = None  # called after each read of a vector's nearest keys
+        # The client's deadline scope when each statement last arrived; 0.0 with none.
+        self.scoped: dict[str, float] = {}
 
     # -- what a test sets up --
     def method(self, value: str, *, age_s: float = 3600, scope: tuple[str, str] = SCOPE) -> None:
@@ -94,6 +104,20 @@ class _CH:
         self.times[scope] = {k: int(named.pop(k) * 1000) for k in list(named) if k in build._TIMES}
         self._row(scope).update(
             build=vi.READY, build_detail=json.dumps(named), build_age_ms=int(age_s * 1000)
+        )
+
+    def settling(self, *, scope: tuple[str, str] = SCOPE) -> None:
+        """A build of every live chunk whose catch-up walk copied nothing and counted
+        its rows: it waits for the graphs and the checks."""
+        keys = [k for k, live in self.chunks.get(scope, {}).items() if live]
+        self.index[scope] = keys
+        counted = {"n": len(keys), "keys": len(keys), "dead": 0}
+        named = {"reset": 0, "model": MODEL, "width": WIDTH, "counted": counted}
+        self.times[scope] = {vi.STARTED_AT: 700_000, vi.DROPPED_AT: 690_000}
+        self._row(scope).update(
+            build=vi.BUILDING,
+            build_detail=json.dumps({**named, "phase": vi.PHASE_SETTLE}),
+            build_age_ms=30_000,
         )
 
     def audit_due(self) -> None:
@@ -146,6 +170,7 @@ class _CH:
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
         p = dict(params or {})
         self.calls.append(("read", sql, p, dict(kw.get("settings") or {})))
+        self.scoped[sql] = statement_timeout_var.get()
         scope = (p.get("org", ""), p.get("ns", ""))
         if sql == repo.BUILD_STATES:
             return [self._shown(s) for s in sorted(self.rows)]
@@ -162,42 +187,47 @@ class _CH:
             if not held:
                 return []
             return [{"partition_id": f"{sorted(self.index).index(scope):x}", "n": held}]
-        if sql == repo.COUNTS:
-            keys = self.index.get(scope, [])
+        if sql in (repo.COUNTS, repo.COUNTS_TAIL):
+            assert ("upto" in p) == (sql == repo.COUNTS)
+            keys = [
+                k
+                for k in self.index.get(scope, [])
+                if p["after"] < k[0] and ("upto" not in p or k[0] <= p["upto"])
+            ]
             live = {k for k, alive in self.chunks.get(scope, {}).items() if alive}
             dead = sum(k not in live for k in keys)
             return [{"n": len(keys), "keys": len(set(keys)), "dead": dead}]
         if sql in (repo.SAMPLE, repo.SAMPLE_ONE):
             keys = sorted(set(self.index.get(scope, [])))[: p.get("n", 1)]
-            return [
-                {"source_uri": u, "chunk_idx": i, "doc_version": v, "embedding": [0.5] * WIDTH}
-                for u, i, v in keys
-            ]
-        if sql in (repo.CANDIDATES, repo.NEAREST_KEYS):
-            of = (p["org"], p["idx"][0])
-            keys = [] if self.blind_index else sorted(self.index.get(of, []))
-            live = self.chunks.get(of, {})
+            return [{"source_uri": u, "chunk_idx": i, "doc_version": v} for u, i, v in keys]
+        if sql in (repo.CANDIDATES_OF_STORED, repo.NEAREST_KEYS):
+            assert p["idx"] == [p["ns"]]
+            own = (p["of_uri"], p["of_idx"], p["of_v"])
+            assert own in self.index.get(scope, []), "the reference vector is a stored one"
+            keys = [] if self.blind_index else sorted(self.index.get(scope, []))
+            live = self.chunks.get(scope, {})
             rows = [
                 {"source_uri": k[0], "chunk_idx": k[1], "doc_version": k[2]}
                 | {"retired": int(not live.get(k, False))}
                 for k in keys[: p["c"]]
             ]
-            if sql == repo.CANDIDATES:
+            if sql == repo.CANDIDATES_OF_STORED:
                 return rows
             # What the statement keeps of its candidates: the live keys, each once,
             # without the vector's own chunk, up to `k` of them.
-            own = (p["but_uri"], p["but_idx"], p["but_v"])
             kept = dict.fromkeys(
                 (r["source_uri"], r["chunk_idx"], r["doc_version"])
                 for r in rows
                 if not r["retired"]
             )
+            if self.after_search:
+                self.after_search()
             return [
                 {"source_uri": u, "chunk_idx": i, "doc_version": v}
                 for u, i, v in [k for k in kept if k != own][: p["k"]]
             ]
         if sql == repo.EXACT_NEIGHBOURS:
-            own = (p["uri"], p["idx"], p["v"])
+            own = (p["of_uri"], p["of_idx"], p["of_v"])
             live = sorted(k for k, alive in self.chunks.get(scope, {}).items() if alive)
             return [
                 {"source_uri": u, "chunk_idx": i, "doc_version": v}
@@ -208,6 +238,7 @@ class _CH:
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
         p = dict(params or {})
         self.calls.append(("read", sql, p, {}))
+        self.scoped[sql] = statement_timeout_var.get()
         scope = (p.get("org", ""), p.get("ns", ""))
         if "FROM loom.instances" in sql:
             if isinstance(self.below, Exception):
@@ -237,6 +268,7 @@ class _CH:
     async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> None:
         p = dict(params or {})
         self.calls.append(("execute", sql, p, dict(settings or {})))
+        self.scoped[sql] = statement_timeout_var.get()
         scope = (p.get("org", ""), p.get("ns", ""))
         if sql == repo.WRITE_BUILD:
             times = self.times.get(scope, {})
@@ -416,13 +448,14 @@ async def test_a_pass_out_of_budget_resumes_from_the_cursor(
     monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 2)
     ch.add(1, 2, 3)
     ch.method(vi.HNSW)
-    clock = iter([0.0, 0.0, 1000.0, 1000.0, 1000.0])
-    monkeypatch.setattr(build.time, "monotonic", lambda: next(clock, 1000.0))
+    clock = ManualClock()
+    monkeypatch.setattr(build.time, "monotonic", clock.monotonic)
+    ch.after_fill = lambda: clock.advance(1000)
 
     await build.run_once()  # one batch, then the budget is spent
     assert ch.state().detail["cursor"] == "doc://001"
     assert ch.index[SCOPE] == _doc(1)
-    monkeypatch.setattr(build.time, "monotonic", lambda: 0.0)
+    ch.after_fill = None
     await build.run_once()
     assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2) + _doc(3))
     assert _drops(ch) == 0  # the partition held no row at the drop, and none after
@@ -568,7 +601,7 @@ async def test_an_index_being_built_again_takes_no_room_in_the_cache(ch: _CH) ->
     ch.rows[first]["reset"] = 9  # an erasure reset it: it is built again
     ch.add(1)
     ch.method(vi.HNSW)
-    ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1)  # stale: checked again before `ready`
+    ch.settling()  # a build at its checks
     ch.cache_bytes, ch.graph_bytes = 1000, {first: 700, SCOPE: 300}
 
     await build.run_once()
@@ -597,33 +630,147 @@ async def test_a_recall_check_below_the_floor_fails_with_the_value(ch: _CH) -> N
     # the spare keys of them, without the vector's own chunk.
     params = searched[0][2]
     assert (params["c"], params["k"]) == (vi.CANDIDATE_COUNT, 20)
-    assert (params["but_uri"], params["but_idx"], params["but_v"]) == _doc(1)[0]
+    assert (params["of_uri"], params["of_idx"], params["of_v"]) == _doc(1)[0]
+    # The vector is named by its key: none is read into the process or sent from it.
+    sent = [p for kind, _, p, _ in ch.calls if kind == "read"]
+    assert not any("q" in p or "embedding" in p for p in sent)
 
 
-async def test_a_ready_index_whose_dead_rows_crowd_the_candidates_is_built_again(
-    ch: _CH, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Dead rows nearer a sampled vector than its live neighbours fill the candidate
-    read, and recall falls under the floor. That is the index's wear, not its graph:
-    an index that was ready is built again from the live chunks, and it is ready."""
-    monkeypatch.setattr(vi, "CANDIDATE_COUNT", 40)
+async def test_a_stale_index_is_not_sent_through_the_checks_again(ch: _CH) -> None:
+    """Nothing the time without a stamp can change is the checks': a missing row is the
+    catch-up's and a dead row the audit's. So an index that was ready is not failed by
+    a cache that other namespaces filled since, nor by dead rows that take a sampled
+    vector's candidates: it catches up, is counted, and says `ready` again."""
     ch.add(*range(100, 200))
     ch.method(vi.HNSW)
-    ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1)  # stale: checked again before `ready`
+    ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1)
     ch.add(*range(20), live=False)  # 40 retired rows, under the dead-row bound
     ch.index[SCOPE] += [key for n in range(20) for key in _doc(n)]
+    ch.blind_index = True  # a recall check would read 0.0
+    ch.cache_bytes, ch.graph_bytes = 1000, {SCOPE: 900}  # a cache check would fail
 
     await build.run_once()
 
-    assert ch.written()[0] == vi.BUILDING and vi.FAILED not in ch.written()
-    assert _drops(ch) == 1 and len(ch.index[SCOPE]) == 200
+    state = ch.state()
+    assert ch.written() == [vi.READY] and _drops(ch) == 0
+    assert (state.detail["missing"], state.detail["dead"]) == (0, 40)
+    assert "reason" not in state.detail and "phase" not in state.detail
+    assert state.ages_ms[vi.AUDITED_AT] == 0 and state.ages_ms[vi.READY_AT] >= 600_000
+    checks = (repo.NEAREST_KEYS, repo.EXACT_NEIGHBOURS, repo.INDEX_CACHE)
+    assert [c for c in ch.calls if c[1] in checks] == []
+    # The parts and the one candidate read, as every pass that vouches runs them.
+    assert len([c for c in ch.calls if c[1] == repo.CANDIDATES_OF_STORED]) == 1
+    assert state.detail["graph_bytes"] == 900
+
+
+async def test_a_recall_check_cut_by_the_budget_goes_on_in_the_next_pass(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check searches thirty vectors, two statements each. A pass whose budget
+    runs out between two of them writes how far it came and what it found, and the
+    next pass goes on from there: no vector is searched twice."""
+    ch.add(1, 2, 3)
+    ch.method(vi.HNSW)
+    ch.settling()
+    clock = ManualClock()
+    monkeypatch.setattr(build.time, "monotonic", clock.monotonic)
+    ch.after_search = lambda: clock.advance(60)  # the budget is spent after two vectors
+
+    await build.run_once()
+    state = ch.state()
+    assert state.build == vi.BUILDING and state.detail["recall"] == [2, 10, 10]
+    await build.run_once()
+    assert ch.state().detail["recall"] == [4, 20, 20]
+    await build.run_once()
+
+    state = ch.state()
+    assert state.build == vi.READY and state.detail["checked_recall"] == 1.0
+    assert "recall" not in state.detail and "counted" not in state.detail
+    searched = [(c[2]["of_uri"], c[2]["of_idx"]) for c in ch.calls if c[1] == repo.NEAREST_KEYS]
+    assert searched == [key[:2] for key in sorted(ch.index[SCOPE])]
+    assert len([c for c in ch.calls if c[1] == repo.EXACT_NEIGHBOURS]) == 6
+
+
+def test_a_pass_and_the_wait_after_it_end_inside_a_stamps_freshness() -> None:
+    """A ready index is stamped by one pass and read at the start of the next. The
+    supervisor cuts a pass at its deadline and waits the interval, so the two together
+    are shorter than a stamp stays fresh, with the longest statement to spare."""
+    row = next(w for w in registry._WORKERS if w.name == build.WORKER)
+    assert row.cadence_seconds() == build.PASS_INTERVAL_SECONDS
+    deadline = registry.pass_deadline_seconds(build.WORKER)
+    assert deadline == build.MAX_PASS_SECONDS
+    assert build.MAX_PASS_SECONDS + row.cadence_seconds() < vi.STAMP_FRESH_SECONDS
+    longest = max(vi.FILL_TIME_LIMIT_SECONDS, repo.FILL_SECONDS, vi.VERIFY_READ_SECONDS)
+    assert build.MAX_PASS_SECONDS + row.cadence_seconds() + longest <= vi.STAMP_FRESH_SECONDS
+    assert build.PASS_BUDGET_SECONDS + longest < build.MAX_PASS_SECONDS
+
+
+async def test_a_stale_index_takes_its_turn_after_the_fresh_ones(ch: _CH) -> None:
+    """A fresh stamp is renewed before a stale index is walked: the walk may use the
+    pass's budget, and the indexes a search trusts must not wait behind it."""
+    stale, fresh = (ORG, "a"), (ORG, "b")
+    for scope in (stale, fresh):
+        ch.add(1, scope=scope)
+        ch.method(vi.HNSW, scope=scope)
+    ch.ready(scope=stale, age_s=vi.STAMP_FRESH_SECONDS + 1)
+    ch.ready(scope=fresh, age_s=vi.STAMP_FRESH_SECONDS)
+
+    await build.run_once()
+
+    assert [p["ns"] for p in ch.statements("INSERT INTO loom.chunk_vector_state")] == ["b", "a"]
+
+
+async def test_each_long_statement_runs_under_its_own_time_limit(ch: _CH) -> None:
+    """The client drops a read at its class deadline and a write at its own, whatever
+    `max_execution_time` the statement carries, unless a scope names another. The
+    fill, the counts and the reads of the graph each open one of their own limit."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
     await _until(ch, vi.READY)
-    assert ch.state().detail["checked_recall"] == 1.0
+    await build.run_once()  # the pass that vouches: one candidate read
+
+    assert ch.scoped[repo.FILL] == repo.FILL_SETTINGS["max_execution_time"] == 100
+    assert ch.scoped[repo.COUNTS_TAIL] == repo.COUNTS_SETTINGS["max_execution_time"] == 120
+    assert ch.scoped[repo.CANDIDATES_OF_STORED] == vi.VERIFY_READ_SECONDS
+    assert ch.scoped[repo.NEAREST_KEYS] == vi.VERIFY_READ_SECONDS
+    # A statement with no limit of its own runs under the class deadline.
+    assert ch.scoped[repo.WRITE_BUILD] == ch.scoped[repo.MISSING] == 0.0
+    assert statement_timeout_var.get() == 0.0
+
+
+@pytest.mark.parametrize("left", ["ready", "turned_off", "orphan"])
+async def test_a_stopped_pass_writes_no_stamp_and_drops_nothing(ch: _CH, left: str) -> None:
+    """A pass the supervisor stopped, or whose process no longer holds a fresh lease,
+    may be acting on rows another process has replaced: it writes no `build` row and
+    drops no partition."""
+    ch.add(1)
+    if left == "ready":
+        ch.method(vi.HNSW)
+        ch.ready()
+    elif left == "turned_off":
+        ch.ready(fill_started_at=3600)
+        ch.method(vi.BRUTE_FORCE)
+    else:
+        ch.index[SCOPE] = _doc(1)
+    ctx = pass_context.begin(build.WORKER)
+    ctx.stopped.set()
+
+    try:
+        with pytest.raises(pass_context.PassStopped):
+            await build.run_once()
+    finally:
+        pass_context.clear()
+
+    assert ch.builds == [] and _drops(ch) == 0
+    assert ch.index[SCOPE] == _doc(1)
 
 
 def test_recall_is_the_share_of_the_exact_neighbours_found() -> None:
-    assert vi.recall([[1, 2, 3], [4]], [[1, 2, 9], [4, 5]]) == 3 / 5
-    assert vi.recall([], []) == 1.0 and vi.recall([[]], [[]]) == 1.0
+    assert vi.neighbours_found([1, 2, 3], [1, 2, 9]) == (2, 3)
+    assert vi.neighbours_found([4], [4, 5]) == (1, 2)
+    assert vi.neighbours_found([], []) == (0, 0)
+    assert vi.recall(3, 5) == 3 / 5
+    assert vi.recall(0, 0) == 1.0
 
 
 async def test_a_ready_build_is_vouched_for_each_pass(ch: _CH) -> None:
@@ -639,9 +786,12 @@ async def test_a_ready_build_is_vouched_for_each_pass(ch: _CH) -> None:
     assert ch.written() == [vi.READY] and ch.state().build_age_ms == 0
     assert ch.builds[0][2] == [] and ch.state().detail["graph_bytes"] == 77
     assert ch.statements("INSERT INTO loom.chunk_vector_state")[0]["keep"] == list(build._TIMES)
-    assert len([c for c in ch.calls if c[1] == repo.CANDIDATES]) == 1
+    (read,) = [c for c in ch.calls if c[1] == repo.CANDIDATES_OF_STORED]
+    assert (read[2]["of_uri"], read[2]["of_idx"], read[2]["of_v"]) == _doc(1)[0]
+    assert read[3]["max_execution_time"] == vi.VERIFY_READ_SECONDS
     assert ch.statements("INSERT INTO loom.chunk_vectors") == [] and _drops(ch) == 0
-    assert [c for c in ch.calls if c[1] in (repo.MISSING, repo.COUNTS)] == []  # no audit yet
+    audit = (repo.MISSING, repo.COUNTS, repo.COUNTS_TAIL)
+    assert [c for c in ch.calls if c[1] in audit] == []  # no audit yet
 
 
 async def test_a_heartbeat_below_the_migration_newer_than_the_stamp_rebuilds(ch: _CH) -> None:
@@ -696,6 +846,8 @@ async def test_a_stamp_older_than_ten_minutes_catches_up_first(ch: _CH) -> None:
     state = ch.state()
     assert state.build == vi.READY
     assert state.ages_ms[vi.READY_AT] >= 600_000  # it keeps the time it was first ready
+    assert state.ages_ms[vi.AUDITED_AT] == 0 and state.detail["dead"] == 0
+    assert "phase" not in state.detail and "cursor" not in state.detail
 
 
 async def test_the_audit_fills_a_missing_chunk_and_counts_it(ch: _CH) -> None:
@@ -721,6 +873,36 @@ async def test_the_audit_fills_a_missing_chunk_and_counts_it(ch: _CH) -> None:
     assert [stamp for _, _, stamp in ch.builds] == [[vi.AUDITED_AT]]
     assert len(ch.statements("INSERT INTO loom.chunk_vectors")) == 1
     assert ch.state().detail["missing"] == 0
+
+
+async def test_the_audit_counts_the_index_one_batch_of_addresses_at_a_time(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No statement counts the whole partition: the walk counts the index rows of
+    each batch it passes, and after the last address that holds a chunk every row
+    that follows, where the rows of a deleted document lie."""
+    monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 4)
+    ch.add(*range(1, 11))
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601)
+    ch.add(2, live=False)  # retired: two dead rows
+    for key in _doc(10):
+        del ch.chunks[SCOPE][key]  # deleted: two dead rows past the last chunk
+
+    await build.run_once()
+
+    counted = [(sql == repo.COUNTS_TAIL, p["after"], p.get("upto")) for _, sql, p, _ in ch.calls
+               if sql in (repo.COUNTS, repo.COUNTS_TAIL)]  # fmt: skip
+    assert counted == [
+        (False, "", "doc://002"),
+        (False, "doc://002", "doc://004"),
+        (False, "doc://004", "doc://006"),
+        (False, "doc://006", "doc://008"),
+        (True, "doc://008", None),
+    ]
+    state = ch.state()
+    assert state.build == vi.READY and state.detail["dead"] == 4
+    assert "counted" not in state.detail and "cursor" not in state.detail
 
 
 async def test_dead_rows_over_the_bound_rebuild(ch: _CH) -> None:
@@ -820,8 +1002,9 @@ async def test_a_pass_with_no_indexed_namespace_is_the_state_read(ch: _CH) -> No
         finally:
             pass_context.clear()
         assert [sql for _, sql, _, _ in ch.calls] == expected
-        # The cursor the next pass reads is the time of the last sweep.
-        assert ctx.cursor == (str(last_sweep) if len(expected) == 1 else str(int(now)))
+        # The cursor names the last sweep: a pass that does not sweep sets none, and
+        # the supervisor keeps the one it holds.
+        assert ctx.cursor == ("" if len(expected) == 1 else str(int(now)))
 
 
 async def test_the_worker_issues_only_inserts_and_partition_drops_on_the_index_table(
@@ -969,8 +1152,15 @@ def test_the_fill_copies_live_chunks_of_the_index_width_only(tmp_path: Path) -> 
     assert len(ch.run(_INDEXED)) == 4
     # The retired document's row would be a dead row; the counts say so.
     ch.run(_RETIRE, uri="doc://b-live")
-    counts = ch.run(repo.COUNTS, org="o", ns="docs", model="m")[0]
-    assert {k: int(v) for k, v in counts.items()} == {"n": 4, "keys": 4, "dead": 1}
+    scope = {"org": "o", "ns": "docs", "model": "m"}
+    counts = ch.run(repo.COUNTS, **scope, after="doc://a", upto="doc://j")[0]
+    assert {k: int(v) for k, v in counts.items()} == {"n": 2, "keys": 2, "dead": 1}
+    # The range with no end holds what follows; a row of the key a second time, and a
+    # row whose chunk is gone, are counted there.
+    ch.run(_TURNED, ns="docs", model="m", uri="doc://k-new-version", v=2, turn=0.0)
+    ch.run(_TURNED, ns="docs", model="m", uri="doc://zz-no-chunk", v=1, turn=0.0)
+    counts = ch.run(repo.COUNTS_TAIL, **scope, after="doc://j")[0]
+    assert {k: int(v) for k, v in counts.items()} == {"n": 4, "keys": 3, "dead": 1}
     (end,) = ch.run(repo.BATCH_END, org="o", ns="docs", model="m", after="doc://d", n=3)
     assert (end["upto"], int(end["n"])) == ("doc://g-other-width", 3)
 
@@ -993,23 +1183,30 @@ def test_the_nearest_keys_are_the_live_candidates_each_once_without_the_own_chun
     without a retired version and without the chunk the vector came from; a retired
     row still takes one of the candidates, so fewer of them leave fewer keys."""
     ch = _Local(tmp_path, "chunk_supersessions", "chunk_vectors")
-
-    def row(uri: str, turn: float, **over: Any) -> None:
-        ch.run(_TURNED, uri=uri, turn=turn, **{"ns": "docs", "model": "m", "v": 1, **over})
-
-    row("doc://own", 0.0, v=2)
-    row("doc://own", 0.0)  # the version before it, retired
+    held = [
+        ("doc://own", 2, 0.0),
+        ("doc://own", 1, 0.0),  # the version before it, retired
+        ("doc://a", 1, 0.1),
+        ("doc://a", 1, 0.1),  # the key in two index rows: kept once
+        ("doc://b-retired", 1, 0.2),
+        ("doc://c", 1, 0.3),
+        ("doc://d", 1, 0.4),
+    ]
+    # The namespace's rows go in with one insert. They are one part, which no merge
+    # touches, so the part holds no graph and the candidates are the exact nearest.
+    ch.run(
+        "INSERT INTO loom.chunk_vectors (org, namespace, embedding_model, source_uri, "
+        "chunk_idx, doc_version, embedding) SELECT 'o', 'docs', 'm', r.1, 0, r.2, "
+        "arrayMap(i -> toFloat32(multiIf(i = 0, 1, i = 1, r.3, 0)), range(3072)) "
+        f"FROM (SELECT arrayJoin({held!r}) AS r) "
+        "SETTINGS materialize_skip_indexes_on_insert = 0"
+    )
     ch.run(_RETIRE, uri="doc://own")
-    row("doc://a", 0.1)
-    row("doc://a", 0.1)  # the key in two index rows: kept once
-    row("doc://b-retired", 0.2)
     ch.run(_RETIRE, uri="doc://b-retired")
-    row("doc://c", 0.3)
-    row("doc://d", 0.4)
-    row("doc://other-namespace", 0.0, ns="other")
-    row("doc://other-model", 0.0, model="m2")
-    asked = {"org": "o", "idx": ["docs"], "model": "m", "q": [1.0] + [0.0] * 3071}
-    own = {"but_uri": "doc://own", "but_idx": 0, "but_v": 2}
+    for other in ({"ns": "other", "model": "m"}, {"ns": "docs", "model": "m2"}):
+        ch.run(_TURNED, uri="doc://other", v=1, turn=0.0, **other)
+    asked = {"org": "o", "ns": "docs", "idx": ["docs"], "model": "m"}
+    own = {"of_uri": "doc://own", "of_idx": 0, "of_v": 2}
 
     def nearest(c: int, k: int) -> list[tuple[str, int]]:
         rows = ch.run(repo.NEAREST_KEYS, **asked, **own, c=c, k=k)
@@ -1020,17 +1217,64 @@ def test_the_nearest_keys_are_the_live_candidates_each_once_without_the_own_chun
     assert nearest(160, 2) == [("doc://a", 1), ("doc://c", 1)]
     # Four candidates are the two versions of the own chunk and the key held twice.
     assert nearest(4, 20) == [("doc://a", 1)]
-    flagged = ch.run(repo.CANDIDATES, **asked, c=160)
+    flagged = ch.run(repo.CANDIDATES_OF_STORED, **asked, **own, c=160)
     assert len(flagged) == 7 and sum(int(r["retired"]) for r in flagged) == 2
+    assert flagged[0]["source_uri"] == "doc://own" and float(flagged[0]["distance"]) < 1e-6
+    # The same rows as the candidate statement returns for that vector sent to it.
+    sent = ch.run(repo.CANDIDATES, **asked, q=[1.0] + [0.0] * 3071, c=160)
+    assert [(r["source_uri"], r["doc_version"], r["retired"]) for r in sent] == [
+        (r["source_uri"], r["doc_version"], r["retired"]) for r in flagged
+    ]
+    # A key the index does not hold fails the statement: there is no vector to search.
+    with pytest.raises(AssertionError, match="Scalar subquery returned empty result"):
+        ch.run(repo.NEAREST_KEYS, **asked, of_uri="doc://gone", of_idx=0, of_v=1, c=160, k=20)
+
+
+@needs_clickhouse
+def test_chunks_of_one_vector_order_by_key_in_the_index_and_in_the_exact_scan(
+    tmp_path: Path,
+) -> None:
+    """One text under thirty addresses is thirty chunks at distance zero from each
+    other. Both statements break the tie by key, so the twenty keys kept of the
+    candidates hold the exact ten, whichever chunk the vector came from."""
+    ch = _Local(tmp_path, "chunks", "chunk_supersessions", "chunk_vectors")
+    ch.run(
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, "
+        "embedding_model, embedding_dim, embedding, doc_version) SELECT 'o', 'docs', "
+        f"concat('doc://copy/', leftPad(toString(number), 2, '0')), 0, 'text', 'm', 3072, {VECTOR}, 1 "
+        "FROM numbers(30)"
+    )
+    scope = {"org": "o", "ns": "docs", "model": "m"}
+    ch.run(repo.FILL, **scope, dim=3072, after="", upto="doc://z", rows=100)
+    uris = [f"doc://copy/{n:02d}" for n in range(30)]
+
+    for own in (uris[0], uris[17], uris[29]):
+        of = {"of_uri": own, "of_idx": 0, "of_v": 1}
+        kept = ch.run(repo.NEAREST_KEYS, **scope, idx=["docs"], **of, c=160, k=20)
+        exact = ch.run(repo.EXACT_NEIGHBOURS, **scope, dim=3072, **of, k=10)
+        others = [uri for uri in uris if uri != own]
+        assert [r["source_uri"] for r in exact] == others[:10]
+        assert [r["source_uri"] for r in kept] == others[:20]
+    assert repo.NEAREST_KEYS.endswith(
+        "ORDER BY distance ASC, source_uri, chunk_idx, doc_version "
+        "LIMIT 1 BY source_uri, chunk_idx, doc_version LIMIT {k:UInt32}"
+    )
 
 
 def test_the_recall_check_filters_the_rows_the_candidate_statement_returned() -> None:
     """The candidate statement is the subquery, as it is: its `WHERE` holds
     partition-key columns only, and the retired rows leave after its `LIMIT`. A filter
     inside it would be applied after the graph and return a short page."""
-    assert f" FROM ({repo.CANDIDATES}) WHERE NOT retired " in repo.NEAREST_KEYS
+    assert f" FROM ({repo.CANDIDATES_OF_STORED}) WHERE NOT retired " in repo.NEAREST_KEYS
     after_scope = repo.CANDIDATES.split("AND embedding_model = {model:String} ")[1]
     assert after_scope == "ORDER BY distance ASC LIMIT {c:UInt32}"
+    # The build's read is that statement with a stored vector as its reference, taken
+    # by a scalar subquery: the text after the reference is the candidate statement's.
+    head, reference = "WITH (SELECT CAST(embedding AS Array(Float32)) ", "{q:Array(Float32)}"
+    assert repo.CANDIDATES_OF_STORED.startswith(head)
+    assert repo.CANDIDATES_OF_STORED.endswith(") AS q " + repo.CANDIDATES.replace(reference, "q"))
+    assert reference not in repo.NEAREST_KEYS and reference not in repo.EXACT_NEIGHBOURS
+    assert "embedding" not in repo.SAMPLE.split(" FROM ")[0]
 
 
 _INDEX_ROWS = (

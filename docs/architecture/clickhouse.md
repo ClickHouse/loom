@@ -802,7 +802,12 @@ its `detail`, stamped before the statement begins), so the wait is what is left 
 its own clock, and nothing when no `build` row holds a fill start of the last two
 minutes. A fill statement that read a chunk before the erasure reached `chunks`
 therefore cannot commit after the drop, and a build that overlapped the drop names an
-older `reset` than the newest. The first `reset` says the drop is to come and
+older `reset` than the newest. The step finds its namespaces by the user's rows in the
+index, and a fill statement in flight may have read the user's chunks into a namespace
+whose index holds none of them yet. So before that read the step waits the same way on
+the fill starts of every namespace of the org: a statement that began before the
+erasure reached `chunks` has then committed and its namespace is found, and one that
+began later copies no chunk of the user. The first `reset` says the drop is to come and
 the second that it is done: a saga that stopped between them finds the namespace by the
 first when it resumes. No other request is written over a drop that is to come: the
 statement leaves the namespace out, since the erasure's second `reset` is later than
@@ -822,7 +827,8 @@ publication of an embedding rebuild writes a `reset` for every namespace whose m
 
 **The index build.** One worker, `knowledge_vector_index`, runs every 60 s
 (`server/knowledge/app/vector_index_build.py`). It is the only writer of the `build`
-slot and the only statement source that copies existing chunks into `chunk_vectors`. On
+slot and the only one that copies a namespace's live chunks into `chunk_vectors`; a move
+and a restore copy the rows of the chunks they make live. On
 that table it issues the fill's `INSERT` and the erasure step's `DROP PARTITION ID`, and
 nothing else: no row delete, no mutation and no `OPTIMIZE`. ClickHouse's own merges
 build the graphs. A pass reads the state table once, one row per
@@ -854,14 +860,17 @@ process runs the next pass:
    a changed method, and writes the cursor and the fill start.
 4. Catch up: once the state cache period and a write's time limit (90 s under the
    defaults) have passed since the later of the method row and the drop, walk the
-   namespace again and copy what a write left out, until one walk copies nothing.
+   namespace again and copy what a write left out, until one walk copies nothing. The
+   walk also counts the index: for each batch of addresses the rows, the distinct keys
+   and the dead rows, and after the last address that holds a chunk every row that
+   follows. No statement counts a whole partition.
 5. Wait for ClickHouse's merges to build the graphs. Each pass reads the partition's
    active parts from `system.parts` and computes the rescoring estimate, the rows a
    candidate read fetches at full precision: at most 2,560 from a part that holds a
    graph (sixteen for each of 160 candidates) and every row of a part that holds none.
    The build goes on when the estimate is under 40,000 rows.
-6. Check, then write `ready`. Every key is in the partition once
-   (`count() = uniqExact(key)`); otherwise the build starts again. The graphs of every
+6. Check, then write `ready`. Every key is in the partition once (the walk's rows
+   equal its distinct keys); otherwise the build starts again. The graphs of every
    ready namespace and this one fit 80% of ClickHouse's
    `vector_similarity_index_cache_size`; otherwise the build is `failed` with
    `cache_too_small` and both figures, because a graph larger than the cache is loaded
@@ -870,11 +879,11 @@ process runs the next pass:
    vector's own chunk left out, and recall@10 reaches 0.97; otherwise the build is
    `failed` with `recall_check_failed` and the value. The check reads what a search
    reads: of each vector's 160 candidates it keeps the 20 nearest keys that are not
-   retired, so a dead row takes a candidate from a live one, and enough of them near a
-   sampled vector leave its live neighbours out. An index that has been ready, holds
-   dead rows and falls under the floor is therefore built again from the live chunks
-   instead of failed, and the check of that build decides. A `failed` build is left as
-   it is until a newer `reset`.
+   retired. Chunks at one distance from the vector, as the copies of one text under
+   many addresses are, order by key in the candidates and in the exact scan, so a tie
+   is broken the same way in both. A pass whose budget runs out between two sampled
+   vectors writes how many it searched and what they found, and the next pass goes on
+   from there. A `failed` build is left as it is until a newer `reset`.
 
 A namespace with no live chunk of the serving model builds an empty, `ready` index.
 
@@ -897,26 +906,44 @@ both releases, over 6,400 such vectors in one part, the plan kept the inner `LIM
 160 and read the same index, and the outer query returned the keys the flagged rows
 give in the same order.
 
+The build's own reads search for a vector the index stores. They name it by its key,
+and the statement takes the vector as a scalar subquery of `chunk_vectors`, which
+ClickHouse evaluates before it reads the graph, so no stored vector passes through the
+server. On both releases, over 6,000 vectors in one part, the plan of the candidate
+statement and of the recall check's statement with that reference read the
+`embedding_hnsw` index (154 of 375 granules). A key that left the index since it was
+sampled fails the statement, and the namespace's turn with it.
+
 **The stamp.** A `ready` row is written again on every pass that verified the index,
 and a row written in the last ten minutes is what says the index is whole. A pass
 verifies a ready index in this order. A process below the state table's migration
 writes chunks with no index row and erases without the partition drop, so while one is
 live (`loom.instances`, which keeps a stopped process for an hour) the pass writes no
 stamp, and an index it beat after is built again once it is gone. A row older than ten
-minutes goes back to the catch-up walk and the checks before it says `ready` again. The
+minutes goes back to the catch-up walk before it says `ready` again. The
 pass then reads the parts and the rescoring estimate and runs one candidate read with a
 stored vector under a 60 s limit, which keeps the graph loaded on the replica it
 reaches, and writes the row. A pass that cannot read the fleet, the state or the parts
-writes no stamp.
+writes no stamp, and neither does one that was stopped or whose process no longer
+holds a fresh worker lease: it writes no `build` row and drops no partition.
+
+A ready index is stamped by one pass and read at the start of the next, so the pass
+deadline (420 s) and the interval together are shorter than a stamp stays fresh, by the
+longest statement a turn may start. The indexes whose stamp is fresh take their turn
+first. The fill (100 s), a count (120 s) and a read of the graph (60 s) each run under
+their own limit in ClickHouse and in the server, whose client otherwise drops a
+statement at its class deadline.
 
 **The audit.** Once an hour a ready index is compared with `chunks`. Live chunks with
 no index row are copied at once and counted in the row's `detail` (`missing`): the
 count should be zero, and the audit bounds any hole to an hour. Dead rows, index rows
 whose chunk is no longer live, are counted (`dead`); the index is built again when they
 pass 20% of the partition, or when any exists and the build has been ready for seven
-days. A vector therefore leaves the table within seven days of its chunk being retired
-or deleted, and at once after an erasure's reset. An audit that finds nothing missing
-issues no insert.
+days. A vector of a ready index therefore leaves the table within seven days of its
+chunk being retired or deleted, and at once after an erasure's reset; a `failed` build
+keeps its rows until a newer `reset` or until the method is turned off. The audit
+counts the index as the catch-up walk does, one batch of addresses at a time. An audit
+that finds nothing missing issues no insert.
 
 **Turning off, and partitions with no owner.** For a namespace whose method is
 `brute_force`, once the method row is 90 s old and no fill statement can still commit,
@@ -946,6 +973,7 @@ both inserted fails the uniqueness check.
 | dead rows that start a build                   | 20%, or any after 7 days | `DEAD_ROWS_SHARE`, `DEAD_ROWS_SECONDS` |
 | share of the index cache the graphs may fill   | 80%                      | `INDEX_CACHE_SHARE`                    |
 | work a pass starts                             | in its first 100 s       | `PASS_BUDGET_SECONDS`                  |
+| pass deadline                                  | 420 s                    | `MAX_PASS_SECONDS`                     |
 
 The constants are in `server/knowledge/domain/vector_index.py` and the build's module.
 The batch size, the rescoring bound and the recall floor are provisional until they are

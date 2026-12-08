@@ -1717,7 +1717,9 @@ the step again.
 
 The step also resets the index it empties
 ([the index row is written first](clickhouse.md#the-index-row-is-written-first)). For a
-user it writes a `reset` row to `loom.chunk_vector_state` for each namespace before the
+user it first waits out every fill statement of the org's index builds, so a namespace
+whose build was copying the user's chunks holds their rows when the step reads which
+namespaces to drop. It then writes a `reset` row to `loom.chunk_vector_state` for each namespace before the
 drop, waits what is left of 120 s since the namespace's last fill statement started,
 drops the partitions and writes a second `reset`. The first row says the drop is
 pending, so a saga that stopped between the two finds the namespace again on its resume,

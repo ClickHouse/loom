@@ -335,10 +335,11 @@ _INDEX_RESET_ACTOR = "process:erasure"
 _Sleep = Callable[[float], Awaitable[None]]
 
 
-async def _wait_out_fill(org: str, namespaces: Sequence[str], sleep: _Sleep) -> None:
-    """Wait until no fill statement of these namespaces' index builds can still commit:
-    one that read a chunk before `chunks.supersede` ended would write its vector back
-    after the drop. Nothing, unless a build filled inside the statement's time limit."""
+async def _wait_out_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sleep) -> None:
+    """Wait until no fill statement of these namespaces' index builds can still commit,
+    or of every namespace of the org for None: one that read a chunk before
+    `chunks.supersede` ended would write its vector back after the drop. Nothing,
+    unless a build filled inside the statement's time limit."""
     wait_s = await vector_index_state.fill_wait_seconds(org, namespaces)
     if wait_s > 0:
         await sleep(wait_s)
@@ -351,7 +352,12 @@ async def _step_drop_chunk_vectors_by_user(
     built again before the drop and after it. The first request stops the build's
     fill and marks the drop as to come; the second makes a build that overlapped the
     drop one no search may use. A saga that stopped between the two finds its
-    namespaces by the first request when it resumes."""
+    namespaces by the first request when it resumes. Before it reads which namespaces
+    hold the user's vectors it waits out every fill statement of the org: one that
+    read the user's chunks before `chunks.supersede` ended has then committed, so the
+    namespace it filled is among them, and one that started later copies no chunk of
+    the user."""
+    await _wait_out_fill(org, None, sleep)
     namespaces = sorted(
         {
             *await chunk_vector_steps.namespaces_of_user(org, user_id),

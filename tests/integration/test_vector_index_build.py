@@ -6,10 +6,10 @@ index holding the namespace's live keys.
 A defect these fail on: a build that never reaches `ready`, a live chunk with no index
 row, a key the index holds twice, a retired or deleted chunk's vector copied by a
 build, an audit that leaves a chunk a write skipped out of the index or does not count
-it, dead rows past their bound that start no build, retired copies that fill a
-vector's candidates and leave the index `failed`, a stamp written for an index that
-was not checked, a partition left after the method is turned off, and a statement
-ClickHouse refuses.
+it, dead rows past their bound that start no build, a stale index that retired
+copies of one vector fail or build again, a stamp written for an index that was not
+checked, a partition left after the method is turned off, and a statement ClickHouse
+refuses.
 
 The method row is written straight into `loom.chunk_vector_state` and the chunks into
 `loom.chunks`: no op sets the method. Each test drives its own namespace's turns, so
@@ -80,8 +80,8 @@ _HOURS_AGO = "SELECT toString(now64(3, 'UTC') - toIntervalHour({h:UInt32})) AS t
 # `versions` ingestions, from version `first`, of one document of ten chunks whose text
 # did not change: every chunk of every version holds one vector, `shift` away from the
 # document's own, in the chunk table and, as a write to an indexed namespace leaves it,
-# in the index. The recall check samples by the hash of the key, and with this address
-# four of its thirty vectors are retired copies.
+# in the index. The build samples by the hash of the key, and with this address four of
+# its thirty vectors are retired copies.
 HOT = "doc://hot/00004"
 _HOT_VECTOR = (
     "arrayMap(i -> toFloat32(cityHash64(i, 'hot') % 2000) / 1000 - 1 "
@@ -155,7 +155,7 @@ class _Namespace:
     async def until_ready(self) -> vi.IndexState:
         """Turns until the build is ready: a build of this size needs one, and a wait
         for a merge or a second catch-up walk a few more."""
-        outcomes = [await self.turn() for _ in range(1)]
+        outcomes = [await self.turn()]
         while outcomes[-1] != vi.READY and len(outcomes) < 6:
             outcomes.append(await self.turn())
         assert outcomes[-1] == vi.READY, outcomes
@@ -297,11 +297,12 @@ async def test_retiring_deleting_and_restoring_leave_the_index_the_live_chunks()
     assert await ns.index_is_the_live_chunks() == 220 * CHUNKS_PER_DOC
 
 
-async def test_retired_copies_that_crowd_the_candidates_start_a_build_not_a_failure() -> None:
+async def test_a_stale_index_that_retired_copies_crowd_catches_up_and_is_ready() -> None:
     """A document ingested forty-one times with the same text leaves 400 retired index
     rows on one vector, under the dead-row bound. They fill the candidates of a sampled
-    vector among them, so the check of a stale index finds none of its live
-    neighbours. The index is built again from the live chunks and is ready."""
+    vector among them, so a recall check would find none of its live neighbours. An
+    index nobody vouched for is not checked again: it catches up, its rows are counted,
+    and it is ready as the build it was."""
     ns = _Namespace("idx-crowd")
     await ns.add_documents("a", 300)
     await ns.set_method(vi.HNSW)
@@ -315,30 +316,72 @@ async def test_retired_copies_that_crowd_the_candidates_start_a_build_not_a_fail
         embedding_models=[MODEL],
         when=datetime.now(UTC),
     )
-    counts = await repo.counts(ns.org, ns.ns, model=MODEL)
+    counts = await repo.counts(ns.org, ns.ns, model=MODEL, after="", upto=None)
     assert counts["dead"] == 400 and counts["dead"] < vi.DEAD_ROWS_SHARE * counts["n"]
     sampled = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=vi.RECALL_SAMPLE_VECTORS)
-    retired = [r for r in sampled if r["source_uri"] == HOT and int(r["doc_version"]) <= 40]
-    assert retired, "no sampled vector is a retired copy: the check would not see the crowd"
-    # The candidates of a retired copy are retired copies, all of them.
-    crowd = await repo.candidates(
+    retired = [key for key in sampled if key[0] == HOT and key[2] <= 40]
+    assert retired, "no sampled vector is a retired copy: a check would not see the crowd"
+    # The candidates of a retired copy are retired copies, all of them, and none of
+    # its nearest keys is left.
+    asked: dict[str, Any] = {"model": MODEL, "of": retired[0], "count": vi.CANDIDATE_COUNT}
+    asked.update(candidate_list=vi.SEARCH_CANDIDATE_LIST, seconds=vi.VERIFY_READ_SECONDS)
+    crowd = await repo.candidates_of_stored(ns.org, ns.ns, **asked)
+    assert len(crowd) == vi.CANDIDATE_COUNT and all(c["retired"] for c in crowd)
+    assert await repo.nearest_keys(ns.org, ns.ns, **asked, keys=20) == []
+
+    await ns.found_stale()
+    again = await ns.until_ready()
+
+    assert again.detail[vi.DROPPED_AT] == first.detail[vi.DROPPED_AT]
+    assert again.detail[vi.READY_AT] == first.detail[vi.READY_AT]
+    assert again.detail["checked_recall"] == first.detail["checked_recall"]
+    assert "reason" not in again.detail and "phase" not in again.detail
+    assert (again.detail["missing"], again.detail["dead"]) == (0, 400)
+    assert again.ages_ms[vi.AUDITED_AT] < 60_000
+    live = await ns.rows(_LIVE_CHUNKS)
+    indexed = await ns.rows(_INDEX_ROWS)
+    assert len(live) == 301 * CHUNKS_PER_DOC and set(live) <= set(indexed)
+    assert len(indexed) == len(set(indexed)) == len(live) + 400
+
+
+async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_check() -> None:
+    """Sixty live chunks hold one vector: each is at distance zero from the others, so
+    which ten are a chunk's nearest is a tie. The candidates and the exact scan break
+    it the same way, and the build is ready with every neighbour found."""
+    ns = _Namespace("idx-copies")
+    await ns.add_documents("a", 20)
+    width = await repo.declared_width()
+    await get_client().execute(
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, "
+        "embedding_model, embedding_dim, embedding, doc_version, agent, user_id, session_id) "
+        "SELECT {org:String}, {ns:String}, concat('doc://copy/', leftPad(toString(number), 3, '0')), "
+        "0, 'the same text', {model:String}, {dim:UInt16}, "
+        "arrayMap(i -> toFloat32(cityHash64(i, 'copy') % 2000) / 1000 - 1, range({dim:UInt16})), "
+        "1, 'writer', 'u-1', 's-1' FROM numbers(60)",
+        {**ns.params, "dim": width},
+    )
+    await ns.set_method(vi.HNSW)
+
+    state = await ns.until_ready()
+
+    assert state.detail["checked_recall"] == 1.0
+    assert await ns.index_is_the_live_chunks() == 20 * CHUNKS_PER_DOC + 60
+    # A copy's nearest keys are the copies before the others, in key order, as the
+    # exact scan returns them.
+    own = ("doc://copy/030", 0, 1)
+    asked: dict[str, Any] = {"model": MODEL, "of": own}
+    found = await repo.nearest_keys(
         ns.org,
-        [ns.ns],
-        model=MODEL,
-        vector=retired[0]["embedding"],
+        ns.ns,
+        **asked,
         count=vi.CANDIDATE_COUNT,
         candidate_list=vi.SEARCH_CANDIDATE_LIST,
         seconds=vi.VERIFY_READ_SECONDS,
+        keys=20,
     )
-    assert len(crowd) == vi.CANDIDATE_COUNT and all(c["retired"] for c in crowd)
-
-    await ns.found_stale()
-    rebuilt = await ns.until_ready()
-
-    assert rebuilt.detail[vi.DROPPED_AT] > first.detail[vi.DROPPED_AT]
-    assert rebuilt.detail["checked_recall"] >= vi.RECALL_FLOOR and "reason" not in rebuilt.detail
-    assert (rebuilt.detail["missing"], rebuilt.detail["dead"]) == (0, 0)
-    assert await ns.index_is_the_live_chunks() == 301 * CHUNKS_PER_DOC
+    exact = await repo.exact_neighbours(ns.org, ns.ns, **asked, dim=width, count=10)
+    assert exact == [(f"doc://copy/{n:03d}", 0, 1) for n in range(10)]
+    assert found == [(f"doc://copy/{n:03d}", 0, 1) for n in range(20)]
 
 
 async def test_turning_the_method_off_drops_the_partitions() -> None:
