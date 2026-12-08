@@ -2222,6 +2222,13 @@ again, as `recheck` with `ref.sha256`, under the token of the caller who reads t
 proposal: every count a reader is served is a fresh check for that reader, held to the
 bounds above.
 
+A correction's change plan keeps its citations the same way: when the plan is submitted
+each quote is checked under the author's token, and the plan stores a reference to each
+cited revision with the tokens of the quotes that were found, never the quoted text. A
+citation that cannot be checked refuses the plan. Each reader of the plan gets the
+verdicts their own token computes, and for a found quote the passage around it
+([corrections](../architecture/corrections.md#change-plans)).
+
 ## Inspecting a namespace's documents
 
 `knowledge.inspect` (viewer) reports what a namespace's documents are, which of their

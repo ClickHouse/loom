@@ -726,7 +726,7 @@ would be asked).
 The **Worklist** card lists the live memories that wait for a person's decision, read with
 the operation's defaults (served reads over 30 days, 10 rows of each kind) and with no
 window or limit control. Each kind that holds a waiting row is a section (Conflicts,
-Proposals, Stale verifications) with why its rows wait and its count, or "N of M listed"
+Stale verifications, Proposals) with why its rows wait and its count, or "N of M listed"
 when more wait than the card lists; a kind the dashboard does not know yet shows under its
 own name, and its rows open nothing. A row names its key, its writer (the agent, and the
 user or session it is filed under) and a high sensitivity, then how often its key was
@@ -1184,11 +1184,13 @@ marked **Added**, **Edited** or **Removed** on its row, and nothing is sent unti
 **Publish**. **Publish** counts the changes, lists them for confirmation, says that
 [results](regression-suites.md#read-the-results-of-a-proposal) recorded for the revision
 it replaces stop counting, and sends the whole suite as one revision, made from the
-revision the page read. The switch **Require passing results to accept a proposal** is
-one of those changes: under it the page says **Holds proposals on these keys. A direct
-write, a definition draft approved in the review queue and a promotion are not
-checked.**, the confirmation of a publish that changes it adds that proposals on these
-keys wait for new results, and after the publish the page says when a server a release
+revision the page read. The switch **Require passing results for new text under these
+keys** is one of those changes: under it the page says **Every write of new text under
+these keys is refused until passing results are recorded for that text: a direct write,
+an update, a restore, a copy and an accepted proposal. A promotion to shared memory is
+not checked yet.**, the confirmation of a publish of a required suite adds that every
+write of new text under these keys is refused until results are recorded for the
+revision being published, and after the publish the page says when a server a release
 behind did not turn the requirement on, or off. After **Publish**:
 
 - When the suite was published after the page read it, nothing is written. The page reads

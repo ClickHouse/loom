@@ -556,6 +556,8 @@ async def test_the_fallback_steward_answers_for_items_with_nobody_to_act(world: 
         "total": 3,
         "by_state": {"never_reviewed": 3},
         "by_problem": {"unassigned": 1},
+        # The fallback steward answers for each of them.
+        "nobody_to_act": 0,
     }
     with acting_as(
         principal("writer", org=ORG, namespaces=(NS,), subject=BO, service_account=False)

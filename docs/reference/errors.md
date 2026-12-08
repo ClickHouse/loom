@@ -401,6 +401,10 @@ Raised in `server/router/app.py`. Category `configuration`, retryable: no.
 
 Raised in `server/memory/app/bulk_rows.py`, `server/memory/app/update.py`, `server/memory/app/write.py`.
 
+#### `CHECKS_REQUIRED`
+
+HTTP 409, raised as `server.core.errors.ChecksRequiredError`. 409 — a write holds new served text under a memory key a required regression suite covers, and the suite holds no satisfied checks for that exact text at its current revision. Category `input`, retryable: no.
+
 #### `CLAIM_LOST`
 
 HTTP 409, raised as `server.core.errors.ClaimLostError`. 409 — the turn a worker subject claimed on a document source is no longer its own: the turn ran past its bound, the source's registration was rewritten (changed, paused or removed), the claim is not… Category `input`, retryable: no.
@@ -795,7 +799,7 @@ Raised in `server/identity/app/namespace.py`, `server/knowledge/app/sources.py`.
 
 #### `PINNED_CONFLICT`
 
-Raised in `server/memory/app/set_commit.py`, `server/memory/app/update.py`, `server/memory/app/write.py`. What to do: [common errors](#common-errors-and-what-to-do).
+Raised in `server/knowledge/app/correction_plan.py`, `server/memory/app/set_commit.py`, `server/memory/app/update.py`, `server/memory/app/write.py`. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `POLICY_FORBIDDEN`
 

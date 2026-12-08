@@ -381,9 +381,9 @@ _CENSUS: tuple[Substrate, ...] = (
         "knowledge_reports.delete",
         sequential=True,
     ),
-    # A correction holds references with revisions and hashes, and names the people it
-    # rests on; the user scope also counts the corrections the user decided, until the
-    # step clears their name from them.
+    # A correction holds references with revisions and hashes and the values its change
+    # plan proposes, and names the people it rests on; the user scope also counts the
+    # corrections the user decided, until the step clears their name from them.
     Substrate(
         "loom.corrections",
         "1",
@@ -668,6 +668,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # org-wide beside the replay bodies at both scopes but not counted, since any
     # search in the org refills them between the step and the census.
     "idempotency.delete": ("loom.embedding_cache",),
+    # The state of a namespace's document vector index: names, a method word, counters
+    # and a cursor that is a copy of a `loom.chunks` key; no chunk text and no vector.
+    # A namespace erasure deletes its rows after the drop, a user erasure writes its
+    # reset requests there; not counted. The step's census row is `loom.chunk_vectors`.
+    "chunk_vectors.drop": ("loom.chunk_vector_state",),
 }
 
 # Every other `loom.*` table in schemas/schema.sql, with the reason it holds

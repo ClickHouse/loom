@@ -11,6 +11,7 @@ from server.core import lease_writes
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
+    ChecksRequiredError,
     OverloadedError,
     PreconditionFailedError,
     SensitiveDefinitionRefusedError,
@@ -80,24 +81,30 @@ async def promote_candidate(
         raise PreconditionFailedError("the shared definition changed while planning this review")
     if plan.write_needed(head, shared_value, value, now=naive_utc_now()):
         uncertain(True)
-        await handle_memory_set(
-            MemorySetInput(
-                org=org,
-                namespace=namespace,
-                agent="-",
-                memory_key=key,
-                memory_type="definition",
-                tags=[f"candidate-id:{row['candidate_id']}"],
-                value=value,
-                clear_expiry=True,
-                source_class="derived",
-                source_trace=f"learning:{row['candidate_id']}",
-                source_resource_id=str(row.get("source_resource_id") or ""),
-                if_match_sha256=(
-                    served_content_sha256(head.value) if head is not None else "absent"
-                ),
+        try:
+            await handle_memory_set(
+                MemorySetInput(
+                    org=org,
+                    namespace=namespace,
+                    agent="-",
+                    memory_key=key,
+                    memory_type="definition",
+                    tags=[f"candidate-id:{row['candidate_id']}"],
+                    value=value,
+                    clear_expiry=True,
+                    source_class="derived",
+                    source_trace=f"learning:{row['candidate_id']}",
+                    source_resource_id=str(row.get("source_resource_id") or ""),
+                    if_match_sha256=(
+                        served_content_sha256(head.value) if head is not None else "absent"
+                    ),
+                )
             )
-        )
+        except ChecksRequiredError:
+            # A required suite refuses before any insert: nothing is on its way, the
+            # draft stays pending and the writer fence is released now.
+            uncertain(False)
+            raise
         uncertain(False)
     uncertain(True)
     result = await promote.handle_memory_promote(

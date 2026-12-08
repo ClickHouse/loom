@@ -81,6 +81,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "sql_access": ("builder", "test_sql_surface.py"),
     "categories": ("gap", "platform"),
     "chunk_supersessions": ("gap", "platform"),
+    "chunk_vector_state": ("builder", "test_vector_index_state.py"),
     "code_answers": ("gap", "code"),
     "code_backport_gaps": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_call_sites_unresolved": ("gap", "code"),

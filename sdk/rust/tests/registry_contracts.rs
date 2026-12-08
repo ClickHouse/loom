@@ -7456,6 +7456,21 @@ fn namespace_worklist() {
     let value: clickhouse_loom::NamespaceWorklistOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"computed_at\":\"sample\",\"window_days\":1,\"kinds\":[],\"items\":[],\"served_recorded\":false,\"served_covers\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["entries"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.worklist:entries"
+    );
+    assert_eq!(
+        encoded["not_listed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.worklist:not_listed"
+    );
+    assert_eq!(
+        encoded["unknown_kinds"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.worklist:unknown_kinds"
+    );
 }
 #[test]
 fn mentor_brief() {
@@ -14557,7 +14572,7 @@ fn stewardship_list() {
     assert_eq!(
         encoded["counts"],
         serde_json::from_str::<serde_json::Value>(
-            "{\"total\":0,\"by_state\":{},\"by_problem\":{}}"
+            "{\"total\":0,\"by_state\":{},\"by_problem\":{},\"nobody_to_act\":0}"
         )
         .unwrap(),
         "stewardship.list:counts"

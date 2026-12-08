@@ -313,13 +313,18 @@ authenticated call, from `gates.authorize` in both transports:
    `first_party` false) has none of this authority.
    For a viewer check, a repository is an entry this process's configuration or registry
    snapshot holds (`NamespaceDirectory.code_entry`). At writer or above (a write, or a
-   read's admin check), it is also a namespace with an active registry row that is not
-   a maintainer's access row, read at the check (`NamespaceDirectory.is_repository`), so
-   one another replica added a moment ago is one. A registry that cannot be read covers
-   nothing there: unless a grant admits the check, it answers 503 to retry (who sees
-   unapproved drafts, say, as well as a write), as a grant map past its stale window
-   does, so a default pick or a listing that asks the gate never passes the namespace
-   over as refused. A directory row's `kind` makes no repository.
+   read's admin check), it is also a namespace with an active registry row that is not a
+   maintainer's access row, read at the check (`NamespaceDirectory.is_repository`), so
+   one another replica added a moment ago is one. `learnings.quality` with no namespace
+   and `skill.list` read an org's repositories in one statement at their first check in
+   that org when they ask about two or more namespaces
+   (`directory.repositories_read_once`), so their registry reads do not grow with the
+   number of namespaces they ask about. A call about one namespace reads its row at each
+   check. A registry that cannot be read covers nothing there: unless a grant admits the
+   check, it answers 503 to retry (who sees unapproved drafts, say, as well as a write),
+   as a grant map past its stale window does, so a default pick or a listing that asks
+   the gate never passes the namespace over as refused. A directory row's `kind` makes no
+   repository.
    Where neither the claims nor platform authority cover the namespace, a live grant in
    `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
    `pending` join request grants nothing. A service account with no grant reads its
@@ -459,6 +464,16 @@ foreign row and a missing row look the same.
 | `tests/integration/test_restricted_namespace_leakage.py` | The same for restricted code namespaces.                                                                                                                                                                                                                                                                                                                                          |
 | `tests/unit/test_op_inputs_after_gate.py`                | No input model answers 422 before the gate runs.                                                                                                                                                                                                                                                                                                                                  |
 | `tests/unit/test_op_scope_fields.py`                     | A declaration list it keeps complete: every input field naming another namespace, org or inbox (`namespaces`, `to_namespace`, `inbox`, ...) is listed with the function meant to check it, and that function exists; that the handler calls it is a review matter. The gate checks only `org` and `namespace`.                                                                    |
+
+The leakage suite keeps a core list of reads it must exercise with a well-formed body: a
+core read whose body it cannot build, or that answers 422, fails the suite. Among them are
+four reads on the assistant's roster, `namespace.inventory`, `namespace.audit`,
+`mentor.brief` and `facts.path`, and `curator.status`, which the Review queue's Curator
+tab reads. Each of the five has a positive control: an administrator of the seeded
+namespace reads the writing agent, the sampled key, the fact reported as harmful and the
+middle entity of a path, through the body the suite sends as another tenant, so an empty
+answer never passes. `curator.` is a covered group: `curator.status` needs the admin role,
+so it is not a read-only op, and the group is what brings it into the walk.
 
 ### Restricted namespaces
 

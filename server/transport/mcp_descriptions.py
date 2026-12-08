@@ -2086,13 +2086,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`complete: false`). `read_scope=own_user` with `user_id` counts one user."
     ),
     "namespace.worklist": (
-        "The live memories of a namespace that wait for a person's decision, read-only, "
-        "by kind (conflicts, proposals, then rows whose verification went stale), each "
-        "kind's most served key first. Items name the row, who verified it and its served "
-        "reads over `window_days`, never its value; a kind "
-        "gives its total, why its rows wait, and the op and role that settle them "
-        "(`settle_op`, `settle_role`). `served_recorded: false`: the namespace recorded no "
-        "served read, so the order is by last write."
+        "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
+        "order: conflicts, rows whose verification went stale, then proposals. A kind gives "
+        "its total, why its rows wait, and the op and role that settle them (`settle_op`, "
+        "`settle_role`). `kinds` names the kinds to list (omitted: all; `[]`: totals only). "
+        "`items` are memory rows, each kind's most served key first, with who verified the "
+        "row and its served reads over `window_days`, never its value; `entries` are waiting "
+        "things that are not memory rows. `not_listed` names a kind that was not read, by "
+        "role or by a failed read, with no total. `served_recorded: false`: the namespace "
+        "recorded no served read, so the order is by last write."
     ),
     "namespace.summary": (
         "One namespace at a glance: memory counts by type, top entities, "
@@ -2474,17 +2476,21 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "that did not run. The `detail` names the op that would repair a hit; report it as "
         "a step for the person to review, never as something done."
     ),
-    # The connection lists five rows of each kind (`ASSISTANT_FORCED_ARGS`), so the text
-    # offers no limit and sends the reader to each kind's count.
+    # The connection lists five rows of one kind a call (`ASSISTANT_FORCED_ARGS`,
+    # `ASSISTANT_LIST_CAPS`), so the text offers no limit and sends the reader to each
+    # kind's count.
     "namespace.worklist": (
-        "The live memories of a namespace that wait for a person's decision, read-only, "
-        "by kind (conflicts, proposals, then rows whose verification went stale): each "
-        "kind's `total`, why its rows wait and the role that settles them (`settle_role`), "
-        "then at most five of its rows, the most served key first. A kind is listed whole "
-        "only when its `truncated` is false. Items name the row, who verified it and its "
-        "key's served reads over `window_days`, never its value. "
-        "`served_recorded: false`: the namespace recorded no served read, so the "
-        "order is by last write; it does not say that nothing was read."
+        "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
+        "order: conflicts, rows whose verification went stale, then proposals. A call lists "
+        "one kind at most: with no `kinds` it returns each kind's `total`, why it waits and "
+        "the role that settles it (`settle_role`), and no rows; `kinds` set to one kind's "
+        "name adds at most five of its rows. A kind is listed whole only when its "
+        "`truncated` is false. `items` are memory rows, the most served key first: the row, "
+        "who verified it and its key's served reads over `window_days`, never its value. "
+        "`entries` are waiting things that are not memory rows. `not_listed` names a kind "
+        "that was not read, by role or by a failed read; it has no total. "
+        "`served_recorded: false`: the namespace recorded no served read, so the order is "
+        "by last write; it does not say that nothing was read."
     ),
     "namespace.guide_get": (
         "The namespace's guide: Markdown its writers keep on what it holds, its key layout "

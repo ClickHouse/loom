@@ -109,6 +109,20 @@ The first refusal ends the call.
    `BLACKLISTED`, see [refusal](./conflicts-and-refusal.md#refusal-the-blacklist)).
 4. **Content-hash precondition.** `if_match_sha256` (409 `PRECONDITION_FAILED`).
 5. **Conflict verdict** against active peers of the same type.
+6. **Required regression suite**, at the commit. New text under a key a
+   [required suite](../regression-suites.md#require-passing-results) covers needs
+   satisfied checks for that exact text (409 `CHECKS_REQUIRED`); a write that stores no
+   new text (a pin of the same value, a tag, a delete) is not held. When the suites
+   cannot be read, a write of new text answers 503 `BACKEND_UNAVAILABLE`.
+
+`CHECKS_REQUIRED` names the content hash of the refused text in `detail.held` and in its
+message. There are two ways through:
+
+- A pipeline whose token is an administrator of the namespace sends the write, reads the
+  hash from the refusal, runs the suite's cases for the text, records the outcomes with
+  `knowledge.suites.submit_results` under that hash, and sends the same write again.
+- A writer without that role hands the text and the hash to an administrator of the
+  namespace, who records the results; the writer then sends the same write again.
 
 Every write that creates or changes memory leaves one hash-only row in the audit log (key,
 id, content hash, actor, source class, verdict; never the value). See
@@ -440,9 +454,10 @@ checks `satisfied` for the exact text the proposal stores, at the suite's curren
 revision. A key that lacks them answers `checks_required` and stays pending; the other
 keys of the call are decided. The check is the last of an acceptance's refusals, a
 rejection reads no checks, and an acceptance whose checks cannot be read fails with a
-5xx and decides nothing. It holds an acceptance and nothing else: a direct write to the
-key, a definition draft approved in the review queue and a promotion are not checked.
-Neither is a proposal under a key outside the suite's selection.
+5xx and decides nothing. A direct write of new text to the key and a draft approved in
+the review queue meet the same condition at their commit
+([the checks, in order](#the-checks-in-order)); a promotion to shared memory is not
+checked, and neither is a write under a key outside the suite's selection.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.

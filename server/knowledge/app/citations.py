@@ -38,11 +38,13 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckOutput,
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
+from server.knowledge.app.document_reads import document_heads
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.citations import (
     compared_text,
     holds,
     locate_each,
+    passage,
     text_sha256,
     token_length,
 )
@@ -104,13 +106,15 @@ async def handle_knowledge_citations_check(
 
 
 async def check_citations(
-    org: str, namespace: str, citations: Sequence[Citation]
+    org: str, namespace: str, citations: Sequence[Citation], *, passages: bool = False
 ) -> KnowledgeCitationsCheckOutput:
     """One answer per citation, in order, for the current principal.
 
     `namespace` holds a reference that names none. Every namespace the references name,
     `namespace` included, is gated here as a viewer read, so a caller no transport gated
-    is held to the same rule. Runs under the reader's auth context."""
+    is held to the same rule. Runs under the reader's auth context. With `passages`, a
+    `found` answer to a token carries, off the wire, the text around the quote: it is
+    cut from the text that was compared, so no document is read for it."""
     for n, citation in enumerate(citations):
         # Refused here and not by the wire model, which is validated before the
         # namespace gate and would describe the op to a caller that gate refuses.
@@ -123,7 +127,7 @@ async def check_citations(
     text_bytes = sum(d.text_bytes for documents in chosen.values() for d in documents)
     if len(by_namespace) > 1 or text_bytes > MAX_DOCUMENT_BYTES:
         note_budget_shape(BULK_SHAPE)
-    await _compared(org, chosen, answers)
+    await _compared(org, chosen, answers, passages)
 
     in_order = [answers[n] for n in range(len(citations))]
     verdict_counts = dict.fromkeys(_VERDICTS, 0)
@@ -170,15 +174,35 @@ async def cite(org: str, namespace: str, citations: Sequence[Citation]) -> list[
 
 
 async def recheck_pointers(
-    org: str, namespace: str, references: Sequence[Mapping[str, Any]]
+    org: str,
+    namespace: str,
+    references: Sequence[Mapping[str, Any]],
+    *,
+    passages: bool = False,
 ) -> list[CitationAnswer]:
     """One answer per stored token of `references`, in the order of
     `citation_pointer.rechecks`: one check, under the current principal. No token, no
-    check. The caller holds the tokens to what one check takes."""
+    check. The caller holds the tokens to what one check takes. `passages` is
+    `check_citations`'s."""
     again = [Citation.model_validate(c) for c in citation_pointer.rechecks(references)]
     if not again:
         return []
-    return (await check_citations(org, namespace, again)).citations
+    return (await check_citations(org, namespace, again, passages=passages)).citations
+
+
+async def first_unshared(org: str, namespace: str, citations: Sequence[Citation]) -> int | None:
+    """The place of the first citation that names another namespace's document, or a
+    document of `namespace` written for one user; None when every citation names the
+    namespace's own shared documents or an address that holds none. What a row every
+    reader of the namespace reads may cite."""
+    named = cited_namespaces(org, namespace, citations)
+    keys = list(dict.fromkeys(c.ref.key for c in citations))
+    heads = await document_heads(org, namespace, keys)
+    for n, (citation, cited) in enumerate(zip(citations, named, strict=True)):
+        head = heads.get(citation.ref.key)
+        if cited != namespace or (head is not None and head.user_id != "-"):
+            return n
+    return None
 
 
 def _unchecked(answers: dict[int, CitationAnswer], reason: str, indexes: Iterable[int]) -> None:
@@ -272,7 +296,10 @@ def _within_budget(
 
 
 async def _compared(
-    org: str, chosen: dict[str, list[_Document]], answers: dict[int, CitationAnswer]
+    org: str,
+    chosen: dict[str, list[_Document]],
+    answers: dict[int, CitationAnswer],
+    passages: bool = False,
 ) -> None:
     """One text read per namespace, under the consistency of the identifier read, then
     the verdicts on the row that carried the text. A write since the identifier read can
@@ -298,7 +325,7 @@ async def _compared(
                 # One document at a time, off the loop: the compared form and a search
                 # of a marked text hold the interpreter.
                 compared = await asyncio.to_thread(
-                    _verdicts, document.citing, row.content, row.revision
+                    _verdicts, document.citing, row.content, row.revision, passages
                 )
                 for answer in compared.values():
                     if answer.verdict == "found":
@@ -341,11 +368,14 @@ def _keys_that_fit(pending: Sequence[_Pending]) -> dict[str, None]:
     return listed
 
 
-def _verdicts(citing: Sequence[_Pending], content: str, revision: int) -> dict[int, CitationAnswer]:
+def _verdicts(
+    citing: Sequence[_Pending], content: str, revision: int, passages: bool = False
+) -> dict[int, CitationAnswer]:
     """The answers for the citations of one text that was read. The text hash decides
     whether it is the cited text when a reference carries one, else the revision. A
     quote that is not found carries `partial_word` when its characters stand in the
-    text: the matcher's first look for them told that, so no text is searched twice."""
+    text: the matcher's first look for them told that, so no text is searched twice.
+    With `passages`, each `found` answer carries the text around its quote."""
     canonical = compared_text(content)
     sha = text_sha256(canonical)
     answers = {p.index: CitationAnswer(verdict="unchecked", reason="superseded") for p in citing}
@@ -366,4 +396,6 @@ def _verdicts(citing: Sequence[_Pending], content: str, revision: int) -> dict[i
                 verdict="not_in_cited_revision", reason="partial_word" if stands else ""
             )
         )
+        if token and passages:
+            answers[index]._passage, answers[index]._quote_spans = passage(canonical, token)
     return answers

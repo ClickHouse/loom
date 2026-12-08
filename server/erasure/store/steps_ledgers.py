@@ -675,6 +675,28 @@ async def delete_group_members_by_namespace(
     )
 
 
+async def delete_chunk_vector_state_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The state of the namespace's document vector index: its method, its reset
+    requests and its build row (names, a method word, counters and a cursor that is a
+    copy of a `loom.chunks` key). A lightweight delete: the rows leave every read at
+    once, so no process reads the method of an erased namespace after the step."""
+    ch = ch or _default_client()
+    one = isinstance(namespace, str)
+    where = "org = {org:String} AND " + (NS_EQ if one else NS_IN)
+    params = {"org": org, "ns": namespace if one else namespaces_of(namespace)}
+    row = await ch.query_one(
+        f"SELECT count() AS n FROM loom.chunk_vector_state WHERE {where}", params=params
+    )
+    n = int(row["n"]) if row else 0
+    if n:
+        await erasure_mutations.run_lightweight_delete(
+            "loom.chunk_vector_state", where=where, params=params, ch=ch
+        )
+    return n
+
+
 async def delete_memory_drops_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -809,9 +831,11 @@ _TASK_TABLES = ("loom.tasks", "loom.task_events")
 
 @asynccontextmanager
 async def _tasks_writer_lease(org: str, ch: _CHClient | None) -> AsyncIterator[None]:
-    """The lease the org's budget-warning writer fences its `loom.task_events` rows with,
-    held for one erasure step: a warning in flight would land behind the step's mutation.
-    A caller's task write does not take it. Not held: the step is retried."""
+    """The lease Loom's own task writers fence their rows with, held for one erasure
+    step: the org's budget-warning writer (`loom.task_events`) and the reminder's post
+    and cancel (`loom.tasks` and its events). A write of theirs in flight would land
+    behind the step's mutation. A caller's task write does not take it. Not held: the
+    step is retried."""
     async with leases.holding(
         writer_lease_name(org),
         ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
@@ -819,7 +843,7 @@ async def _tasks_writer_lease(org: str, ch: _CHClient | None) -> AsyncIterator[N
         ch=ch,
     ) as held:
         if not held:
-            raise BackendUnavailableError("budget warning writes have not settled; retry erasure")
+            raise BackendUnavailableError("Loom's task writes have not settled; retry erasure")
         yield
 
 
