@@ -228,8 +228,8 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
               <div className="space-y-1">
                 <p className="m-0">
                   Not rolled back: a required regression suite holds {held.total} of these memories. Have the suite's
-                  runner record passing results for each content hash with knowledge.suites.submit_results, or turn the
-                  requirement off on the suite's page, then roll back again.
+                  runner record passing results for each content hash, or turn the requirement off on the suite's page,
+                  then roll back again.
                 </p>
                 <ul className="m-0 list-none space-y-0.5 p-0">
                   {held.entries.map((h, i) => (

@@ -186,7 +186,7 @@ describe("RepairsPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Roll back" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
-      "Not rolled back: a required regression suite holds 51 of these memories. Have the suite's runner record passing results for each content hash with knowledge.suites.submit_results, or turn the requirement off on the suite's page, then roll back again.",
+      "Not rolled back: a required regression suite holds 51 of these memories. Have the suite's runner record passing results for each content hash, or turn the requirement off on the suite's page, then roll back again.",
     );
     expect(alert).toHaveTextContent(
       "metric/net_revenue/definition: suite finance, revision 3, missing, content hash 390a6187",
