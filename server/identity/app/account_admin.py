@@ -17,7 +17,7 @@ from server.auth.grant_claims import account_change, bot_change, trusts_change
 from server.core.errors import GrantBusyError
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
-from server.core.shielded import shielded
+from server.core.shielded import to_its_end
 from server.observability import audit
 from server.settings import settings
 
@@ -543,13 +543,13 @@ async def admit_bot_move(name: str, org: str, admit: Admit) -> frozenset[str]:
 
 
 class SaveUnfinished(Exception):
-    """`create_bot` failed once its save had begun: the bot is saved, or may be, and when
-    it `replaced` one, that one's tokens may not be cut off yet. The failure is its
-    `__cause__`; `state` says what may be left, without the failure's text. Anything else
-    `create_bot` raises came before the save, so nothing of the bot was written."""
+    """`create_bot` failed once its save had begun: the bot is saved, or may be, and with
+    `tokens_left` the tokens of the bot it replaced may not be cut off yet. The failure is
+    its `__cause__`; `state` says what may be left, without the failure's text. Anything
+    else `create_bot` raises came before the save, so nothing of the bot was written."""
 
-    def __init__(self, name: str, cause: Exception, *, replaced: bool) -> None:
-        self.state = "may be saved" + (", its old tokens not yet cut off" if replaced else "")
+    def __init__(self, name: str, cause: Exception, *, tokens_left: bool) -> None:
+        self.state = "may be saved" + (", its old tokens not yet cut off" if tokens_left else "")
         super().__init__(f"bot {name!r} {self.state}: {cause}")
 
 
@@ -577,9 +577,9 @@ async def create_bot(
         raise ValueError(f"{machines.subject(name)} is revoked outright; it could never sign in")
     existing = await _save_checked(bot, by=by, replace=replace, admitted=admitted)
     try:
-        cutoff = await shielded(_finish(bot, existing, by=by), name="bot-create-finish")
+        cutoff = await to_its_end(_finish(bot, existing, by=by), name=f"bot-create-finish {name}")
     except Exception as e:  # the cutoff's: `_finish` audits whatever it did
-        raise SaveUnfinished(name, e, replaced=True) from e
+        raise SaveUnfinished(name, e, tokens_left=True) from e
     if cutoff is not None:
         # Returning once every replica is past it lets the new key's first token live.
         await revocation.wait_out(cutoff)
@@ -589,13 +589,21 @@ async def _save_checked(
     bot: machines.Machine, *, by: str, replace: bool, admitted: frozenset[str] | None
 ) -> machines.Machine | None:
     """Save `bot` under the claims its checks need, and return the bot of its name it
-    replaces, active or disabled. SaveUnfinished for a failure once the save began. A
-    failure after the save returned (a claim's bound running out as the claims are
-    released), or a cancellation then, is raised once `_finish` has run."""
+    replaces, active or disabled. SaveUnfinished for a failure once the save began. The
+    save is run to its end, so a cancellation or a claim's bound cannot hide that it
+    landed. A failure after it answered (that bound running out as the save answers or as
+    the claims are released), or a cancellation then, is raised once `_finish` has ended,
+    and a failure once its cutoff is waited out, as `create_bot` waits."""
     from server.identity.store import namespaces
 
     name, org = bot["name"], bot["org"]
     saving = saved = False
+
+    async def save() -> None:
+        nonlocal saved
+        await machines.save(bot, by=by)
+        saved = True
+
     try:
         async with AsyncExitStack() as held:
             # Each namespace held from its check to the save (in grant_claims'
@@ -624,18 +632,21 @@ async def _save_checked(
             if bot["issuer"]:
                 await _refuse_shared_tokens(bot)
             saving = True
-            await machines.save(bot, by=by)
-            saved = True
-    except BaseException as e:  # a cancellation too: a save that returned is finished
-        left = saving and existing is not None  # old tokens not cut off
+            await to_its_end(save(), name=f"bot-save {name}")
+    except BaseException as e:  # a cancellation too: a save that answered is finished
+        tokens_left = saving and existing is not None
         if saved:
             try:
-                await shielded(_finish(bot, existing, by=by), name="bot-create-finish")
-                left = False
+                finish = _finish(bot, existing, by=by)
+                cutoff = await to_its_end(finish, name=f"bot-create-finish {name}")
             except Exception:  # noqa: BLE001 — logged by `_finish`; `e` is the one raised
                 pass
+            else:
+                tokens_left = False
+                if cutoff is not None and isinstance(e, Exception):  # answered: its key works
+                    await revocation.wait_out(cutoff)
         if saving and isinstance(e, Exception):  # a write that raised may have landed
-            raise SaveUnfinished(name, e, replaced=left) from e
+            raise SaveUnfinished(name, e, tokens_left=tokens_left) from e
         raise
     return existing
 
@@ -644,9 +655,11 @@ async def _finish(
     bot: machines.Machine, existing: machines.Machine | None, *, by: str
 ) -> datetime | None:
     """End the tokens of the bot `existing` replaced and return the cutoff, then write the
-    create's rows whatever the cutoff did. Run shielded wherever a save that returned can be
-    cancelled: authz asks only that an active bot hold the name, so tokens left uncut would
-    live until they expire. Its failure is logged here, as a cancelled caller never reads it."""
+    create's rows whatever the cutoff did. Run through `to_its_end` wherever a save that
+    answered can be cancelled: authz asks only that an active bot hold the name, so tokens
+    left uncut would live until they expire, and a CLI run stopped by Ctrl-C closes its loop,
+    which cancels a task left on it. Its failure is logged here, as a cancelled caller never
+    reads it."""
     try:
         if existing is None:
             return None
@@ -749,10 +762,13 @@ async def disable_bot(name: str, *, by: str, admit: Admit | None = None) -> bool
         if admitted is not None and bot["org"] != admitted:
             raise machines.moved(name)
         await machines.save(bot, by=by, active=False)
-    cutoff = await end_tokens(machines.subject(name), by=by, reason="bot disabled")
-    await audit.emit(  # before the wait, which a stop may cut
-        "auth.machine_disabled", org=bot["org"], namespace="-", actor=by, subject={"name": name}
-    )
+    try:
+        cutoff = await end_tokens(machines.subject(name), by=by, reason="bot disabled")
+    finally:  # disabled whatever the cutoff did; before the wait, which a stop may cut
+        disabled = audit.emit(
+            "auth.machine_disabled", org=bot["org"], namespace="-", actor=by, subject={"name": name}
+        )
+        await to_its_end(disabled, name=f"bot-disable-audit {name}")
     # Waited out, as a replace's is, so a bot made again at once is not refused.
     await revocation.wait_out(cutoff)
     return True

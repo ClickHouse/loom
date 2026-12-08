@@ -12,9 +12,9 @@ from server.core import shielded as shielded_module
 from server.core.shielded import shielded, to_its_end
 
 
-async def test_a_shielded_write_ends_after_its_caller_is_cancelled_again_and_again() -> None:
-    # An anyio scope cancels the caller at every await; the write runs on, and the drain
-    # at shutdown waits for it.
+async def test_a_shielded_write_ends_after_its_caller_is_cancelled() -> None:
+    # The caller leaves at the cancel; the write runs on, and the drain at shutdown waits
+    # for it.
     started, gate = asyncio.Event(), asyncio.Event()
     done: list[int] = []
 
