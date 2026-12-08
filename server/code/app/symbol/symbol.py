@@ -53,15 +53,15 @@ from server.code.app.symbol.neighbours import (
 )
 from server.code.app.symbol.outline import _container_skeleton, _is_large_container
 from server.code.app.symbol.resolve import (
-    _containing,
     _indexed_commit,
     _parse_file_symbol,
     _parse_location,
     _resolve_symbols,
     _seed_ids_of,
+    definitions_at_line,
+    definitions_by_file,
     near_line_candidates,
     near_misses,
-    rows_by_file,
     symbol_body,
 )
 from server.code.app.symbol.test_links import LINK_DEPTH, definition_gate, mirror_tests
@@ -921,13 +921,12 @@ async def _edit_context_at_commit(
     elif kept:
         out = await _single_edit_context(input.model_copy(update={"name": kept[0]}))
     if input.names:
-        # the first of the caller's names that reads as each head name
-        caller_name: dict[str, str] = {}
-        for name, head in zip(asked, at_head, strict=True):
-            caller_name.setdefault(head, name)
         answered = {target.name: target for target in out.edit_targets}
+        caller_name: dict[str, str] = {}
         targets: list[CodeEditContextTarget] = []
         for name, head in zip(asked, at_head, strict=True):
+            # the first of the caller's names that reads as this head name
+            caller_name.setdefault(head, name)
             if not head:
                 targets.append(CodeEditContextTarget(name=name, status="not_found"))
             elif head in answered:
@@ -1039,23 +1038,24 @@ async def _named_edit_targets(
 
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
-    # The changed lines of one hunk share a file: each file's rows are read once.
+    # The changed lines of one hunk share a file: each file's definitions are read once.
     lines = {name: loc for name in names if (loc := _parse_location(name))}
     named = [name for name in names if name not in lines]
     with code_span("edit_context.resolve", seeds=len(names)):
-        file_rows, found = await asyncio.gather(
-            rows_by_file(repo, org, ns, [path for path, _ in lines.values()]),
+        definitions, found = await asyncio.gather(
+            definitions_by_file(repo, org, ns, [path for path, _ in lines.values()]),
             asyncio.gather(
                 *(_resolve_symbols(repo, org, ns, symbol_id="", name=name) for name in named)
             ),
         )
     named_rows = dict(zip(named, found, strict=True))
-    resolved = {
-        name: _containing(file_rows[lines[name][0]], lines[name][1])[:2]
-        if name in lines
-        else named_rows[name]
-        for name in names
-    }
+    resolved: dict[str, list[dict[str, Any]]] = {}
+    for name in names:
+        if name in lines:
+            path, line = lines[name]
+            resolved[name] = definitions_at_line(definitions[path], line)
+        else:
+            resolved[name] = named_rows[name]
     # `path:line` and `path:symbol` name their file; every other name is bare.
     spelled = {name for name in names if name in lines or _parse_file_symbol(name)}
     near = _batch_near_paths(resolved, spelled)
@@ -1063,7 +1063,7 @@ async def _named_edit_targets(
     for name, rows in resolved.items():
         target = targets[name] = EditTarget(name=name, rows=rows)
         if name in lines and not rows:
-            target.file_rows = file_rows[lines[name][0]]
+            target.file_definitions = definitions[lines[name][0]]
         if name in spelled:
             continue
         target.rows, others, target.picked_by = placed_definition(rows, near)
@@ -1256,12 +1256,12 @@ async def _answer_edit_targets(
     lookups: dict[str, EditTarget],
 ) -> dict[str, CodeSymbolOutput]:
     """Each name's answer: a named `path:line` in no definition from the candidates of its
-    file's read (`rows_by_file`), any other name by its read."""
+    file's read (`definitions_by_file`), any other name by its read."""
     near: dict[str, CodeSymbolOutput] = {}
     for name in names:
         loc = _parse_location(name)
         if loc and not lookups[name].rows:
-            candidates = near_line_candidates(lookups[name].file_rows, loc[1])
+            candidates = near_line_candidates(lookups[name].file_definitions, loc[1])
             near[name] = CodeSymbolOutput(definitions=[], candidates=candidates)
     rest = [name for name in names if name not in near]
     return near | await _read_edit_targets(input, rest, lookups)

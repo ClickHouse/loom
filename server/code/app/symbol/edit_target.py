@@ -30,9 +30,9 @@ class EditTarget:
     declarations: list[EditTarget] = field(default_factory=list)
     # The key by which a named batch placed this name among several definitions.
     picked_by: str = ""
-    # A `path:line` in no definition: its file's rows, for its candidates once a batch
-    # answers it. Out of the repr: a file can hold thousands of rows.
-    file_rows: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    # A `path:line` in no definition: its file's definitions, for its candidates once a
+    # batch answers it. Out of the repr: a file can hold thousands of definitions.
+    file_definitions: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
 
 async def locate_edit_target(input: CodeEditContextInput) -> EditTarget:

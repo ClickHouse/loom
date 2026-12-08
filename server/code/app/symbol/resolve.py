@@ -109,15 +109,21 @@ async def _symbols_at_location(
     function), one row per definition (`definitions_at_head`). Other definitions of the
     name in other files, such as a declaration in a header, are not the code at that
     line."""
-    rows = await rows_by_file(repo, org, ns, [path])
-    return _containing(rows[path], line)[:2]
+    definitions = await definitions_by_file(repo, org, ns, [path])
+    return definitions_at_line(definitions[path], line)
 
 
-async def rows_by_file(
+def definitions_at_line(rows: list[dict[str, Any]], line: int) -> list[dict[str, Any]]:
+    """The definitions a `path:line` names: the innermost one containing the line, then
+    the one around it."""
+    return _containing(rows, line)[:2]
+
+
+async def definitions_by_file(
     repo: CodeRepo, org: str, ns: str, paths: list[str]
 ) -> dict[str, list[dict[str, Any]]]:
-    """Each file's rows (`definitions_at_head`), one read per distinct file, at most eight
-    side by side; each file keeps the row bound of a read of it alone."""
+    """Each file's definitions (`definitions_at_head`), one read per distinct file, at
+    most eight side by side; each file keeps the row bound of a read of it alone."""
     paths = list(dict.fromkeys(paths))
 
     async def read_file(path: str) -> list[dict[str, Any]]:
