@@ -902,7 +902,7 @@ describe("MemoryInspector edit held by a required suite", () => {
     await open("admin");
     await saveEdit("oat milk, one sugar");
     const notice = await screen.findByRole("alert");
-    expect(notice).toHaveTextContent("Record passing results for this hash with knowledge.suites.submit_results");
+    expect(notice).toHaveTextContent("Record passing results for this hash from a runner");
     expect(within(notice).getByRole("link", { name: "Open suite coffee-facts" })).toBeInTheDocument();
     cleanup();
 

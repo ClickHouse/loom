@@ -7,6 +7,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { ApiError } from "../lib/errors";
 import { fmtInt } from "../lib/format";
 import { isModifiedClick } from "../lib/graphLink";
+import { isRecord } from "../lib/guards";
 import { navigationHref, useStore } from "../lib/state";
 import { checksWords } from "../views/admin/ProposalChecksCell";
 import { CopyButton } from "./CopyButton";
@@ -37,11 +38,8 @@ export function suiteHold(err: unknown): SuiteHold | null {
   if (!(err instanceof ApiError) || err.code !== "CHECKS_REQUIRED") return null;
   const { held, held_total: total } = err.detail;
   const first: unknown = Array.isArray(held) ? held[0] : null;
-  if (typeof first !== "object" || first === null) return null;
-  const { memory_key, suite, revision, state, passed, failed, unavailable, content_sha256 } = first as Record<
-    string,
-    unknown
-  >;
+  if (!isRecord(first)) return null;
+  const { memory_key, suite, revision, state, passed, failed, unavailable, content_sha256 } = first;
   if (!text(memory_key) || !text(suite)) return null;
   const counted = typeof passed === "number" && typeof failed === "number" && typeof unavailable === "number";
   return {
@@ -105,8 +103,7 @@ export function SuiteHoldNotice({
           )}
           {admin ? (
             <p className="m-0">
-              Record passing results for this hash with{" "}
-              <span className="font-mono">knowledge.suites.submit_results</span>, then {retry} again.{" "}
+              Record passing results for this hash from a runner, then {retry} again.{" "}
               <Link
                 href={navigationHref("admin:suites", { suite })}
                 size="sm"

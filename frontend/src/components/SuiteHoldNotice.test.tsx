@@ -80,7 +80,7 @@ describe("SuiteHoldNotice", () => {
     useStore.setState({ view: "memories" });
     const { container } = render(<SuiteHoldNotice hold={HOLD} admin retry="restore" />);
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "Record passing results for this hash with knowledge.suites.submit_results, then restore again.",
+      "Record passing results for this hash from a runner, then restore again.",
     );
     expect(await axeViolations(container)).toEqual([]);
     const link = screen.getByRole("link", { name: "Open suite finance-terms" });
