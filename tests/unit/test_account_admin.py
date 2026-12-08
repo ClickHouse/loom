@@ -4,6 +4,7 @@ and replacing or disabling it ends the tokens it holds."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -247,17 +248,18 @@ def test_a_bot_moved_after_its_create_was_admitted_is_left(world) -> None:
     assert world["bots"]["triage"]["org"] == "gamma" and world["revoked"] == []
 
 
-@pytest.mark.parametrize("failing", [None, "cutoff", "release"])
+@pytest.mark.parametrize("failing", [None, "cutoff", "release", "cancelled"])
 def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(
     world, monkeypatch, failing: str | None
 ) -> None:
     """The org a create takes the bot from gets an `auth.machine_moved` row, and the org it
     is saved in an `auth.machine_created` row marked moved. Each org's admins read its own
     rows, so neither names the other org or tells one org the other's bot. Once the save has
-    returned the rows are written whatever fails after it, the cutoff waiting on another
-    revocation or the change's bound expiring as a claim is released: the resend that
-    failure asks for finds the bot moved already, with no move left to record. The old
-    tokens are cut off first, never left waiting behind the audit's inserts."""
+    returned the rows are written whatever comes after it: the cutoff waiting on another
+    revocation, the change's bound expiring as a claim is released, or the request cancelled
+    then. The resend that failure asks for finds the bot moved already, with no move left to
+    record. The old tokens are cut off first, never left waiting behind the audit's inserts,
+    and the rows go in before the wait for every replica's clock, which a stop may cut."""
     asyncio.run(
         account_admin.create_bot(
             {**_bot(["triage=writer"]), "org": "beta"}, by="ops", replace=False
@@ -276,6 +278,9 @@ def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(
         order.append("cutoff")
         await cut_off(subject, **kw)
 
+    async def waiting(cutoff: Any) -> None:
+        order.append("wait")
+
     async def admit(org: str) -> None:
         return None
 
@@ -291,9 +296,22 @@ def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(
 
     monkeypatch.setattr(account_admin.audit, "emit", emit)
     monkeypatch.setattr(revocation, "cut_off", busy if failing == "cutoff" else cutting_off)
+    monkeypatch.setattr(revocation, "wait_out", waiting)
     if failing == "release":
         _release_outlives_the_bound(world, monkeypatch)
-    if failing:
+    if failing == "cancelled":
+        releasing = _bot_claim_released_slowly(monkeypatch)
+
+        async def cancelled_as_its_claim_is_released() -> bool:
+            task = asyncio.create_task(create())
+            await releasing.wait()
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+            return task.cancelled()
+
+        assert asyncio.run(cancelled_as_its_claim_is_released())
+    elif failing:
         with pytest.raises(account_admin.SaveUnfinished):
             asyncio.run(create())
     else:
@@ -305,7 +323,8 @@ def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(
     assert audited[0][2]["moved"] is True and "beta" not in repr(audited[0][2])
     assert audited[1][2] == {"name": "triage", "moved": True}
     rows = ["auth.machine_created", "auth.machine_moved"]
-    assert order == (rows if failing == "release" else ["cutoff", *rows])
+    expected = {None: ["cutoff", *rows, "wait"], "cutoff": ["cutoff", *rows]}
+    assert order == expected.get(failing, rows)
 
 
 def test_a_cutoff_refused_after_the_save_says_the_bot_may_be_saved(world, monkeypatch) -> None:
@@ -336,28 +355,38 @@ def _trust_bot() -> machines.Machine:
     )
 
 
-def _release_outlives_the_bound(world, monkeypatch) -> None:
-    """The save returns, then the bot's claim takes longer to release than is left of the
-    bound (`_bounded`) of the namespace's claim, taken before it, which cuts the change off.
-    A release itself never raises (`Lease.release`): its time is what can run out."""
+def _bot_claim_released_slowly(monkeypatch) -> asyncio.Event:
+    """Claims as the unit fakes take them, the bot's taking 5 s to release; the event
+    returned is set once that release has begun."""
     from server.auth import grant_claims
     from tests.unit.claims_fake import MemoryClaims
 
-    claims = MemoryClaims()
+    claims, releasing = MemoryClaims(), asyncio.Event()
 
     async def take(name: str, **kw: Any) -> Any:
         claim = await claims.take(name, **kw)
         if claim is not None and name.startswith("bot:"):
 
             async def release() -> None:
+                releasing.set()
                 await asyncio.sleep(5)
                 claims.held.discard(name)
 
             claim.release = release
         return claim
 
-    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.5)
     monkeypatch.setattr(grant_claims, "take", take)
+    return releasing
+
+
+def _release_outlives_the_bound(world, monkeypatch) -> None:
+    """The save returns, then the bot's claim takes longer to release than is left of the
+    bound (`_bounded`) of the namespace's claim, taken before it, which cuts the change off.
+    A release itself never raises (`Lease.release`): its time is what can run out."""
+    from server.auth import grant_claims
+
+    _bot_claim_released_slowly(monkeypatch)
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.5)
 
 
 def _save_outlives_its_claim(world, monkeypatch) -> None:

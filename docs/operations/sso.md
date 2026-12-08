@@ -453,7 +453,8 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   lasts longer than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; on the host,
   `loom bot disable` and `loom sso unlink` still revoke.
 - Replacing or disabling a bot revokes its tokens up to the next second plus
-  5 s, and both wait that out (about 6 s) before they return. Replica clocks
+  5 s, and both wait until 5 s past that cutoff, for a replica whose clock runs
+  behind (10 to 11 s in all), before they return. Replica clocks
   must agree within 5 s (NTP does): a replica ahead could issue a token from
   the old bot that survives, and one behind refuses the new key until its
   clock passes the cutoff.

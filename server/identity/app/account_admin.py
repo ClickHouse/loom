@@ -15,6 +15,7 @@ from server.auth import agents, machines, revocation, sso_links
 from server.auth.grant_claims import account_change, bot_change, trusts_change
 from server.core.errors import GrantBusyError
 from server.core.naming import SSO_NAMESPACE_PREFIX
+from server.core.shielded import shielded
 from server.observability import audit
 from server.settings import settings
 
@@ -571,33 +572,34 @@ async def create_bot(
     if await revocation.revoked_outright(machines.subject(name)):
         raise ValueError(f"{machines.subject(name)} is revoked outright; it could never sign in")
     existing = await _save_checked(bot, by=by, replace=replace, admitted=admitted)
+    cutoff = None
     try:
         if existing is not None:
             # Tokens from its old key or wider roles end now, not when they expire.
             # The cutoff is taken after the save, so a request that read the old
-            # row falls under it; returning once it has passed lets the new key's
-            # first token live. Another revocation of the subject running now refuses
+            # row falls under it. Another revocation of the subject running now refuses
             # it (GRANT_BUSY), which leaves the saved bot standing.
-            try:
-                await revocation.wait_out(
-                    await end_tokens(machines.subject(name), by=by, reason="bot replaced")
-                )
-            except Exception as e:
-                raise SaveUnfinished(name, e, replaced=True) from e
+            cutoff = await end_tokens(machines.subject(name), by=by, reason="bot replaced")
+    except Exception as e:
+        raise SaveUnfinished(name, e, replaced=True) from e
     finally:
-        # The save returned, so its rows go in whether the cutoff passed or not: the
-        # resend a failed cutoff asks for finds the bot moved already and records no
-        # move. `audit.emit` never raises, so the cutoff's error is the one raised.
-        await _audit_created(bot, existing, by=by)
+        # The save returned, so its rows go in whether the cutoff passed or not, and
+        # before the wait below, which a stop may cut: the resend either asks for finds
+        # the bot moved already and records no move. Shielded, a cancellation cannot cut
+        # them; `audit.emit` never raises, so the cutoff's error is the one raised.
+        await shielded(_audit_created(bot, existing, by=by), name="bot-create-audit")
+    if cutoff is not None:
+        # Returning once every replica is past it lets the new key's first token live.
+        await revocation.wait_out(cutoff)
 
 
 async def _save_checked(
     bot: machines.Machine, *, by: str, replace: bool, admitted: frozenset[str] | None
 ) -> machines.Machine | None:
     """Save `bot` under the claims its checks need, and return the bot of its name it
-    replaces, active or disabled. SaveUnfinished for a failure once the save began. One
-    after the save returned, a claim's bound running out as the claims are released (a
-    release never raises itself), is audited first, as `create_bot` audits a save."""
+    replaces, active or disabled. SaveUnfinished for a failure once the save began. A
+    failure after the save returned (a claim's bound running out as the claims are
+    released), or a cancellation then, writes the audit rows before it raises."""
     from server.identity.store import namespaces
 
     name, org = bot["name"], bot["org"]
@@ -632,10 +634,10 @@ async def _save_checked(
             saving = True
             await machines.save(bot, by=by)
             saved = True
-    except Exception as e:
-        if saved:  # it landed; `audit.emit` never raises, so `e` is still what is raised
-            await _audit_created(bot, existing, by=by)
-        if saving:  # a write that raised may have landed
+    except BaseException as e:  # a cancellation too: a save that returned is audited
+        if saved:  # shielded from a cancellation; `audit.emit` never raises, so `e` is raised
+            await shielded(_audit_created(bot, existing, by=by), name="bot-create-audit")
+        if saving and isinstance(e, Exception):  # a write that raised may have landed
             raise SaveUnfinished(name, e, replaced=existing is not None) from e
         raise
     return existing
