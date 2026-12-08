@@ -598,8 +598,9 @@ LIMIT {lim:UInt32}
   with two threads: in a namespace of 4 million receipts the filter test takes 3 to 7 ms
   and the statement 36 to 55 ms; in one of 16 million, 14 to 38 ms and 49 to 111 ms. At
   that rate, 0.9 to 2.4 ms a million receipts, the filter test alone takes the op's
-  300 ms budget at 125 to 340 million receipts in one namespace. A `budget.violated`
-  event for `run.reliance` is the sign that a namespace has reached that size. A run id
+  300 ms budget at 125 to 340 million receipts in the namespaces one call reads. A
+  `budget.violated` event for `run.reliance` is the sign that the run's namespace, alone
+  or with the others a call names, holds that many receipts. A run id
   on 2 million receipts of distinct revisions makes one call use about 600 MB and take
   over a second. With the session's run the filter keeps the granules of both ids: in a
   namespace of 4 million receipts in 493 granules, 12 where the one-id statement keeps 7.
