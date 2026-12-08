@@ -4,8 +4,8 @@
 slot has one kind of writer, so no writer overwrites another's fact:
 
 - `method`: the namespace's document vector search method, `brute_force` or `hnsw`.
-- `reset`: a request to build the index again from an empty partition; its `value` is
-  the reason.
+- `reset`: a request to build the index again from an empty partition; its `detail`
+  holds the reason.
 - `build`: what the index build did. Its `detail` holds `fill_started_at`, when its
   last fill statement started, by ClickHouse's clock.
 

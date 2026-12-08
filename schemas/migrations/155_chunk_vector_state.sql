@@ -3,9 +3,10 @@
 -- loom.chunk_vector_state holds at most three rows per namespace, one per slot, and
 -- each slot has one kind of writer, so no writer overwrites another's fact:
 --   method  the namespace's document vector search method, 'brute_force' or 'hnsw'
---   reset   a request to build the index again from an empty partition; `value` is
---           the reason
---   build   what the index build did; `detail` names the reset it started from
+--   reset   a request to build the index again from an empty partition; `detail`
+--           holds the reason
+--   build   what an index build did; `detail` holds when its last fill statement
+--           started
 --
 -- `written_at` is ClickHouse's clock: it is the row's version, and every comparison
 -- between two slots reads it, so no two hosts' clocks are compared. The newest row of
