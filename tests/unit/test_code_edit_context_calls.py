@@ -328,27 +328,6 @@ async def test_a_capped_read_stays_a_hub_and_its_floor_counts_production_sites()
     assert block["skipped"] == "hub" and block["count_floor"] == len(prod)
 
 
-@pytest.mark.asyncio
-async def test_a_types_callers_are_the_production_lines_that_name_it():
-    from server.code.app import symbol_uses
-
-    lines = [
-        {"path": "pkg/app.py", "line": 4, "text": "r = Reader()", "symbol": "pkg.app::main"},
-        {"path": "tests/test_x.py", "line": 9, "text": "Reader()", "symbol": "tests::t"},
-    ]
-
-    async def mentions(repo, org, ns, rows):
-        return lines, False, ""
-
-    reader = {**edit_row("Reader", "pkg.a.x::Reader", "pkg/a/x.py"), "kind": "class"}
-    block, _ = await symbol_uses.uses_brief(
-        CallsRepo([reader], []), "o", "n", [reader], mention_leg=mentions, production_only=True
-    )
-    assert [(s["path"], s["line"], s["tier"]) for s in block["top"]] == [
-        ("pkg/app.py", 4, "mention")
-    ]
-
-
 def test_a_callers_read_that_failed_leaves_the_key_off_the_wire():
     repo = CallsRepo([GET_IN_X, PARSE], [*INTO_GET, *OUT_OF_GET], fail="callers")
     (unit,) = run_edit_context(repo, name="pkg/a/x.py:get").definitions
@@ -361,5 +340,59 @@ async def test_an_edit_read_of_a_type_reads_no_calls():
     from server.code.app.symbol.edit_calls import edit_calls
 
     reader = {**edit_row("Reader", "pkg.a.x::Reader", "pkg/a/x.py"), "kind": "class"}
-    repo = CallsRepo([reader], [*INTO_GET, *OUT_OF_GET], fail="callers")
+
+    class Recording(CallsRepo):
+        def __init__(self, *args: Any) -> None:
+            super().__init__(*args)
+            self.reads: list[str] = []
+
+        async def symbol_stats(self, org, ns, ids):
+            self.reads.append("stats")
+            return {}
+
+        async def edges_for_symbols(self, org, ns, ids, *, direction, **kw):
+            self.reads.append(direction)
+            return []
+
+    repo = Recording([reader], [*INTO_GET, *OUT_OF_GET])
     assert await edit_calls(repo, "o", "n", [reader]) == {}
+    assert repo.reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_slow_signature_read_keeps_the_callees(monkeypatch):
+    import asyncio
+
+    from server.code.app.symbol.edit_calls import edit_calls
+
+    class SlowParser(_TwoTierRepo):
+        async def parser_definitions(self, org, ns, **kw):
+            await asyncio.sleep(1)
+            return []
+
+    class Repo(CallsRepo):
+        """Callers from CallsRepo, callees and signatures from the slow two-tier fake."""
+
+        def __init__(self) -> None:
+            super().__init__([GET_IN_X], INTO_GET)
+            self.callee_side = SlowParser()
+
+        async def edges_for_symbols(self, org, ns, ids, *, direction, **kw):
+            if direction == "callees":
+                return await self.callee_side.edges_for_symbols(org, ns, ids)
+            return await super().edges_for_symbols(org, ns, ids, direction=direction, **kw)
+
+        async def symbols_by_ids(self, org, ns, ids):
+            return await self.callee_side.symbols_by_ids(org, ns, ids)
+
+        async def parser_definitions(self, org, ns, **kw):
+            return await self.callee_side.parser_definitions(org, ns, **kw)
+
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.2)
+    with degradations.scoped():
+        out = await edit_calls(Repo(), "o", "n", GET_HEAD)
+        notes = degradations.current()
+    assert out["callees"] == [
+        {"name": "pkg.a.p::parse", "signature": "", "path": "pkg/a/x.py", "line": 12}
+    ]
+    assert "callers" in out and any("enrichment_skipped" in n for n in notes), notes

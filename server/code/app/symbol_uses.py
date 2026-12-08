@@ -286,8 +286,8 @@ async def uses_brief(
     grep, handed in by the handler). Returns (block, stats) — the stats are
     handed on so the definitions' `fan_in` field does not read the table
     twice. Never raises: a read that did not answer yields the noted block.
-    `production_only` leaves out the sites in test paths, after the cap check: a capped
-    read is still a hub, and its floor counts the production sites it read."""
+    `production_only` leaves out the call sites in test paths, after the cap check: a
+    capped read is still a hub, and its floor counts the production sites it read."""
     from server.code.app import fan_in as code_fan_in
     from server.code.app.symbol.resolve import walk_ids
 
@@ -312,8 +312,6 @@ async def uses_brief(
             lines, truncated, skipped = None, False, "read_failed"
         if lines is None:
             return unread_block(skipped), stats
-        if production_only:
-            lines = _production(lines)
         return mention_block(lines, truncated=truncated), stats
     names = bare_names(rows)
     try:

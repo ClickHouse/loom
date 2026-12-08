@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.code.app import symbol_uses
 from server.code.app.enrich import bounded
@@ -62,15 +62,17 @@ async def edit_calls(
     # `code.symbol`'s `uses_brief` lists them, one type at a time.
     if not one_declaration(head) or symbol_uses.is_type(head):
         return {}
-    callers, callees = await asyncio.gather(
+    callers, read = await asyncio.gather(
         bounded(_callers(repo, org, ns, head), None),
-        bounded(_callees(repo, org, ns, head), None),
+        bounded(_callee_read(repo, org, ns, head), None),
     )
     out: dict[str, Any] = {}
     if callers is not None:
         out["callers"] = callers
-    if callees is not None:
-        out["callees"], out["callees_truncated"] = callees
+    if read is not None:
+        # the signature fill runs after the callee read's bound, under one of its own: a
+        # slow one keeps the callees, without signatures
+        out["callees"], out["callees_truncated"] = await _with_signatures(repo, org, ns, read)
     return out
 
 
@@ -82,10 +84,24 @@ async def _callers(
     return None if "note" in block else block
 
 
+class _CalleeRead(NamedTuple):
+    picked: list[dict[str, Any]]  # callee edges in call order, one per name
+    definitions: list[dict[str, Any]]  # the callees' symbol rows
+    truncated: bool
+
+
 async def _callees(
     repo: CodeRepo, org: str, ns: str, head: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], bool] | None:
-    """(callees in call order, truncated), or None when a read failed."""
+    """(callees in call order with their signatures, truncated), or None when a read
+    failed."""
+    read = await _callee_read(repo, org, ns, head)
+    return None if read is None else await _with_signatures(repo, org, ns, read)
+
+
+async def _callee_read(
+    repo: CodeRepo, org: str, ns: str, head: list[dict[str, Any]]
+) -> _CalleeRead | None:
     ids = list(dict.fromkeys(sid for r in head if r.get("symbol_id") for sid in walk_ids(r)))
     own = {str(r.get("qualified_name") or "") for r in head}
     try:
@@ -111,13 +127,21 @@ async def _callees(
         degradations.partial("code_index", "edit_callees_dropped", e)
         logger.debug("code.edit_context callees read failed: %s", e)
         return None
+    # a full read cut own rows only when its last row is own: `own_first` reads a tier's
+    # own callees before its library ones
+    cut = len(rows) >= CALLEE_READ_CAP and bool(rows[-1].get("own"))
+    return _CalleeRead(picked, definitions, len(first) > len(picked) or cut)
+
+
+async def _with_signatures(
+    repo: CodeRepo, org: str, ns: str, read: _CalleeRead
+) -> tuple[list[dict[str, Any]], bool]:
     signatures: dict[str, str] = {}
-    for d in definitions:
+    for d in read.definitions:
         if sig := symbol_signature(d):
             signatures.setdefault(str(d["symbol_id"]), sig)
-    missing = [d for d in definitions if str(d["symbol_id"]) not in signatures]
+    missing = [d for d in read.definitions if str(d["symbol_id"]) not in signatures]
     if missing:
-        # its own bound: a slow signature read keeps the callees, without signatures
         await bounded(_parser_signatures(repo, org, ns, missing, signatures), None)
     callees = [
         {
@@ -126,12 +150,9 @@ async def _callees(
             "path": str(r["path"]),
             "line": int(r["line"] or 0),
         }
-        for r in picked
+        for r in read.picked
     ]
-    # a full read cut own rows only when its last row is own: `own_first` reads a tier's
-    # own callees before its library ones
-    cut = len(rows) >= CALLEE_READ_CAP and bool(rows[-1].get("own"))
-    return callees, len(first) > len(picked) or cut
+    return callees, read.truncated
 
 
 async def _parser_signatures(
