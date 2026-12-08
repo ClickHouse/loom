@@ -29,6 +29,12 @@
 // (`revised`), under the key that read named, and removes the session's cost
 // state whatever it stores (`endCost`).
 //
+// The line names the shell call timeout a whole run needs where that is more
+// than the default. hooks/loom-test-limit.mjs gives a call that starts such a
+// run with a shorter one, or with none, that timeout (`callLimit`): a run
+// that reaches its call's timeout is moved to the background, and the session
+// then spends model requests waiting for it.
+//
 // What leaves the machine is the file's path in the checkout, a case count
 // and seconds, under the repository's id. A path that holds a character
 // outside letters, digits and `._/-`, is over 160 characters or is changed by
@@ -37,9 +43,9 @@
 // ignores (`measured`).
 
 import path from "node:path";
-import { git, gitToplevel, isDirectory, pathUnder, redactSecrets } from "./loom-client.mjs";
+import { envNumber, git, gitToplevel, isDirectory, pathUnder, redactSecrets } from "./loom-client.mjs";
 import { heldRow, rowPost } from "./repo-row.mjs";
-import { fileRun, isFile } from "./test-gate.mjs";
+import { fileRun, isFile, runsWhole } from "./test-gate.mjs";
 import { newReport, runCost, seenReport, testReportOn } from "./test-report.mjs";
 import { readSessionState, removeFile, sessionStatePath, writeSessionState } from "./tmp-state.mjs";
 
@@ -299,10 +305,45 @@ export function parseClaim(repo, value) {
   return { path: found[2], tests: Number(found[3]), seconds: Number(found[4]), ...filtered };
 }
 
+/** The timeout, in seconds, of a shell call that runs a file whole whose run
+ *  was measured at `seconds`. */
+const neededSeconds = (seconds) => Math.ceil((seconds * TIMEOUT_FACTOR) / 10) * 10;
+
+/**
+ * The timeout, in ms, to give the shell call of `input` (a Bash tool's input)
+ * in the session's folder `cwd`, or 0 to leave the call as it is. A call is
+ * given one when each of these holds:
+ *
+ *   - the session read its repository's row at a bug report (`costLine`), in
+ *     the checkout `cwd` is in, and the row's whole run needs a timeout the
+ *     line names: more than 120 s and no more than 600 s;
+ *   - the command starts a pytest run of the row's file with no selection
+ *     (`runsWhole`), in the foreground;
+ *   - the call has less than the run needs: its own `timeout`, or with none
+ *     the session's default (`BASH_DEFAULT_TIMEOUT_MS`, else 120 s), so a
+ *     call is never given a shorter timeout than it had;
+ *   - a call can ask for that much (`BASH_MAX_TIMEOUT_MS`, else 600 s).
+ *
+ * The timeout is the one the line names. A run that names more files, or
+ * stands after another command, may still outlast it: the call is then
+ * moved to the background at that timeout.
+ */
+export function callLimit(sessionId, input, cwd, env = process.env) {
+  const held = readSessionState(ROW, sessionId);
+  const row = held.row;
+  if (!row?.path || pathUnder(held.root, cwd) === null || input.run_in_background) return 0;
+  const needed = neededSeconds(row.seconds) * 1000;
+  const most = envNumber("BASH_MAX_TIMEOUT_MS", MAX_CALL_TIMEOUT_SECONDS * 1000, { min: 1, env });
+  if (!(needed > CALL_TIMEOUT_SECONDS * 1000 && needed <= Math.min(most, MAX_CALL_TIMEOUT_SECONDS * 1000))) return 0;
+  const has =
+    Number(input.timeout) || envNumber("BASH_DEFAULT_TIMEOUT_MS", CALL_TIMEOUT_SECONDS * 1000, { min: 1, env });
+  return has < needed && runsWhole(input.command, row.path) ? needed : 0;
+}
+
 /** The line a prompt carries. It is made of the claim's parts and never of
  *  the stored text, so a row written by another hand adds no sentence. */
 export function renderCost({ path: file, tests, seconds, filtered }) {
-  const timeoutSeconds = Math.ceil((seconds * TIMEOUT_FACTOR) / 10) * 10;
+  const timeoutSeconds = neededSeconds(seconds);
   const limit =
     timeoutSeconds <= MAX_CALL_TIMEOUT_SECONDS
       ? `the default ${CALL_TIMEOUT_SECONDS * 1000} ms`
