@@ -164,8 +164,10 @@ _PASSED_SO_FAR = re.compile(r"^\s*(?:test result: ok\b|\d+ passing\b)", re.M)
 _CUT = re.compile(r"…\[(?:truncated|\d+ chars elided)\]")
 # A comment line of a command: it runs nothing, names no runner and is not listed. One
 # after a line that a backslash continues is the end of that line, as the shell reads it,
-# and one that holds the cut mark may hold the kept end of the command: both stay.
-_COMMENT = re.compile(rf"(?<!\\\n)^[ \t]*#(?!.*{_CUT.pattern}).*\n?", re.M)
+# and stays. Of one that holds the cut mark the text before the mark is taken out, since
+# a runner or a stash it names is none, and the mark stays with what follows it, which
+# may be the kept end of the command.
+_COMMENT = re.compile(rf"(?<!\\\n)^[ \t]*#(?:.*?(?={_CUT.pattern})|.*\n?)", re.M)
 _FAILED = re.compile(
     r"\b[1-9]\d* (?:failed|failing|failures?|errors?|exceptions?)\b"
     r"|^\s*(?:FAILED|FAIL|not ok|--- FAIL)\b"

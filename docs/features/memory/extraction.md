@@ -267,11 +267,12 @@ The command may stand on one line or several. A line that a backslash continues 
 with the next, and the text of a here-document is no part of it. Comment lines are taken
 out before anything reads the command: one is no part of it, names no runner and is not
 listed. A line that starts with `#` after a line that a backslash continues is left: the
-shell reads it as the end of that line. So is one that holds the cut of a command too long
-to be kept whole: the kept end of the command after the cut may be the run. A line of
-quoted text or of a here-document that starts with `#` is read as a comment line. Where no
-line is the end word of a here-document, the lines after its sign are parts of the command
-too: they may hold a run (`grep -c "<<EOF" run.sh` above `./run_tests.sh`).
+shell reads it as the end of that line. Of one that holds the cut of a command too long to
+be kept whole, the text before the cut is taken out and what follows is left: the kept end
+of the command may be the run. A line of quoted text or of a here-document that starts
+with `#` is read as a comment line. Where no line is the end word of a here-document, the
+lines after its sign are parts of the command too: they may hold a run
+(`grep -c "<<EOF" run.sh` above `./run_tests.sh`).
 
 A part that waits for a background run to end is read like one that shows text: one that
 starts with `pgrep`, `ps`, `kill -0`, `test`, `[`, `true`, `:` or `break`. The words of a

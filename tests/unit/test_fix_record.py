@@ -1660,12 +1660,16 @@ def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -
     # A run known by its summary alone has no such part: its cut line is not listed.
     unnamed = "bin/test sympy/solvers…[900 chars elided]sympy/core 2>&1 | tail -5"
     assert fix_record.session_activity([_edit(), _run(_SYMPY_END, unnamed)]) is None
-    # A comment line that holds the cut stays in the command: the kept end after the mark
-    # may be the run, and one that fails is the session's last run.
-    noted = (
-        "cd repo && ls\n# run the changed tests …[900 chars elided] && pytest tests/test_z.py -q"
-    )
-    assert fix_record.session_activity([_edit(), _run(_PASS), _run(_FAIL, noted)]) is None
+    # Of a comment line that holds the cut, what follows the mark stays in the command:
+    # it may be the run, and one that fails is the session's last run. The comment's text
+    # before the mark is taken out, so a stash or a runner it names is none.
+    for note in ("run the changed tests", "compare with git stash", "run pytest on the change"):
+        noted = f"cd repo && ls\n# {note} …[900 chars elided] && pytest tests/test_z.py -q"
+        steps = [_edit(), _run(_PASS), _run(_FAIL, noted)]
+        assert fix_record.session_activity(steps) is None, note
+    # Nor are the comment's words listed as the run.
+    shown = "# run pytest on the change …[900 chars elided] | tail -3"
+    assert fix_record.session_activity([_edit(), _run(_PASS, shown)]) is None
 
 
 _AT = datetime(2024, 1, 1, 10, 0, 5)
