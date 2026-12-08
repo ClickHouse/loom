@@ -652,7 +652,7 @@ async def test_constructor_with_no_edges_is_a_lower_bound_until_the_index_carrie
     assert out.edges == [] and out.epistemic == "lower_bound"
     assert out.causes == [ep.CAUSE_CTOR]
     assert "constructor" in out.note and "make_shared" in out.note
-    # the probe is one state read, cached across calls
+    # Each request observes a newly pending or completed dependency walk.
     with (
         patch.object(intel, "CodeRepo", return_value=repo),
         patch.object(dispatch, "_namespace_has_override_edges", return_value=True),
@@ -662,7 +662,7 @@ async def test_constructor_with_no_edges_is_a_lower_bound_until_the_index_carrie
                 org="o", namespace="n", name="DB::ConcurrentHashJoin::ConcurrentHashJoin"
             )
         )
-    assert repo.state_reads == 1
+    assert repo.state_reads == 2
 
 
 async def test_constructor_goes_back_to_exact_once_the_compiler_tier_carries_ctor_calls(

@@ -214,7 +214,7 @@ async def header_context(
         cost, timed_out = await asyncio.to_thread(_add_header, hd, hp, text)
         spent += cost
         if timed_out:
-            _header_cache[(org, ns, hp)] = None  # read as not indexed, not parsed again
+            stats.error = "; ".join(x for x in (stats.error, "edges: ParseTimeout") if x)
             continue
         if hp in sibling_set:
             _sibling_includes[(org, ns, hp)] = tuple(_INCLUDE_RE.findall(text))

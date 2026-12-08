@@ -68,22 +68,25 @@ async def test_a_failed_or_slow_enrichment_is_noted_and_a_budget_cut_is_not(
 
 
 @pytest.mark.asyncio
-async def test_a_cached_failed_probe_is_noted_on_every_answer_that_serves_it() -> None:
-    """The constructor-coverage probe keeps its lowered answer for PROBE_ERROR_TTL_S;
-    each answer served from it says so, not only the first."""
+async def test_a_failed_constructor_probe_is_noted_on_every_request() -> None:
+    """Every coverage request reads current state and names its own failure."""
     from server.code.app.symbol import coverage
-    from server.code.app.ttl_cache import clear_all
 
-    clear_all()
-    try:
-        assert await coverage._ctor_edge_coverage(_FailingRepo(), "o", "n") == (False, False)  # type: ignore[arg-type]
-        degradations.begin()  # the next request, served from the cache: no read
-        assert await coverage._ctor_edge_coverage(None, "o", "n") == (False, False)  # type: ignore[arg-type]
+    class Repo(_FailingRepo):
+        reads = 0
+
+        async def all_state(self, *_: Any) -> Any:
+            self.reads += 1
+            raise ConnectionError("replica gone")
+
+    repo = Repo()
+    for _ in range(2):
+        degradations.begin()
+        assert await coverage._ctor_edge_coverage(repo, "o", "n") == (False, False)  # type: ignore[arg-type]
         assert degradations.current() == [
             "code_index: constructor_coverage_unread (ConnectionError)"
         ]
-    finally:
-        clear_all()
+    assert repo.reads == 2
 
 
 @pytest.mark.asyncio

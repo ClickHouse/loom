@@ -177,6 +177,57 @@ async def test_a_failed_write_is_counted_with_the_tables_behind_it_and_ends_the_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["heal", "dependents"])
+async def test_repair_owners_reject_a_swallowed_flush_and_replay_the_page(owner):
+    from server.code.app.index import dependents
+
+    async def one(reads, _org, _ns, *, path, **_kw):
+        await reads.insert_rows("code_edges", [{"path": path}])
+        await reads.insert_rows("code_files", [{"path": path}])
+        if path == "b.py" and not reads._repo.timed_out:
+            with pytest.raises(TimeoutError):
+                await reads.flush()
+        return FileIngestStats(path=path)
+
+    async def show_file(_git, _head, _path, **_kw):
+        return b"x = 1\n"
+
+    repo = _TimesOutOnce()
+    cfg = repo_config(org="o", namespace="n", git_dir="/x")
+
+    async def run():
+        if owner == "heal":
+            return await reconcile.heal(
+                repo,
+                cfg,
+                "a" * 40,
+                PATHS,
+                embedder=types.SimpleNamespace(model_name="m"),
+                ingest_file=one,
+                show_file=show_file,
+            )
+        return await dependents.reextract_paths(
+            repo,
+            "o",
+            "n",
+            PATHS,
+            commit_sha="a" * 40,
+            git_dir="/x",
+            show_file=show_file,
+            ingest_file=one,
+            embedding_model="m",
+        )
+
+    with pytest.raises(RuntimeError, match="lost buffered writes"):
+        await run()
+    assert not repo.written, "the swallowed flush lost both paths' rows"
+    await run()
+    assert sorted(repo.written) == sorted(
+        (table, path) for table in ["code_edges", "code_files"] for path in PATHS
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_held_batch_keeps_the_rows_a_failed_write_left_out() -> None:
     """a.py's write fails inside a stage that logs it, then b.py's model call is held:
     the batch is held, and its counters still say what the write dropped."""

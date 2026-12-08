@@ -275,6 +275,7 @@ async def _derive_edges(
     try:
         header = await header_context(repo, org, ns, pf, path, stats)
     except Exception as hdr_exc:  # noqa: BLE001 — degrade to the one-file result
+        stats.error = "; ".join(x for x in (stats.error, error_text("edges", hdr_exc)) if x)
         logger.debug("code ingest: header lookup failed for %s: %s", path, hdr_exc)
 
     async def _run() -> tuple[list[Edge], list[Any]]:

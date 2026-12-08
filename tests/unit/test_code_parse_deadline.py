@@ -222,8 +222,9 @@ def test_a_header_whose_parse_stops_is_read_as_not_indexed(
     monkeypatch.setattr(ih, "_present_includes", none)
     pf = parse_cpp("src/a.cpp", b"void f() { g(); }\n")
     stats = FileIngestStats(path="src/a.cpp")
-    asyncio.run(ih.header_context(Repo(), "acme", "code", pf, "src/a.cpp", stats))
-    assert ih._header_cache[("acme", "code", "src/a.h")] is None
+    assert asyncio.run(ih.header_context(Repo(), "acme", "code", pf, "src/a.cpp", stats)) is None
+    assert stats.error == "edges: ParseTimeout"
+    assert ("acme", "code", "src/a.h") not in ih._header_cache
 
 
 @pytest.mark.usefixtures("fresh_child")

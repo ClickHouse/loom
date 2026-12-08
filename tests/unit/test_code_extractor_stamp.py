@@ -561,6 +561,11 @@ def _run(
 
     result = ingest_budget.CodeIngestResult()
 
+    async def reextract(*_a, **kw):
+        from server.code.app.index.dependents import DependentsResult
+
+        return DependentsResult(reingested=len(_a[3]))
+
     async def go():
         with (
             patch("server.code.domain.extract.extractor_stamp.extractor_stamp", return_value=stamp),
@@ -569,6 +574,8 @@ def _run(
                 return_value=dict(stages or CUR),
             ),
             patch("server.code.app.index.reconcile.heal", new=fake_heal),
+            patch("server.code.app.index.dependents.reextract_paths", new=reextract),
+            patch("server.code.app.index.denylist.load_denylist", return_value=None),
             patch(
                 "server.embedding.embedder.get_embedder",
                 return_value=SimpleNamespace(model_name="fake"),
@@ -618,7 +625,7 @@ def test_a_migration_without_stage_keys_heals_every_stage() -> None:
         ["src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp"],
         _state("s0", {"target": "s1", "cursor": 2, "total": 4}),
     )
-    batches, _ = _run(repo, stamp="s1", per_pass=2, passes=2)
+    batches, _ = _run(repo, stamp="s1", per_pass=2, passes=3)
     assert batches == [
         (["src/a.cpp", "src/b.cpp"], frozenset(STAGES)),
         (["src/c.cpp", "src/d.cpp"], frozenset(STAGES)),

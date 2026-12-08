@@ -566,6 +566,19 @@ An empty recorded stamp is recorded, never acted on. So:
   listed in the test's `NON_EXTRACTOR_MODULES` with its reason;
 - change them only when the extraction changes, and expect the re-derive after deploy.
 
+A symbol-stage walk finishes with a paced dependency walk over every live indexed
+path, including other language families. It uses the ordinary edges-only ingest
+against the completed name table, preserving accepted paths' chunks, vectors,
+symbols and file rows. A policy refusal still removes its indexed rows. A failed
+page is replayed before its frontier advances. A changed commit or
+a fixed-commit name-table repair restarts that dependency frontier.
+
+`code_index_state.extractor_dependents` holds this obligation separately from the
+definition walk's `extractor_stamp.detail.through`. The writer completes the
+extractor stamps only after both walks finish. A completed legacy walk without
+a dependency receipt gets one dependency walk. Builds that understand the
+obligation treat pending dependencies as unconverged edge and guard coverage.
+
 **Lane modules are outside the stamp.** The lane parsers (`lang_typescript.py`,
 `lang_rust.py`, `lang_go.py`, `lane_units.py`, …), their grammars and the file-selection
 modules (`lang_detect.py`, `denylist.py`) do not move it; the TypeScript edge modules

@@ -1,0 +1,140 @@
+"""Durable dependency repair after an extractor's definition walk."""
+
+from __future__ import annotations
+
+import bisect
+import json
+from typing import Any
+
+KEY = "extractor_dependents"
+
+
+def read(state: Any) -> dict[str, Any]:
+    row = state.get(KEY) or {}
+    try:
+        detail = json.loads(str(row.get("detail") or "{}"))
+    except ValueError:
+        return {}
+    return detail if isinstance(detail, dict) else {}
+
+
+def pending(state: Any) -> bool:
+    """A legacy completion cannot settle the separate dependency obligation."""
+    if KEY not in state:
+        return False
+    detail = read(state)
+    return not (
+        detail.get("target")
+        and detail.get("completed") is True
+        and (state[KEY].get("value") or "") == detail["target"]
+    )
+
+
+async def write(repo: Any, cfg: Any, detail: dict[str, Any]) -> None:
+    await repo.set_state(
+        cfg.org, cfg.namespace, KEY, str(detail["target"]), detail=json.dumps(detail)
+    )
+
+
+def name_revision(state: Any) -> str:
+    """Only a name-table repair invalidates a fixed-head dependency frontier."""
+    row = state.get("name_table") or {}
+    return json.dumps(dict(row), sort_keys=True, default=str)
+
+
+async def prepare(
+    repo: Any,
+    cfg: Any,
+    state: Any,
+    *,
+    current: str,
+    action: str,
+    stages: frozenset[str],
+    legacy: dict[str, Any],
+    value: str,
+) -> dict[str, Any]:
+    detail = read(state)
+    legacy_target = str(legacy.get("target") or value)
+    foreign_definitions = (
+        detail.get("phase") == "edges"
+        and action == "heal"
+        and "symbol" in stages
+        and legacy_target != current
+    )
+    if detail.get("target") == current and not (
+        foreign_definitions or (detail.get("completed") and action == "heal" and "symbol" in stages)
+    ):
+        return detail
+    # Completed symbol walks from builds without this row still owe an edge walk.
+    historical = action == "converged" and legacy.get("completed") and not detail
+    if (action == "heal" and ("symbol" in stages or pending(state))) or historical:
+        detail = {
+            "target": current,
+            "phase": "edges" if historical else "definitions",
+            "through": "",
+        }
+        await write(repo, cfg, detail)  # before any definition can change
+        return detail
+    return {}
+
+
+async def repair(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    detail: dict[str, Any],
+    paths: list[str],
+    result: Any,
+    budget: Any,
+) -> bool:
+    """Replay a failed page; advance only after all its buffered writes flush."""
+    from server.code.app.index.denylist import load_denylist
+    from server.code.app.index.dependents import reextract_paths
+    from server.code.app.index.gitrepo import show_file
+    from server.code.app.index.ingest import ingest_file
+    from server.code.app.index.ingest_resolve import forget_index_reads
+    from server.embedding.embedder import get_embedder
+    from server.settings import settings
+
+    state = await repo.all_state(cfg.org, cfg.namespace)
+    revision = name_revision(state)
+    if detail.get("head") != head or detail.get("name_revision") != revision:
+        detail.update(head=head, name_revision=revision, through="")
+    detail["phase"] = "edges"
+    await write(repo, cfg, detail)
+    through = str(detail.get("through") or "")
+    cursor = bisect.bisect_right(paths, through) if through else 0
+    batch = paths[cursor : cursor + settings.code_extractor_rechunk_per_pass]
+    if not batch:
+        return True
+    forget_index_reads()  # definitions may have been repaired by another process
+    result.files_planned += len(batch)
+    repaired = await reextract_paths(
+        repo,
+        cfg.org,
+        cfg.namespace,
+        batch,
+        commit_sha=head,
+        git_dir=cfg.git_dir,
+        show_file=show_file,
+        ingest_file=ingest_file,
+        embedding_model=get_embedder().model_name,
+        denylist=await load_denylist(cfg, head, show_file),
+        stop_after=budget.stop_after if budget is not None else None,
+    )
+    result.dependents_reingested += repaired.reingested
+    result.files_done += repaired.reingested + repaired.skipped
+    if repaired.errors:
+        raise RuntimeError(f"dependency repair failed for {repaired.errors} files")
+    if repaired.retry_paths:
+        result.cut(f"{cfg.namespace}:rechunk-dependents@{cursor}/{len(paths)}", cfg=cfg)
+        return False
+    # A concurrent fixed-head definition repair invalidates the entire edge walk.
+    after = await repo.all_state(cfg.org, cfg.namespace)
+    if name_revision(after) != revision:
+        detail["through"] = ""
+        await write(repo, cfg, detail)
+        return False
+    detail["through"] = batch[-1]
+    await write(repo, cfg, detail)
+    return cursor + len(batch) >= len(paths)

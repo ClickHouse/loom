@@ -192,8 +192,9 @@ async def test_an_unread_oversize_file_gets_the_row_its_bytes_would(monkeypatch)
 async def test_an_unread_oversize_file_the_denylist_refuses_is_tombstoned(monkeypatch) -> None:
     gone: list[str] = []
 
-    async def tombstone(repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> None:
+    async def tombstone(repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> Any:
         gone.append(path)
+        return ingest.FileIngestStats(path=path)
 
     monkeypatch.setattr(ingest, "tombstone_file", tombstone)
     repo = _StubRepo()
@@ -323,8 +324,9 @@ async def test_an_oversize_file_is_refused_by_its_first_bytes_as_before(
 ) -> None:
     gone: list[str] = []
 
-    async def tombstone(repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> None:
+    async def tombstone(repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> Any:
         gone.append(path)
+        return ingest.FileIngestStats(path=path)
 
     monkeypatch.setattr(ingest, "tombstone_file", tombstone)
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)

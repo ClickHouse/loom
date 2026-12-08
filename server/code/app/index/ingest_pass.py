@@ -20,6 +20,7 @@ import bisect
 import logging
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
@@ -886,6 +887,8 @@ async def _rechunk_batch(
         concurrency=settings.code_extractor_rechunk_concurrency,
     )
     identical = int(getattr(healed, "identical", 0) or 0)
+    if healed.errors:
+        raise RuntimeError(f"re-chunk failed for {healed.errors} files")
     result.rechunked += healed.files
     result.rechunk_identical += identical
     attempted = int(getattr(healed, "attempted", len(batch)) or 0)
@@ -895,6 +898,76 @@ async def _rechunk_batch(
     if getattr(healed, "partial", False):
         result.cut(f"{cfg.namespace}:rechunk@{cursor + attempted}/{total}", cfg=cfg)
     return attempted, identical
+
+
+@dataclass
+class _ExtractorState:
+    current: str
+    current_stages: dict[str, str]
+    current_langs: dict[str, str]
+    value: str
+    detail: dict[str, Any]
+    recorded: dict[str, str]
+    recorded_langs: dict[str, str]
+    previous: Any
+
+
+async def _extractor_state(repo: Any, cfg: Any) -> _ExtractorState:
+    import json
+
+    from server.code.domain.extract.extractor_stamp import (
+        LANGUAGE_FAMILIES,
+        STAGES,
+        extractor_stamp,
+        language_stamps,
+        stage_stamps,
+    )
+
+    prev = await repo.all_state(cfg.org, cfg.namespace)
+    row = prev.get("extractor_stamp") or {}
+    try:
+        detail = json.loads(str(row.get("detail") or "{}"))
+    except ValueError:
+        detail = {}
+    return _ExtractorState(
+        extractor_stamp(),
+        stage_stamps(),
+        language_stamps(),
+        str(row.get("value") or row.get("state_value") or ""),
+        detail,
+        {s: str((prev.get(f"extractor_stamp_{s}") or {}).get("value") or "") for s in STAGES},
+        {
+            lang: str((prev.get(f"extractor_stamp_lang_{lang}") or {}).get("value") or "")
+            for lang in LANGUAGE_FAMILIES
+        },
+        prev,
+    )
+
+
+async def _publish_extractor(
+    repo: Any, cfg: Any, state: _ExtractorState, detail: dict[str, Any], reason: str
+) -> None:
+    import json
+
+    await repo.set_state(
+        cfg.org, cfg.namespace, "extractor_stamp", state.current, detail=json.dumps(detail)
+    )
+    await _record_stage_stamps(repo, cfg, state.current_stages, state.recorded, reason)
+    await _record_language_stamps(repo, cfg, state.current_langs, state.recorded_langs, reason)
+
+
+def _rechunk_position(
+    paths: list[str], detail: dict[str, Any], repairing: bool
+) -> tuple[int, str, list[str], int]:
+    """The definition frontier stays complete throughout dependency repair."""
+    through = str(detail.get("through") or "")
+    cursor = bisect.bisect_right(paths, through) if through else 0
+    if repairing:
+        cursor = len(paths)
+        through = paths[-1] if paths else ""
+    batch = paths[cursor : cursor + settings.code_extractor_rechunk_per_pass]
+    identical = int(detail.get("identical") or 0) if through else 0
+    return cursor, through, batch, identical
 
 
 async def _maybe_rechunk(
@@ -930,74 +1003,66 @@ async def _maybe_rechunk(
     if not settings.code_extractor_rechunk_enabled:
         return
     try:
-        from server.code.domain.extract.extractor_stamp import (
-            LANGUAGE_FAMILIES,
-            STAGES,
-            extractor_stamp,
-            language_stamps,
-            stage_stamps,
-        )
+        from server.code.app.index import rechunk_dependents
 
-        current, current_stages = extractor_stamp(), stage_stamps()
-        current_langs = language_stamps()
-        prev = await repo.all_state(cfg.org, cfg.namespace)
-        row = prev.get("extractor_stamp") or {}
-        value = str(row.get("value") or row.get("state_value") or "")
-        try:
-            detail = json.loads(str(row.get("detail") or "{}"))
-        except ValueError:
-            detail = {}
-        recorded = {
-            s: str((prev.get(f"extractor_stamp_{s}") or {}).get("value") or "") for s in STAGES
-        }
-        recorded_langs = {
-            lang: str((prev.get(f"extractor_stamp_lang_{lang}") or {}).get("value") or "")
-            for lang in LANGUAGE_FAMILIES
-        }
-        action, stages, detail = _stage_plan(value, detail, recorded, current, current_stages)
+        state = await _extractor_state(repo, cfg)
+        current, value, detail = state.current, state.value, state.detail
+        legacy = detail
+        action, stages, detail = _stage_plan(
+            value, detail, state.recorded, current, state.current_stages
+        )
+        repair = await rechunk_dependents.prepare(
+            repo,
+            cfg,
+            state.previous,
+            current=current,
+            action=action,
+            stages=stages,
+            legacy=legacy,
+            value=value,
+        )
         if action == "first":
-            await repo.set_state(
-                cfg.org,
-                cfg.namespace,
-                "extractor_stamp",
-                current,
-                detail=json.dumps({"at": int(time.time()), "first_observation": True}),
-            )
-            await _record_stage_stamps(repo, cfg, current_stages, recorded, "first_observation")
-            await _record_language_stamps(
+            await _publish_extractor(
                 repo,
                 cfg,
-                current_langs,
-                recorded_langs,
+                state,
+                {"at": int(time.time()), "first_observation": True},
                 "first_observation",
             )
             return
-        if action != "heal":
+        repairing = (
+            repair
+            and not repair.get("completed")
+            and (repair.get("phase") == "edges" or action == "converged")
+        )
+        if repairing and action == "converged":
+            detail = legacy
+            stages = frozenset(legacy.get("stages") or ())
+        if action != "heal" and not repairing:
             return  # converged
         # Only the files whose language family's modules moved
-        langs = _heal_languages(detail, recorded_langs, current_langs)
+        langs = _heal_languages(detail, state.recorded_langs, state.current_langs)
         hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
         paths = _scope_paths(sorted(hashes), langs)
         # The heal goes on after the last path it healed, so a file added or deleted between
         # passes moves no path past it unhealed. A detail an older build wrote names no
         # path, and the index it names may have skipped one: the heal starts again at the
         # first path, so `through` never covers a file it did not heal.
-        through = str(detail.get("through") or "")
-        cursor = bisect.bisect_right(paths, through) if through else 0
-        batch = paths[cursor : cursor + settings.code_extractor_rechunk_per_pass]
-        identical = int(detail.get("identical") or 0) if through else 0
-        attempted, identical_now = await _rechunk_batch(
-            repo,
-            cfg,
-            head,
-            batch,
-            stages,
-            hashes,
-            result,
-            budget,
-            cursor=cursor,
-            total=len(paths),
-        )
+        cursor, through, batch, identical = _rechunk_position(paths, detail, bool(repairing))
+        attempted, identical_now = (0, 0)
+        if not repairing:
+            attempted, identical_now = await _rechunk_batch(
+                repo,
+                cfg,
+                head,
+                batch,
+                stages,
+                hashes,
+                result,
+                budget,
+                cursor=cursor,
+                total=len(paths),
+            )
         identical += identical_now
         cursor += attempted
         if attempted:
@@ -1009,17 +1074,33 @@ async def _maybe_rechunk(
             "identical": identical,
         }
         if cursor >= len(paths):
-            await repo.set_state(
-                cfg.org,
-                cfg.namespace,
-                "extractor_stamp",
-                current,
-                detail=json.dumps(
-                    {**progress, "from": value, "files": len(paths), "completed": True}
-                ),
+            if repair and not repair.get("completed"):
+                repair["phase"] = "edges"
+                await rechunk_dependents.write(repo, cfg, repair)
+                # Keep the definition frontier's meaning for code.impact readers.
+                await repo.set_state(
+                    cfg.org,
+                    cfg.namespace,
+                    "extractor_stamp",
+                    value,
+                    detail=json.dumps(
+                        {**progress, "target": current, "through": through, "total": len(paths)}
+                    ),
+                )
+                if not await rechunk_dependents.repair(
+                    repo, cfg, head, repair, sorted(hashes), result, budget
+                ):
+                    return
+            await _publish_extractor(
+                repo,
+                cfg,
+                state,
+                {**progress, "from": value, "files": len(paths), "completed": True},
+                "completed",
             )
-            await _record_stage_stamps(repo, cfg, current_stages, recorded, "completed")
-            await _record_language_stamps(repo, cfg, current_langs, recorded_langs, "completed")
+            if repair and not repair.get("completed"):
+                repair["completed"] = True
+                await rechunk_dependents.write(repo, cfg, repair)
             logger.info(
                 "code_ingest: %s re-chunked onto extractor stamp %s (%d files, "
                 "stages %s, languages %s, %d identical)",

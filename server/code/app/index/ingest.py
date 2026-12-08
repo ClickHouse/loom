@@ -347,7 +347,8 @@ async def _refused(
     if reason and not declared_only:
         stats.skipped = True
         stats.excluded = reason
-        await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        removed = await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        stats.error = removed.error
         return True, declared_only
 
     cap = int(_settings.code_ingest_max_file_bytes)
@@ -693,7 +694,7 @@ async def _run_edge_and_guard_stages(
             or stats.misses_refreshed
             or stats.misses_tombstoned
         )
-    if run_guard:
+    if run_guard and not stats.error:
         if edges is None:
             edges = await _live_edges_as_input(repo, org, ns, path)
         await _maybe_write_call_guards(repo, org, ns, pf, path, commit_sha, edges, stats)
@@ -864,6 +865,7 @@ async def tombstone_file(
             )
             stats.guards_tombstoned = len(guards)
     except Exception as guard_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
+        stats.error = error_text("edges", guard_exc)
         logger.warning("code ingest: call-guard tombstones failed for %s: %s", path, guard_exc)
     try:
         misses = await repo.live_call_misses_for_path(org, ns, path)
@@ -873,6 +875,7 @@ async def tombstone_file(
         )
         stats.misses_tombstoned = len(misses)
     except Exception as miss_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
+        stats.error = "; ".join(x for x in (stats.error, error_text("edges", miss_exc)) if x)
         logger.warning("code ingest: declined-call tombstones failed for %s: %s", path, miss_exc)
     files = await repo.live_files_for_path(org, ns, path)
     await repo.insert_rows("code_files", [CodeRepo.tombstone_of("code_files", r) for r in files])

@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 from server.code.app.index.ingest_edges import _derive_edges, _with_deep_recursion
-from server.code.app.index.ingest_stats import FileIngestStats
+from server.code.app.index.ingest_stats import FileIngestStats, error_text
 from server.code.domain.extract.edges_treesitter import Edge
 from server.code.domain.extract.lang_sql_dialect import CONF_FOLDER, FACET_DIALECT
 from server.code.domain.extract.lang_sql_model import SQL_LANG, Facet
@@ -194,6 +194,9 @@ async def _reconcile_edges_and_misses(
     itself, scoped by the heal."""
     # ---- edges -------------------------------------------------------------
     edges, misses = await _derive_edges(repo, org, ns, pf, path, stats)
+    if stats.error:
+        # A failed derivation is not evidence that the stored graph disappeared.
+        return edges
 
     existing_edges = await repo.live_edges_for_path(org, ns, path, "treesitter")
 
@@ -316,6 +319,7 @@ async def _reconcile_edges_and_misses(
         stats.misses_tombstoned = len(miss_tombstones)
         await repo.insert_rows("code_call_sites_unresolved", miss_rows + miss_tombstones)
     except Exception as miss_exc:  # noqa: BLE001 — a disclosure table must never fail an ingest
+        stats.error = "; ".join(x for x in (stats.error, error_text("edges", miss_exc)) if x)
         logger.warning("code ingest: declined-call rows failed for %s: %s", path, miss_exc)
     return edges
 
@@ -338,6 +342,7 @@ async def _maybe_write_call_guards(
             lambda: _reconcile_call_guards(repo, org, ns, pf, path, commit_sha, edges, stats)
         )
     except Exception as guard_exc:  # noqa: BLE001 — a disclosure table must never fail an ingest
+        stats.error = "; ".join(x for x in (stats.error, error_text("edges", guard_exc)) if x)
         logger.warning("code ingest: call-guard rows failed for %s: %s", path, guard_exc)
 
 

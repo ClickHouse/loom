@@ -46,7 +46,6 @@ from server.code.app.symbol import (
     _resolve_claim_symbol,
     bfs_callees,
 )
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.extract.call_guards import callee_tag, guard_names, site_guards_of
 from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError, caller_text
@@ -60,30 +59,21 @@ CAUSE_NOT_INDEXED = "guards_not_indexed"
 # others not yet, so an absent row is "not walked", not "unconditional".
 CAUSE_INDEXING = "guards_indexing"
 CAUSE_NO_SITE = "hop_without_site"
+
+
 # (org, ns) -> (converged, failed read's text or "")
-_GUARD_STAGE_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(300.0)
-
-
 async def _guard_stage_converged(repo: Any, org: str, ns: str) -> bool:
-    """Is the namespace's recorded `guard` stage stamp the running one? The worker records
-    the key when its walk completes (or the backfill when it indexed with this extractor);
-    while the walk is in flight the key is missing or older. One keyed state read per
-    namespace per five minutes; an unreadable state falls back to the row probe alone rather
-    than turning a measured verdict into `unknown`."""
-    hit = _GUARD_STAGE_CACHE.get((org, ns))
-    if hit is None:
-        try:
-            from server.code.domain.extract.extractor_stamp import stage_stamps
+    """Read current coverage: a pending dependency walk invalidates the guard stamp."""
+    try:
+        from server.code.app.index.rechunk_dependents import pending
+        from server.code.domain.extract.extractor_stamp import stage_stamps
 
-            state = await repo.all_state(org, ns)
-            recorded = str((state.get("extractor_stamp_guard") or {}).get("value") or "")
-            hit = (bool(recorded) and recorded == stage_stamps()["guard"], "")
-        except Exception as e:  # noqa: BLE001 — state unreadable: do not invent an abstain
-            hit = (True, caller_text(e))
-        _GUARD_STAGE_CACHE.put((org, ns), hit)
-    if hit[1]:  # judged converged without the state read
-        degradations.partial("code_index", "guard_stage_unread", hit[1])
-    return hit[0]
+        state = await repo.all_state(org, ns)
+        recorded = str((state.get("extractor_stamp_guard") or {}).get("value") or "")
+        return bool(recorded) and recorded == stage_stamps()["guard"] and not pending(state)
+    except Exception as e:  # noqa: BLE001 — unreadable coverage cannot prove convergence
+        degradations.partial("code_index", "guard_stage_unread", caller_text(e))
+        return False
 
 
 async def _unindexed_verdict(

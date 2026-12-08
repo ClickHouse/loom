@@ -8,8 +8,6 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.extract.edges_treesitter import is_constructor_name
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.compiler_tiers import state_value
@@ -151,38 +149,22 @@ async def _declined_calls_for(
     return unresolved, ambiguous
 
 
-# (compiler tier, parser tier, the failed read's kind or "")
-_CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool, str]] = TtlCache(3600.0)
-
-
 async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
-    """(compiler tier, parser tier): does each carry constructor calls through factories?
-    One code_index_state read, cached 1 h per namespace like the `overrides` probe. The
-    compiler tier says so when a full index converted with its source was applied
-    (`scip_ctor_calls`); the parser tier when the namespace's edge stage has converged on
-    the running extractor stamp (or was indexed by it). Fail closed to (False, False): an
-    error can only lower an answer, and that answer is kept only PROBE_ERROR_TTL_S, named
-    in `degraded` on every answer that serves it. The read is every request's, so it runs
-    outside a best-effort block."""
-    hit = _CTOR_CACHE.get((org, ns))
-    if hit is None:
-        ttl: float | None = None
-        try:
-            from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
-            from server.code.domain.extract.extractor_stamp import stage_stamps
+    """Read compiler coverage and parser coverage with no pending dependency walk."""
+    try:
+        from server.code.app.index.rechunk_dependents import pending
+        from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
+        from server.code.domain.extract.extractor_stamp import stage_stamps
 
-            with shared_work():
-                state = await repo.all_state(org, ns)
-            scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1"
-            edge_stamp = state_value(state, "extractor_stamp_edge")
-            ts_ok = bool(edge_stamp) and edge_stamp == stage_stamps()["edge"]
-            hit = (scip_ok, ts_ok, "")
-        except Exception as e:  # noqa: BLE001 — fail closed: an error can only lower an answer
-            hit, ttl = (False, False, caller_text(e)), PROBE_ERROR_TTL_S
-        _CTOR_CACHE.put((org, ns), hit, ttl_s=ttl)
-    if hit[2]:
-        degradations.partial("code_index", "constructor_coverage_unread", hit[2])
-    return hit[0], hit[1]
+        with shared_work():
+            state = await repo.all_state(org, ns)
+        scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1"
+        edge_stamp = state_value(state, "extractor_stamp_edge")
+        ts_ok = bool(edge_stamp) and edge_stamp == stage_stamps()["edge"] and not pending(state)
+        return scip_ok, ts_ok
+    except Exception as e:  # noqa: BLE001 — unreadable coverage can only lower an answer
+        degradations.partial("code_index", "constructor_coverage_unread", caller_text(e))
+        return False, False
 
 
 def _has_ctor_seed(rows: list[dict[str, Any]]) -> bool:

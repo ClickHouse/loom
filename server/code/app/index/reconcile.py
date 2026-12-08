@@ -431,7 +431,9 @@ class HealResult:
         """One ingested file's counts (`scoped`: the heal ran under a stage scope)."""
         self.files += 1
         self.file_stats.append(stats)
-        if getattr(stats, "skipped", False):
+        if getattr(stats, "error", "") and not str(stats.error).startswith("skipped: "):
+            self.errors += 1
+        if getattr(stats, "skipped", False) and not getattr(stats, "error", ""):
             self.skipped_paths.append(path)
         self.chunks_new += stats.chunks_new
         self.chunks_moved += stats.chunks_moved
@@ -524,7 +526,15 @@ async def record_name_table(
     """Record that `by` rewrote the namespace's name table at `head` without moving
     `git_head`. Written after the rows, the row moves `CodeRepo.state_generation`, so a
     server that keeps name answers under the old generation reads them again."""
-    detail = {"at": int(time.time()), "by": by, "files": files, "errors": errors}
+    from uuid import uuid4
+
+    detail = {
+        "at": int(time.time()),
+        "by": by,
+        "files": files,
+        "errors": errors,
+        "revision": uuid4().hex,
+    }
     await repo.set_state(org, ns, NAME_TABLE_KEY, head, detail=json.dumps(detail))
 
 
@@ -636,6 +646,8 @@ async def _heal_rounds(
                 await reads.prefetch(sources, denylist, embedding_model=embedder.model_name)
             # A held file ends the heal, its peers cancelled before the reads close.
             await gather_or_cancel(*(_one(reads, p, sources[p]) for p in batch if p in sources))
+        if reads.unwritten:
+            raise RuntimeError("reconcile round lost buffered writes")
         out.read_hits += reads.hits
         out.read_misses += reads.misses
 
