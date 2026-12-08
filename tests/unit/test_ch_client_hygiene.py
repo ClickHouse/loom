@@ -731,28 +731,28 @@ async def test_a_share_holder_tries_its_pool_wait_once_more(
 
     first, second = asyncio.Event(), asyncio.Event()
     fake = _FakeAsync(plan={"SELECT slow": [first, first, second, second]})
-    c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
+    c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=700, ch_timeout_read_s=30.0)
     loop = asyncio.get_running_loop()
     waits: list[tuple[float, float]] = []  # when each of `c`'s pool waits started, how long
-    real_acquire = ch_mod._POOL_WAITING.acquire
+    real_acquire = ch_mod._Waiting.acquire
 
-    async def _counted(sem: asyncio.Semaphore, timeout_s: float) -> bool:
+    async def _counted(waiting: Any, sem: asyncio.Semaphore, timeout_s: float) -> bool:
         if sem is c._slots:  # not another client's, such as the schema guard's ledger read
             waits.append((loop.time(), timeout_s))
             if len(waits) == 2 and not first.is_set():
                 first.set()  # the first holders end before the second wait starts
                 await asyncio.gather(*holders)
-        return await real_acquire(sem, timeout_s)
+        return await real_acquire(waiting, sem, timeout_s)
 
     refused = ch_mod.pool_reading()["overloaded_total"]
     bag = request_work.RequestWork()
     with idle_time(loop, ManualClock(t=loop.time())), request_work.bind(bag):
         holders = [asyncio.create_task(c.query_all("SELECT slow")) for _ in range(2)]
         await asyncio.sleep(0.02)
-        monkeypatch.setattr(ch_mod._POOL_WAITING, "acquire", _counted)
+        monkeypatch.setattr(ch_mod._Waiting, "acquire", _counted)
         await asyncio.wait_for(_in_share(c, "SELECT after"), timeout=10.0)
         (t0, w0), (t1, w1) = waits  # the pool wait, the retry-after, the same wait again
-        assert (w0, w1) == (0.5, 0.5) and t1 - t0 == pytest.approx(1.5)
+        assert (w0, w1) == (0.7, 0.7) and t1 - t0 == pytest.approx(1.7)
         await asyncio.gather(*holders)
         assert ch_mod.pool_reading()["overloaded_total"] == refused
         assert bag.ch_refused == 0
@@ -762,7 +762,7 @@ async def test_a_share_holder_tries_its_pool_wait_once_more(
         with pytest.raises(OverloadedError):
             await asyncio.wait_for(_in_share(c, "SELECT refused"), timeout=10.0)
         (t0, w0), (t1, w1) = waits  # once more, not again and again
-        assert (w0, w1) == (0.5, 0.5) and t1 - t0 == pytest.approx(1.5)
+        assert (w0, w1) == (0.7, 0.7) and t1 - t0 == pytest.approx(1.7)
         second.set()
         await asyncio.gather(*holders)
     assert ch_mod.pool_reading()["overloaded_total"] == refused + 1

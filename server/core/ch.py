@@ -1442,7 +1442,7 @@ class CHClient:
                 op_name,
                 f"no share slot within {limit:g} s (share in use {_SHARE_IN_USE}, "
                 f"waiting {_SHARE_WAITING.count})",
-                "the half of this process's ClickHouse connections that wide fan-outs may "
+                "the share of this process's ClickHouse connections that wide fan-outs may "
                 "hold stayed busy past the statement's deadline; retry shortly",
             )
         _SHARE_IN_USE += 1
