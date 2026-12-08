@@ -809,7 +809,8 @@ def _write_claim_refusal(
     """A scoped token that names the namespace but whose write claim leaves it out. A
     token minted anew is capped at the subject's grant row there as this one is, so the
     remedy names the grant where it is below the role or no longer live; a member's write
-    on a repository needs only a live one (`member_writes`)."""
+    on a repository needs only a live one (`member_writes`). With a live one there, the
+    caller of a member's write is a member, refused by `member_writes` itself."""
     role = required_role.name
     live = rank_role(cap) if cap is not None else None
     held = "no write there"
@@ -821,7 +822,7 @@ def _write_claim_refusal(
             ", and a live grant there" if member_repo else f", and a grant there that allows {role}"
         )
     else:
-        grant = "" if member_repo else f", and a grant there that allows {role}"
+        grant = f", and a grant there that allows {role}"
     return PermissionError(
         f"scoped token: {role} required on {org}/{namespace}; token grants {held}. To hold "
         f"it: a token minted with {role} on that namespace and in its write claim{grant}."

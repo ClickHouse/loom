@@ -57,6 +57,14 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  // Fails when a reload of an open report lands on the list (boot rebuilds the address from
+  // the view's own keys), or the report rides into another page's address.
+  it("keeps the report key on the review queue's address", () => {
+    setLocation("/admin/review_queue?tab=reports&report=rep-1&key=refund-window&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=reports&key=refund-window&report=rep-1");
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
   // Fails if a reload of an open suite lands on the list, or the suite's name rides into
   // another page's address.
   it("Regression suites lives at /admin/suites and keeps its open suite", () => {
@@ -510,6 +518,19 @@ describe("a navigation leaves a place for Back to restore", () => {
     history.replaceState(null, "", "/tasks?task=t-1");
     useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
     expect(window.location.search).toBe("?namespace=other");
+  });
+
+  // Fails when another namespace's page keeps the report of the namespace left: an id that
+  // is not this namespace's would read as a report that does not exist.
+  it("a switch takes a report out of the URL", () => {
+    useStore.setState({
+      view: "admin:review_queue",
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+    });
+    history.replaceState(null, "", "/admin/review_queue?tab=reports&report=rep-1");
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    expect(new URLSearchParams(window.location.search).get("report")).toBeNull();
+    expect(new URLSearchParams(window.location.search).get("namespace")).toBe("other");
   });
 
   it("a switch takes a run out of the URL, and Back to another namespace's entry does too", () => {

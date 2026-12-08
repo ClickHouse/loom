@@ -72,6 +72,49 @@ def test_an_isolated_container_name_is_removed_only_after_a_successful_start(
     assert calls[0][calls[0].index("--name") + 1] == "test-mixed-isolated"
 
 
+class _Build:
+    """A replica that answers every call with one body and keeps what it was sent."""
+
+    def __init__(self, reply: dict) -> None:
+        self.reply = reply
+        self.calls: list[tuple[str, dict]] = []
+
+    def call(self, _token: str, op: str, body: dict) -> dict:
+        self.calls.append((op, body))
+        return self.reply
+
+
+@pytest.mark.parametrize(
+    ("old_reply", "failures"),
+    [
+        # A base build with no `known_as_of`: today's row, the field named, no coverage.
+        ({"found": True, "value": "by N", "ignored_args": ["known_as_of"]}, 0),
+        # A base build that reads the history answers as N does.
+        ({"found": True, "verdict": "value", "coverage": {"complete": True}}, 0),
+        # Today's row with nothing that says the time was not applied.
+        ({"found": True, "value": "by N"}, 1),
+        # A verdict without the coverage block.
+        ({"found": True, "value": "by N", "verdict": "value", "ignored_args": ["known_as_of"]}, 1),
+    ],
+)
+def test_past_time_get_across_checks_what_each_build_answers(
+    monkeypatch: pytest.MonkeyPatch, old_reply: dict, failures: int
+) -> None:
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    old = _Build(old_reply)
+    new = _Build({"found": True, "verdict": "value", "coverage": {"complete": True}})
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.past_time_get_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    for build in (old, new):
+        ((op, body),) = build.calls
+        assert op == "memory.get" and body["memory_key"] == "facts/N" and body["known_as_of"]
+    blind = _Build({"found": True, "value": "by N"})
+    scenario = mixed_version.Scenario(old, blind, blind, 0)  # type: ignore[arg-type]
+    scenario.past_time_get_across()
+    assert scenario.failures[0].startswith("N answers a read at another time")
+
+
 @pytest.mark.parametrize(
     ("answers", "failures"),
     [
@@ -112,3 +155,178 @@ def test_each_build_answers_a_live_selection_or_names_it_in_ignored_args(
     assert all(
         body["live_sources"] == [{"namespace": "mixed", "name": "absent"}] for _, body in bodies
     )
+
+
+_SCORED = {"source_uri": "gate://order-recent", "source": "knowledge", "score": 0.4}
+_UNSCORED = {"source_uri": "gate://order-recent", "source": "knowledge_recent", "score": 0}
+
+
+@pytest.mark.parametrize(
+    ("answers", "failures"),
+    [
+        pytest.param(
+            {"N-1": {"results": [_SCORED], "ignored_args": ["order"]}, "N": "recent"},
+            0,
+            id="older",
+        ),
+        pytest.param({"N-1": "recent", "N": "recent"}, 0, id="both-know-the-field"),
+        pytest.param({"N-1": {"results": [_SCORED]}, "N": "recent"}, 1, id="silent"),
+        pytest.param({"N-1": None, "N": "recent"}, 1, id="refused"),
+        pytest.param({"N-1": "recent", "N": {"results": []}}, 1, id="no-hit"),
+        pytest.param(
+            {"N-1": "recent", "N": {"results": [_UNSCORED, _UNSCORED]}}, 1, id="one-document-twice"
+        ),
+    ],
+)
+def test_each_build_orders_a_search_by_date_or_names_order_in_ignored_args(
+    answers: dict[str, object], failures: int
+) -> None:
+    """Fails when a build that drops `order` silently, refuses the request, answers no
+    unscored hit for the written document or answers it twice passes the gate."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(answers)  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    calls = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        calls.append((build, op, body))
+        if op == "knowledge.add":
+            return {"source_uri": body["source_uri"]}
+        answer = answers[build]
+        if answer is None:
+            raise AssertionError(f"{build} {op}: 422")
+        return {"results": [_UNSCORED]} if answer == "recent" else dict(answer)  # type: ignore[call-overload]
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.search_by_date_across()
+    assert len(scenario.failures) == failures
+    assert [(build, op) for build, op, _ in calls] == [
+        ("N", "knowledge.add"),
+        ("N-1", "knowledge.search"),
+        ("N", "knowledge.search"),
+    ]
+    assert calls[0][2]["source_uri"] == "gate://order-recent"
+    assert all(
+        (body["search_mode"], body["order"]) == ("lexical", "recent") for _, _, body in calls[1:]
+    )
+
+
+_NEWER = {"source_uri": "gate://cursor-newer", "source": "knowledge_recent"}
+_OLDER = {"source_uri": "gate://cursor-older", "source": "knowledge_recent"}
+
+
+@pytest.mark.parametrize(
+    ("answers", "failures"),
+    [
+        pytest.param(
+            {"N-1": {"results": [_NEWER], "ignored_args": ["cursor"]}, "N": "next"}, 0, id="older"
+        ),
+        pytest.param({"N-1": "next", "N": "next"}, 0, id="both-know-the-field"),
+        pytest.param({"N-1": {"results": [_NEWER]}, "N": "next"}, 1, id="first-page-again"),
+        pytest.param({"N-1": None, "N": "next"}, 1, id="refused"),
+        pytest.param({"N-1": "next", "N": {"results": [_OLDER, _NEWER]}}, 1, id="repeats"),
+        pytest.param({"N-1": "next", "N": {"results": []}}, 1, id="skips"),
+    ],
+)
+def test_each_build_continues_after_a_cursor_or_names_cursor_in_ignored_args(
+    answers: dict[str, object], failures: int
+) -> None:
+    """Fails when a build that answers the first page again in silence, refuses the
+    cursor, repeats the newer document or skips the older one passes the gate."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(answers)  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    calls = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        calls.append((build, op, body))
+        if op == "knowledge.add":
+            return {"source_uri": body["source_uri"]}
+        if "cursor" not in body:
+            return {"results": [_NEWER], "next_cursor": "position"}
+        answer = answers[build]
+        if answer is None:
+            raise AssertionError(f"{build} {op}: 422")
+        return {"results": [_OLDER]} if answer == "next" else dict(answer)  # type: ignore[call-overload]
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.search_cursor_across()
+    assert len(scenario.failures) == failures
+    assert [(build, op) for build, op, _ in calls] == [
+        ("N", "knowledge.add"),
+        ("N", "knowledge.add"),
+        ("N", "knowledge.search"),
+        ("N-1", "knowledge.search"),
+        ("N", "knowledge.search"),
+    ]
+    assert all(body["cursor"] == "position" for _, _, body in calls[3:])
+    assert all((body["order"], body["top_k"]) == ("recent", 1) for _, _, body in calls[2:])
+
+
+def test_a_build_that_answers_no_next_cursor_fails_the_gate() -> None:
+    """N answers a page of one of two documents without a `next_cursor`: the gate fails
+    there and sends no second page with a cursor nobody issued."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(("N-1", "N"))  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    calls = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        calls.append(op)
+        return {"results": [_NEWER], "next_cursor": None}
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.search_cursor_across()
+    assert len(scenario.failures) == 1
+    assert calls == ["knowledge.add", "knowledge.add", "knowledge.search"]
+
+
+_STORED = {"source_uri": "gate://stored-length", "source": "knowledge", "score": 0.4}
+
+
+@pytest.mark.parametrize(
+    ("answer", "failures"),
+    [
+        pytest.param({"results": [_STORED]}, 0, id="hit"),
+        pytest.param({"results": []}, 1, id="no-hit"),
+        pytest.param({"results": [_STORED, _SCORED]}, 1, id="another-document"),
+        pytest.param(None, 1, id="refused"),
+    ],
+)
+def test_n_ranks_a_lexical_search_over_a_document_the_older_build_added(
+    answer: dict[str, object] | None, failures: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when N answering no lexical hit for the one document N-1 added, or refusing
+    the search, passes the gate, or when the document is added by N or to the namespace
+    the other checks write to."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(("N-1", "N"))  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    monkeypatch.setattr(mixed_version, "mint", lambda org, ns: f"token:{org}:{ns}")
+    calls = []
+
+    def call(build: str, op: str, body: dict[str, object], token: str) -> dict[str, object]:
+        calls.append((build, op, body, token))
+        if op == "knowledge.add":
+            return {"source_uri": body["source_uri"]}
+        if answer is None:
+            raise AssertionError(f"{build} {op}: 422")
+        return dict(answer)
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.stored_length_across()
+    assert len(scenario.failures) == failures
+    assert [(build, op) for build, op, _, _ in calls] == [
+        ("N-1", "knowledge.add"),
+        ("N", "knowledge.search"),
+    ]
+    assert calls[0][2]["source_uri"] == "gate://stored-length"
+    search = calls[1][2]
+    assert (search["search_mode"], search["namespace_scope"]) == ("lexical", "this")
+    assert "order" not in search  # ranked by BM25, which reads the corpus statistics
+    assert {body["namespace"] for _, _, body, _ in calls} == {"mixed-stats"}
+    assert {token for _, _, _, token in calls} == {"token:org:mixed-stats"}

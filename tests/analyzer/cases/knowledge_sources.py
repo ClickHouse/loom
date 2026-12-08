@@ -54,10 +54,15 @@ async def _candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
     where, params = _common_where(query)
     where.append("hasAny(tags, {source_tags:Array(String)})")
     params.update(source_tags=["source-id:" + _SOURCE], toks=query.tokens, keys=query.keys)
-    sql, params = source_candidates.statement(
-        where, params, leg=c["leg"], access_keys=["owner:reader"] if c["coarse"] else None
-    )
-    await ch.query_all(sql, params)
+    coarse = ["owner:reader"] if c["coarse"] else None
+    sql, bound = source_candidates.statement(where, params, leg=c["leg"], access_keys=coarse)
+    await ch.query_all(sql, bound)
+    if c["leg"] == "recent":
+        # A later page of a search ordered by date continues from its cursor's position.
+        sql, bound = source_candidates.statement(
+            where, params, leg="recent", access_keys=coarse, after=(_DATED, NS, _PUBLIC_URI, 1)
+        )
+        await ch.query_all(sql, bound)
 
 
 async def _documents(_ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -141,7 +146,7 @@ def cases() -> list[Case]:
             source_candidates.__name__,
             _candidates,
             {
-                "leg": ("semantic", "lexical", "keys"),
+                "leg": ("semantic", "lexical", "keys", "recent"),
                 "coarse": (False, True),
                 "filtered": (False, True),
             },

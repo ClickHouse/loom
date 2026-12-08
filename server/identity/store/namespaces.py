@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import own_write_reads
+from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.repo_base import _CHClient, _default_client
 
 
@@ -139,6 +140,27 @@ async def holds_login_email(org: str, email: str, *, ch: _CHClient | None = None
             params={"org": org, "email": email},
         )
     return row is not None
+
+
+async def login_emails(org: str, subjects: list[str], *, ch: _CHClient | None = None) -> list[str]:
+    """The email of each active account of `org` one of `subjects` names, in any case: by
+    its handle, or by its email where that is verified (a grant written under the address
+    before the person signed in). Only an account's row holds an email
+    (`self_signup.provision_account`), so an agent is left out; and an unverified email
+    names nobody, so a sign-up that typed another person's address gets none of their mail.
+    One email per address, in address order."""
+    rows = await (ch or _default_client()).query_all(
+        """
+        SELECT any(contact_email) AS email FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND active AND contact_email != ''
+          AND (lower(owner_email) IN {subs:Array(String)}
+               OR (lower(contact_email) IN {subs:Array(String)} AND {verified}))
+        GROUP BY lower(contact_email)
+        ORDER BY lower(contact_email)
+        """.replace("{verified}", VERIFIED_EMAIL_SQL),
+        params={"org": org, "subs": [s.lower() for s in subjects]},
+    )
+    return [str(r["email"]) for r in rows]
 
 
 async def labels(

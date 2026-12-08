@@ -613,7 +613,10 @@ that is a bare distance call. `ORDER BY 1 - cosineDistance(…) DESC`, a second 
 `LIMIT n BY`, a window function or a `JOIN` fall back to a full scan silently. Vector
 queries order by a bare distance alias and compute similarity in Python. The chunk leg
 reads candidates with no `FINAL` or `JOIN`, then looks them up by primary key under
-`FINAL`. `tests/unit/test_vector_search_query_shape.py` guards the shape.
+`FINAL`. `tests/unit/test_vector_search_query_shape.py` guards the shape. A
+`knowledge.search` ordered by date (`order: "recent"`) therefore runs no vector leg: its
+one statement sorts the lexical matches by `dated_at` with `LIMIT 1 BY` the document
+version, over the two lower-case text columns, the chunk keys and `dated_at`.
 
 ### Why there is no vector index
 
@@ -708,6 +711,35 @@ All four use `GRANULARITY 100000000`: one granule per part, a per-part posting l
 `content_excerpt_lemma`, filled by `build_embedding_row` with the query side's lemmatizer,
 so no server-side dictionary is needed. The lexical legs match lowercase, stem and lemma
 forms; `bm25_hybrid` computes Okapi BM25 in SQL from the statistics tables.
+
+`knowledge.search` ranks its lexical leg with three numbers for each namespace it reads:
+the count of live chunks, their mean length, and each query term's document frequency.
+The count and the mean are one aggregate over `loom.chunks.doc_len`, which reads no
+text. `doc_len` is a `MATERIALIZED` column: the number of `splitByNonAlpha` runs of the
+chunk's lower-cased context and text, the length the ranked statement scores with.
+ClickHouse computes it on every insert, whichever build sent the row, and a copy made
+with `SELECT *` (a moved document, a rebuilt vector column) computes it again. A part
+written before the column existed computes it on read, from the two text columns, until
+a merge writes it. The document frequencies are merged from the `chunk_term_freq`
+states.
+
+Each server process caches a namespace's count and mean length, and each term's
+document frequency in a namespace, for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds. The
+count and the mean are read when the namespace is first searched and a frequency when
+its term is first used, so on a corpus that is changing each number is at most one such
+period old and their ages differ by up to it. A frequency above the count it is scored
+against counts as the count, so a term's weight stays positive: it scores as a term found
+in every chunk. The frequencies keep superseded chunks until `loom lexical-stats-rebuild`
+runs, so after deletes a common term can hold that weight for longer than the period. A
+namespace with no chunk is not cached: the search after its first upload reads it again.
+The cache is bounded, the oldest entries leave first, and it holds nothing another replica
+needs: a process that restarts reads the numbers again.
+
+The frequency cache keeps 50,000 entries, one for each namespace and term. A search with
+more pairs of namespace and term than that, such as six terms over 10,000 namespaces,
+would push out its own entries, so it is not cached: its frequencies are summed in
+ClickHouse on each search, in one statement that returns one row a term. A term longer
+than 64 characters is not cached either and is read on each search.
 
 The `code_chunks` 3-gram index answers substring grep: it narrows granules and the exact
 `position()` or `match()` predicate decides. The query must carry a
@@ -960,7 +992,9 @@ coordination session, in which a
 [session-protection proof](document-sources.md#the-session-rule) runs, sends on a
 connection of its own, and a connection a session returns is kept for the next one, up
 to four. Its statements take no request-pool slot, so a proof finishes while the pool is
-full of slow reads, and a slow download holds no slot a proof needs.
+full of slow reads, and a slow download holds no slot a proof needs. Requests that wait
+for a proof share one, so four is the most proofs a process runs at any request rate; a
+proof waits for its slot inside the deadlines of the requests that wait for it.
 
 Best-effort work a request adds beside its own reads, such as the code ops' `lead`
 block, runs in a lane of its own (`best_effort()`). Its statements hold at most their

@@ -170,6 +170,13 @@ def _prose_lines(text: str) -> list[str]:
     return lines
 
 
+def pastes_block(text: str) -> bool:
+    """Whether `text` holds a block pasted beside its prose (`_PASTED_BLOCK_RE`), as a
+    bug report pastes its reproducer or its output. A request written in prose alone,
+    whatever its length, holds none."""
+    return bool(_PASTED_BLOCK_RE.search(text))
+
+
 def prose(text: str) -> str:
     """`text` on one line without what a report pastes beside its prose: fenced,
     `{{{ }}}` and `<details>` blocks, HTML comments, indented code lines, interpreter

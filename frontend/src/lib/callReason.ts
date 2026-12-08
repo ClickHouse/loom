@@ -14,8 +14,8 @@ export const ACCESS_LOADING = "Your access is still loading.";
 
 /** The namespace-gated ops only in-page controls gate: a page's writes, and the reads a page,
  *  a tab or a section makes when it opens (the Review queue's Duplicates, Definitions,
- *  Stewardship and Curator tabs, the Regression suites page, Health's Namespace tab, the Audit
- *  log's Exposure tab, Settings' Webhooks and Structure). Each has the registry's role
+ *  Stewardship, Reports and Curator tabs, the Regression suites page, Health's Namespace tab,
+ *  the Audit log's Exposure tab, Settings' Webhooks and Structure). Each has the registry's role
  *  (`callReason.test.ts` checks them against sdk/typescript/src/generated/ops.ts). Here, not in
  *  canCall.ts's table, which the boot chunk holds and no background read needs these from. */
 export const PAGE_OP_MIN_ROLE = {
@@ -160,6 +160,13 @@ export const PAGE_OP_MIN_ROLE = {
   "stewardship.assign": "admin",
   "stewardship.review": "writer",
   "knowledge.reports.submit": "writer",
+  // The Review queue's Reports tab reads the list on open and one report when it is opened.
+  // An administrator acts on the opened report, which also tells the tab which caller reads
+  // only the reports they filed; its reporter adds evidence to it.
+  "knowledge.reports.list": "viewer",
+  "knowledge.reports.get": "viewer",
+  "knowledge.reports.update": "admin",
+  "knowledge.reports.evidence": "writer",
   // The Copy rules page reads on open. A writer saves a rule and deletes their own; the
   // server also lets an admin delete any rule. A writer previews a rule, and the server
   // lets only its owner run it.

@@ -29,6 +29,9 @@ from server.erasure.store.mutations import (
 )
 from server.erasure.store.predicates import (
     COPY_RULE_NS_EQ,
+    CORRECTION_DECIDED,
+    CORRECTION_IDS,
+    CORRECTION_PEOPLE,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
@@ -49,6 +52,9 @@ from server.erasure.store.predicates import (
     label_actors,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
+from server.knowledge.domain.corrections import (
+    writer_lease_name as correction_writer_lease_name,
+)
 from server.knowledge.domain.reports import writer_lease_name as report_writer_lease_name
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.observability import events_stream
@@ -443,11 +449,15 @@ async def delete_knowledge_gaps_by_user(
 
 # Knowledge reports: the reporter's words, and what a maintainer wrote on them. Each
 # column is cleared only where it names the user; every assignment reads the old row. A
-# target's resolution is a checked revision number and stays; one with no target is words.
+# resolution the server checked stays: a target's revision number, and a reference with
+# the revision read at it. A reference is an address, as `target_key` is: it holds none of
+# the item's text and stays when the item it names is deleted or erased. Only a resolution
+# with no target and no kind is a maintainer's words.
 _REPORT_SCRUB = (
     f"UPDATE assignee = if({REPORT_TAKEN}, '', assignee),"
     f" reason = if({REPORT_REASON_BY}, '', reason),"
-    f" resolution_revision = if(target_kind = '' AND {REPORT_REASON_BY}, '', resolution_revision),"
+    " resolution_revision = if("
+    f"target_kind = '' AND resolution_kind = '' AND {REPORT_REASON_BY}, '', resolution_revision),"
     f" reason_by = if({REPORT_REASON_BY}, '', reason_by),"
     f" actor = if({REPORT_WRITER}, '', actor),"
     f" written_by = if({REPORT_WRITER}, '', written_by)"
@@ -496,6 +506,80 @@ async def delete_knowledge_reports_by_namespace(
                 scope_where=NS_EQ,
                 params={"ns": namespace},
                 ch=ch,
+            )
+        uncertain(False)
+        return n
+
+
+# Corrections: on a row the user decided, the decision loses the user's name and words.
+# Every assignment reads the old row. A cancelled correction's `reason` is its canceller's
+# words; a closed one's is its opener's, who is in `people`, and stays.
+_CORRECTION_SCRUB = (
+    f"UPDATE decision_reason = if({CORRECTION_DECIDED}, '', decision_reason),"
+    f" reason = if({CORRECTION_DECIDED} AND state = 'cancelled', '', reason),"
+    f" actor = if({CORRECTION_DECIDED}, '', actor),"
+    f" decided_by = if({CORRECTION_DECIDED}, '', decided_by)"
+)
+
+
+async def delete_corrections_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the corrections that rest on the user in any version: opened by
+    them, on a report they filed or a row stored for them, or under their user id. A
+    stage adds the people of the records it read, so a version stored before it names
+    none of them: the corrections are read first and deleted by id, never by the names
+    on each version. On a correction the user only decided, every version loses their
+    name and their words; the rest stays. Runs inside the corrections' write fence,
+    after any write in flight, and reads in sequence: a replica behind an acknowledged
+    correction finds none."""
+    client = ch or _default_client()
+    params = {"spellings": list(spellings)}
+    where = f"org = {{org:String}} AND {CORRECTION_DECIDED}"
+    async with lease_writes.fenced(correction_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        with sequential_reads():
+            resting = await client.query_all(
+                "SELECT DISTINCT namespace, correction_id FROM loom.corrections"
+                f" WHERE org = {{org:String}} AND {CORRECTION_PEOPLE}",
+                params={"org": org, **params},
+            )
+            # Sorted: the mutation's tag hashes the values bound, so a rerun over the
+            # same corrections matches its own pending mutation.
+            ids = sorted((str(r["namespace"]), str(r["correction_id"])) for r in resting)
+            n = 0
+            for pairs in chunks(ids):
+                # The ids are bound: a mutation takes no subquery.
+                n += await delete_scoped(
+                    "loom.corrections",
+                    org=org,
+                    scope_where=CORRECTION_IDS,
+                    params={"pairs": pairs},
+                    ch=ch,
+                )
+            n += await count_then_mutate(
+                "loom.corrections",
+                count_where=where,
+                mutation=_CORRECTION_SCRUB,
+                mutation_where=where,
+                params={"org": org, **params},
+                final=False,
+                ch=ch,
+            )
+        uncertain(False)
+        return n
+
+
+async def delete_corrections_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Runs inside the corrections' write fence, after any write in flight, and counts in
+    sequence, as the user step does."""
+    async with lease_writes.fenced(correction_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        with sequential_reads():
+            n = await delete_scoped(
+                "loom.corrections", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
             )
         uncertain(False)
         return n
