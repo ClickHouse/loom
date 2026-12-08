@@ -744,12 +744,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     mixed-version gate does not check this rule.
 48. **Knowledge gaps** (`loom.search_misses` and `loom.knowledge_gaps`, migration 95):
     N-1's erasure saga has no step for either table. So while any live replica's schema
-    version is below 95, or no heartbeat has been read, no miss is recorded, the
-    `knowledge_gaps` worker writes nothing and `knowledge.gaps.list` answers 503, as
+    version is below 95, or no heartbeat has been read, no miss is recorded, no
+    `knowledge_gaps` pass starts a build and `knowledge.gaps.list` answers 503, as
     `namespace.guide_set` does under rule 24. The operator turns
     `LOOM_KNOWLEDGE_GAPS_ENABLED` on only once every replica runs N. Before a rollback,
-    turn it off and delete both tables' rows, then delete again after the first N-1
-    replica serves ([knowledge gaps](knowledge-gaps.md#rolling-upgrades)).
+    turn it off and delete both tables' rows, then delete again once every N process
+    has exited, the send bound (`rmt_carry.send_bound_s`) has passed since the last one
+    exited and neither `system.processes` nor `system.asynchronous_inserts` shows an
+    insert into either table ([knowledge gaps](knowledge-gaps.md#rolling-upgrades)).
     `tests/unit/test_knowledge_gaps.py` checks the refusals; the mixed-version gate does
     not.
 49. **A document source's items** (`loom.knowledge_sources.source_kind`, `items_json`,
@@ -1183,10 +1185,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 75. **Read receipts** (`loom.read_receipts`, migration `122_read_receipts.sql`): N-1's
     erasure saga has no step for the table. So while any live replica's schema version is
-    below 122, or no heartbeat has been read, N writes no receipt, as it records no miss
+    below 122, or no heartbeat has been read, N queues no receipt, as it records no miss
     under rule 48; reads answer as before. Before a rollback, turn
     `read_receipts_enabled` off with `loom settings set` and truncate the table, then
-    truncate it again after the first N-1 replica serves
+    truncate it again once every N process has exited, the send bound
+    (`rmt_carry.send_bound_s`) has passed since the last one exited and neither
+    `system.processes` nor `system.asynchronous_inserts` shows an insert into the table
     ([read receipts](read-receipts.md#rolling-upgrades), the
     [rollback note](../operations/upgrades.md#rollback)).
     `tests/unit/test_read_receipts.py` checks the gate; the mixed-version gate does not.
@@ -1723,7 +1727,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      below 137, or no heartbeat has been read, `knowledge.reports.submit`, `update` and
      `evidence` answer 503, as knowledge gaps do under rule 48; N-1 serves no
      `knowledge.reports.*` op. Before a rollback, delete the table's rows, then delete
-     again after the first N-1 replica serves
+     again once every N process has exited and the send bound
+     (`rmt_carry.send_bound_s`) has passed since the last one exited
      ([knowledge reports](knowledge-reports.md#rolling-upgrades)).
      `tests/unit/test_knowledge_reports.py` checks the refusal; the mixed-version gate
      does not.
@@ -2126,11 +2131,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      op, no reader and no erasure step for the table. So while any live replica, in every
      deployment sharing the database, has a schema version below 150, or no heartbeat has
      been read, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`,
-     `knowledge.corrections.close` and `knowledge.corrections.cancel`, the ops
-     that write the table, answer 503, as knowledge reports do under rule 101; N-1 serves
-     no `knowledge.corrections.*` op. Before a rollback, delete the
-     table's rows, then delete again after the first N-1 replica serves, or accept no
-     erasure request until N serves again: an erasure N-1 completes leaves the table
+     `knowledge.corrections.close`, `knowledge.corrections.cancel` and
+     `knowledge.corrections.apply`, the `knowledge.corrections.*` ops that write the
+     table, answer 503, as knowledge reports do under rule 101; N-1 serves no
+     `knowledge.corrections.*` op. Before a rollback, delete the table's rows, then delete
+     again once every N process has exited and the send bound
+     (`rmt_carry.send_bound_s`) has passed since the last one exited: an erasure N-1
+     completes leaves the erased user's or namespace's rows in the table
      ([corrections](corrections.md#rolling-upgrades)). `tests/unit/test_corrections.py`
      checks the refusal; the mixed-version gate does not.
 
