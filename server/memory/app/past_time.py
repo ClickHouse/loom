@@ -823,31 +823,41 @@ _NARROW_LIST = "a prefix, an agent, a user or a session"
 
 
 # When a page is left short, the next keys are judged this many times as many at once
-# as the last, and this many times the keys the last walk left unlisted are walked, so
-# a run of keys a page does not list costs a number of statements that grows with the
-# logarithm of the run.
+# as the last, and this many times the keys the last walk left unlisted are walked. A
+# run of keys a page does not list costs a number of statements that grows with the
+# logarithm of the run up to `_READ_KEYS_MAX` keys, and by one naming and one read for
+# each `_READ_KEYS_MAX` keys after.
 _FURTHER_READ_GROWTH = 4
 # The most keys a page names in one statement, judges at once and walks at once: above
 # the first read of the largest page memory.list takes.
 # not a setting: bounds the versions one walk holds in this process (`VERSIONS_PER_KEY` a key)
 _READ_KEYS_MAX = 4096
+# The most keys one page judges and does not list: as many as the largest page lists.
+# A key the guards drop is not counted, so a dropped key moves no page's end.
+# not a setting: bounds what one request reads of a scope whose keys it does not list
+_UNLISTED_KEYS_MAX = 1000
 
 
 @dataclass(frozen=True, slots=True)
 class PastPage:
     """One page of a list at another time."""
 
-    # In key order: every key the page covers, with what it answers. A page covers the
-    # keys after its position through the last one it lists, and through the end of
-    # the scope when no key the list would list follows. A key the guards dropped is
-    # not among them: it answers as a key that never existed.
+    # In key order: what each key the page lists answers, and each key the page covers
+    # that a gap or a date that is not stated left out, without its row: the coverage
+    # counts those. A page covers the keys after its position through the last one it
+    # lists, and through the end of the scope when no key the list would list follows.
+    # A key the guards dropped is not among them: it answers as a key that never existed.
     answers: dict[KeyId, KeyAnswer]
-    # The keys the page lists, in key order: `limit` of them while more follow.
+    # The keys the page lists, in key order: `limit` of them while more follow, or
+    # fewer when the page ended at the keys it may judge without listing.
     listed: tuple[KeyId, ...]
-    # A key the list would list follows the last one listed.
+    # A key the list would list follows the last one listed, or a key the page did not
+    # judge follows the last one it may judge without listing.
     more: bool
     history: HistoryStart
     window: Window | None
+    # With `more`, the last key the page covers, which the next page continues after.
+    position: KeyId | None
 
     def coverage(self, instants: Instants, namespace: str) -> Coverage:
         """What the page covers: its counts are of the entries listed and of the keys
@@ -882,6 +892,8 @@ class _Judged:
     # In key order: what each key answers. They are the keys given, through the last
     # one walked when more of them passed the head check than were to be walked.
     answers: dict[KeyId, KeyAnswer]
+    # The keys whose versions were read: those the head check did not drop.
+    walked: int
     fence: Fence
     window: Window | None
     # Where the namespace's retained history starts; None when it was not asked.
@@ -985,7 +997,7 @@ async def _judged(
             # Judged over the versions read, not by the reduction: the page says so. A
             # key the guards dropped says nothing, as a key that never existed.
             answers[r.key] = replace(answer, gaps=answer.gaps | {"below_precision"})
-    return _Judged(answers, fence, window, start)
+    return _Judged(answers, len(kept), fence, window, start)
 
 
 async def read_scope(
@@ -1002,14 +1014,20 @@ async def read_scope(
     first `limit` keys that `lists` accepts, each judged by the guards of a read of
     that key, and whether another such key follows.
 
-    A key the guards drop takes no place on the page, and neither does one `lists`
-    turns down: the page is the one a scope that never held those keys answers with. The
-    statement that names the keys leaves out the users an erasure's fence holds; what
-    the head check and the rest of the fence drop is known only once a key is read. So
-    when the `limit` keys named first, and the one after them, leave the page short,
-    the keys after them are named `_READ_KEYS_MAX` at a time and judged in runs that
-    grow, until the page and the key after it are found or the scope ends. A page is
-    never cut short for the time it took: a request past its deadline fails.
+    A key the guards drop takes no place on the page: the page is the one a scope that
+    never held it answers with. The statement that names the keys leaves out the users
+    an erasure's fence holds; what the head check and the rest of the fence drop is
+    known only once a key is read. So when the `limit` keys named first, and the one
+    after them, leave the page short, the keys after them are named `_READ_KEYS_MAX`
+    at a time and judged in runs that grow, until the page and the key after it are
+    found or the scope ends.
+
+    A key `lists` turns down is not listed, and the page judges at most
+    `_UNLISTED_KEYS_MAX` of them: when a further key follows those, the page ends with
+    the entries it found and the next page continues after the last key it judged. One
+    request then reads a bounded part of a scope whose keys the world time or a filter
+    leaves out. A page is never cut short for the time it took: a request past its
+    deadline fails.
 
     The statements run under the ceilings of a caller-shaped read: a scope that passes
     one is refused, never read in part. A store that fails fails the request."""
@@ -1023,6 +1041,8 @@ async def read_scope(
     named: list[store.ReducedKey] = []
     ended = False
     position, reach, run, walk = after, limit + 1, limit + 1, limit + 1
+    # The keys judged and not listed, and the last key judged that is not dropped.
+    passed, last = 0, after
     while True:
         if not named and not ended:
             # The statement's cost is the scope's, whatever it returns: past the first
@@ -1035,27 +1055,45 @@ async def read_scope(
         first = first or read
         history = first.history or HistoryStart()
         named = named[len(read.answers) :]
-        unlisted = 0
+        listed_before, held = len(listed), 0
         for key, answer in read.answers.items():
             position = key
             if answer.dropped:
                 continue
+            held += 1
+            if passed >= _UNLISTED_KEYS_MAX:
+                # A key the scope holds follows the last one the page may leave out.
+                return PastPage(covered | beyond, tuple(listed), True, history, first.window, last)
             if not lists(answer):
-                beyond[key] = answer
-                unlisted += 1
+                passed, last = passed + 1, key
+                if answer.gaps or answer.decision.date_not_stated:
+                    # Kept for the page's counts alone, so without its row: a filter
+                    # may turn down every key the page judges, each with its text.
+                    beyond[key] = replace(answer, decision=replace(answer.decision, row=None))
                 continue
             if len(listed) == limit:
-                return PastPage(covered, tuple(listed), True, history, first.window)
+                return PastPage(covered, tuple(listed), True, history, first.window, listed[-1])
             covered |= beyond
             beyond = {}
             covered[key] = answer
             listed.append(key)
+            last = key
         # A fence over the whole namespace drops every key that follows.
         if (ended and not named) or read.fence.whole:
             break
         run = min(run * _FURTHER_READ_GROWTH, _READ_KEYS_MAX)
-        walk = min(max(limit + 1 - len(listed), unlisted * _FURTHER_READ_GROWTH), _READ_KEYS_MAX)
-    return PastPage(covered | beyond, tuple(listed), False, history, first.window)
+        # Every key walked and not listed widens the next walk, whatever left it out:
+        # the fence drops a key only after its versions are read. A walk reads no more
+        # keys than the page may still judge, but past the keys the fence dropped.
+        unlisted = read.walked - (len(listed) - listed_before)
+        room = _UNLISTED_KEYS_MAX - passed + limit - len(listed) + 1
+        fenced = read.walked - held
+        walk = min(
+            max(limit + 1 - len(listed), unlisted * _FURTHER_READ_GROWTH),
+            max(room, fenced * _FURTHER_READ_GROWTH),
+            _READ_KEYS_MAX,
+        )
+    return PastPage(covered | beyond, tuple(listed), False, history, first.window, None)
 
 
 @dataclass(frozen=True, slots=True)

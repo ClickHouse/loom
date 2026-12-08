@@ -171,35 +171,42 @@ more keys follow, the answer carries `next_cursor` and `truncated: true`; send t
 request with `cursor` set to it for the next page. The cursor holds a position and the
 record time the first page read, so every page of one list reads one instant, on any
 server, whatever is written between the pages. The position is the last key the page
-listed, sealed with the deployment's secret, so a cursor names no key. It reads back
+covers, sealed with the deployment's secret, so a cursor names no key. It reads back
 only with the scope, time fields and filters it was issued for; any other request with
 it is a `VALIDATION_FAILED`. A cursor does not outlive the secret it was sealed with:
 after the deployment's sealing secret is replaced, a cursor issued before is a
 `VALIDATION_FAILED` and the list is started again. A list with `as_of` and no
 `known_as_of` reads the record time of its first page on every later page.
 
-A page holds `limit` entries while more follow, and `next_cursor` is present only when
-a further entry does. A key that
-[a read of the past never returns](#what-a-past-time-read-never-returns), and a key the
-world time, `stated_dates_only` or a filter leaves out, takes no place on a page. The
-answer for a scope that holds a dropped key is the answer for the same scope without
-it: the entries, the counts, the coverage, whether `next_cursor` is present, and every
-later page.
+A key that [a read of the past never returns](#what-a-past-time-read-never-returns)
+takes no place on a page. The answer for a scope that holds a dropped key is the answer
+for the same scope without it: the entries, the counts, the coverage, whether
+`next_cursor` is present, and every later page.
+
+A key the world time, `stated_dates_only` or a filter leaves out is not listed, and one
+page judges at most 1,000 such keys. A page holds `limit` entries while more follow,
+except when it ends at that bound: it then holds the entries it found, which may be
+none, with `truncated: true` and a `next_cursor`. Follow the cursor until the answer has
+none.
 
 The list reads the scope's version history after the cursor to name a page's keys, so
-its cost grows with the versions the scope holds, not with `limit`. A scope with more
+the cost of a page grows with the versions the scope holds after the cursor, not with
+`limit`. A scope with more
 version rows than the server's limit on a caller-shaped read
 ([`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`](../../reference/configuration.md)) is refused
 with a 422 before it is read; the message says to narrow it with a prefix, an agent, a
 user or a session.
 
 The statement that names the keys leaves out the keys of a user whose erasure is
-unfinished, so such a key is never named. A key whose row an erasure removed or stamped
-deleted is known only by its head, which is read after the keys are named. When the
-keys named first leave a page short, the list names the keys that follow, 4,096 at a
-time, reads their heads in runs of four times the last run, and reads the versions
-only of the keys the page still needs. A request that cannot find its page in time
-fails as any request does; it never answers with a short page.
+unfinished. It matches the user id as the erasure spells it: a key of that user under
+another spelling of the id, and a key with a version a consolidation wrote, are named
+and then dropped after their versions are read. A key whose row an erasure removed or
+stamped deleted is known only by its head, which is read after the keys are named. When
+the keys named first leave a page short, the list names the keys that follow, 4,096 at
+a time, and reads their heads in runs of four times the last run. It reads the versions
+of the keys the page still needs, and of four times the keys the last read left
+unlisted, up to the keys the page may still judge. A request that cannot find its page
+in time fails as any request does.
 
 Measured on namespaces of keys with ten versions each, written by five agents for
 1,000 users, for the first page of 100 of the whole namespace with no filter, over 20
@@ -230,6 +237,36 @@ the heads of the run in six statements:
 Leaving out the users under an erasure costs the naming statement a read of the erasure
 ledger: 54.7 ms with it against 54.2 ms without, at the median of five runs over the
 50,000 version rows of that namespace with no erasure recorded.
+
+A run of keys the fence drops after their versions are read costs more than a run the
+head check drops: the page walks the run in reads of 2, 8, 32, 128, 512 and more keys,
+and reads the text and the refusal scopes of each read before the fence drops its keys.
+With every user of the first 1,000 keys under an unfinished erasure that spells the user
+id in another case, the first page of the namespace took:
+
+| Keys    | Keys dropped | `limit` | Statements | Rows read | Bytes read | Statement time | Request |
+| ------- | ------------ | ------- | ---------- | --------- | ---------- | -------------- | ------- |
+| 5,000   | 1,000        | 1       | 29         | 205,664   | 32.4 MB    | 1,543 ms       | 4.28 s  |
+| 5,000   | 1,000        | 100     | 18         | 179,208   | 27.5 MB    | 1,243 ms       | 3.49 s  |
+| 150,000 | 1,050        | 1       | 29         | 3,110,432 | 360.8 MB   | 3,497 ms       | 6.38 s  |
+| 150,000 | 1,050        | 100     | 18         | 3,081,596 | 356.2 MB   | 2,673 ms       | 4.96 s  |
+
+An erasure that failed stays unfinished, so a list over such a run keeps this cost until
+the erasure completes.
+
+A list that lists few of the keys it judges reads the scope in pages of at most 1,000
+judged keys, and each page names the scope after its cursor twice. With `as_of` before
+the first write of every key, so that no key applies, each page is empty with a cursor
+until the last:
+
+| Keys    | Pages | First page: statements | Rows read | Statement time | Request | Page, median | The whole list |
+| ------- | ----- | ---------------------- | --------- | -------------- | ------- | ------------ | -------------- |
+| 5,000   | 5     | 15                     | 140,424   | 1,091 ms       | 2.00 s  | 1.72 s       | 8.2 s          |
+| 150,000 | 150   | 16                     | 3,041,123 | 2,824 ms       | 4.27 s  | 2.35 s       | 365.2 s        |
+
+The first pages of such a list on 150,000 keys miss the 1.5 s budget (the slowest took
+4.27 s); a prefix, an agent, a user or a session narrows what each page names. The
+figures of these two tables are single requests on a machine that ran other work.
 
 The other statements of a request read the page's own keys: their versions without
 text, the text of the one version each entry serves, the bounds and heads, and the

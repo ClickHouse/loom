@@ -3,6 +3,7 @@ fields, and that a store that fails fails the request with no partial answer."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -1307,7 +1308,9 @@ def _found(answer: past_time.KeyAnswer) -> bool:
     return answer.found
 
 
-async def _page(limit: int = 10, after: Any = None) -> past_time.PastPage:
+async def _page(
+    limit: int = 10, after: Any = None, lists: Callable[[past_time.KeyAnswer], bool] = _found
+) -> past_time.PastPage:
     from server.memory.store.past_time import ScopeQuery
 
     return await past_time.read_scope(
@@ -1317,7 +1320,7 @@ async def _page(limit: int = 10, after: Any = None) -> past_time.PastPage:
         limit=limit,
         stated_dates_only=False,
         rule=_LIST_RULE,
-        lists=_found,
+        lists=lists,
     )
 
 
@@ -1370,8 +1373,16 @@ async def test_a_list_page_judges_each_key_as_a_read_of_it(
         return proposed
 
     monkeypatch.setattr(past_time.store, "versions_at", _versions)
-    page = await _page()
-    assert [a.verdict for a in page.answers.values()] == ["withdrawn"]
+    judged: list[str] = []
+
+    def _judged(answer: past_time.KeyAnswer) -> bool:
+        judged.append(answer.verdict)
+        return answer.found
+
+    page = await _page(lists=_judged)
+    # The key is judged `withdrawn` and not listed; a page keeps no answer it neither
+    # lists nor counts.
+    assert judged == ["withdrawn"] and (page.listed, page.answers) == ((), {})
     by_key = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
     assert by_key.answers["k"].verdict == "value"
 
@@ -1623,7 +1634,7 @@ async def test_a_page_walks_versions_without_text_and_reads_it_for_the_ones_it_s
     # A version whose text is gone since the walk is not served, and no older one is.
     monkeypatch.setattr(past_time.store, "version_rows", _gone)
     page = await _page()
-    assert page.answers[KEY].found is False
+    assert (page.listed, page.answers) == ((), {})
 
 
 def _stub_scope(
@@ -1680,8 +1691,9 @@ async def _pages(limit: int) -> list[tuple[list[str], bool, list[tuple[str, int 
         gaps = [(g.reason, g.count) for g in page.coverage(INSTANTS, "ns").gaps]
         out.append(([key[3] for key in page.listed], page.more, gaps))
         if not page.more:
+            assert page.position is None
             return out
-        after = page.listed[-1]
+        after = page.position
     raise AssertionError("the list never ended")
 
 
@@ -1747,16 +1759,127 @@ async def test_keys_a_page_walks_and_does_not_list_widen_the_next_walk(
     """Where the keys a read walks are left out by the rule, the next read walks four
     times as many, so a page is found in a number of reads that grows with the
     logarithm of the keys between its entries; a walk held at the keys the page still
-    needs would name the scope again for every few keys."""
-    held = {_key(f"a{n:04d}"): "behind" for n in range(1_000)}
+    needs would name the scope again for every few keys. No walk reads more keys than
+    the page may still judge."""
+    held = {_key(f"a{n:04d}"): "behind" for n in range(999)}
     held |= {_key("b"): "live", _key("c"): "live"}
     sent = _stub_scope(monkeypatch, held)
     page = await _page(limit=1)
     assert ([key[3] for key in page.listed], page.more) == (["b"], True)
+    assert sent.walked == [2, 8, 32, 128, 512, 319]
+    assert sent.named == [2, past_time._READ_KEYS_MAX]
+    # The page ends at its entry: the 999 keys before it are counted on it.
+    assert [(g.reason, g.count) for g in page.coverage(INSTANTS, "ns").gaps] == [("pending", 999)]
+
+
+async def test_a_page_ends_after_the_keys_it_may_judge_without_listing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page judges at most `_UNLISTED_KEYS_MAX` keys that it does not list. When a
+    further key follows them the page ends with the entries it found, which may be
+    none, and a cursor after the last key it judged: one request then reads a bounded
+    part of a scope whose keys the world time or a filter leaves out, where a request
+    that read on to its `limit` would walk the whole scope and fail with no cursor.
+    The keys each page left out are counted on it once."""
+    most = past_time._UNLISTED_KEYS_MAX
+    held = {_key(f"a{n:04d}"): "behind" for n in range(2 * most + 500)}
+    held |= {_key("b"): "live"}
+    sent = _stub_scope(monkeypatch, held)
+    first = await _page(limit=1)
+    assert (first.listed, first.more, first.position) == ((), True, _key(f"a{most - 1:04d}"))
+    # The keys it may leave out, the entry it asked for and the key that follows them.
+    assert sum(sent.walked) == most + 2 and max(sent.judged) <= past_time._READ_KEYS_MAX
+    pages = await _pages(limit=1)
+    assert [(keys, more) for keys, more, _ in pages] == [([], True), ([], True), (["b"], False)]
+    assert [gaps for _, _, gaps in pages] == [
+        [("pending", most)],
+        [("pending", most)],
+        [("pending", 500)],
+    ]
+    # A scope that ends with the last key a page may judge has no further page.
+    _stub_scope(monkeypatch, {_key(f"a{n:04d}"): "behind" for n in range(most)})
+    last = await _page(limit=1)
+    assert (last.listed, last.more, last.position) == ((), False, None)
+
+
+@pytest.mark.parametrize("limit", [1, 2, 10])
+@pytest.mark.parametrize(
+    "dropped",
+    [["abc"], ["abda0"], ["abe"], ["abz"], ["abc", "abda0", "abe", "abz"]],
+    ids=["first", "at the bound", "middle", "last", "each"],
+)
+async def test_a_dropped_key_does_not_move_where_a_bounded_page_ends(
+    monkeypatch: pytest.MonkeyPatch, limit: int, dropped: list[str]
+) -> None:
+    """With a page bounded at one key judged and not listed, the pages of a scope that
+    holds dropped keys are the pages of the same scope without them: a dropped key
+    counts toward no bound, and one that follows the last key a page may judge leaves
+    no cursor. The keys are dropped by the head check and, in a second scope, by the
+    fence after their versions are read."""
+    monkeypatch.setattr(past_time, "_UNLISTED_KEYS_MAX", 1)
+    live = {_key(name): "live" for name in ("abd", "abf", "abg", "abh")}
+    live |= {_key("abda"): "behind", _key("abi"): "behind", _key("abj"): "behind"}
+    _stub_scope(monkeypatch, live)
+    without = await _pages(limit)
+    assert [key for keys, _, _ in without for key in keys] == ["abd", "abf", "abg", "abh"]
+    assert sum(count or 0 for _, _, gaps in without for _, count in gaps) == 3
+    assert [] in [keys for keys, _, _ in without]
+    _stub_scope(monkeypatch, live | {_key(name): "dropped" for name in dropped})
+    assert await _pages(limit) == without
+    _stub_scope(monkeypatch, live | {("a", "Bob", "-", name): "live" for name in dropped})
+
+    async def _ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
+        return [("user_id", "bob")], [[] for _ in probes]
+
+    monkeypatch.setattr(past_time.store, "ledger_and_sizes", _ledger)
+    assert await _pages(limit) == without
+
+
+async def test_keys_the_fence_drops_after_the_walk_widen_the_next_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key of a user whose erasure names the id in another case than the rows is
+    walked and then dropped by the fence. A run of 1,000 such keys widens each walk
+    fourfold, as a run the rule leaves out does; a walk that grew only from the keys
+    that are not dropped would stay at the two keys the page needs and send a round of
+    statements for every two keys. The dropped keys are on no page and under no count."""
+    held = {("a", "Bob", "-", f"a{n:04d}"): "live" for n in range(1_000)}
+    listed = [("a", "Carol", "-", "b"), ("a", "Carol", "-", "c")]
+    sent = _stub_scope(monkeypatch, held | dict.fromkeys(listed, "live"))
+
+    async def _ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
+        return [("user_id", "bob")], [[] for _ in probes]
+
+    monkeypatch.setattr(past_time.store, "ledger_and_sizes", _ledger)
+    page = await _page(limit=1)
+    assert (page.listed, page.more) == ((listed[0],), True)
     assert sent.walked == [2, 8, 32, 128, 512, 320]
     assert sent.named == [2, past_time._READ_KEYS_MAX]
-    # The page ends at its entry: the 1,000 keys before it are counted on it.
-    assert [(g.reason, g.count) for g in page.coverage(INSTANTS, "ns").gaps] == [("pending", 1_000)]
+    assert list(page.answers) == [listed[0]]
+    assert page.coverage(INSTANTS, "ns").gaps == []
+
+
+async def test_a_page_holds_no_row_of_a_key_it_does_not_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list with a world time tests its content filters on each key's version after
+    its text is read. Over a scope of 900 found keys that the filter turns down, the
+    page keeps none of their answers, and of a key it counts and does not list it keeps
+    the answer with no row: a page that kept each would hold the text of every key it
+    judged until the response."""
+    held = {_key(f"a{n:04d}"): "live" for n in range(900)}
+    held |= {_key(f"b{n:04d}"): "behind" for n in range(50)}
+    held |= {_key("c"): "live"}
+    _stub_scope(monkeypatch, held)
+
+    def _named_c(answer: past_time.KeyAnswer) -> bool:
+        return answer.found and answer.row is not None and answer.row.memory_key == "c"
+
+    page = await _page(limit=1, lists=_named_c)
+    assert (page.listed, page.more) == ((_key("c"),), False)
+    unlisted = [answer for key, answer in page.answers.items() if key not in page.listed]
+    assert len(unlisted) == 50 and not [answer for answer in unlisted if answer.row is not None]
+    assert [(g.reason, g.count) for g in page.coverage(INSTANTS, "ns").gaps] == [("pending", 50)]
 
 
 async def test_a_fence_over_the_namespace_ends_the_page_at_its_first_read(
@@ -1777,7 +1900,7 @@ async def test_a_fence_over_the_namespace_ends_the_page_at_its_first_read(
 async def test_the_cursor_continues_after_the_last_key_listed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The cursor's position is the last key the page listed, sealed: a dropped key
+    """The cursor's position is the last key a full page listed, sealed: a dropped key
     before it is not named, a dropped key after the last entry leaves no cursor, and
     the cursor reads back to the key it was issued after."""
     import base64
@@ -1798,6 +1921,33 @@ async def test_the_cursor_continues_after_the_last_key_listed(
         _list_input(known_as_of=known, limit=1, cursor=out.next_cursor), then, again[1]
     )
     assert [e.memory_key for e in last.entries] == ["p"]
+    assert (last.truncated, last.next_cursor) == (False, None)
+
+
+async def test_a_page_that_ends_at_its_bound_answers_no_entry_and_a_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page that judged as many keys as it may without listing one answers no entry,
+    `truncated` and a cursor whose position is the last key it judged; the page after
+    it lists the key that follows. An answer with no cursor there would end the list
+    before its first entry."""
+    from server.memory.app import past_time_list
+
+    most = past_time._UNLISTED_KEYS_MAX
+    held = {_key(f"a{n:04d}"): "behind" for n in range(most)} | {_key("b"): "live"}
+    known = datetime(2020, 1, 1, tzinfo=UTC)
+    then = Instants(clock="record", record_ns=_ns(known))
+    _stub_scope(monkeypatch, held, then)
+    asked = _list_input(known_as_of=known, limit=5)
+    first = await past_time_list.list_at(asked, then, None)
+    assert (first.entries, first.truncated) == ([], True) and first.next_cursor
+    assert first.coverage is not None
+    assert [(g.reason, g.count) for g in first.coverage.gaps] == [("pending", most)]
+    after = _list_input(known_as_of=known, limit=5, cursor=first.next_cursor)
+    again = past_time_list.asked(after)
+    assert again is not None and again[1] == _key(f"a{most - 1:04d}")
+    last = await past_time_list.list_at(after, then, again[1])
+    assert [e.memory_key for e in last.entries] == ["b"]
     assert (last.truncated, last.next_cursor) == (False, None)
 
 

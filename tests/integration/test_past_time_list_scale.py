@@ -20,10 +20,11 @@ import httpx
 import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.app.past_time import _UNLISTED_KEYS_MAX
 from server.memory.domain.past_time import list_served_statuses
 from server.memory.store import past_time as store
 from tests.integration._resources import minted_identity
-from tests.integration.test_past_time_get import _now, _stamp
+from tests.integration.test_past_time_get import _ledger_row, _ledger_version, _now, _stamp
 
 pytestmark = [pytest.mark.usefixtures("ch_target_required"), pytest.mark.slow]
 
@@ -271,9 +272,13 @@ async def test_final_cost_measured(client, me, ch_client) -> None:
     assert not over, f"a page of 100 over {PAGE_BUDGET_S} s at p95 with {KEYS:,} keys: {over}"
 
 
-# The keys a run of dropped keys holds, and the most statements a page behind it sends.
+# The keys a run of dropped keys holds, and the most statements a page behind it sends:
+# behind a run the head check drops, and behind one the fence drops after the walk.
 DROPPED = 1_000
 RUN_STATEMENTS = 40
+FENCED_RUN_STATEMENTS = 80
+# The most statements of a page that lists nothing of the keys it judges.
+WORLD_PAGE_STATEMENTS = 40
 
 
 def _statements(ch: Any, request_id: str) -> list[tuple[int, int, int]]:
@@ -291,12 +296,30 @@ def _statements(ch: Any, request_id: str) -> list[tuple[int, int, int]]:
     ]
 
 
+async def _timed_page(
+    client: httpx.AsyncClient, body: dict[str, Any]
+) -> tuple[dict[str, Any], str, float]:
+    """One list request: its answer, its request id and its time at the client."""
+    started = time.monotonic()
+    r = await client.post("/v1/memory.list", json=body)
+    assert r.status_code == 200, r.text
+    return r.json(), r.headers["X-Request-Id"], time.monotonic() - started
+
+
+def _print_request(name: str, sent: Sequence[tuple[int, int, int]], seconds: float) -> None:
+    print(
+        f"{name:<10} statements {len(sent):>4}  rows read {sum(s[0] for s in sent):>11,}"
+        f"  bytes {sum(s[1] for s in sent):>13,}  statement time"
+        f" {sum(s[2] for s in sent) / 1000:>9.1f} ms  request {seconds:.3f} s"
+    )
+
+
 async def test_a_page_behind_a_run_of_dropped_keys_measured(client, me, ch_client) -> None:
     """The first 1,000 keys of the namespace, in key order, lose their heads, as a purge
     leaves them: the head check drops each. The first page of the namespace is then the
     page the list gave after those keys before, with a limit of one and of a hundred,
-    and it is read in a number of statements that does not grow with the run. Prints
-    the statements, the rows read and the time of each request."""
+    and it is read in a number of statements that grows with the logarithm of the run.
+    Prints the statements, the rows read and the time of each request."""
     assert KEYS >= DROPPED + 200
     base = _now() - timedelta(days=VERSIONS + 2)
     _seed(ch_client, me, base)
@@ -304,17 +327,13 @@ async def test_a_page_behind_a_run_of_dropped_keys_measured(client, me, ch_clien
     wide = {"org": me["org"], "namespace": me["namespace"], "agent": "*"}
     wide |= {"user_id": "*", "session_id": "*", "known_as_of": known.isoformat()}
 
-    async def page(**fields: Any) -> tuple[dict[str, Any], str, float]:
-        started = time.monotonic()
-        r = await client.post("/v1/memory.list", json={**wide, **fields})
-        assert r.status_code == 200, r.text
-        return r.json(), r.headers["X-Request-Id"], time.monotonic() - started
-
-    run, _, _ = await page(limit=DROPPED)
+    run, _, _ = await _timed_page(client, {**wide, "limit": DROPPED})
     assert len(run["entries"]) == DROPPED and run["next_cursor"]
     expected = {}
     for limit in (1, 100):
-        after, _, _ = await page(limit=limit, cursor=run["next_cursor"])
+        after, _, _ = await _timed_page(
+            client, {**wide, "limit": limit, "cursor": run["next_cursor"]}
+        )
         assert len(after["entries"]) == limit and after["next_cursor"]
         expected[limit] = after["entries"]
     ch_client.command(
@@ -328,13 +347,89 @@ async def test_a_page_behind_a_run_of_dropped_keys_measured(client, me, ch_clien
     )
     print(f"\n{KEYS:,} keys, a run of {DROPPED:,} dropped keys before the page")
     for limit in (1, 100):
-        out, request_id, seconds = await page(limit=limit)
+        out, request_id, seconds = await _timed_page(client, {**wide, "limit": limit})
         assert out["entries"] == expected[limit] and out["next_cursor"]
         assert out["coverage"]["complete"], out["coverage"]
         sent = _statements(ch_client, request_id)
-        print(
-            f"limit {limit:<4} statements {len(sent):>3}  rows read {sum(s[0] for s in sent):>10,}"
-            f"  bytes {sum(s[1] for s in sent):>12,}  statement time"
-            f" {sum(s[2] for s in sent) / 1000:>8.1f} ms  request {seconds:.3f} s"
-        )
+        _print_request(f"limit {limit}", sent, seconds)
         assert len(sent) <= RUN_STATEMENTS, sent
+
+
+async def test_a_page_behind_a_run_of_keys_the_fence_drops_measured(client, me, ch_client) -> None:
+    """The users of the first 1,000 keys of the namespace, in key order, are each under
+    an unfinished erasure that names the user in another case than the rows do. The
+    statement that names the keys matches the id as the erasure spells it, so it names
+    their keys, and the fence drops each after its versions are read. The first page
+    of the namespace is then the first entries of the other users, with a limit of one
+    and of a hundred, read in walks that grow fourfold. Prints the statements, the
+    rows read and the time of each request."""
+    assert KEYS >= DROPPED + 400
+    base = _now() - timedelta(days=VERSIONS + 2)
+    _seed(ch_client, me, base)
+    known = base + timedelta(days=VERSIONS // 2, hours=12)
+    wide = {"org": me["org"], "namespace": me["namespace"], "agent": "*"}
+    wide |= {"user_id": "*", "session_id": "*", "known_as_of": known.isoformat()}
+    run, _, _ = await _timed_page(client, {**wide, "limit": DROPPED})
+    assert len(run["entries"]) == DROPPED and run["next_cursor"]
+    users = sorted({e["user_id"] for e in run["entries"]})
+    held = int(
+        ch_client.query(
+            "SELECT uniqExact(agent, user_id, session_id, memory_key) FROM loom.memory_versions"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND user_id IN {u:Array(String)}",
+            parameters={"org": me["org"], "ns": me["namespace"], "u": users},
+        ).result_rows[0][0]
+    )
+    # The entries after the run that are of no user of the run: the page to come.
+    rest, _, _ = await _timed_page(
+        client, {**wide, "limit": 100 + held - DROPPED, "cursor": run["next_cursor"]}
+    )
+    expected = [e for e in rest["entries"] if e["user_id"] not in users][:100]
+    assert len(expected) == 100
+    erasures = {
+        user: _ledger_row(ch_client, me, "user_id", user.upper(), "in_progress") for user in users
+    }
+    print(f"\n{KEYS:,} keys, {held:,} keys of {len(users)} users the fence drops before the page")
+    try:
+        for limit in (1, 100):
+            out, request_id, seconds = await _timed_page(client, {**wide, "limit": limit})
+            assert out["entries"] == expected[:limit] and out["next_cursor"]
+            assert out["coverage"]["complete"], out["coverage"]
+            sent = _statements(ch_client, request_id)
+            _print_request(f"limit {limit}", sent, seconds)
+            assert len(sent) <= FENCED_RUN_STATEMENTS, len(sent)
+    finally:
+        for user, erasure_id in erasures.items():
+            _ledger_version(ch_client, me, erasure_id, "user_id", user.upper(), "completed", 2)
+
+
+async def test_a_world_time_at_which_no_key_applies_measured(client, me, ch_client) -> None:
+    """A list about a world time before the first write of every key lists nothing. The
+    rule leaves each key out once its versions are read, and a page judges at most
+    `_UNLISTED_KEYS_MAX` such keys, so each request reads a bounded part of the scope
+    and the list ends after as many pages as the scope holds such parts. Prints the
+    statements, the rows read and the time of the first request, which names the most
+    keys, and the pages and the time of the whole list."""
+    base = _now() - timedelta(days=VERSIONS + 2)
+    _seed(ch_client, me, base)
+    known = base + timedelta(days=VERSIONS // 2, hours=12)
+    wide = {"org": me["org"], "namespace": me["namespace"], "agent": "*"}
+    wide |= {"user_id": "*", "session_id": "*", "known_as_of": known.isoformat()}
+    wide |= {"as_of": (base - timedelta(days=30)).isoformat(), "limit": 100}
+    print(f"\n{KEYS:,} keys, a world time at which no key applies")
+    cursor, times = None, []
+    while True:
+        out, request_id, seconds = await _timed_page(client, wide | {"cursor": cursor})
+        assert out["entries"] == [] and out["truncated"] == (out["next_cursor"] is not None)
+        if not times:
+            sent = _statements(ch_client, request_id)
+            _print_request("first page", sent, seconds)
+            assert len(sent) <= WORLD_PAGE_STATEMENTS, len(sent)
+        times.append(seconds)
+        cursor = out["next_cursor"]
+        if cursor is None:
+            break
+    print(
+        f"{len(times)} pages  median {statistics.median(times):.3f} s  max {max(times):.3f} s"
+        f"  the whole list {sum(times):.1f} s"
+    )
+    assert len(times) == -(-KEYS // _UNLISTED_KEYS_MAX)

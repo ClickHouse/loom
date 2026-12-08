@@ -9,15 +9,16 @@ serves the statuses today's list serves and, as today's list does, a head past i
 `expires_at` until the sweep's version, where a read by key answers `withdrawn` or
 `ended`.
 
-A page holds the entries the list serves and nothing else: a key the guards drop, or
-one the rule or a filter leaves out, takes no place on it. A page holds `limit` entries
-while more follow, `next_cursor` is present only when a further entry does, and the
-answer for a scope that holds a dropped key is the answer for the same scope without
-it, page by page.
+A page holds the entries the list serves and nothing else. A key the guards drop takes
+no place on it: the answer for a scope that holds a dropped key is the answer for the
+same scope without it, page by page. A key the rule or a filter leaves out is not
+listed, and a page judges a bounded number of them: it holds `limit` entries while
+more follow, or the entries it found, which may be none, when it ended at that bound,
+and `next_cursor` is present while a further key may be listed.
 
 A page is paged by a cursor that holds a position and the record time of the first
 page, bound to the request's scope, time fields and filters: every page of one list
-reads one instant, on any server. The position is the last key the page listed, sealed
+reads one instant, on any server. The position is the last key the page covers, sealed
 with the deployment's secret. The list writes nothing but the exposure-ledger row of
 the keys it returned.
 """
@@ -89,7 +90,7 @@ def _cursor_scope(input: MemoryListInput) -> list[str]:
 
 
 def _sealed(key: KeyId) -> str:
-    """The position after `key`, the last key a page listed, as a cursor carries it:
+    """The position after `key`, the last key a page covers, as a cursor carries it:
     sealed, so a position is one this deployment issued and a cursor names no key."""
     return seal(_POSITION, json.dumps(key))
 
@@ -209,8 +210,9 @@ async def list_at(
     input: MemoryListInput, instants: Instants, after: KeyId | None
 ) -> MemoryListOutput:
     """One page of memory.list at `instants`, in key order after `after`, with what it
-    covers: `limit` entries while more follow, and `next_cursor` only when a further
-    entry does."""
+    covers: `limit` entries while more follow, or fewer when the page ended at the
+    keys it may judge without listing, and `next_cursor` while a further key may be
+    listed."""
     from server.memory.app.query import _preview_chars, _project_entries
     from server.observability.budget_shape import note_budget_shape
     from server.operations import read_projection
@@ -254,9 +256,9 @@ async def list_at(
         ),
     )
     next_cursor = None
-    if page.more:
+    if page.position is not None:
         next_cursor = encode_bound_cursor(
-            _cursor_scope(input), bound_time(instants.record_ns), _sealed(page.listed[-1])
+            _cursor_scope(input), bound_time(instants.record_ns), _sealed(page.position)
         )
     preview_chars = _preview_chars(input)
     entries = [
