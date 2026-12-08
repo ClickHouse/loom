@@ -539,12 +539,11 @@ async def admit_bot_move(name: str, org: str, admit: Admit) -> frozenset[str]:
 
 class SaveUnfinished(Exception):
     """`create_bot` failed once its save had begun: the bot is saved, or may be, and when
-    it `replaced` one, that one's tokens may not be cut off yet. `cause` is the failure;
-    `state` says what may be left, without it. Anything else `create_bot` raises came
-    before the save, so nothing of the bot was written."""
+    it `replaced` one, that one's tokens may not be cut off yet. The failure is its
+    `__cause__`; `state` says what may be left, without the failure's text. Anything else
+    `create_bot` raises came before the save, so nothing of the bot was written."""
 
     def __init__(self, name: str, cause: Exception, *, replaced: bool) -> None:
-        self.cause, self.replaced = cause, replaced
         self.state = "may be saved" + ", its old tokens not yet cut off" * replaced
         super().__init__(f"bot {name!r} {self.state}: {cause}")
 
@@ -572,6 +571,9 @@ async def create_bot(
     if await revocation.revoked_outright(machines.subject(name)):
         raise ValueError(f"{machines.subject(name)} is revoked outright; it could never sign in")
     existing = await _save_checked(bot, by=by, replace=replace, admitted=admitted)
+    # The save landed: its rows go in now, so a cutoff that fails below leaves the move
+    # recorded, which the resend it asks for, finding the bot moved already, could not.
+    await _audit_created(bot, existing, by=by)
     if existing is not None:
         # Tokens from its old key or wider roles end now, not when they expire.
         # The cutoff is taken after the save, so a request that read the old
@@ -584,7 +586,6 @@ async def create_bot(
             )
         except Exception as e:
             raise SaveUnfinished(name, e, replaced=True) from e
-    await _audit_created(bot, existing, by=by)
 
 
 async def _save_checked(
@@ -652,8 +653,10 @@ async def _audit_created(
         subject["moved"] = True
     await audit.emit("auth.machine_created", org=org, namespace="-", actor=by, subject=subject)
     if left != org:
-        subject = {"name": name, "moved": True}
-        await audit.emit("auth.machine_moved", org=left, namespace="-", actor=by, subject=subject)
+        moved_subject = {"name": name, "moved": True}
+        await audit.emit(
+            "auth.machine_moved", org=left, namespace="-", actor=by, subject=moved_subject
+        )
 
 
 async def _refuse_overlap(name: str) -> None:

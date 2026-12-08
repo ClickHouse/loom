@@ -247,10 +247,15 @@ def test_a_bot_moved_after_its_create_was_admitted_is_left(world) -> None:
     assert world["bots"]["triage"]["org"] == "gamma" and world["revoked"] == []
 
 
-def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(world, monkeypatch) -> None:
+@pytest.mark.parametrize("cutoff_busy", [False, True])
+def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(
+    world, monkeypatch, cutoff_busy: bool
+) -> None:
     """The org a create takes the bot from gets an `auth.machine_moved` row, and the org it
     is saved in an `auth.machine_created` row marked moved. Each org's admins read its own
-    rows, so neither names the other org or tells one org the other's bot."""
+    rows, so neither names the other org or tells one org the other's bot. The rows follow
+    the save: a cutoff that waits on another revocation after it leaves them written, and
+    the resend it asks for finds the bot moved already, with no move left to record."""
     asyncio.run(
         account_admin.create_bot(
             {**_bot(["triage=writer"]), "org": "beta"}, by="ops", replace=False
@@ -271,8 +276,16 @@ def test_a_create_that_moves_a_bot_is_audited_in_both_orgs(world, monkeypatch) -
             _bot(["triage=viewer"]), by="ops", replace=True, admitted=orgs
         )
 
+    async def busy(subject: str, **kw: Any) -> None:
+        raise GrantBusyError("another revocation of this subject is running; retry shortly")
+
     monkeypatch.setattr(account_admin.audit, "emit", emit)
-    asyncio.run(create())
+    if cutoff_busy:
+        monkeypatch.setattr(revocation, "cut_off", busy)
+        with pytest.raises(account_admin.SaveUnfinished):
+            asyncio.run(create())
+    else:
+        asyncio.run(create())
     assert [(e, org) for e, org, _ in audited] == [
         ("auth.machine_created", "acme"),
         ("auth.machine_moved", "beta"),
@@ -293,7 +306,8 @@ def test_a_cutoff_refused_after_the_save_says_the_bot_may_be_saved(world, monkey
     monkeypatch.setattr(revocation, "cut_off", busy)
     with pytest.raises(account_admin.SaveUnfinished, match="may be saved") as unfinished:
         asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
-    assert isinstance(unfinished.value.cause, GrantBusyError) and unfinished.value.replaced
+    assert isinstance(unfinished.value.__cause__, GrantBusyError)
+    assert "its old tokens not yet cut off" in unfinished.value.state
     assert world["bots"]["triage"]["ns_roles"] == [("triage", "viewer")]
 
 
@@ -357,21 +371,21 @@ def _save_raises(world, monkeypatch) -> None:
         (lambda world, monkeypatch: _release_fails_for("bot:", monkeypatch), "at the release"),
     ],
 )
-@pytest.mark.parametrize("replace", [False, True])
+@pytest.mark.parametrize("existed", [False, True])
 def test_a_failure_from_the_save_on_says_the_bot_may_be_saved(
-    world, monkeypatch, fail: Any, cause: str, replace: bool
+    world, monkeypatch, fail: Any, cause: str, existed: bool
 ) -> None:
     """The save itself, the bound on the change cutting it off once it landed, and the
     release of the bot's claim after it: each leaves a bot that may be saved, never a failure
-    that reads as a refusal. Only a replace has old tokens left to cut off."""
-    if replace:
+    that reads as a refusal. Only a bot that existed has old tokens left to cut off."""
+    if existed:
         asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
     fail(world, monkeypatch)
     with pytest.raises(account_admin.SaveUnfinished, match="may be saved") as unfinished:
         asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
-    assert cause in str(unfinished.value.cause)
-    assert unfinished.value.replaced is replace
-    assert ("old tokens not yet cut off" in str(unfinished.value)) is replace
+    assert cause in str(unfinished.value.__cause__)
+    assert ("old tokens not yet cut off" in unfinished.value.state) is existed
+    assert ("old tokens not yet cut off" in str(unfinished.value)) is existed
     assert world["bots"]["triage"]["ns_roles"] == [("triage", "viewer")]
 
 
