@@ -129,12 +129,15 @@ async def _turn(org: str, namespace: str, inbox: str, now: datetime, done: dict[
             for task in open_:
                 done["cancelled"] += await tasks.cancel_reminder(task, "nothing waits")
             return
-        if posted is not None:
-            # A post killed after its row left no created event: log it.
-            await tasks.backfill_created(posted)
-            return
+        # Every open reminder but the week's own gives way, before the week's post and
+        # after it: a cancel that found the task writer busy is made by a later pass.
         for task in open_:
-            done["cancelled"] += await tasks.cancel_reminder(task, "superseded")
+            if task["idempotency_key"] != key:
+                done["cancelled"] += await tasks.cancel_reminder(task, "superseded")
+        if posted is not None:
+            # A post killed after its row left the week's reminder unfinished.
+            await tasks.finish_post(posted)
+            return
         brief = rules.brief(
             namespace,
             week,

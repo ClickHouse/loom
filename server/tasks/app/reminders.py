@@ -20,7 +20,14 @@ from server.core.errors import PreconditionFailedError
 from server.knowledge.app import gaps
 from server.observability.budget_notifications import writer_lease_name
 from server.tasks.app.budget_notifications import inbox_owned_by
-from server.tasks.app.common import _drop_lease, _log_transition, _naive, _next_row, _record
+from server.tasks.app.common import (
+    TERMINAL,
+    _drop_lease,
+    _log_transition,
+    _naive,
+    _next_row,
+    _record,
+)
 from server.tasks.app.transitions import _backfill_created_event, _one_create_per_key
 from server.tasks.domain.reminders import REMINDER_AGENT, REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.store import reminders as store
@@ -88,7 +95,7 @@ async def post_weekly(
         task_id = str(task["task_id"])
         start = cast(TaskRow, {**task, "status": ""})
         row, seq = await _next_row(start, actor=REMINDER_SUBJECT, status="blocked")
-        # `posted` once the row, its created event and its lease row are written; `lost`
+        # `posted` once the row, its lease row and its created event are written; `lost`
         # when the week's key holds another pass's row.
         posted = lost = False
         try:
@@ -98,6 +105,10 @@ async def post_weekly(
             # A stored row of another id: another pass won, and its events are its own.
             lost = str(stored["task_id"]) != task_id
             if not lost:
+                # The created event is the last write: a reminder that has one is whole,
+                # and `finish_post` finishes one a killed process left without it.
+                backend = await repo.lease_backend()
+                await backend.ensure_row(task_id, org, inbox, 0)
                 await _log_transition(
                     start,
                     row,
@@ -108,14 +119,12 @@ async def post_weekly(
                     patch={"kind": REMINDER_KIND, "blocked_on": "human"},
                     source_class="derived",
                 )
-                backend = await repo.lease_backend()
-                await backend.ensure_row(task_id, org, inbox, 0)
                 posted = True
         finally:
-            # A post cut before its lease row is taken back, so the next pass posts the
-            # reminder whole: the week's key would otherwise stop it. A whole post asks
-            # the ledger again: an erasure that began since the first answer may have run
-            # its step before the row landed.
+            # A post cut before its created event is taken back, so the next pass posts
+            # the reminder whole: the week's key would otherwise stop it. A whole post
+            # asks the ledger again: an erasure that began since the first answer may
+            # have run its step before the row landed.
             cut = not (posted or lost)
             if cut or await gaps.erasure_since(org, namespace, read_at_s, accounts):
                 await store.remove_posted(org, inbox, task_id)
@@ -165,12 +174,13 @@ def _new_reminder(
     }
 
 
-async def backfill_created(task: TaskRow) -> bool:
-    """Log the created event of a reminder whose post a killed process cut after its
-    row, as a retried `task.create` does for its task; False when the reminder has one,
-    or when nothing is written: the fence is not available, or the task, read again
-    inside it, is gone. The lease row is the lease reconcile's to write, once the task
-    is `todo`."""
+async def finish_post(task: TaskRow) -> bool:
+    """Finish a reminder whose post a killed process cut after its row: write its lease
+    row when it has none, then log its created event, in a post's order. The lease
+    reconcile writes a lease row for a `todo` or `triage` task only, so a `blocked`
+    reminder gets its row here; one that ended meanwhile takes none. False when the
+    reminder has its created event, which a post writes last, or when nothing is
+    written: the fence is not available, or the task, read again inside it, is gone."""
     org, task_id = str(task["org"]), str(task["task_id"])
     events = await repo.task_history(org, task_id, consistent=True)
     if any(e["event"] == "created" for e in events):
@@ -183,6 +193,9 @@ async def backfill_created(task: TaskRow) -> bool:
         current = await repo.fetch_task(org, task_id)
         if current is None:
             return False
+        if current["status"] not in TERMINAL:
+            backend = await repo.lease_backend()
+            await backend.ensure_row(task_id, org, str(current["inbox"]), int(current["fence"]))
         return await _backfill_created_event(
             current, patch={"blocked_on": "human"}, source_class="derived"
         )

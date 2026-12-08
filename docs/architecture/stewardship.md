@@ -267,17 +267,21 @@ and `counts.nobody_to_act`): the list and the pass share one derivation.
 **One a week.** The pass posts one task for a namespace in an ISO week (UTC, starting
 on Monday) in which something waits, under the create key
 `reminder:<namespace>:<ISO year>-W<week>`. A task it posted is never rewritten: its
-counts are those of the moment it was posted. Before a week's post the pass cancels the
-namespace's earlier reminder when nobody took it up (reason `superseded`), so at most
-one is open. A pass that finds nothing waiting cancels an open one (reason
-`nothing waits`) and posts nothing. A reminder a person closed is not posted again in
-its week. A post is the task's row, its `created` event and its lease row: a post that
-fails or is cancelled before the lease row takes its row back, and the next pass posts
-the reminder whole. A post whose process was killed after the row leaves a reminder
-with no `created` event, and the next pass that finds something waiting logs it, marked
-`backfilled` in its patch, so the inbox's webhook and `task.history` show it. Naming
-another inbox in the middle of a week can post once more that week, in the new inbox;
-the earlier task stays in the old inbox until someone closes it.
+counts are those of the moment it was posted. A pass that finds something waiting
+cancels each earlier reminder of the namespace that nobody took up (reason
+`superseded`), before the week's post and in every pass after it, so at most one stays
+open. A cancel that finds the task writer busy writes nothing and the week's post does
+not wait for it: the next pass cancels that reminder. A pass that finds nothing waiting
+cancels an open one (reason `nothing waits`) and posts nothing. A reminder a person
+closed is not posted again in its week. A post is the task's row, its lease row and its
+`created` event, written in that order: a post that fails or is cancelled before the
+event takes its row back, and the next pass posts the reminder whole. A post whose
+process was killed after the row leaves a reminder with no `created` event. The next
+pass that finds it open and something waiting writes the lease row it lacks and logs
+the event, marked `backfilled` in its patch, so the inbox's webhook and `task.history`
+show it and an agent can claim it once a person unblocks it. Naming another inbox in
+the middle of a week can post once more that week, in the new inbox; the earlier task
+stays in the old inbox until someone closes it.
 
 **The task.** `blocked` with `blocked_on` `human`, priority 3, disclosure `internal`,
 titled "Weekly reminder for" and the namespace's name. `task.pull` claims `todo` tasks

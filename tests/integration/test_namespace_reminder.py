@@ -13,10 +13,11 @@ it, on the store the server under test writes to, each with its own `now`: one p
 posts one task for a namespace whose review ran out and the next posts none; no token
 that may not read the namespace, and no narrowed one, reads the task; eight passes at
 once, one of them cut between its task row and its lease row, leave one reminder a
-namespace, each with its created event; a post killed after its row gets its created
-event from the next pass; a pass cut between its cancel and its post is made good by the
-next; and a user erasure that completes while posts wait leaves no row naming the
-account.
+namespace, each with its created event; a post killed after its row gets its lease row
+and its created event from the next pass; an earlier reminder left open beside the
+week's is cancelled by the next pass; a pass cut between its cancel and its post is made
+good by the next; and a user erasure that completes while posts wait leaves no row
+naming the account.
 
 The pass's selection names no org, and a shared store holds other tests' namespaces.
 `own_passes` reads the selection from the test's own org onward and drops every row
@@ -47,6 +48,7 @@ from server.memory.domain import reminders as reminder_rules
 from server.observability.budget_notifications import writer_lease_name
 from server.tasks.app import reminders as reminder_tasks
 from server.tasks.domain.reminders import REMINDER_AGENT, REMINDER_KIND, REMINDER_SUBJECT
+from server.tasks.store import repo as task_repo
 from server.workers import pass_context
 from tests.integration._resources import past_rate_limit, unique_org
 
@@ -681,12 +683,24 @@ async def test_eight_concurrent_passes_post_one_task_a_namespace(
     assert _reminders(ch_client, org) == found
 
 
-async def test_a_post_killed_after_its_row_gets_its_created_event_next_time(
-    api: _Api, ch_client: Any, own_passes: Pass, monkeypatch: pytest.MonkeyPatch
+def _lease_rows(ch_client: Any, task_id: str) -> list[tuple[str, int]]:
+    """The owner and fence of each lease row of the task."""
+    return list(
+        ch_client.query(
+            "SELECT owner, fence FROM loom.task_leases WHERE task_id = {id:String}",
+            parameters={"id": task_id},
+        ).result_rows
+    )
+
+
+@pytest.mark.parametrize("killed_at", ["its lease row", "its created event"])
+async def test_a_post_killed_after_its_row_is_finished_next_time(
+    api: _Api, ch_client: Any, own_passes: Pass, monkeypatch: pytest.MonkeyPatch, killed_at: str
 ) -> None:
     """Fails when the week's reminder of a post a killed process cut after its row
-    keeps no created event: the week's key stops a second post, so the inbox's webhook
-    and the task's history would never show the reminder."""
+    keeps no created event or no lease row: the week's key stops a second post, so the
+    inbox's webhook and the task's history would never show the reminder, and no agent
+    could claim it once a person unblocks it."""
     org, name = api.org, "reminder-killed"
     await _reminded(api, name)
     _put_under_stewardship(ch_client, org, [name])
@@ -698,18 +712,27 @@ async def test_a_post_killed_after_its_row_gets_its_created_event_next_time(
     async def nothing(*args: Any, **fields: Any) -> None:
         return None
 
-    # A killed process writes no event and takes no row back.
+    # A killed process makes no later write and takes nothing back.
     with monkeypatch.context() as dead:
-        dead.setattr(reminder_tasks, "_log_transition", killed)
+        if killed_at == "its lease row":
+            dead.setattr(task_repo.KeeperLeases, "ensure_row", killed)
+        else:
+            dead.setattr(reminder_tasks, "_log_transition", killed)
         dead.setattr(reminder_tasks.store, "remove_posted", nothing)
+        dead.setattr(reminder_tasks, "_drop_lease", nothing)
         with pytest.raises(asyncio.CancelledError):
             await own_passes(now)
     ((task_id,),) = _reminders(ch_client, org).values()
     assert (await api.post("task.history", namespace=name, task_id=task_id))["events"] == []
+    # The lease row is written before the created event.
+    left = [] if killed_at == "its lease row" else [("", 0)]
+    assert _lease_rows(ch_client, task_id) == left
 
-    # The next pass logs the event and posts no second task; the one after writes nothing.
+    # The next pass finishes the post and posts no second task; the one after writes
+    # nothing.
     for _ in range(2):
         assert (await own_passes(now))["posted"] == 0
+    assert _lease_rows(ch_client, task_id) == [("", 0)]
     history = await api.post("task.history", namespace=name, task_id=task_id)
     (created,) = history["events"]
     assert (created["event"], created["to_status"], created["actor"], created["agent"]) == (
@@ -725,6 +748,51 @@ async def test_a_post_killed_after_its_row_gets_its_created_event_next_time(
     ).result_rows
     assert stored == [("created", "derived")]
     assert _reminders(ch_client, org) == {name: {task_id}}
+    # A person unblocks the reminder and an agent claims it at once: the claim is
+    # decided on the lease row.
+    await api.post("task.unblock", namespace=name, task_id=task_id)
+    claimed = await api.post("task.claim", namespace=name, agent="reviewer", task_id=task_id)
+    assert (claimed["task"]["status"], claimed["task"]["owner"]) == ("in_progress", "reviewer")
+    assert _lease_rows(ch_client, task_id) == [("reviewer", 1)]
+
+
+async def test_an_earlier_reminder_left_open_is_cancelled_by_the_next_pass(
+    api: _Api, ch_client: Any, own_passes: Pass, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an earlier reminder whose cancel wrote nothing, as one that finds the
+    task writer busy does, stays open beside the week's task: the next pass cancels it
+    and leaves the week's task."""
+    org, name = api.org, "reminder-both"
+    await _reminded(api, name)
+    _put_under_stewardship(ch_client, org, [name])
+    now = naive_utc_now()
+    assert (await own_passes(now - timedelta(days=7)))["posted"] == 1
+
+    async def busy(*args: Any, **fields: Any) -> bool:
+        return False
+
+    with monkeypatch.context() as held:
+        held.setattr(reminder_tasks, "cancel_reminder", busy)
+        first = await own_passes(now)
+    assert (first["posted"], first["cancelled"]) == (1, 0), first
+
+    def stored() -> dict[str, tuple[str, str]]:
+        rows = ch_client.query(
+            "SELECT idempotency_key, status, reason FROM loom.tasks FINAL WHERE org = {org:String}",
+            parameters={"org": org},
+        ).result_rows
+        return {key: (status, reason) for key, status, reason in rows}
+
+    earlier, week = (
+        reminder_rules.idempotency_key(name, reminder_rules.week_key(at))
+        for at in (now - timedelta(days=7), now)
+    )
+    assert stored() == {earlier: ("blocked", ""), week: ("blocked", "")}
+    second = await own_passes(now)
+    assert (second["posted"], second["cancelled"]) == (0, 1), second
+    assert stored() == {earlier: ("cancelled", "superseded"), week: ("blocked", "")}
+    third = await own_passes(now)
+    assert (third["posted"], third["cancelled"]) == (0, 0), third
 
 
 async def test_a_pass_killed_between_the_cancel_and_the_post_posts_one_next_time(

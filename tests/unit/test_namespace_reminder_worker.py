@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.core import lease_writes
 from server.core.leases import LeaseBusy
 from server.memory.app import reminders as app
 from server.memory.app.stewardship import Attention
@@ -203,6 +204,62 @@ async def test_one_task_a_week_names_the_steward(land: Field) -> None:
     assert (newer["status"], newer["idempotency_key"]) == ("blocked", "reminder:team:2026-W12")
 
 
+def _by_key(land: Field) -> dict[str, tuple[str, str]]:
+    """The status and reason of each task, by its create key."""
+    return {t["idempotency_key"]: (t["status"], t["reason"]) for t in land.tasks()}
+
+
+async def test_an_earlier_reminder_open_beside_the_weeks_is_cancelled(
+    land: Field, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an earlier reminder whose cancel found the task writer busy stays
+    open once the week holds its task: two would be open for the rest of the week."""
+    await land.add("team")
+    await land.run(NOW - timedelta(days=7))
+    fenced, asked = app.tasks.lease_writes.fenced, []
+
+    @asynccontextmanager
+    async def busy_once(name: str, **options: Any) -> AsyncIterator[Any]:
+        asked.append(name)
+        if len(asked) == 1:
+            raise lease_writes.FenceUnavailableError("a previous leased write is still settling")
+        async with fenced(name, **options) as mark:
+            yield mark
+
+    # The cancel finds the fence busy and the post, a moment later, finds it free: the
+    # week's task is posted beside the earlier one.
+    with monkeypatch.context() as patched:
+        patched.setattr(app.tasks.lease_writes, "fenced", busy_once)
+        assert (await land.run())[0] == _outcome(namespaces=1, posted=1)
+    earlier, week = "reminder:team:2026-W10", "reminder:team:2026-W11"
+    assert _by_key(land) == {earlier: ("blocked", ""), week: ("blocked", "")}
+
+    # The next pass cancels the earlier one and leaves the week's task as it is.
+    newer = dict(land.tasks()[-1])
+    assert (await land.run())[0] == _outcome(namespaces=1, cancelled=1)
+    assert _by_key(land) == {earlier: ("cancelled", "superseded"), week: ("blocked", "")}
+    assert newer in land.tasks()
+    # One open reminder: the pass after that writes nothing.
+    events = len(land.desk.repo.events)
+    assert (await land.run())[0] == _outcome(namespaces=1)
+    assert len(land.desk.repo.events) == events
+
+
+async def test_a_cancel_that_finds_the_writer_busy_is_made_by_a_later_pass(land: Field) -> None:
+    """Fails when a `superseded` cancel that wrote nothing is given up: with the task
+    writer busy a pass leaves the earlier reminder and posts nothing, and the pass that
+    finds it free cancels and posts."""
+    await land.add("team")
+    await land.run(NOW - timedelta(days=7))
+    land.desk.fence_free = False
+    assert (await land.run())[0] == _outcome(namespaces=1, skipped=1)
+    earlier, week = "reminder:team:2026-W10", "reminder:team:2026-W11"
+    assert _by_key(land) == {earlier: ("blocked", "")}
+    land.desk.fence_free = True
+    assert (await land.run())[0] == _outcome(namespaces=1, posted=1, cancelled=1)
+    assert _by_key(land) == {earlier: ("cancelled", "superseded"), week: ("blocked", "")}
+
+
 async def test_nothing_waiting_posts_nothing(land: Field) -> None:
     """Fails when a namespace whose every item is current, or that has none, is sent a
     task."""
@@ -239,21 +296,24 @@ async def test_a_reminder_of_this_week_is_not_rewritten(land: Field) -> None:
     assert land.tasks() == [before] and len(land.desk.repo.events) == 1
 
 
-async def test_a_reminder_a_killed_post_left_gets_its_created_event(land: Field) -> None:
+async def test_a_reminder_a_killed_post_left_is_finished_by_the_next_pass(land: Field) -> None:
     """Fails when the week's reminder of a post that a killed process cut after its row
     is left as it is: the week's key stops a second post, so no pass would ever write
-    the event the inbox's webhook and the task's history read."""
+    the event the inbox's webhook and the task's history read, or the lease row a
+    claim of the reminder needs once a person unblocks it."""
     await land.add("team")
     await land.run()
     before = dict(land.tasks()[0])
     land.desk.repo.events.clear()
+    land.desk.repo.leases.rows.clear()
     assert (await land.run())[0] == _outcome(namespaces=1)
     assert land.tasks() == [before]
     (created,) = land.desk.repo.events
     assert (created["event"], created["task_id"]) == ("created", before["task_id"])
-    # The next pass finds the event and writes no second one.
+    assert list(land.desk.repo.leases.rows) == [str(before["task_id"])]
+    # The next pass finds the event and writes nothing.
     assert (await land.run())[0] == _outcome(namespaces=1)
-    assert len(land.desk.repo.events) == 1
+    assert len(land.desk.repo.events) == 1 and len(land.desk.repo.leases.rows) == 1
 
 
 async def test_an_older_replica_holds_the_pass(land: Field) -> None:
