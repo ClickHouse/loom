@@ -157,7 +157,7 @@ class _Lister:
 
 
 def _table(monkeypatch: pytest.MonkeyPatch, *kinds: Kind, **listers: _Lister) -> dict[str, _Lister]:
-    """The kind table of `main` with `kinds` appended, each read by its lister."""
+    """The kind table with `kinds` appended, each read by its lister."""
     monkeypatch.setattr(worklist_app, "KINDS", (*KINDS, *kinds))
     monkeypatch.setattr(worklist_app, "LISTERS", dict(listers))
     return listers
@@ -195,7 +195,7 @@ def test_a_reason_names_the_owning_agent_exactly_while_the_owner_rule_lists_its_
 ):
     for k in KINDS:
         assert (OWNER_SETTLES in k.reason) == (k.settle_op in agents.OWNER_OPS), k.kind
-    # The rule lists a kind's op today, so the check above compares both directions.
+    # The rule lists one kind's op and not another's, so the check above compares both directions.
     assert any(k.settle_op in agents.OWNER_OPS for k in KINDS)
     assert any(k.settle_op not in agents.OWNER_OPS for k in KINDS)
 
