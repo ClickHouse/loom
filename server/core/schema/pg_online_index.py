@@ -104,44 +104,41 @@ WHERE n.nspname = $1 AND c.relname = $2
 """
 
 
-async def _print(conn: Any, index: OnlineIndex) -> str:
-    transaction = conn.transaction()
-    await transaction.start()
-    try:
-        await conn.execute(
-            f'CREATE TEMP TABLE online_index_predicate (LIKE "{index.schema}"."{index.table}")'
-        )
-        await conn.execute(
-            f"CREATE INDEX ON online_index_predicate ({', '.join(index.columns)}) "
-            f"WHERE {index.predicate}"
-        )
-        printed: str = await conn.fetchval(
-            "SELECT pg_get_expr(indpred, indrelid) FROM pg_index "
-            "WHERE indrelid = 'pg_temp.online_index_predicate'::regclass"
-        )
-    finally:
-        await transaction.rollback()
-    return printed
-
-
 async def _printed_predicate(conn: Any, index: OnlineIndex) -> str | None:
     """The declared predicate as this server prints it, from an index on an empty copy of
     the table, so the comparison holds across Postgres versions. Rolled back.
 
-    The copy takes ACCESS SHARE on the table, which another replica's later ALTER may
-    hold past `lock_timeout`; the wait is retried as an ordinary migration file's is."""
+    The copy needs ACCESS SHARE on the table, which waits behind another replica's ALTER
+    (ACCESS EXCLUSIVE); a wait past `lock_timeout` is retried as an ordinary file's is."""
     import asyncpg
 
     if index.predicate is None:
         return None
-    attempts = 5
-    for attempt in range(1, attempts):
+    attempts = 5  # tries before the boot fails on a table lock held past `lock_timeout`
+    for attempt in range(1, attempts + 1):
+        transaction = conn.transaction()
+        await transaction.start()
         try:
-            return await _print(conn, index)
+            await conn.execute(
+                f'CREATE TEMP TABLE online_index_predicate (LIKE "{index.schema}"."{index.table}")'
+            )
+            await conn.execute(
+                f"CREATE INDEX ON online_index_predicate ({', '.join(index.columns)}) "
+                f"WHERE {index.predicate}"
+            )
+            printed: str = await conn.fetchval(
+                "SELECT pg_get_expr(indpred, indrelid) FROM pg_index "
+                "WHERE indrelid = 'pg_temp.online_index_predicate'::regclass"
+            )
+            return printed
         except asyncpg.exceptions.LockNotAvailableError:
+            if attempt == attempts:
+                raise
             log.warning("online-index %s waited too long for a lock; retrying", index.qualified)
-            await sleep(attempt)
-    return await _print(conn, index)
+        finally:
+            await transaction.rollback()
+        await sleep(attempt)
+    raise AssertionError("unreachable: the last attempt returns or raises")
 
 
 async def ready(conn: Any, index: OnlineIndex) -> bool | None:

@@ -207,13 +207,12 @@ session's `lock_timeout` and retried as an ordinary file is. The copy is made
 only for an index that matches in every other field. A matching incomplete index
 is dropped concurrently and rebuilt; a different same-named object refuses
 without being dropped. A recorded but absent or invalid index refuses as
-corruption. Even when every file
-is recorded, a build carrying an online file validates its index and
-acknowledges a fresh WAL fence: a primary-visible ledger row after a cancelled
-synchronous COMMIT is insufficient. An interrupted build, drop or ledger write
-is retried from catalogs and the existing ledger, without a separate job table.
-Cancellation terminates the migration session before asyncpg can wait
-indefinitely on rollback.
+corruption. Even when every file is recorded, a build carrying an online file
+validates its index and acknowledges a fresh WAL fence: a primary-visible ledger
+row after a cancelled synchronous COMMIT is insufficient. An interrupted build,
+drop or ledger write is retried from catalogs and the existing ledger, without a
+separate job table. Cancellation terminates the migration session before asyncpg
+can wait indefinitely on rollback.
 
 The router's dedicated migration connection has no statement timeout; its
 serving pool retains its statement limit. The runner preserves a borrowed
