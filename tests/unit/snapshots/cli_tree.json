@@ -20714,7 +20714,7 @@
     },
     {
      "dest": "curator",
-     "help": "Report what in a namespace needs a person, and set its curator mode (`loom curator --help`).",
+     "help": "Report what in a namespace needs a person, set its curator mode and name its reminders inbox (`loom curator --help`).",
      "metavar": "curator"
     },
     {

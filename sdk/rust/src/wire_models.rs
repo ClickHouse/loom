@@ -53269,6 +53269,8 @@ pub struct NamespaceGetOutput {
     pub daily_user_cost_cap_usd: Option<f64>,
     #[serde(default = "default_namespace_get_output_budget_alert_inbox")]
     pub budget_alert_inbox: Option<String>,
+    #[serde(default = "default_namespace_get_output_reminder_inbox")]
+    pub reminder_inbox: Option<String>,
     #[serde(default = "default_namespace_get_output_conflict_threshold")]
     pub conflict_threshold: Option<f64>,
     #[serde(default = "default_namespace_get_output_retention_days")]
@@ -54035,6 +54037,8 @@ pub struct NamespaceEntry {
     pub daily_user_cost_cap_usd: f64,
     #[serde(default = "default_namespace_entry_budget_alert_inbox")]
     pub budget_alert_inbox: String,
+    #[serde(default = "default_namespace_entry_reminder_inbox")]
+    pub reminder_inbox: String,
     #[serde(default = "default_namespace_entry_conflict_threshold")]
     pub conflict_threshold: Option<f64>,
     #[serde(default = "default_namespace_entry_retention_days")]
@@ -55013,6 +55017,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub reminder_inbox: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub conflict_threshold: Option<Option<f64>>,
     #[serde(
         default,
@@ -55123,6 +55133,7 @@ impl NamespaceRegisterInput {
             daily_cost_cap_usd: None,
             daily_user_cost_cap_usd: None,
             budget_alert_inbox: None,
+            reminder_inbox: None,
             conflict_threshold: None,
             retention_days: None,
             warm_days: None,
@@ -55239,6 +55250,14 @@ impl NamespaceRegisterInput {
     }
     pub fn budget_alert_inbox_null(mut self) -> Self {
         self.budget_alert_inbox = Some(None);
+        self
+    }
+    pub fn reminder_inbox(mut self, reminder_inbox: impl Into<String>) -> Self {
+        self.reminder_inbox = Some(Some(reminder_inbox.into()));
+        self
+    }
+    pub fn reminder_inbox_null(mut self) -> Self {
+        self.reminder_inbox = Some(None);
         self
     }
     pub fn conflict_threshold(mut self, conflict_threshold: f64) -> Self {
@@ -78208,6 +78227,9 @@ fn default_namespace_get_output_daily_user_cost_cap_usd() -> Option<f64> {
 fn default_namespace_get_output_budget_alert_inbox() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_get_output_reminder_inbox() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_get_output_conflict_threshold() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -78347,6 +78369,9 @@ fn default_namespace_entry_daily_user_cost_cap_usd() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
 }
 fn default_namespace_entry_budget_alert_inbox() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_entry_reminder_inbox() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_entry_conflict_threshold() -> Option<f64> {
