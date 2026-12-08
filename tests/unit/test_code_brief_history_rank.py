@@ -47,6 +47,23 @@ def test_a_row_with_a_blamed_pr_moves_ahead_of_a_row_the_counts_put_first():
     assert [r["qualified_name"] for r in history["rows"]] == ["DB::g", "DB::f"]
 
 
+def test_a_hub_that_shares_a_changed_line_keeps_its_place():
+    hub = _row("DB::Exception::Exception", "src/Common/Exception.cpp", [11])
+    other = _row("DB::f", "src/f.cpp", [31])
+    history = {"rows": [hub, other]}
+    blame = {
+        "rows": [
+            {
+                "path": "src/Common/Exception.cpp",
+                "candidates": [{"pr_number": 11, "lines_blamed": 1}],
+            },
+            {"path": "src/f.cpp", "candidates": [{"pr_number": 31, "lines_blamed": 3}]},
+        ]
+    }
+    review_brief_build._rank_history(history, blame, {(hub["qualified_name"], hub["path"])})
+    assert [r["qualified_name"] for r in history["rows"]] == ["DB::Exception::Exception", "DB::f"]
+
+
 def test_a_hub_that_traces_an_issue_keeps_its_place():
     hub = _row("DB::Exception::Exception", "src/Common/Exception.cpp", [11], caused=1)
     other = _row("DB::f", "src/f.cpp", [31])

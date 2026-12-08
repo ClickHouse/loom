@@ -195,9 +195,7 @@ async def build_brief(
     settings_t = _settings_section(call, inp, facts.settings[:MAX_SETTINGS])
     hubs = _hubs(ranked)
     defs = list(dict.fromkeys((str(r["qualified_name"]), str(r["path"])) for r in ranked))
-    # A hub's record is the fixes that touched its file, mostly made for its callers: the
-    # others are read first, so a hub past the cap goes unread, issues and all, and is
-    # counted in `not_read`.
+    # A hub's fixes are mostly its callers': read it last (past the cap it is in not_read).
     defs.sort(key=lambda d: d in hubs)
     history_t = _history_section(call, inp, defs[:MAX_HISTORY_SYMBOLS])
     blame_t = _blame_section(call, inp, ranges)
@@ -784,9 +782,7 @@ async def _decorate_callers(
         st = stats.get(sid) or {}
         r["fan_in"] = int(st.get("fan_in_calls") or 0)
         r["fan_in_nontest"] = int(st.get("fan_in_nontest") or 0)
-        # The most any definition of the name has, an overload's or a C++ constructor's:
-        # one overload can be called from 20 sites and the name from thousands. The key
-        # rides only when it is larger.
+        # The busiest definition of the name; rides only when larger than the row's own count.
         if int(st.get("fan_in_name") or 0) > r["fan_in_nontest"]:
             r["fan_in_name"] = int(st["fan_in_name"])
     return ids
@@ -1159,7 +1155,9 @@ async def _history_section(
 def _hubs(rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
     """The touched definitions whose name is called from at least
     `code_symbol_uses_hub_fan_in` sites outside tests (`fan_in_name` when the row has it),
-    as (qualified name, path)."""
+    as (qualified name, path). Unlike `symbol_uses.hub_fan_in`, a row without a name count
+    falls back to its own non-test count, not to one with tests: a function its tests call
+    from hundreds of sites is not a hub here."""
     from server.settings import settings
 
     threshold = settings.code_symbol_uses_hub_fan_in

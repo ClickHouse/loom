@@ -786,7 +786,7 @@ DRIFTED = "drifted"
 # Set on every merged brief this build makes; a drifted brief of this version without it is
 # built again on read (`_outdated`). Raising PAYLOAD_VERSION deletes it and that clause.
 DRIFT_PLACED = "drift_placed"
-# Still written so the previous build, which rebuilds a `regressions` brief of this version
+# Written so build N-1, which rebuilds a `regressions` brief of this version
 # without it, serves this build's briefs as stored. Raising PAYLOAD_VERSION deletes it.
 HISTORY_NAMED = "history_named"
 # Set on every merged brief this build makes; a brief of this version whose history verdict
