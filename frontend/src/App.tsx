@@ -566,9 +566,10 @@ export default function App() {
               // A token's claim, a row platform reach added (`reachedNamespaces`) and the
               // creator's grant a client token inherits (`inherited`) are no grant of its own.
               if (!row || row.role === "jwt" || row.inherited) continue;
-              // The row's granter, which only grants.list names, on any of its pages and under any
-              // of the person's spellings, as the gate matches them; unread, an approval is
-              // announced without it and a grant below the request says nothing.
+              // The row's granter, which only grants.list names, on any page `allGrants` reads
+              // (up to `GRANTS_READ` grants) and under any of the person's spellings, as the gate
+              // matches them; unread, an approval is announced without it and a grant below the
+              // request says nothing.
               const grants = await allGrants({ org: effectiveOrg, namespace: ns }).catch(() => null);
               const spellings = grants ? mySpellings(me, grants.rows) : [];
               const granter = grants?.rows.find((g) => namesMe(g, spellings))?.granted_by ?? "";
