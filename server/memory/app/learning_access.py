@@ -3,6 +3,8 @@ team's queries, and a curator's drafts, which no person has read yet."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
 from server.settings import settings
 
@@ -17,6 +19,23 @@ async def private_candidates_visible(org: str, namespace: str) -> bool:
     if auth is None:
         return not settings.auth_actually_required()
     return await CachedGate(auth, org).admits(namespace, Role.ADMIN)
+
+
+async def private_candidates_visible_in(org: str, namespaces: Iterable[str]) -> list[str]:
+    """Those of `namespaces`, in order, that `private_candidates_visible` answers True
+    for, asked through one gate, which reads the caller's grants and the org's
+    repository registry once (`repositories_read_once`), not once per namespace."""
+    from server.auth.authz import CachedGate
+    from server.auth.context import current_auth
+    from server.auth.directory import repositories_read_once
+    from server.operations.base import Role
+
+    auth = current_auth()
+    if auth is None:
+        return [] if settings.auth_actually_required() else list(namespaces)
+    gate = CachedGate(auth, org)
+    with repositories_read_once():
+        return [ns for ns in namespaces if await gate.admits(ns, Role.ADMIN)]
 
 
 async def candidate_visible(org: str, namespace: str, source_kind: str) -> bool:

@@ -327,11 +327,13 @@ async def reach(
     """Those of `namespaces` the caller may read, in order, those of them the caller may
     write to and, when `admin` asks, those of `namespaces` it administers: empty when it
     does not ask. A published revision is its namespace's readers' to read; a draft, its
-    count and its existence are a writer's. One gate answers every role of a request.
-    With sign-in off every namespace is the one user's."""
+    count and its existence are a writer's. One gate answers every role of a request,
+    and reads the org's repository registry once (`repositories_read_once`). With
+    sign-in off every namespace is the one user's."""
     # Lazy: server.auth.context pulls in authz, which imports the op modules.
     from server.auth.authz import CachedGate
     from server.auth.context import current_auth
+    from server.auth.directory import repositories_read_once
     from server.operations.base import Role
 
     auth = current_auth()
@@ -339,9 +341,10 @@ async def reach(
         found = [] if settings.auth_actually_required() else list(namespaces)
         return found, set(found), set(found) if admin else set()
     gate = CachedGate(auth, org)
-    readable = [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
-    writable = {ns for ns in readable if await gate.admits(ns, Role.WRITER)}
-    administered = {ns for ns in namespaces if admin and await gate.admits(ns, Role.ADMIN)}
+    with repositories_read_once():
+        readable = [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
+        writable = {ns for ns in readable if await gate.admits(ns, Role.WRITER)}
+        administered = {ns for ns in namespaces if admin and await gate.admits(ns, Role.ADMIN)}
     return readable, writable, administered
 
 

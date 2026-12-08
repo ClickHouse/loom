@@ -16,6 +16,9 @@ on an unreadable directory denies on it too.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Protocol
 
 from server.core.repo_base import _CHClient
@@ -66,8 +69,9 @@ class NamespaceDirectory(Protocol):
     async def is_repository(self, org: str, namespace: str) -> bool:
         """Whether (org, namespace) is a repository: a configured code-plane entry, or an
         active registry row that is not a maintainer's access row, read at the call (one
-        this process's snapshot may not hold yet). Raises `ClassificationUnavailable`
-        when the registry cannot be read."""
+        this process's snapshot may not hold yet), or inside `repositories_read_once` at
+        the org's first call. Raises `ClassificationUnavailable` when the registry cannot
+        be read."""
         ...
 
     def restricted_code_namespaces(self, org: str) -> set[str]:
@@ -118,11 +122,37 @@ def directory() -> NamespaceDirectory:
     return _directory
 
 
+_repositories: ContextVar[dict[str, frozenset[str]] | None] = ContextVar(
+    "loom_repositories_read_once", default=None
+)
+
+
+@contextmanager
+def repositories_read_once() -> Iterator[None]:
+    """For a rollup that asks the gate at writer or above over many namespaces: inside
+    it, `is_repository` reads an org's repositories in one statement at the org's first
+    call and answers the org's later calls from that read, instead of one read per
+    namespace. Wrap reads only: a repository registered inside it is not seen."""
+    token = _repositories.set({})
+    try:
+        yield
+    finally:
+        _repositories.reset(token)
+
+
+def repositories_read() -> dict[str, frozenset[str]] | None:
+    """The repositories read inside `repositories_read_once`, by org, for the directory
+    to fill and answer from; None outside it."""
+    return _repositories.get()
+
+
 __all__ = [
     "ClassificationUnavailable",
     "CodeEntry",
     "DirectoryNotWired",
     "NamespaceDirectory",
     "directory",
+    "repositories_read",
+    "repositories_read_once",
     "use_directory",
 ]
