@@ -359,9 +359,12 @@ you created, so the mirrors and checkouts survive a pod roll and a restart fetch
 what is new instead of cloning again. Size it as for `ephemeral`; the chart does not create
 or delete the claim. A ReadWriteOnce claim is held by one pod at a time, so with it the
 Deployment's strategy is `Recreate` (the old pod stops, then the new one starts; the
-service has a gap while a pod rolls) and one claim serves one replica. The web and workers
-pods cannot share a claim: set `workers.cache.volume: existingClaim` and
-`workers.cache.existingClaim` to a second one, or keep the web pods on `emptyDir`.
+service has a gap while a pod rolls) and one claim serves one pod. The chart refuses a
+Deployment that mounts a claim with more than one replica (the web Deployment's
+`replicaCount` is 3 by default, so set it to 1 first, and `autoscaling` must stay off), and
+it refuses the web and workers Deployments mounting the same claim: set
+`workers.cache.volume: existingClaim` and `workers.cache.existingClaim` to a second
+one, or keep one of the two roles on `emptyDir`.
 
 `cache.ephemeral.dataSourceRef` starts each new pod's volume from a snapshot instead of
 empty, e.g. a `VolumeSnapshot` of a warm workers volume (on EKS this needs the CSI

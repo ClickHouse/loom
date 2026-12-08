@@ -263,8 +263,9 @@ securityContext:
 # existingClaim mounts a PersistentVolumeClaim you created (cache.existingClaim),
 # so the mirrors and checkouts survive a pod roll. A ReadWriteOnce claim can be
 # held by one pod at a time: the Deployment then uses the Recreate strategy
-# (the old pod stops before the new one starts), and one claim serves one
-# replica. Give each role its own claim (`workers.cache`).
+# (the old pod stops before the new one starts), and the chart refuses more than
+# one replica for it, and one claim for both roles. Give each role its own claim
+# (`workers.cache`) or keep one of them on emptyDir.
 # Size it for full clones of every indexed repository plus the Go module cache;
 # the workers pods (`workers.cache`) also hold one checkout per compiler tier,
 # and the pod that runs an instance transfer holds its bundle twice.

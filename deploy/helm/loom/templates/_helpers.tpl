@@ -473,6 +473,8 @@ for the workers pods. */}}
 {{/* The pod's volumes; `workers` picks that role's cache. */}}
 {{- define "loom.volumes" -}}
 {{- $cache := fromYaml (include "loom.cacheFor" .) -}}
+{{- $chart := .root -}}
+{{- $isWorkers := .workers -}}
 {{- with .root -}}
 - name: tmp
   emptyDir:
@@ -507,6 +509,24 @@ for the workers pods. */}}
 {{- else if eq $cache.volume "existingClaim" }}
 {{- if not $cache.existingClaim }}
 {{- fail "cache.volume existingClaim needs cache.existingClaim (the PersistentVolumeClaim's name)" }}
+{{- end }}
+{{- /* A ReadWriteOnce claim is held by one pod: one Deployment, one replica. */}}
+{{- $role := "server" }}
+{{- $replicas := int $chart.Values.replicaCount }}
+{{- $knob := "replicaCount" }}
+{{- if $isWorkers }}
+{{- $role = "workers" }}
+{{- $replicas = int $chart.Values.workers.replicaCount }}
+{{- $knob = "workers.replicaCount" }}
+{{- else if $chart.Values.autoscaling.enabled }}
+{{- $replicas = int $chart.Values.autoscaling.maxReplicas }}
+{{- $knob = "autoscaling.maxReplicas" }}
+{{- end }}
+{{- if gt $replicas 1 }}
+{{- fail (printf "cache.volume existingClaim: a ReadWriteOnce claim is held by one pod, but the %s Deployment can run %d (%s); run one replica, or give each pod its own volume with cache.volume ephemeral" $role $replicas $knob) }}
+{{- end }}
+{{- if and $isWorkers (eq $chart.Values.cache.volume "existingClaim") (eq $chart.Values.cache.existingClaim $cache.existingClaim) }}
+{{- fail (printf "cache.existingClaim %s: the server and the workers would mount the same claim; set workers.cache.volume and workers.cache.existingClaim to a second claim, or workers.cache.volume to emptyDir" $cache.existingClaim) }}
 {{- end }}
 - name: cache
   persistentVolumeClaim:

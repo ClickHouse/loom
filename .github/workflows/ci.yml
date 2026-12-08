@@ -621,6 +621,26 @@ jobs:
           # An existing claim needs its name.
           refused "cache.volume existingClaim needs cache.existingClaim" --set cache.volume=existingClaim
           refused "cache.volume existingClaim needs cache.existingClaim" --set workers.enabled=true --set workers.cache.volume=existingClaim
+          # A ReadWriteOnce claim serves one Deployment with one replica: the server's three
+          # replicas, an autoscaled server, two workers pods and a claim shared by both roles
+          # (the workers inherit `cache`) are each refused.
+          claim=(--set cache.volume=existingClaim --set cache.existingClaim=ci)
+          refused "a ReadWriteOnce claim is held by one pod" "${claim[@]}"
+          refused "a ReadWriteOnce claim is held by one pod" "${claim[@]}" --set replicaCount=1 --set autoscaling.enabled=true
+          refused "a ReadWriteOnce claim is held by one pod" --set workers.enabled=true --set workers.replicaCount=2 --set workers.cache.volume=existingClaim --set workers.cache.existingClaim=ci
+          refused "would mount the same claim" "${claim[@]}" --set replicaCount=1 --set workers.enabled=true
+          refused "would mount the same claim" "${claim[@]}" --set replicaCount=1 --set workers.enabled=true --set workers.cache.existingClaim=ci
+          # What an existing claim renders, read off the output: the named claim and the
+          # Recreate strategy on the Deployment that mounts it, and nothing on one that does not.
+          render() { helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" "$@"; }
+          count() { grep -c -e "$1" <<<"$2" || true; }
+          out=$(render --set workers.enabled=true --set workers.cache.volume=existingClaim --set workers.cache.existingClaim=ci-workers)
+          [ "$(count 'claimName: ci-workers' "$out")" = 1 ] && [ "$(count 'type: Recreate' "$out")" = 1 ] || { echo "the workers Deployment does not render its claim with Recreate"; exit 1; }
+          out=$(render --set replicaCount=1 "${claim[@]}" --set workers.enabled=true --set workers.cache.volume=existingClaim --set workers.cache.existingClaim=ci-workers)
+          [ "$(count 'claimName: ci$' "$out")" = 1 ] && [ "$(count 'claimName: ci-workers' "$out")" = 1 ] && [ "$(count 'type: Recreate' "$out")" = 2 ] || { echo "each role does not render its own claim with Recreate"; exit 1; }
+          out=$(render --set workers.enabled=true)
+          [ "$(count 'persistentVolumeClaim' "$out")" = 0 ] && [ "$(count 'type: Recreate' "$out")" = 0 ] || { echo "a default render mounts a claim"; exit 1; }
+          echo "an existing claim renders as expected"
       - name: install PyYAML for the render gates
         run: |
           python3 -m pip install --quiet --user --require-hashes --only-binary=:all: -r scripts/gates/requirements.txt
