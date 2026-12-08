@@ -1,5 +1,6 @@
 """A fence over many keys takes each wave of free keys in one insert and releases it
-in one delete (`leases.take_free`), and goes key by key when a key is held."""
+in one delete (`leases.take_free`), is refused when another holder keeps a key live,
+and goes key by key when a held key is stale."""
 
 from __future__ import annotations
 
@@ -108,6 +109,40 @@ async def test_a_wave_over_a_live_key_is_refused_without_taking_a_key(monkeypatc
     # one read answers it: no key is taken only to be released
     assert store.sent == ["holders"] and store.held == {"memory_insert/3"}
     take.assert_not_awaited()
+
+
+class _ReleasedAfterOneRead(_WaveStore):
+    """Another holder keeps a key live for the first holder read, then releases it."""
+
+    async def query_one(self, sql: str, params: dict) -> dict | None:
+        row = await super().query_one(sql, params)
+        self.held -= {"memory_insert/3"}
+        return row
+
+
+@pytest.mark.asyncio
+async def test_admission_retries_a_refused_wave_until_the_key_is_released(monkeypatch):
+    store = _ReleasedAfterOneRead(held={"memory_insert/3"})
+    monkeypatch.setattr(writes.rmt_carry, "send_bound_s", lambda: 30)
+    _waves_of_16(monkeypatch)
+    names = [f"memory_insert/{n}" for n in range(4)]
+    async with writes.fenced_many(names, ch=store, wait_s=1):
+        assert store.held == set(names)
+    # refused once, then the whole wave in one insert
+    assert store.sent == ["holders", "holders", "insert", "release"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_later_wave_releases_the_waves_taken_before_it(monkeypatch):
+    store = _WaveStore(held={"memory_insert/18"})
+    monkeypatch.setattr(writes.rmt_carry, "send_bound_s", lambda: 30)
+    _waves_of_16(monkeypatch)
+    names = [f"memory_insert/{n}" for n in range(20)]  # a wave of 16, then one of 4
+    with pytest.raises(writes.FenceUnavailableError):
+        async with writes.fenced_many(names, ch=store):
+            pytest.fail("the fence was entered")
+    assert store.sent == ["holders", "insert", "holders", "release"]
+    assert store.held == {"memory_insert/18"}
 
 
 class _SecondWaveFails(_WaveStore):

@@ -90,7 +90,7 @@ def held_leases(monkeypatch: Any) -> list[HeldLease]:
 
 def keys_one_by_one(monkeypatch: Any) -> None:
     """Send every wave of a fence through `leases.take`, for tests that stub it: the
-    batched `take_free` answers that some key is held."""
+    batched `take_free` answers that the wave must go key by key."""
 
     async def take_free(names: list[str], **_: Any) -> None:
         return None
