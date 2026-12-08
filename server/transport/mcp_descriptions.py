@@ -2278,8 +2278,8 @@ TOOL_DESCRIPTIONS["tracker.links"] = (
 TOOL_DESCRIPTIONS["tracker.duplicate_check"] = (
     "Does this draft issue already exist? Give it as it would be "
     "filed — `title`, `body`, the crash's `frames`, `component`, `version`, "
-    "the numbers it `mentions`, the finding's `paths` and `symbols`. Omit `namespace`: "
-    "the checkout's repository reads EVERY tracker record you may read (items name their "
+    "the numbers it `mentions`, the finding's `paths` and `symbols`. `namespace`: the "
+    "checkout's code namespace reads EVERY tracker record you may read (items name their "
     "`namespace`; `namespaces: [...]` picks). Verdict: "
     "`duplicate_of` (the top candidate's calibrated confidence reaches the "
     "duplicate threshold — hold for a reviewer), `related` (a candidate "

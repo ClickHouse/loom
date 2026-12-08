@@ -65,6 +65,11 @@ export function Header() {
   useEffect(() => {
     if (libraryElsewhere) useNewDialogs.setState({ document: false });
   }, [libraryElsewhere]);
+  // Both dialogs add to the picked namespace: a Back to no pick closes them.
+  const namespace = identity?.namespace;
+  useEffect(() => {
+    if (!namespace) useNewDialogs.setState({ memory: false, document: false });
+  }, [namespace]);
   const [mobileSearch, setMobileSearch] = useState(false);
   const role = useNamespaceRole(identity?.namespace);
   // New adds to the picked namespace: with none picked there is nowhere to add.
@@ -156,8 +161,9 @@ export function Header() {
 
         {/* A dialog is mounted while it is open. Mounted closed, its hooks and
             element tree would run on every page's boot — about 42 ms of main
-            thread at 4x CPU for nothing on the screen. */}
-        {identity && addMemOpen && (
+            thread at 4x CPU for nothing on the screen. Each adds to the picked namespace,
+            so with none picked neither mounts. */}
+        {identity?.namespace && addMemOpen && (
           <Suspense fallback={null}>
             <AddMemoryDialog
               open={addMemOpen}
@@ -167,7 +173,7 @@ export function Header() {
             />
           </Suspense>
         )}
-        {identity && addDocOpen && (
+        {identity?.namespace && addDocOpen && (
           <Suspense fallback={null}>
             <AddDocumentDialog
               open={addDocOpen}

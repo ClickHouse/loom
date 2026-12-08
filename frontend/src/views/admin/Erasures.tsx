@@ -90,8 +90,9 @@ export function ErasuresPanel() {
     const writerClaim = "Erasing data needs a token with a writer claim or above.";
     if (eraseScopes.length > 0) return null;
     if (!whoami) return ACCESS_LOADING;
-    if (!ns) return NO_NAMESPACE_PICKED;
     if (rolesUnseen(whoami)) return writerClaim;
+    // Picking a namespace helps only a token that may erase: admin there is what is left.
+    if (!ns) return hasWriterClaim(whoami) ? NO_NAMESPACE_PICKED : writerClaim;
     const gap = roleGap(roleRead, whoami, ns);
     if (gap) return gap;
     if (role === "admin") return writerClaim;
@@ -156,6 +157,8 @@ export function ErasuresPanel() {
       {body}
       {dialog && (
         <ScopeDialog
+          // Its scope is chosen from the namespace's: another namespace, or none, starts it over.
+          key={identity.namespace}
           mode={dialog}
           scopes={dialog === "request" ? eraseScopes : exportScopes}
           onClose={(changed) => {
@@ -265,7 +268,7 @@ function ScopeDialog({
   const userError = kind === "user_id" && userId !== "" && ["-", "*"].includes(user) ? "Name one user" : null;
   const scope: ErasureScope = { scope_type: kind, scope_value: kind === "namespace" ? namespace : user };
   const ready = scope.scope_value !== "" && !userError && !busy;
-  const target = kind === "namespace" ? `namespace ${namespace}` : `user ${user}`;
+  const target = kind === "namespace" ? `namespace ${namespace}` : `user ${user} across the org`;
   const erase = mode === "request";
   // Only a user's erasure purges; a namespace's tombstones whatever is asked.
   const purges = erase && kind === "user_id" && purge;
@@ -341,13 +344,18 @@ function ScopeDialog({
               options={scopes.map((s) => ({ value: s, label: SCOPE_LABEL[s] }))}
             />
           )}
-          {kind === "namespace" ? (
+          {/* A single scope is still said: one user's spans the org. */}
+          {(scopes.length === 1 || kind === "namespace") && (
             <MetaList>
-              <MetaRow label="Namespace">
-                <span className="font-mono">{namespace}</span>
-              </MetaRow>
+              {scopes.length === 1 && <MetaRow label="Scope">{SCOPE_LABEL[kind]}</MetaRow>}
+              {kind === "namespace" && (
+                <MetaRow label="Namespace">
+                  <span className="font-mono">{namespace}</span>
+                </MetaRow>
+              )}
             </MetaList>
-          ) : (
+          )}
+          {kind === "user_id" && (
             <TextField
               id="erasure-user-id"
               label="User id"

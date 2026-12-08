@@ -439,6 +439,7 @@ def test_key_reads_default_to_every_writer_in_the_namespace(
         return {"org": "o", "namespace": "n", "agent": "claude-code"}
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: "o")
     name = f"loom_{op_name.replace('.', '_')}"
     for extra in ({}, {"agent": "codex"}):
         asyncio.run(

@@ -161,6 +161,11 @@ def test_a_scoped_token_refused_a_collection_is_told_its_claim_must_name_it() ->
     )
     assert "claim must" not in named["structuredContent"]["error"]
     assert "grant on it" in named["structuredContent"]["error"]
+    # Refused in another org: a claim names a collection in its token's org only.
+    away = mcp_auth._not_accessible_result(
+        "loom_memory_get", scoped((("col-research", "viewer"),)), "col-research", org="elsewhere"
+    )
+    assert "this token's claim must name it" in away["structuredContent"]["error"]
 
 
 def test_a_delegated_token_refused_a_collection_is_told_its_creator_needs_a_grant() -> None:

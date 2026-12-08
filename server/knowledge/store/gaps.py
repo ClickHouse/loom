@@ -194,6 +194,28 @@ async def gap_for_draft(org: str, namespace: str, gap_id: str) -> dict[str, Any]
     )
 
 
+async def gap_heads(org: str, namespace: str, gap_ids: list[str]) -> dict[str, str]:
+    """The question of each of `gap_ids` that the namespace's latest finished build
+    holds; a gap that build does not hold is absent."""
+    if not gap_ids:
+        return {}
+    rows = await _default_client().query_all(
+        f"SELECT gap_id, head FROM {GAPS} "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"AND gap_id IN {{gaps:Array(String)}} AND build = (SELECT max(build) FROM {GAPS} "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND gap_id = '' "
+        "AND built_at > now() - toIntervalDay({days:UInt32})) LIMIT {n:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "gaps": gap_ids,
+            "days": BUILD_DAYS,
+            "n": len(gap_ids),
+        },
+    )
+    return {str(r["gap_id"]): str(r["head"]) for r in rows}
+
+
 async def draft_queries(org: str, namespace: str, queries: list[str], min_askers: int) -> list[str]:
     rows = await _default_client().query_all(
         f"SELECT normalized FROM {MISSES} WHERE org = {{org:String}} AND namespace = {{ns:String}} "

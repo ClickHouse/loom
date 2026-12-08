@@ -10893,11 +10893,13 @@ class CuratorStatusInput(TypedDict, total=False):
                 "opinions",
                 "budget",
                 "stewardship",
+                "drafts",
             ]
         ]
     ]
     limit: NotRequired[int]
     memory_ids: NotRequired[list[str]]
+    candidate_ids: NotRequired[list[str]]
 
 
 class CuratorStatusBody(TypedDict, total=False):
@@ -10917,11 +10919,13 @@ class CuratorStatusBody(TypedDict, total=False):
                 "opinions",
                 "budget",
                 "stewardship",
+                "drafts",
             ]
         ]
     ]
     limit: NotRequired[int]
     memory_ids: NotRequired[list[str]]
+    candidate_ids: NotRequired[list[str]]
 
 
 class CuratorStatusOutput(TypedDict, total=False):
@@ -10943,6 +10947,7 @@ class CuratorStatusOutput(TypedDict, total=False):
     opinions: NotRequired[Optional["CuratorOpinions"]]
     budget: NotRequired[Optional["CuratorBudget"]]
     stewardship: NotRequired[Optional["CuratorStewardship"]]
+    drafts: NotRequired[Optional["CuratorDrafts"]]
 
 
 class CuratorLastPass(TypedDict, total=False):
@@ -11087,6 +11092,41 @@ class CuratorLastReminder(TypedDict, total=False):
     week: Required[str]
     status: Required[str]
     created_at: Required[str]
+
+
+class CuratorDrafts(TypedDict, total=False):
+    "The curator's drafted answers of the namespace that wait for review."
+
+    open: NotRequired[int]
+    cap: NotRequired[int]
+    items: NotRequired[list["CuratorDraft"]]
+    unavailable: NotRequired[str]
+
+
+class CuratorDraft(TypedDict, total=False):
+    "One drafted answer that waits for review: the candidate `learnings.list` serves"
+
+    candidate_id: Required[str]
+    memory_key: Required[str]
+    content_sha256: Required[str]
+    question: NotRequired[Optional[str]]
+    question_state: Required[str]
+    source_uri: NotRequired[str]
+    revision: NotRequired[int]
+    source_actor: NotRequired[str]
+    source_class: NotRequired[str]
+    source_ingested_at: NotRequired[Optional[str]]
+    run_id: NotRequired[str]
+    evidence: Required["CuratorDraftEvidence"]
+
+
+class CuratorDraftEvidence(TypedDict, total=False):
+    "Whether the quotes a draft rests on stand in the document revision it cites,"
+
+    verdict: Required[str]
+    reason: NotRequired[str]
+    passage: NotRequired[str]
+    quote_spans: NotRequired[list[list[int]]]
 
 
 class DecisionChainInput(TypedDict, total=False):
