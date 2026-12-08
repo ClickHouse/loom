@@ -1236,6 +1236,9 @@ routes serve the dashboard; they are not an integration surface.
   When that question or a tracker's Back puts back a namespace that is not saved
   server-side (a link's namespace with no earlier pick, or a platform admin's namespace no
   claim or grant names), the server-side default stays on the namespace switched to.
+- Boot trusts the token's claims, as for every account: a platform admin's link to a
+  namespace a claim still names after its grant went opens without `namespace.get`, and
+  its pages treat it as a memory namespace.
 - A token whose namespaces claim is `*` reads namespaces the picker does not list; without
   the platform admin role, a link to one of those opens the page that says the account has
   no access. A platform admin's link reads `namespace.get` first (above).

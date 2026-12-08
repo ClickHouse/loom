@@ -716,6 +716,22 @@ describe("a link's namespace", () => {
     expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
   });
 
+  it("leaves a platform admin's link as the claims and grants decided when the reach module cannot load", async () => {
+    vi.doMock("./lib/platformReach", () => {
+      throw new Error("chunk failed to load");
+    });
+    try {
+      window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
+      serve(MINE, ["PLATFORM_ADMIN"], { "group-b-shared": { found: true, active: true, kind: "memory" } });
+      render(<App />);
+      await until(() => screen.queryByRole("heading", { level: 1, name: "No access to group-b-shared" }) !== null);
+      expect(useStore.getState()).toMatchObject({ deniedNamespace: "group-b-shared", reachedNamespaces: [] });
+      expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
+    } finally {
+      vi.doUnmock("./lib/platformReach");
+    }
+  });
+
   it("lands a platform admin on a saved pick its request to join waits on, asking namespace.get nothing", async () => {
     localStorage.setItem("loom_namespace_v1", "group-c-shared");
     serve(

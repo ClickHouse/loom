@@ -642,6 +642,22 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     expect(seen.posted).toEqual(["own", "joined"]);
   });
 
+  it("saves and asks nothing in auth-off mode, whose whoami holds the role", async () => {
+    const seen = serve([row("own", "active", "jwt")]);
+    window.__LOOM_AUTH_DISABLED = true;
+    vi.resetModules(); // api.ts reads the flag as it loads
+    try {
+      const fresh = await import("./state");
+      fresh.useStore.setState({ whoami: as(["PLATFORM_ADMIN"]) as never, identity: here });
+      fresh.savePick("own");
+      await settle();
+      expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual([null, [], 0]);
+    } finally {
+      delete window.__LOOM_AUTH_DISABLED;
+      vi.resetModules();
+    }
+  });
+
   it("keeps a platform admin's pick in the browser when list_mine fails", async () => {
     const seen = serve("failing");
     useStore.setState({ whoami: as(["PLATFORM_ADMIN"]) as never, identity: here });
