@@ -1,8 +1,8 @@
-"""The namespaces the MCP transport tells a token to name are exactly the
-named claims the gate lets it read: `readable_named_claims` and
-`authz.check_authorized(VIEWER, ns)` agree for every kind of token. And the
-default an unaddressed call lands in is one the gate lets it write, whenever
-it may write any of its claims."""
+"""`readable_named_claims` lists exactly the named claims the whole gate lets a
+token read: it and `authz.check_authorized(VIEWER, ns)` agree for every kind of
+token here. And the default an unaddressed call lands in is one the gate lets it
+write, whenever it may write any of its claims. A platform admin's default and the
+names it is told leave platform reach out (`test_mcp_default_namespace.py`)."""
 
 from __future__ import annotations
 
@@ -290,19 +290,16 @@ def test_a_platform_admins_claims_name_no_namespace_of_another_org(monkeypatch) 
     ],
     ids=["third-party session", "scoped"],
 )
-def test_a_role_only_platform_admin_rollup_in_another_org_hides_no_namesake(
+def test_a_role_only_platform_admin_reads_nothing_in_another_org(
     extra: dict[str, Any],
 ) -> None:
-    """A token holding `platform_admin` that step 8 gives no platform authority reads
-    another org whole by the role (`reads_every_namespace`), and the gate refuses it
-    there by name. Its claim names namespaces of its own org, so that org's rollup hides
-    none of the namespaces that only share a claimed name."""
+    """A token holding `platform_admin` it does not wield counts it as writer: the org-wide
+    rollup reads none of another org, as the gate admits none of its namespaces by the
+    names its claim shares with them."""
     from server.auth import context
 
     admin = _token("alice", ("board", "home"), org="other", roles=(Role.PLATFORM_ADMIN,), **extra)
-    assert context.reads_every_namespace(admin, ORG)
+    assert not context.reads_every_namespace(admin, ORG)
     assert not asyncio.run(_gate_reads(admin, "board"))
     with acting_as(admin):
-        scope = asyncio.run(context.every_namespace_scope(ORG))
-    assert scope.accessible
-    assert not {"board", "home"} & set(scope.params.get("ns_hidden", []))
+        assert not asyncio.run(context.resolve_org_scope(ORG)).accessible

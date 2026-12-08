@@ -746,8 +746,9 @@ async def commit_versions(
         for t, r in zip(per_row, stored, strict=True)
     ]
     per_scope, scopes, heads, keys = _batch_indexes(stored)
-    # Before the transaction: no row lock is held across the read of the suites.
-    required = await suite_gate.read(stored)
+    # Before the transaction: no row lock is held across the read of the suites. The
+    # commit takes no client, so the process's own reads them.
+    required = await suite_gate.read(stored, None)
     async with pg.transaction() as conn:
         await _bound_lock_waits(conn)
         from server.memory.store import refusals
@@ -1830,6 +1831,25 @@ async def head_by_id(
         f"SELECT row FROM loom.memory_current WHERE {where} ORDER BY version DESC LIMIT 1", *args
     )
     return decode_row(row["row"]) if row else None
+
+
+async def heads_by_ids(
+    org: str, namespace: str, memory_ids: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """`head_by_id` over the whole namespace for many canonical ids, in one statement:
+    each live id's head, keyed by the id."""
+    if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
+        return {}
+    rows = await pg.fetch(
+        "SELECT DISTINCT ON (memory_id) memory_id, row FROM loom.memory_current "
+        "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3"
+        + _live_sql(include_tombstoned=False, include_expired=True)
+        + " ORDER BY memory_id, version DESC",
+        [UUID(mid) for mid in memory_ids],
+        org,
+        namespace,
+    )
+    return {str(r["memory_id"]): decode_row(r["row"]) for r in rows}
 
 
 async def erased_ids(org: str, namespace: str, memory_ids: Sequence[str]) -> set[str]:

@@ -31,7 +31,10 @@ async def me_set_default_namespace(
 
     The MCP transport reads `loom.user_state` to resolve the caller's
     default workspace, so the dashboard's selection becomes the default for MCP
-    clients too — single source of truth across surfaces.
+    clients too — single source of truth across surfaces. The name is stored as
+    given: the read (`caller_home._gate_view`) counts it only where the token making
+    the call reaches it by its claims and the caller's grants, never by platform
+    reach, which also covers a grant revoked later.
     """
     import time as _time
 

@@ -1768,6 +1768,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.restore", body, **options),
         )
 
+    async def schema_checks_set(
+        self, body: _ops.KnowledgeSchemaChecksSetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSchemaChecksSetOutput:
+        """`knowledge.schema_checks.set`."""
+        return cast(
+            "_ops.KnowledgeSchemaChecksSetOutput",
+            await self._agent.call("knowledge.schema_checks.set", body, **options),
+        )
+
     async def search(
         self, body: _ops.KnowledgeSearchBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSearchOutput:
@@ -2237,6 +2246,14 @@ class MemoryOps:
         """`memory.bulk_set`."""
         return cast(
             "_ops.MemoryBulkSetOutput", await self._agent.call("memory.bulk_set", body, **options)
+        )
+
+    async def changes(
+        self, body: _ops.MemoryChangesBody | None = None, /, **options: Any
+    ) -> _ops.MemoryChangesOutput:
+        """`memory.changes`."""
+        return cast(
+            "_ops.MemoryChangesOutput", await self._agent.call("memory.changes", body, **options)
         )
 
     async def clear(
@@ -3002,6 +3019,15 @@ class NamespaceOps:
             await self._agent.call("namespace.guide_set", body, **options),
         )
 
+    async def history_coverage(
+        self, body: _ops.NamespaceHistoryCoverageBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceHistoryCoverageOutput:
+        """`namespace.history_coverage`."""
+        return cast(
+            "_ops.NamespaceHistoryCoverageOutput",
+            await self._agent.call("namespace.history_coverage", body, **options),
+        )
+
     async def inventory(
         self, body: _ops.NamespaceInventoryBody | None = None, /, **options: Any
     ) -> _ops.NamespaceInventoryOutput:
@@ -3571,6 +3597,15 @@ class RunOps:
         return cast(
             "_ops.RunRetractCreditOutput",
             await self._agent.call("run.retract_credit", body, **options),
+        )
+
+    async def revision_runs(
+        self, body: _ops.RunRevisionRunsBody | None = None, /, **options: Any
+    ) -> _ops.RunRevisionRunsOutput:
+        """`run.revision_runs`."""
+        return cast(
+            "_ops.RunRevisionRunsOutput",
+            await self._agent.call("run.revision_runs", body, **options),
         )
 
 

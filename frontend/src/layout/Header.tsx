@@ -25,7 +25,7 @@ import { IconButton } from "../components/IconButton";
 import { Unavailable } from "../components/ui";
 import { Tip } from "../components/ui/Tooltip";
 import { useMedia } from "../lib/useMedia";
-import { canWrite, needsRole, useNamespaceRole } from "../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, canWrite, needsRole, useNamespaceRole } from "../lib/namespaceRole";
 import { MenuTrigger } from "../components/ui/Menu";
 import { forgetAssistantConversations } from "../lib/assistantStorage";
 import { openNewDialog, useNewDialogs } from "../lib/newDialogs";
@@ -47,7 +47,7 @@ import { AssistantLauncher } from "./AssistantLauncher";
  * (layout/AssistantLauncher.tsx). "New" shows its word from lg and below it its icon with a
  * tooltip; below md it is in the More sheet instead (layout/MobileMore.tsx), whose dialogs
  * the header still mounts. It is disabled with a tooltip when the caller's role on the
- * namespace is viewer.
+ * namespace is viewer, or when no namespace is picked.
  */
 export function Header() {
   const whoami = useStore((s) => s.whoami);
@@ -65,9 +65,19 @@ export function Header() {
   useEffect(() => {
     if (libraryElsewhere) useNewDialogs.setState({ document: false });
   }, [libraryElsewhere]);
+  // Both dialogs add to the picked namespace: a Back to no pick closes them.
+  const namespace = identity?.namespace;
+  useEffect(() => {
+    if (!namespace) useNewDialogs.setState({ memory: false, document: false });
+  }, [namespace]);
   const [mobileSearch, setMobileSearch] = useState(false);
   const role = useNamespaceRole(identity?.namespace);
-  const readOnly = !canWrite(role);
+  // New adds to the picked namespace: with none picked there is nowhere to add.
+  const newReason = !identity?.namespace
+    ? NO_NAMESPACE_PICKED
+    : canWrite(role)
+      ? null
+      : needsRole("writer", identity.namespace);
 
   const onLogout = () => {
     const out = signOut();
@@ -123,8 +133,8 @@ export function Header() {
 
         {identity &&
           newShown &&
-          (readOnly ? (
-            <DisabledNew reason={needsRole("writer", identity.namespace)} />
+          (newReason ? (
+            <DisabledNew reason={newReason} />
           ) : (
             <Menu
               label="New"
@@ -151,8 +161,9 @@ export function Header() {
 
         {/* A dialog is mounted while it is open. Mounted closed, its hooks and
             element tree would run on every page's boot — about 42 ms of main
-            thread at 4x CPU for nothing on the screen. */}
-        {identity && addMemOpen && (
+            thread at 4x CPU for nothing on the screen. Each adds to the picked namespace,
+            so with none picked neither mounts. */}
+        {identity?.namespace && addMemOpen && (
           <Suspense fallback={null}>
             <AddMemoryDialog
               open={addMemOpen}
@@ -162,7 +173,7 @@ export function Header() {
             />
           </Suspense>
         )}
-        {identity && addDocOpen && (
+        {identity?.namespace && addDocOpen && (
           <Suspense fallback={null}>
             <AddDocumentDialog
               open={addDocOpen}
@@ -261,7 +272,7 @@ function ItemLabel({ icon, children }: { icon: IconName; children: ReactNode }) 
   );
 }
 
-/** "New" for a read-only role: unavailable, with the reason. */
+/** "New" for a read-only role, or with no namespace picked: unavailable, with the reason. */
 function DisabledNew({ reason }: { reason: string }) {
   return (
     <Unavailable reason={reason}>

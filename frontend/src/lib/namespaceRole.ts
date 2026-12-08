@@ -34,6 +34,10 @@ export function needsRole(role: NamespaceRole, namespace: string): string {
   return `Needs ${role} on ${namespace}. An admin of it can grant that.`;
 }
 
+/** Why a control or a tab that reads or writes the picked namespace is unavailable with none
+ *  picked: its ops require one. */
+export const NO_NAMESPACE_PICKED = "No namespace selected. Pick one from the namespace picker in the header.";
+
 /** The token's flat VIEWER / WRITER claim; admin claims go through
  * `hasAdminClaim` so both gates read the same list. */
 function flatClaim(whoami: WhoAmI): NamespaceRole | null {

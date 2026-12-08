@@ -104,14 +104,19 @@ class _PendingForMeEntry(BaseModel):
     current_role: GrantRoleStr
     requested_role: GrantRoleStr
     pending_since: datetime | None = None
+    # False when the namespace has no admin, so the request waits on the org's admins.
+    has_admin: bool = True
 
 
 class GrantsPendingForMeOutput(BaseModel):
-    """The approvals a caller can act on, org-wide, in one
-    call — every pending request in the namespaces they administer."""
+    """The approvals a caller can act on, org-wide, in one call.
 
-    # Pending join or elevation requests in namespaces the caller administers, newest first;
-    # empty for an anonymous caller.
+    The newest pending requests, up to `limit`, in the namespaces they administer and,
+    for an org admin, in the namespaces nobody administers that the gate admits them to
+    as an admin."""
+
+    # Pending join or elevation requests the caller can decide, newest first; empty for an
+    # anonymous caller.
     rows: list[_PendingForMeEntry]
 
 

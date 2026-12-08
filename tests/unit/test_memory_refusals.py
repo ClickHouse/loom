@@ -310,7 +310,6 @@ def test_every_extraction_field_has_an_explicit_content_classification():
             ],
         ),
         ("extra_tags", ["retired copper lark"]),
-        ("recalled_keys", ["retired copper lark"]),
         ("record_schema", {"choice": ["retired copper lark"]}),
         ("pipeline_steps", [{"step": "custom", "note": "retired copper lark"}]),
         ("observation_date", "retired copper lark"),

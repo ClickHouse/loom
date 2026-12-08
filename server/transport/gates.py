@@ -19,7 +19,8 @@ here, once:
   (SINGLE_USER_FILLED_OPS) its namespace and the op's agent, where it left
   them out; the HTTP body every later phase reads.
 - `with_resolved_org` / `with_target`: before validation a blank or "-"
-  org is set to the org the call acts in and a padded org or namespace is
+  org is set to the org the call acts in, a blank or "-" namespace is left
+  out (validation names a required one) and a padded org or namespace is
   stripped; after authorization an absent optional namespace is set to the
   authorized one, and read-only operations take its absent optional org too.
   The handler therefore reads and writes where the call was
@@ -168,23 +169,31 @@ def resolve_org(op: Operation, org: Any, auth: AuthInfo | None) -> str | None:
 
 def with_resolved_org(op: Operation, args: dict[str, Any], auth: AuthInfo | None) -> dict[str, Any]:
     """The arguments to validate, with `org` and `namespace` as the gate reads
-    them: an org sent as a blank or "-" string is the org the call acts in, and
-    a padded org or namespace is stripped. The handler, and a validator that
-    reads the org (an inbox's webhook secret names it), then see the tenant the
-    gate authorizes, never the literal "-" every token reaches or a padded name
-    an erasure of the org would miss. A copy: validation, and its own refusal
-    row, read it; every later refusal's ledger row reads the arguments as
-    admitted (over HTTP, after the single-user fill and the `@me` mapping). A
-    missing, null or non-string value is left for validation."""
+    them: an org sent as a blank or "-" string is the org the call acts in, a
+    namespace sent as one is left out, and a padded org or namespace is stripped.
+    The handler, and a validator that reads the org (an inbox's webhook secret
+    names it), then see the tenant the gate authorizes, never the literal "-"
+    every token reaches or a padded name an erasure of the org would miss. The
+    gate checks no namespace for a blank one, so an op that requires one answers
+    VALIDATION_FAILED naming it; one where it is optional runs without it, except
+    a `code.*` op, which takes the code namespace (`with_target`). A copy:
+    validation, and its own refusal row, read it; every later refusal's ledger
+    row reads the arguments as admitted (over HTTP, after the single-user fill
+    and the `@me` mapping). A missing, null or non-string value is left for
+    validation."""
     update: dict[str, str] = {}
     if isinstance(args.get("org"), str):
         org = resolve_org(op, args["org"], auth)
         if org and org != args["org"]:
             update["org"] = org
+    blank_namespace = False
     if isinstance(args.get("namespace"), str):
         namespace = present(args["namespace"])
+        blank_namespace = namespace is None
         if namespace and namespace != args["namespace"]:
             update["namespace"] = namespace
+    if blank_namespace:
+        return {**{k: v for k, v in args.items() if k != "namespace"}, **update}
     return {**args, **update} if update else args
 
 
@@ -291,13 +300,10 @@ async def with_single_user_identity(
         for name, value in fill.items()
         if value and name in fields and name not in meant and _absent(name, args.get(name))
     }
-    # A blank value the call sent is a missing one, named by validation, never the
-    # empty namespace or agent: on a field a near-miss key kept from the fill, and
-    # on a required namespace this op does not fill.
+    # A blank value the call sent on a field a near-miss key kept from the fill is a
+    # missing one, named by validation, never the empty org or agent
+    # (`with_resolved_org` leaves out every blank namespace).
     drop = {name for name in fill if name in meant}
-    namespace = fields.get("namespace")
-    if "namespace" not in update and namespace is not None and namespace.is_required():
-        drop.add("namespace")
     drop = {name for name in drop if isinstance(args.get(name), str) and _absent(name, args[name])}
     if not update and not drop:
         return args
@@ -362,10 +368,7 @@ async def authorize(
         raise PermissionError(RESERVED_REFUSED)
     # A cell serves only the orgs it holds: checked before anything below provisions
     # or writes for the call (docs/architecture/cells.md).
-    from server.auth.authz import check_acted_for
-
-    await check_acted_for(auth, target.org)
-    await tenancy.ensure_held(target.org, auth)
+    await tenancy.acted_for_and_held(target.org, auth)
     if auth is None:
         _note_admitted(target)
         return

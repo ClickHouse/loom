@@ -12,6 +12,7 @@ import { SIGN_IN_FROM, markSignInStarted, type TokenClaims } from "../lib/boot";
 import { goToSso } from "../lib/navigation";
 import { errorRequestId } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
+import { invitedNamespace } from "../lib/inviteLink";
 import type { GateReason } from "../lib/state";
 import { Alert } from "../components/ui";
 import { DOCS_QUICKSTART_URL, DOCS_TOKENS_URL } from "../lib/docsLinks";
@@ -176,6 +177,16 @@ export function LinkTokenConfirm({
   );
 }
 
+/** The gate's line under its title. Opened from an invitation link, which waits in the
+ *  address until the person is in, the sign-in tab names it; the sign-up tab does not, since
+ *  a new account lands in the sign-up org, maybe not the link's. */
+function gateLine(mode: "signin" | "signup"): string {
+  if (mode === "signup") return "Create a private namespace for your agents.";
+  const invited = invitedNamespace();
+  if (invited === null) return "Open your agent memory workspace.";
+  return invited ? `Sign in to accept your invitation to ${invited}.` : "Sign in to accept your invitation.";
+}
+
 function GateShell({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   return (
     <main className="gate-shell">
@@ -269,12 +280,7 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
   };
 
   return (
-    <GateShell
-      title={mode === "signin" ? "Sign in to Loom" : "Create a Loom account"}
-      description={
-        mode === "signin" ? "Open your agent memory workspace." : "Create a private namespace for your agents."
-      }
-    >
+    <GateShell title={mode === "signin" ? "Sign in to Loom" : "Create a Loom account"} description={gateLine(mode)}>
       <Panel className="gate-panel">
         <GateNotice reason={reason} />
         <Tabs

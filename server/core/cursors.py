@@ -21,6 +21,7 @@ import json
 from collections.abc import Sequence
 from datetime import datetime
 
+from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
 
 
@@ -63,7 +64,19 @@ def decode_bound_cursor(cursor: str, scope: Sequence[str]) -> tuple[datetime, st
             return datetime.fromisoformat(ts_str), extra
     except ValueError:
         pass
-    raise ValidationError("cursor is not one this op issued for this request")
+    raise not_issued()
+
+
+def not_issued() -> ValidationError:
+    """The refusal of a bound cursor that does not read back under its request: the
+    scope differs, or the position it carries is not one the op wrote."""
+    return ValidationError("cursor is not one this op issued for this request")
+
+
+def sent_instant(at: datetime | None) -> str:
+    """An instant of a request as a bound cursor's scope names it: the empty string
+    for one not sent, so a continuation must repeat the bounds as first sent."""
+    return "" if at is None else as_aware_utc(at).isoformat()
 
 
 def _mac(scope: Sequence[str], raw: str) -> str:

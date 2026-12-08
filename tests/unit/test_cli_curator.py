@@ -990,3 +990,93 @@ def test_the_mode_help_names_questions_and_documents_among_what_assist_sends(
     ):
         assert sent in described and sent in control, sent
     assert f"{codes.MODEL_SCOPE}: {codes.ASSIST_SENDS}." in described
+
+
+DRAFTED = {
+    "open": 2,
+    "cap": 20,
+    "items": [
+        {
+            "candidate_id": "0b7c6a1e-6c1f-4a55-9f0e-2f4f3a1d9c10",
+            "memory_key": "curator/gap/3f9a1c20b7d4",
+            "content_sha256": HASH,
+            "question": "what is the refund window for annual plans",
+            "question_state": "current",
+            "source_uri": "kb://refunds.md",
+            "revision": 3,
+            "source_actor": "human:dana",
+            "source_class": "human",
+            "source_ingested_at": "2027-01-10T09:00:00.000Z",
+            "run_id": "cur-1799999940",
+            "evidence": {
+                "verdict": "found",
+                "reason": "",
+                "passage": "The refund window for annual plans is thirty days.",
+                "quote_spans": [[4, 17]],
+            },
+            # No field of the answer holds the draft's text. One that did would stay
+            # off the terminal: the report prints the fields it names and nothing else.
+            "value": "An annual plan is refunded within thirty days.",
+        },
+        {
+            "candidate_id": "5d2e8f44-1b7a-4c0d-8a3e-7e6b9c2d1f08",
+            "memory_key": "curator/gap/a81c\n04e2f6b9",
+            "content_sha256": "cd" * 32,
+            "question": None,
+            "question_state": "expired",
+            "source_uri": "kb://pricing.md",
+            "revision": 7,
+            "source_actor": "",
+            "source_class": "",
+            "source_ingested_at": None,
+            "run_id": "cur-1799999940",
+            "evidence": {
+                "verdict": "unchecked",
+                "reason": "superseded",
+                "passage": "",
+                "quote_spans": [],
+            },
+        },
+    ],
+    "unavailable": "",
+}
+
+
+def test_a_draft_value_is_printed_only_as_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the plain output carries a draft's value, its question, a passage,
+    the document's address or its writer, when a draft has no line, or when `--json`
+    leaves the passage out."""
+    wire = _wired(monkeypatch, tmp_path, _Wire({"drafts": DRAFTED}))
+    code, out, err = _status(capsys, "--org", "acme")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "drafts: 2 of 20 waiting for review",
+        "  curator/gap/3f9a1c20b7d4: question current, evidence found",
+        # A key is its writer's text: a line break in it is shown escaped.
+        "  curator/gap/a81c\\n04e2f6b9: question expired, evidence unchecked (superseded)",
+        "",
+    ]
+    first = DRAFTED["items"][0]
+    for private in (
+        first["value"],
+        first["question"],
+        first["evidence"]["passage"],
+        "thirty days",
+        first["source_uri"],
+        first["source_actor"],
+        HASH,
+    ):
+        assert private not in out
+
+    code, out, err = _status(capsys, "--org", "acme", "--json")
+    assert (code, err) == (0, "")
+    assert json.loads(out) == {"drafts": DRAFTED}
+
+    # No draft waits: no line. A section that was not computed says so.
+    wire.reply = {"drafts": {"open": 0, "cap": 20, "items": [], "unavailable": ""}}
+    assert _status(capsys, "--org", "acme")[1] == "\n"
+    wire.reply = {"drafts": {"open": 0, "cap": 20, "items": [], "unavailable": "unreadable"}}
+    assert _status(capsys, "--org", "acme")[1] == "drafts: not computed (unreadable)\n"
+    assert len(wire.bodies) == 4

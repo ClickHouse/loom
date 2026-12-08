@@ -1737,13 +1737,14 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     any such run takes a row whose file the checkout no longer holds. The key is
     `repo:<id>/test-cost/pytest`, one row a repository in the session's
     namespace, tagged `repo:<id>`, `source:<client>` and `pytest-cost`, with
-    `files: []`, so that no file's memory serves it, and
-    `source_class: "external"`. The tag is not `test-cost`: the mentor counts
-    a write whose tag holds the word `test` as one about tests, and from one
-    such write advises an agent that made no tracker call to ask the tracker
-    (`tracker_unused`). The value is one sentence, which names the
-    repository by its tag because recall can serve the row in another
-    repository of the namespace:
+    `files: []`, so that no file's memory serves it,
+    `source_class: "external"`, and the test file as its one entity, so that
+    no model is asked to name the row's entities. The tag is not
+    `test-cost`: the mentor counts a write whose tag holds the word `test`
+    as one about tests, and from one such write advises an agent that made
+    no tracker call to ask the tracker (`tracker_unused`). The value is one
+    sentence, which names the repository by its tag because recall can serve
+    the row in another repository of the namespace:
     `In the repository tagged repo:<id>, a whole run of <path> collects
 about <N> cases and takes about <S> s; a run of it filtered with -k takes
 about <s> s.` The write revises the row the session read (`if_match_sha256`),
@@ -1951,7 +1952,8 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     the turns are sent (`flagsPost`). The key is
     `repo:<id>/command-flags/shell`, one row a repository in the session's
     namespace, tagged `repo:<id>`, `source:<client>` and `command-flags`,
-    with `files: []` and `source_class: "external"`. The value is one
+    with `files: []`, `source_class: "external"` and its programs as its
+    entities (never a flag: the row names some by a hash). The value is one
     sentence:
     `In the repository tagged repo:<id>, flags that sessions added to a
 command they had already run: <program> <flag> in <C> of <R> sessions that

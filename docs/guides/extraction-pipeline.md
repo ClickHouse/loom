@@ -19,7 +19,7 @@ parameter of the Python SDK's `memory.set_from_messages` helper; send it over HT
 | `loom.fetch_namespace_categories` | Loads the namespace's tag taxonomy for the extractor.                                                                                                                      |
 | `loom.fetch_existing_memories`    | Nearest existing memories (up to 50), shown to the extractor.                                                                                                              |
 | `loom.llm_extract`                | The extraction call.                                                                                                                                                       |
-| `loom.drop_recall_echoes`         | Drops facts restating memories the session was served.                                                                                                                     |
+| `loom.drop_recall_echoes`         | Drops facts that name another memory key.                                                                                                                                  |
 | `loom.drop_session_echoes`        | Drops facts restating what the session's own Loom calls carried.                                                                                                           |
 | `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome.                                                                                                                  |
 | `loom.drop_non_durable`           | Coding sessions: drops status snapshots, housekeeping, plans.                                                                                                              |

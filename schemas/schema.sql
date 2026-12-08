@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 212 tables + 5 views + 19 materialized views.
+-- Counts: 214 tables + 5 views + 19 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (212)
+-- Tables (214)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2457,6 +2457,36 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, report_id)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.knowledge_schema_checks
+CREATE TABLE IF NOT EXISTS loom.knowledge_schema_checks
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `target_kind` LowCardinality(String),
+    `target_key` String,
+    `at` DateTime64(3, 'UTC'),
+    `event` LowCardinality(String),
+    `event_id` UUID,
+    `definition_id` UUID,
+    `target_sha256` String DEFAULT '',
+    `target_version` UInt64 DEFAULT 0,
+    `source_name` String DEFAULT '',
+    `source_id` UUID,
+    `objects` String DEFAULT '[]' CODEC(ZSTD(3)),
+    `outcome` LowCardinality(String) DEFAULT '',
+    `reason` LowCardinality(String) DEFAULT '',
+    `ok_count` UInt16 DEFAULT 0,
+    `evidence` String DEFAULT '[]' CODEC(ZSTD(3)),
+    `actor` String,
+    `source_class` LowCardinality(String)
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, target_kind, target_key, agent, at)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.knowledge_source_listings
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_listings
 (
@@ -3633,6 +3663,27 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.namespace_finding_counts
+CREATE TABLE IF NOT EXISTS loom.namespace_finding_counts
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `day` Date,
+    `computed_at` DateTime64(3, 'UTC'),
+    `counts` Map(LowCardinality(String), UInt64),
+    `severity` Map(LowCardinality(String), LowCardinality(String)),
+    `rule_versions` Map(LowCardinality(String), UInt32),
+    `rules_run` Array(LowCardinality(String)),
+    `rules_skipped` Array(LowCardinality(String)),
+    `complete` UInt8,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+PARTITION BY toYYYYMM(day)
+ORDER BY (org, namespace, day)
+TTL day + toIntervalDay(400)
+SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
+
 -- loom.namespace_grants
 CREATE TABLE IF NOT EXISTS loom.namespace_grants
 (
@@ -4215,7 +4266,8 @@ CREATE TABLE IF NOT EXISTS loom.query_history_sources
     `source_class` LowCardinality(String),
     `created_at` DateTime,
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `query_log` UInt8 DEFAULT 1
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, name)

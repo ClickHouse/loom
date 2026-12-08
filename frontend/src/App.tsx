@@ -9,7 +9,6 @@ import {
   defaultNamespace,
   isProxyMode,
   isAuthDisabled,
-  listGrants,
   setToken,
   hasToken,
   clearToken,
@@ -29,7 +28,9 @@ import {
   isMemoryNamespace,
   landingTarget,
   needsMemoryNamespace,
+  needsNamespace,
   reachableNamespaces,
+  roleWord,
 } from "./lib/namespace";
 import {
   claimsFromToken,
@@ -40,7 +41,10 @@ import {
   takeSignInStarted,
   takeSsoAsk,
 } from "./lib/boot";
-import { pendingKey } from "./lib/pendingKey";
+import { pendingKey, readWaiting, settleWaiting } from "./lib/waitingRequests";
+import { allGrants } from "./lib/grantPages";
+import { mySpellings, namesMe } from "./lib/grantSubject";
+import { RANK, type MinRole } from "./lib/canCall";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
 import { preloadView } from "./views/registry";
@@ -238,6 +242,9 @@ export default function App() {
     [identity, inspectedAgent, inspectedOwner, inspectedScope],
   );
   const inspect = useStore((s) => s.inspect);
+  // A memory is read in a namespace: with none picked and none named by how it was opened,
+  // there is none to read it in (memory.get requires one), and the drawer stays closed.
+  const inspecting = !!inspectedKey && !!inspectorIdentity?.namespace && !denied;
   const setAuthed = useStore((s) => s.setAuthed);
   const gateReason = useStore((s) => s.gateReason);
   const sessionExpired = useStore((s) => s.sessionExpired);
@@ -260,9 +267,9 @@ export default function App() {
   } | null>(null);
 
   // Escape closes the memory inspector from anywhere on the page. Bound only while it is
-  // open, so it does not take the key (and preventDefault it) from a view or a component
+  // mounted, so it does not take the key (and preventDefault it) from a view or a component
   // that handles Escape itself.
-  useKeyboard({ Escape: () => inspect(null) }, authed && !!inspectedKey);
+  useKeyboard({ Escape: () => inspect(null) }, authed && inspecting);
 
   // Browser back/forward: the view from the URL, then the place the entry remembers — the
   // scroll of <main>, the memory in the drawer, the focused element. A move inside one
@@ -399,6 +406,10 @@ export default function App() {
         // read fails quietly and one chunk was fetched for nothing.
         preloadView(initial ?? "memories");
         const early = claimsFromToken(storedToken());
+        // The waiting list as the membership read starts: its answer may predate a join,
+        // withdraw or leave made meanwhile, in this tab or another.
+        const earlyKey = early?.org ? pendingKey(early.subject ?? undefined, early.org) : null;
+        const earlyWaiting = earlyKey ? readWaiting(earlyKey) : null;
         const earlyMine: Promise<MyNamespaceEntry[] | null> | null = early?.org
           ? sharedMine(early.org).catch(() => null)
           : null;
@@ -442,6 +453,12 @@ export default function App() {
         const linked = linkedNamespace();
         const claims = w.namespaces || [];
         const effectiveOrg = w.org || "dev";
+        // The boot joins the membership read that started before whoami when the token's org
+        // claim is the verified one. The list read beside it is this boot's where its key is the
+        // one whoami gives; under another (a session whoami names no subject for) it is read now.
+        const PENDING_KEY = pendingKey(w.subject, effectiveOrg);
+        const joinsEarly = early?.org === effectiveOrg;
+        const waitingBefore = earlyKey === PENDING_KEY ? earlyWaiting : readWaiting(PENDING_KEY);
         // A deep link whose namespace the token's own claims already settle paints its
         // shell and starts its reads now, before the membership list answers; the answer
         // below replaces the namespace only when it differs (a joined namespace the
@@ -455,11 +472,12 @@ export default function App() {
           bootView(initial);
         }
         let mine: MyNamespaceEntry[] = [];
+        let membershipRead = false;
         try {
-          // The one list_mine every asker joins — here the read that started before
-          // whoami, when the token's org claim matches the verified one.
-          const joined = earlyMine && early?.org === effectiveOrg ? await earlyMine : null;
+          // The one list_mine every asker joins — here the read that started before whoami.
+          const joined = joinsEarly ? await earlyMine : null;
           mine = joined ?? (await sharedMine(effectiveOrg));
+          membershipRead = true;
           useStore.getState().setMyNamespaces(mine); // roles for the admin gate
           rememberKinds(mine); // the next visit's deep link knows its kind
         } catch {
@@ -531,37 +549,53 @@ export default function App() {
           bootView(target.view ?? "memories");
         }
 
-        // Approval-notification check: anything that flipped pending→active since
-        // last visit means an admin approved while the user was gone — toast it.
-        try {
-          // The list fetched above is the same list — one call.
-          const PENDING_KEY = pendingKey(w.subject, effectiveOrg);
-          const priorPending: string[] = JSON.parse(localStorage.getItem(PENDING_KEY) || "[]");
-          const nowPending = new Set(
-            mine
-              .filter((m) => m.pending_role || m.status === "pending")
-              .map((m) => `${m.namespace}::${m.pending_role || m.role}`),
-          );
-          for (const key of priorPending) {
-            if (nowPending.has(key)) continue;
-            const [ns, requestedRole] = key.split("::");
-            // Look up the granted_by on the now-active grant. Best
-            // effort — if listGrants fails or we're not allowed,
-            // surface a generic toast.
-            try {
-              const r = await listGrants({ org: effectiveOrg, namespace: ns });
-              const me = w.subject || "";
-              const my = (r.rows || []).find((row) => row.subject === me);
-              if (my && my.status === "active" && !my.pending_role) {
-                toast(`${my.granted_by} approved your ${requestedRole} request on ${ns}`, "ok");
+        // A request gone from the waiting list since the last visit was decided, and the
+        // membership list says what is left: no row after a rejected or withdrawn request that
+        // had no grant beside it, the requester's own row after a rejected or withdrawn
+        // elevation, and an admin's grant at the role asked for or more after an approval. An
+        // admin's grant below it is an approval at a lower role, or a role an admin set while
+        // the request waited before it was rejected or withdrawn: the line says only where the
+        // person stands. Without that list, or with the waiting list unreadable, nothing is
+        // decided, and the list is kept.
+        const waitingNow = membershipRead ? readWaiting(PENDING_KEY) : null;
+        if (waitingNow) {
+          try {
+            const { waiting, ended } = settleWaiting(waitingBefore, waitingNow, mine);
+            // Written before the granters are read: a join, withdraw or leave made meanwhile
+            // edits this list, and a later write would undo it.
+            localStorage.setItem(PENDING_KEY, JSON.stringify(waiting));
+            const me = w.subject || "";
+            for (const { namespace: ns, asked } of ended) {
+              const row = mine.find((m) => m.namespace === ns && m.status !== "pending" && !m.pending_role);
+              // A token's claim, a row platform reach added (`reachedNamespaces`) and the
+              // creator's grant a client token inherits (`inherited`) are no grant of its own.
+              if (!row || row.role === "jwt" || row.inherited) continue;
+              // The row's granter, which only grants.list names, on any page `allGrants` reads
+              // (up to `GRANTS_READ` grants) and under any of the person's spellings, as the gate
+              // matches them; unread, an approval is announced without it and a grant below the
+              // request says nothing.
+              const grants = await allGrants({ org: effectiveOrg, namespace: ns }).catch(() => null);
+              const spellings = grants ? mySpellings(me, grants.rows) : [];
+              const granter = grants?.rows.find((g) => namesMe(g, spellings))?.granted_by ?? "";
+              if (spellings.includes(granter.toLowerCase())) continue;
+              const word = (role: string) => roleWord(row.kind, role);
+              if (RANK[row.role] >= RANK[asked as MinRole]) {
+                toast(
+                  granter
+                    ? `${granter} approved your ${word(asked)} request on ${ns}`
+                    : `Your ${word(asked)} request on ${ns} was approved`,
+                  "ok",
+                );
+              } else if (granter) {
+                toast(
+                  `Your ${word(asked)} request on ${ns} is no longer waiting: you're a ${word(row.role)} there`,
+                  "info",
+                );
               }
-            } catch {
-              toast(`Your ${requestedRole} request on ${ns} was approved`, "ok");
             }
+          } catch {
+            /* notification check is best-effort */
           }
-          localStorage.setItem(PENDING_KEY, JSON.stringify(Array.from(nowPending)));
-        } catch {
-          /* notification check is best-effort */
         }
       } catch (e) {
         // Still unavailable after whoami's retries: the toast says so, and the token stays
@@ -684,7 +718,7 @@ export default function App() {
           panel and its chunk, so it is live from the first paint and never inert. */}
       <p id="loom-assistant-status" role="status" aria-live="polite" aria-atomic="true" className="sr-only" />
 
-      {inspectedKey && inspectorIdentity && !denied && (
+      {inspecting && inspectedKey && inspectorIdentity && (
         <Suspense fallback={null}>
           <MemoryInspector
             identity={inspectorIdentity}
@@ -718,7 +752,7 @@ export default function App() {
   );
 }
 
-function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view"] }) {
+export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view"] }) {
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   const mine = useStore((s) => s.myNamespaces);
   const denied = useStore((s) => s.deniedNamespace);
@@ -733,6 +767,9 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
   if (needsMemoryNamespace(view) && view !== "knowledge" && !isMemoryNamespace(namespace, mine)) {
     return <MemoryScopeMissing view={view} />;
   }
+  // A view that reads only the picked namespace, of any kind, has nothing to ask without one:
+  // each of its ops requires a namespace, and a blank one is refused.
+  if (!namespace && needsNamespace(view)) return <MemoryScopeMissing view={view} />;
   switch (view) {
     case "memories":
       return <Recent />;

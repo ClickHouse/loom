@@ -209,7 +209,7 @@ class MemoryDefinitionsDisputesOutput(BaseModel):
     # it was read.
     skipped: int
     # Definitions exist that were not reached: more than `memory_shared_definitions_max`
-    # of them, or names past the request's bound.
+    # of them, names past the request's bound, or one whose names row was gone when read.
     capped: bool
     # Folded names two or more compared definitions hold whose text was not read (the
     # request's text bound); a call with `term` set to one reads it when its definitions

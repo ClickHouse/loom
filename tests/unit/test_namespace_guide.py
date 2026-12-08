@@ -320,6 +320,45 @@ def _hidden(monkeypatch: pytest.MonkeyPatch, names: set[str] | None) -> None:
     monkeypatch.setattr("server.identity.app.namespace._restricted_names", _names)
 
 
+def test_browse_shows_no_guide_of_a_repository_its_config_restricts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Browse shows no guide of a repository its config restricts, to its members too, as
+    for a row the directory restricts, and shows none while the directory cannot be read."""
+    import server.auth.directory as directory_mod
+    from server.identity.api.models import NamespaceBrowseInput
+    from server.identity.app import namespace as ns_app
+
+    unread = False
+
+    class _Directory:
+        def restricted_code_namespaces(self, org: str) -> set[str]:
+            return {"code-private"}
+
+        async def restricted_set(self, org: str) -> frozenset[str]:
+            if unread:
+                raise directory_mod.ClassificationUnavailable(org)
+            return frozenset()
+
+    async def _standing(org: str, subject: str) -> dict[str, tuple[str, str]]:
+        return {"code-private": ("member", "viewer")}
+
+    ch = _browse_ch().install(monkeypatch, "server.identity.app.namespace")
+    monkeypatch.setattr(directory_mod, "directory", _Directory)
+    monkeypatch.setattr(ns_app, "resolve_subject", lambda _: "alice")
+    monkeypatch.setattr(ns_app, "_my_standing", _standing)
+
+    def guides() -> dict[str, tuple[int, str]]:
+        out = asyncio.run(ns_app.handle_namespace_browse(NamespaceBrowseInput(org="o")))
+        return {r.namespace: (r.guide_revision, r.guide_summary) for r in out.rows}
+
+    assert guides() == {"billing": (3, "per-account plans"), "code-private": (0, "")}
+    browse = ch.statements("FROM (SELECT * FROM loom.namespaces FINAL)")[0]
+    assert browse.params["config_restricted"] == ["code-private"]
+    unread = True
+    assert guides() == {"billing": (0, ""), "code-private": (0, "")}
+
+
 def test_browse_shows_no_guide_on_a_restricted_row(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.identity.api.models import NamespaceBrowseInput
     from server.identity.app.namespace import handle_namespace_browse

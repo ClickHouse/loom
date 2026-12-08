@@ -1,8 +1,12 @@
 """The tenancy check: a cell serves only the orgs it holds (docs/architecture/cells.md,
 "The tenancy check and placement").
 
-With `LOOM_CELL` unset nothing here runs. With it set, the transports call `ensure_held`
-for the org a verified call acts in, before anything is written:
+The transports call `acted_for_and_held` for the org a verified call acts in, before
+anything is written: it checks the subject the token acts for (`authz.check_acted_for`) on
+every deployment, then the cell (`ensure_held`, which passes every org with `LOOM_CELL`
+unset). Only callers with no verified principal (the sign-ups, the agent claim, JIT
+sign-in, the CLI) call `ensure_held` alone, and `authz._check_restricted`, which runs after
+the gate's acted-for check. With `LOOM_CELL` set, `ensure_held` decides:
 
 - a principal that may not act in the org (a token of another org) is refused first,
   as the gate would refuse it, so it records, places and learns nothing;
@@ -122,6 +126,30 @@ def scoped_to(auth: AuthorizationClaims | None, org: str) -> bool:
     return not auth.has_role(Role.PLATFORM_ADMIN)
 
 
+async def acted_for_and_held(
+    org: str | None, auth: AuthorizationClaims | None, *, principal: bool = True
+) -> None:
+    """The op gate's order for a call in `org`: the subject `auth` acts for
+    (`authz.check_acted_for`), then this cell's check (`ensure_held`), so a refused subject
+    learns nothing of where the org is placed, and places or records nothing for it.
+    `principal=False` checks the cell with no principal, as for a sign-up: the org is
+    recorded or refused, never placed."""
+    from server.auth.authz import check_acted_for
+
+    await check_acted_for(auth, org)
+    await ensure_held(org, auth if principal else None)
+
+
+def refused_because(e: PermissionError) -> str:
+    """Why `acted_for_and_held` refused, for the caller, read from the refusal's kind
+    rather than its text."""
+    from server.auth.authz import ActedForRefused
+
+    if isinstance(e, ActedForRefused):
+        return "the subject this token acts for is refused there"
+    return "the token is for another org"
+
+
 async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None:
     """Pass when this cell holds `org`, recording or placing it as the mode allows.
     Raise `PermissionError` (403) first for a principal that may not act in the org,
@@ -215,12 +243,24 @@ _ANSWERED = {
 }
 
 
+async def records_new_orgs() -> bool:
+    """Whether `ensure_held` records a new org here: the cell is in `recording` and its
+    directory answers that it is `attaching`."""
+    return cell.mode() == "recording" and not await _why_not_attaching()
+
+
+async def _why_not_attaching() -> str:
+    """Why the directory does not answer that this cell is `attaching`, or ""."""
+    answer = await cell_router.directory_answer()
+    if answer == cell_router.ATTACHING:
+        return ""
+    missing = cell_router.unset()
+    return f"{', '.join(missing)} unset" if missing else _ANSWERED[answer]
+
+
 async def _require_attaching(org: str) -> None:
     """Refuse (503) a new org's recording unless the directory answers `attaching`."""
-    answer = await cell_router.directory_answer()
-    if answer != cell_router.ATTACHING:
-        missing = cell_router.unset()
-        why = f"{', '.join(missing)} unset" if missing else _ANSWERED[answer]
+    if why := await _why_not_attaching():
         raise BackendUnavailableError(
             f"org {org!r} is new to this cell, which records new orgs only while the "
             f"directory answers that it is attaching ({why})",

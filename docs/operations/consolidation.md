@@ -99,11 +99,12 @@ vector search once the worker's full orphan pass finds them
 
 ## From the dashboard, the API or the SDK
 
-A platform admin's own token runs the same export and import on the servers, on a
-deployment with auth on: **Deployment → Instance transfers** in the dashboard, the
-`instance.*` operations, or the Python SDK's `agent.instance`. Each request is a
-transfer the `instance_transfers` worker runs, one at a time, as the admin who asked for
-it:
+A token that wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)) runs
+the same export and import on the servers, on a deployment with auth on: **Deployment →
+Instance transfers** in the dashboard, the `instance.*` operations, or the Python SDK's
+`agent.instance`. Each request is a transfer the `instance_transfers` worker runs, one at
+a time, as the admin who asked for it:
 
 1. **Export** (`instance.export` with `orgs` and, optionally, `namespaces`): the worker
    writes the bundle and stores its tar in the deployment's ClickHouse, in 4 MiB parts,
@@ -270,6 +271,10 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   differs: land its namespace as a created one, which keeps it. The reason recorded for
   an expiry is not carried. Admission may decline a memory (a pinned peer, or a
   restatement it folds into a row): the receipt counts it as `memories_not_admitted`.
+  A memory whose key a
+  [required regression suite](../architecture/regression-suites.md#a-batch-write) of the
+  target covers is not written until the suite holds passing results for its text: the
+  receipt counts it apart, as `memories_checks_required`.
   Under the Postgres authority a `memory.bulk_set` call that commits but whose
   publication to ClickHouse is owed is left to the delivery worker, and the run goes on:
   the receipt counts its entries as `memories_publication_pending`, as admission's

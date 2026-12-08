@@ -1062,6 +1062,7 @@ jobs:
           tests/integration/test_suite_results.py
           tests/integration/test_proposal_checks_state.py
           tests/integration/test_proposal_checks_requirement.py
+          tests/integration/test_proposal_triage_set.py
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
       # with the builders. ~10 s; a rejection here is a statement that would
@@ -1204,8 +1205,10 @@ jobs:
           tests/integration/test_read_receipts.py
           tests/integration/test_stewardship.py
           tests/integration/test_proposal_checks_requirement.py
+          tests/integration/test_proposal_triage_set.py
           tests/integration/test_documented_pending_edit_count.py
           tests/integration/test_required_suite_write_gate.py
+          tests/integration/test_required_suite_batches.py
           tests/integration/test_memory_by_id.py
           tests/integration/test_memory_bulk.py
           tests/integration/test_memory_pin.py

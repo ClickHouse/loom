@@ -238,7 +238,9 @@ class PreconditionFailedError(LoomServerError):
     correction that is not open, a closed one's `result` beside it: open the same inputs
     again for the next attempt. A checkpoint also answers it with `reason:
     "stage_differs"` when the stage's name is stored with other content: record the
-    stage under another name."""
+    stage under another name. `namespace.join` answers it with `reason: "no_admin"` for
+    a request on a restricted namespace with no admin, which nobody could approve: ask
+    again once the namespace has an admin."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -519,8 +521,13 @@ class GrantWouldDowngradeError(LoomServerError):
 
 
 class GrantBusyError(LoomServerError):
-    """503 — another change to the same grant held it past the wait. Retry
-    after `retry_after_s`."""
+    """503 — the call lost a race on a row it changes: another change held the grant,
+    account or bot past the wait, changed it after the call read it, or moved the bot to
+    another org; send it again.
+
+    The call did not make the change the race was over. Retry after `retry_after_s`: an
+    admin route (`/v1/admin/bots.*`, `/v1/admin/sso.*`) sent again as it was reads the row
+    afresh and admits the org it is in then; an op is resent as its idempotency allows."""
 
     code = "GRANT_BUSY"
     status_code = 503

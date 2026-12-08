@@ -41,6 +41,15 @@ IDENTITY_KEYS: frozenset[str] = frozenset(
     {"org", "namespace", "agent", "user_id", "session_id", "run_id"}
 )
 
+
+def asks_namespace(op_name: str) -> bool:
+    """Whether MCP asks a call of `op_name` for its `namespace` instead of filling it: a
+    tracker op's names a tracker index, which no default fills (a code op's comes from the
+    connection's code scope or the code plane). The listed schema, `loom_op` help, the
+    validation feedback and the defaults fill read it."""
+    return op_name.startswith("tracker.")
+
+
 # difflib ratio at or above which an unknown key is read as a misspelling of
 # a field ("namepsace" → "namespace", "tag" → "tags", "memory_keys" →
 # "memory_key"). Below it the key is reported without a suggestion.
