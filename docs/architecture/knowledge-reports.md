@@ -280,6 +280,14 @@ which is checked before the target is read, a stale `expected_version` is a 409 
 missing report a 404. This `reason` is not the op's `reason` field, which holds the
 maintainer's words.
 
+An accepted [correction plan](corrections.md#reports) resolves each report it names
+through this same update, as the reviewer who accepted it: a report about a memory row
+on the revision the plan's item published, and a report with no target by a reference to
+the row the plan added. Every rule above applies, so a resolution the rules refuse leaves
+the report open and the plan's line holds the refusal's code. A report someone resolved
+or dismissed meanwhile is left as it is. A plan resolves no report on a document: such a
+report is resolved or dismissed here, by a maintainer.
+
 Whether a resolve needs a revision or a reference is known only once the report is read,
 so these rules run under the report's claim, after the report is read and
 `expected_version` is checked. A resolve of a report id the namespace does not hold is a
@@ -450,7 +458,9 @@ sharing the database has a schema below the migration that adds the table, or no
 heartbeat can be read, submit, update and evidence answer 503
 (`every_replica_stores_reports` in `server/knowledge/app/reports.py`), as knowledge gaps
 do ([rolling upgrades](rolling-upgrades.md)). Before a rollback, the
-operator deletes the table's rows, and again after the first older replica serves.
+operator deletes the table's rows, and again once every process of this build has
+exited and the send bound has passed since the last one exited (`send_bound_s` in
+`server/core/rmt_carry.py`, 80 s by default).
 
 The list's person filters and the fields below store nothing, so they need no gate. A
 replica one release behind ignores `assigned_to_me` and `filed_by_me` and names them in

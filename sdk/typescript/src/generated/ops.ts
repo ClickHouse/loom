@@ -483,6 +483,7 @@ export interface UseGuidance {
   review: "human" | "process" | "stale" | "none" | "unknown";
   freshness: GuidanceFreshness;
   dispute: "unresolved" | "none" | "unknown";
+  definition_dispute?: DefinitionDisputeDetail | null;
 }
 
 export interface GuidanceLifecycle {
@@ -494,6 +495,25 @@ export interface GuidanceLifecycle {
 export interface GuidanceFreshness {
   source: "unchanged" | "changed" | "missing" | "not_applicable" | "unknown";
   code: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "not_applicable" | "unknown";
+}
+
+export interface DefinitionDisputeDetail {
+  state: "suspected" | "alternatives" | "allowed";
+  names: string[];
+  applies_to: Record<string, string>;
+  others: OtherClaim[];
+  incomplete: boolean;
+}
+
+export interface OtherClaim {
+  memory_key: string;
+  memory_id: string;
+  version: number;
+  content_sha256: string;
+  actor: string;
+  term: string;
+  applies_to: Record<string, string>;
+  body: string | null;
 }
 
 export interface CodeEdgeWire {
@@ -2240,6 +2260,7 @@ export interface AllowlistRow {
   allowed_at: string; // date-time
   allowed_by: string;
   reason: string;
+  bound?: boolean;
 }
 
 export interface ConflictsAllowlistListOutput {
@@ -4154,6 +4175,8 @@ export interface Correction {
   applied_items?: number;
   /** What an accept did with each item it reached; empty while nobody accepted the plan. */
   outcomes?: CorrectionOutcome[];
+  /** What the last accept did with each report the plan resolves; empty while nobody accepted the plan. The plan is applied once each is resolved or dismissed. */
+  reports?: CorrectionReportLine[];
   /** The sum of the stages' cost.usd. */
   cost_usd?: number;
   limits: CorrectionLimits;
@@ -4289,6 +4312,18 @@ export interface CorrectionOutcome {
   under_test?: boolean;
 }
 
+export interface CorrectionReportLine {
+  report_id: string;
+  /** resolved: the report is resolved on `resolution_revision`. dismissed: someone dismissed it. open: `reason` holds it; a repeat of the accept tries again. */
+  state: "resolved" | "dismissed" | "open";
+  /** resolved: the revision the report is resolved on, as decimal text. */
+  resolution_revision?: string;
+  /** open: item_refused (an item that lists the report is not applied), under_test (the procedure revision is not accepted yet), revision_replaced (the procedure ser */
+  reason?: string;
+  /** open, item_refused: the item not applied. */
+  item?: string;
+}
+
 export interface CorrectionLimits {
   /** Stages the host may record. */
   max_stages?: number;
@@ -4363,6 +4398,8 @@ export interface KnowledgeCorrectionsApplyOutput {
   correction: Correction;
   /** Each item's outcome, as the correction holds it. */
   outcomes?: CorrectionOutcome[];
+  /** One line for each report the plan resolves, as this call left it. */
+  reports?: CorrectionReportLine[];
 }
 
 export interface KnowledgeCorrectionsCancelInput {
@@ -5234,6 +5271,8 @@ export interface KnowledgeQueryHistoryAddInput {
   password: string;
   databases: string[];
   cluster?: string;
+  /** Whether the source's query log is read to draft definitions; false registers the source for schema checks only. Default true. */
+  query_log?: boolean;
 }
 
 export interface KnowledgeQueryHistoryAddOutput {
@@ -5246,6 +5285,7 @@ export interface KnowledgeQueryHistoryAddOutput {
   user: string;
   databases: string[];
   cluster?: string;
+  query_log?: boolean;
   created_at: string; // date-time
 }
 
@@ -5460,6 +5500,41 @@ export interface KnowledgeRestoreOutput {
   revision?: number | null;
   chunks_restored?: number;
   original?: "kept" | "gone" | "none";
+}
+
+export interface SchemaCheckObject {
+  database: string;
+  table: string;
+  column: string;
+  type?: string;
+}
+
+export interface KnowledgeSchemaChecksSetInput {
+  org: string;
+  namespace: string;
+  target_kind: "memory" | "document";
+  target_key: string;
+  agent?: string;
+  if_match_sha256?: string | null;
+  source?: string;
+  objects: SchemaCheckObject[];
+}
+
+export interface SchemaCheckItem {
+  target_kind: "memory" | "document";
+  target_key: string;
+  agent?: string;
+  source: string;
+  objects: SchemaCheckObject[];
+  definition_id: string;
+  defined_by: string;
+  defined_at: string; // date-time
+  of_current_content: boolean;
+}
+
+export interface KnowledgeSchemaChecksSetOutput {
+  changed: boolean;
+  item?: SchemaCheckItem | null;
 }
 
 export interface LiveSourceRef {
@@ -6855,11 +6930,23 @@ export interface MemorySetPeer {
   similarity?: number;
 }
 
+export interface ChecksHeld {
+  memory_key: string;
+  suite: string;
+  revision: number;
+  state?: string;
+  passed?: number | null;
+  failed?: number | null;
+  unavailable?: number | null;
+  content_sha256?: string;
+}
+
 export interface MemoryBulkSetOutput {
   written: BulkSetResult[];
   skipped_pinned?: string[];
   skipped_locked?: string[];
   skipped_blacklisted?: string[];
+  skipped_checks_required?: ChecksHeld[];
   merged?: string[];
   value_updates_linked?: number;
   rejected_pinned?: string[];
@@ -7547,6 +7634,7 @@ export interface MemoryConsolidateOutput {
   clusters_found?: number;
   clusters_failed?: number;
   clusters_refused_lossy?: number;
+  clusters_checks_required?: number;
   skipped_in_flight?: number;
   tokens_in?: number;
   tokens_out?: number;
@@ -8398,8 +8486,9 @@ export interface MemoryImportResult {
   index: number;
   key: string;
   outcome: "written" | "held" | "skipped" | "refused";
-  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
+  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
   held_by?: string;
+  content_sha256?: string;
   note?: "" | "category_unregistered" | "category_refused" | "category_not_linked" | "category_rescinded";
 }
 
@@ -13720,6 +13809,7 @@ export type OpName =
   | "knowledge.reports.submit"
   | "knowledge.reports.update"
   | "knowledge.restore"
+  | "knowledge.schema_checks.set"
   | "knowledge.search"
   | "knowledge.source.add"
   | "knowledge.source.check"
@@ -14171,6 +14261,7 @@ export interface OpMap {
   "knowledge.reports.submit": { input: KnowledgeReportsSubmitInput; output: KnowledgeReportsSubmitOutput };
   "knowledge.reports.update": { input: KnowledgeReportsUpdateInput; output: KnowledgeReportsUpdateOutput };
   "knowledge.restore": { input: KnowledgeRestoreInput; output: KnowledgeRestoreOutput };
+  "knowledge.schema_checks.set": { input: KnowledgeSchemaChecksSetInput; output: KnowledgeSchemaChecksSetOutput };
   "knowledge.search": { input: KnowledgeSearchInput; output: KnowledgeSearchOutput };
   "knowledge.source.add": { input: KnowledgeSourceAddInput; output: KnowledgeSourceAddOutput };
   "knowledge.source.check": { input: KnowledgeSourceCheckInput; output: KnowledgeSourceCheckOutput };
@@ -14622,6 +14713,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.reports.submit", group: "knowledge", method: "reportsSubmit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.reports.update", group: "knowledge", method: "reportsUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, clientTimeoutMs: 300000 },
+  { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
@@ -14896,4 +14988,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 448;
+export const GENERATED_OP_COUNT = 449;

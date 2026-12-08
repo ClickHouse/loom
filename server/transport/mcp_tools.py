@@ -229,7 +229,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "default": False,
                         "description": (
                             "Append a `why:` note per memory hit: the ranking terms that "
-                            "placed it and the server's provenance note."
+                            "placed it and its provenance note."
                         ),
                     },
                     "live": {
@@ -723,9 +723,7 @@ async def _tools_descriptor(
             )
         input_schema = _strip_blob_fields_from_knowledge(
             op.name,
-            _strip_org_from_input_schema(
-                _shape_schema(model_schema(op.input_model)),
-            ),
+            _strip_org_from_input_schema(_shape_schema(model_schema(op.input_model)), op.name),
         )
         if op.name == "code.read":
             for choice in input_schema["properties"]["ranges"]["anyOf"]:

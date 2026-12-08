@@ -443,7 +443,7 @@
           },
           "explain": {
             "type": "boolean",
-            "description": "Append a `why:` note per memory hit: the ranking terms that placed it and the server's provenance note."
+            "description": "Append a `why:` note per memory hit: the ranking terms that placed it and its provenance note."
           },
           "live": {
             "type": "boolean",

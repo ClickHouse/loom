@@ -106,6 +106,7 @@ async def refresh_parked(
     current = await outcome(task, settings.memory_term_leg_wait_ms / 1000)
     values = {h.memory_key: h.content_excerpt for h in current.hits}
     versions = {h.memory_key: h._row_version for h in current.hits}
+    hashes = {h.memory_key: h._claim_sha256 for h in current.hits}
     refreshed: list[_MemorySearchHit | None] = []
     for h in hits:
         if not h.governed:
@@ -125,6 +126,7 @@ async def refresh_parked(
         text = values[h.memory_key]
         h.content_excerpt = text if whole else build_excerpt(text, memory_key=h.memory_key)
         h._row_version = versions[h.memory_key]  # the copy this page's check read
+        h._claim_sha256 = hashes[h.memory_key]
         refreshed.append(h)
     return refreshed
 
@@ -346,6 +348,7 @@ def _hit(d: SharedDefinition, namespace: str, *, whole: bool = False) -> _Memory
     # The shared copy is the row this hit's text came from, so its receipt names that
     # row's revision and no other row's under the key.
     hit._row_version = d.version
+    hit._claim_sha256 = d.sha256
     note_memory(namespace, d.memory_key, version=d.version, sha256=d.sha256)
     return hit
 

@@ -27,6 +27,7 @@ from server.core.cursors import (
     sent_instant,
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
+from server.core.errors import ChecksRequiredError
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
@@ -1126,6 +1127,19 @@ async def handle_memory_import_curated(
 
         try:
             result = await handle_memory_set(set_input)
+        except ChecksRequiredError as e:
+            # The other sections are still written; this one waits for the suite's results.
+            rows.append(
+                MemoryImportCuratedRow(
+                    memory_key=memory_key,
+                    section_heading=heading,
+                    bytes_written=0,
+                    verdict="rejected_checks_required",
+                    rejection_reason=e.message,
+                )
+            )
+            rejected += 1
+            continue
         except HTTPException as e:
             detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
             code = (detail or {}).get("code") if isinstance(detail, dict) else None

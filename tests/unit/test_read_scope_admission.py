@@ -843,7 +843,7 @@ async def _verdict(rows: list[dict[str, Any]], value: str, user_id: str = "u1") 
         resolved_threshold=0.85,
         resolved_duplicate_threshold=0.9,
         resolved_policy="flag",
-        allowlisted_keys=set(),
+        allowlisted_keys={},
     )
 
 

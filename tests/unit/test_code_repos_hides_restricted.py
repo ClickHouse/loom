@@ -19,8 +19,11 @@ from server.code.app import index_status
 from server.code.app import repos as repos_mod
 from server.operations.base import Role
 from tests.unit.code_fixtures import repo_config
+from tests.unit.join_fake import directory_row, wire_join
 
 ORG = "clickhouse"
+# The listing's real directory read, which the `plane` fixture replaces.
+_DIRECTORY_STATE = repos_mod._repo_directory_state
 
 
 def _cfg(ns: str, classification: str = "standard"):
@@ -234,7 +237,6 @@ async def test_a_restricted_repository_is_listed_exactly_where_the_join_takes_a_
     from server.core.errors import NotFoundError
     from server.identity.api.models import NamespaceJoinInput
     from server.identity.app.namespace_membership import handle_namespace_join
-    from tests.unit.test_join_policy import _row, _wire
 
     _entries, policies = plane
     policies[(ORG, "code-example-private")] = policy
@@ -250,7 +252,9 @@ async def test_a_restricted_repository_is_listed_exactly_where_the_join_takes_a_
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
     listed = "code-example-private" in [r.namespace for r in out.repos]
 
-    ch = _wire(monkeypatch, _row(kind="code", join_policy=policy, classification="standard"))
+    ch = wire_join(
+        monkeypatch, directory_row(kind="code", join_policy=policy, classification="standard")
+    )
     ch.admins = ["ann"]
     try:
         await handle_namespace_join(
@@ -260,6 +264,114 @@ async def test_a_restricted_repository_is_listed_exactly_where_the_join_takes_a_
     except NotFoundError:
         taken = False
     assert listed == taken == (policy == "approval")
+
+
+@pytest.mark.asyncio
+async def test_a_request_under_the_callers_verified_email_is_listed_and_joined_as_theirs(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Read on clickhouse-local: signed in by handle, a person whose request on a restricted
+    `open` repository is stored under their verified email. The listing reads their
+    standing under every spelling (`subject_aliases`) and offers the entry request-only;
+    the join finds the same request, answering that it waits rather than as for an absent
+    name, and a request for more replaces that row under the spelling it is stored
+    under."""
+    from contextlib import nullcontext
+    from datetime import UTC, datetime
+
+    import server.auth.aliases as aliases
+    import server.identity.app.namespace_membership as ns
+    from server.code.api.models_repos import CodeReposInput
+    from server.identity.api.models import NamespaceJoinInput
+    from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    ns_name = "code-example-private"  # restricted by its config
+    _entries, policies = plane
+    ch = KeptCH(
+        tmp_path,
+        ddl("namespaces"),
+        ddl("sso_links"),
+        ddl("namespace_grants"),
+        "INSERT INTO loom.namespaces (org, namespace, kind, join_policy, active, created_at,"
+        f" updated_at) VALUES ('{ORG}', '{ns_name}', 'code', 'open', 1, now(), now())",
+        # Her account, signed in through SSO: its email is verified.
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, active,"
+        f" created_at, updated_at) VALUES ('{ORG}', 'alice', 'alice', 'alice@x.com', 1, now(),"
+        " now())",
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_at,"
+        " granted_by, version, status, pending_since) VALUES"
+        f" ('{ORG}', '{ns_name}', 'ann', 'admin', now(), 'ann', 1, 'active', NULL),"
+        f" ('{ORG}', '{ns_name}', 'alice@x.com', 'viewer', '2026-01-02 03:04:05',"
+        " 'alice@x.com', 1, 'pending', '2026-01-02 03:04:05')",
+    )
+
+    async def _no_mail(*_a: object, **_k: object) -> None:
+        return None
+
+    for target in ("server.core.ch", "server.identity.app.namespace_membership"):
+        monkeypatch.setattr(f"{target}.get_client", lambda: ch)
+    monkeypatch.setattr(repos_mod, "_repo_directory_state", _DIRECTORY_STATE)
+    monkeypatch.setattr(aliases, "_CACHE", {})
+    monkeypatch.setattr(ns, "grant_change", lambda *_a: nullcontext())
+    monkeypatch.setattr(ns, "tell_admins", _no_mail)
+    policies.clear()  # the policies are read from the directory row
+    set_current_auth(
+        AuthInfo(
+            subject="alice",
+            org=ORG,
+            namespaces=("personal",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
+    (entry,) = [r for r in out.repos if r.namespace == ns_name]
+    assert (entry.readable, entry.join_policy, entry.my_status) == (False, "open", "pending")
+
+    asked = await ns.handle_namespace_join(
+        NamespaceJoinInput(org=ORG, namespace=ns_name, role="viewer")
+    )
+    assert (asked.joined, asked.status, asked.requested_role, asked.pending_admins) == (
+        False,
+        "pending",
+        "viewer",
+        ["ann"],
+    )
+    before = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    more = await ns.handle_namespace_join(
+        NamespaceJoinInput(org=ORG, namespace=ns_name, role="admin")
+    )
+    assert (more.status, more.requested_role) == ("pending", "admin")
+    replaced, ann = await ch.query_all("SELECT * FROM loom.namespace_grants FINAL ORDER BY subject")
+    assert replaced.pop("granted_at") >= before and replaced.pop("pending_since") >= before
+    assert replaced.pop("version") > 1 and ann.pop("version") == 1
+    ann.pop("granted_at")  # the seed's now()
+    assert (replaced, ann) == (
+        {
+            "org": ORG,
+            "namespace": ns_name,
+            "subject": "alice@x.com",
+            "role": "admin",
+            "granted_by": "alice@x.com",
+            "revoked_at": None,
+            "status": "pending",
+            "pending_role": None,
+        },
+        {
+            "org": ORG,
+            "namespace": ns_name,
+            "subject": "ann",
+            "role": "admin",
+            "granted_by": "ann",
+            "revoked_at": None,
+            "status": "active",
+            "pending_role": None,
+            "pending_since": None,
+        },
+    )
 
 
 def test_code_repos_is_authorized_at_org_level_not_on_the_default_code_namespace() -> None:

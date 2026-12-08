@@ -45,6 +45,7 @@ async def test_count_active_admins_skips_pending_rows(ch: _Recorder) -> None:
     assert "status = 'active'" in sql and "status = ''" not in sql
 
 
+@pytest.mark.usefixtures("no_directory_ties")
 async def test_leave_refuses_the_last_live_admin(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.core.errors import PreconditionFailedError
     from server.identity.api.models import NamespaceLeaveInput
@@ -58,6 +59,7 @@ async def test_leave_refuses_the_last_live_admin(monkeypatch: pytest.MonkeyPatch
     async def one_admin(*_a: Any, **_k: Any) -> int:
         return 1
 
+    monkeypatch.setattr(grants_repo, "find_any_grant", active)
     monkeypatch.setattr(grants_repo, "find_active_grant", active)
     monkeypatch.setattr(grants_repo, "count_active_admins", one_admin)
     monkeypatch.setattr(namespace, "get_client", lambda: _Recorder())

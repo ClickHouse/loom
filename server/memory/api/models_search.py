@@ -609,6 +609,9 @@ class _MemorySearchHit(BaseModel):
     _row_content_sha256: str = ""
     _guidance_content_sha256: str = ""
     _guidance_head_version: int = 0
+    # The hash of a governed definition's shared copy as the term leg read it, in the
+    # form a definition claim's `content_sha256` takes.
+    _claim_sha256: str = ""
     # The hit's code links in repositories the caller may read, as the search's code
     # annotation read them; None = not read (memory.ask reads them itself then).
     _code_links: list[dict[str, Any]] | None = None

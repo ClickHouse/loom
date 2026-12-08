@@ -916,6 +916,41 @@ async def test_another_task_runs_before_each_head_is_claimed(
     assert len(seen) == 3 and seen == sorted(set(seen)), "a turn before each head"
 
 
+async def test_another_task_runs_once_per_loop_bound_of_located_names(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The locate folds each row's names on the loop, and gives the loop a turn when the
+    names charged since the last one pass `ON_LOOP_CHARS`. A turn before every row is
+    five hundred waits at the ceiling, each behind every other ready task."""
+    wide = [f"alias {n:02d} " + "x" * 100 for n in range(60)]  # about 0.4 of the bound
+    assert ON_LOOP_CHARS // 3 < len(json.dumps(wide)) < ON_LOOP_CHARS // 2
+    _put(namespace, *((f"definition/{k}", {"term": f"Short {k}", "body": "B"}) for k in "abc"))
+    _put(
+        namespace,
+        *((f"definition/{k}", {"term": f"Wide {k}", "aliases": wide, "body": "B"}) for k in "def"),
+    )
+    turns = [0]
+    done = asyncio.Event()
+
+    async def other() -> None:
+        while not done.is_set():
+            turns[0] += 1
+            await asyncio.sleep(0)
+
+    seen: list[int] = []
+    names = disputes._located_names
+    monkeypatch.setattr(disputes, "_located_names", lambda row: seen.append(turns[0]) or names(row))
+    task = asyncio.create_task(other())
+    try:
+        out = await _read()
+    finally:
+        done.set()
+        await task
+    assert out.compared == 6
+    assert len(set(seen[:5])) == 1, "five rows inside the bound share one turn"
+    assert seen[5] > seen[4], "the row that passes the bound waits a turn"
+
+
 async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
     """The store functions themselves, on a recording client: three reads and no write."""
     heads = [_head("definition/a", THIRTY), _head("definition/b", NINETY)]
