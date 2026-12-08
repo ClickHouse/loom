@@ -161,6 +161,21 @@ async def follow_row_supersessions(
     return FollowOutcome(closed, inserted, unfollowed)
 
 
+async def kept_links(
+    input: Any, pairs: list[tuple[str, str]], *, ch: Any, hops: int = _CHAIN_HOPS
+) -> list[tfr.RowLink]:
+    """The links `follow_row_supersessions` writes for the triples the winners of
+    `pairs` keep (`FollowPlan.links`), planned and merged as it plans and merges them,
+    for a caller that writes links and closes nothing."""
+    canonical_pairs = [(_canonical_id(lo), _canonical_id(wi)) for lo, wi in pairs]
+    followed = [(lo, wi) for lo, wi in canonical_pairs if lo and wi]
+    plans: list[tfr.FollowPlan] = []
+    for i in range(0, len(followed), _FOLLOW_CHUNK):
+        plan, _unread = await _plan_chunk(input, followed[i : i + _FOLLOW_CHUNK], ch=ch, hops=hops)
+        plans.append(plan)
+    return tfr.merge_plans(plans).links
+
+
 class _Held(NamedTuple):
     """A pair still retired behind its winner; `head` is the live end of the
     winner's chain, None when that end is deleted or erased."""

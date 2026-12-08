@@ -2176,7 +2176,6 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      links from it, and that the file runs twice. The mixed-version gate has N-1
      insert a row link and then delete it, and checks that the link enters and then
      leaves the projection.
-
 125. **A list ordered by date** (`order` on `knowledge.list`; no migration): N answers
      `order: "recent"` with the documents newest first by the `dated_at` column of rule
      106, which N's schema holds before N serves, and issues for that order a cursor
@@ -2194,6 +2193,41 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      ignores the field again. `tests/unit/test_knowledge_list_order.py` checks N's side
      and that the two forms N-1 reads refuse a cursor by date; the mixed-version gate
      does not check this rule.
+126. **Row links for what a key link holds** (`loom.entity_triple_rows`,
+     `loom.entity_edge_rows`; no migration): N runs the `graph_relink` worker, which
+     N-1 does not have. A pass visits the namespaces that hold key links
+     (`loom.entity_triple_memories`, `loom.entity_edge_memories`) in order and writes,
+     by inserts only, a row link for each fact a row's memory key names and no link of
+     the row does: at the row's current value when the row holds the fact now, by the
+     judgement both builds apply to a row with no link of its own, and at the empty
+     hash otherwise. For a live row that links a triple only at a value it no longer
+     holds, it writes the link at the current value when the row still holds the
+     triple. For a row retired behind another, it writes the link the follow of a
+     retirement gives the live end of the chain for each triple that row keeps,
+     which N-1's follow does not write. For a live row that links a pair only at a
+     value it no longer holds, it writes the link at the current value when the row
+     stores both entities and its value still names them, as N's revision keeps
+     them and N-1's does not. It writes no link to a facet edge (rule 116): a triple
+     stored only as facet edges is left out of every read of the pass. N-1 reads a
+     link at a row's current value as it reads its own, a link written for a triple
+     by its key's link or for a winner as one the
+     triple plane wrote for the row (`inferred`), and a link at the empty hash as a
+     link to a value the row no longer has, which holds nothing; both builds keep
+     the same triples and pairs open before and after a pass. A relation N-1 carries
+     across a revision while both builds serve, a triple its follow keeps for a
+     winner and a pair its revision leaves at the replaced value have no link at the
+     current value until the worker's next sweep: a sweep is cut into passes of at
+     most 900 seconds a minute apart, and the next sweep starts
+     `graph_relink_interval_s` after one ends (3600 by default). A sweep after the
+     first reads, for the links that take a row's text, the rows whose head was
+     written since the sweep before it began. The gauge
+     `loom.integrity.graph_facts_unlinked` is the number of facts the last pass
+     found unlinked, and reads 0 once a pass finds none. The worker's place is its
+     cursor on its `loom.worker_status` row, so the process that holds the worker
+     lease next resumes it. After a rollback the links stay and N-1 reads them as
+     above. `tests/integration/test_graph_relink.py` checks each kind of link, that a
+     second pass writes nothing and that a stopped pass resumes; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 
