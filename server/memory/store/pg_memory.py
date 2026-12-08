@@ -7,10 +7,11 @@ commit also appends the rows to `loom.memory_revisions`, numbered per namespace 
 namespace's generation, and records what they owe ClickHouse in
 `loom.memory_deliveries`. The transaction is short and does no other I/O.
 
-Lock order inside a commit: the refusal scopes' advisory locks (sorted; shared, except
-a deletion's user scope, which it takes exclusively), then the policy scopes' (sorted,
-shared), then the namespaces' generation rows by (org, scope), then heads by key, then
-deliveries by seq, then the idempotency key's row.
+Lock order inside a commit: the organizations' refusal locks, then the namespaces' and
+the users', sorted (shared, except a deletion's user scope, which it takes exclusively),
+then the policy scopes' advisory locks (sorted, shared), then the namespaces' generation
+rows by (org, scope), then heads by key, then deliveries by seq, then the idempotency
+key's row.
 """
 
 from __future__ import annotations
@@ -688,30 +689,6 @@ async def check_policy(conn: Any, generations: Mapping[tuple[str, str], int]) ->
             raise AdmissionMoved(moved)
 
 
-async def _check_refusals(
-    conn: Any,
-    stored: list[dict[str, Any]],
-    admission: Admission | None,
-    per_scope: Mapping[tuple[str, str], int],
-    *,
-    forgetting: bool,
-) -> None:
-    """Take the refusal locks, then refuse a moved policy, an erased memory (404) and a
-    refused value (422), in that order. Erasures and forgets write what the last two read
-    under those locks, taken exclusively; an erasure that records refusals without them
-    has an open ledger row, which refuses intake (503) meanwhile. So neither read needs
-    the namespace's generation lock."""
-    from server.memory.store import refusals
-
-    await refusals.lock_postgres(conn, stored, forgetting=forgetting)
-    if admission is not None:
-        await check_policy(
-            conn, {s: g for s, g in admission.generations.items() if s not in per_scope}
-        )
-    await _refuse_stale_rows(conn, stored, admission)
-    await refusals.check_postgres(conn, stored)
-
-
 def deleted_decision(row: Mapping[str, Any]) -> bool:
     """A decision row's tombstone, whose record goes once it is visible."""
     return row.get("memory_type") == "decision" and row.get("tombstoned_at") is not None
@@ -778,7 +755,15 @@ async def commit_versions(
         await _bound_lock_waits(conn)
         from server.memory.store import refusals
 
-        await _check_refusals(conn, stored, admission, per_scope, forgetting=refuse_values)
+        await refusals.lock_postgres(conn, stored, forgetting=refuse_values)
+        if admission is not None:
+            await check_policy(
+                conn, {s: g for s, g in admission.generations.items() if s not in per_scope}
+            )
+        # Before the generation lock: erasures and forgets write what these read under the
+        # refusal locks (storage-authority.md, commit lock order).
+        await _refuse_stale_rows(conn, stored, admission)
+        await refusals.check_postgres(conn, stored)
         bumped = await conn.fetch(
             _BUMP, [s[0] for s in scopes], [s[1] for s in scopes], [per_scope[s] for s in scopes]
         )

@@ -1195,10 +1195,10 @@ async def _forget(row: dict[str, Any]) -> None:
 async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_waits_for_it(
     call: Any, pg_conn: Any, pg_authority: str, org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A commit waiting for its namespace's generation row has already read the refusal
-    policy, so commits to the namespace queue behind each other without that read. A
-    forget of the value waits for the commit, so the check cannot miss it, and a later
-    commit of the value is refused."""
+    """A commit waiting for its namespace's generation row has already read the erasure
+    evidence and the refusal policy, so commits to the namespace queue behind each other
+    without those reads. A forget of the value waits for the commit, so the check cannot
+    miss it, and a later commit of the value is refused."""
     import asyncpg
 
     from server.core import pg

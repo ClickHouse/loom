@@ -400,22 +400,22 @@ sequenceDiagram
    held ([a required suite](regression-suites.md#every-write-of-a-memory-row)); a commit
    of tombstones, rejections or proposals reads nothing. Then one transaction
    (`pg_memory.commit_versions`), locks taken in one order
-   (the refusal scopes' advisory locks, sorted; shared, except a deletion's user scope,
-   which it takes exclusively; then the policy scopes', sorted and shared; then
-   generation rows by `(org, scope)`; then heads by key; then deliveries by seq), each
-   lock waited for at most `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`:
+   (the organization's refusal lock, then the namespace's and the users', sorted;
+   shared, except a deletion's user scope, which it takes exclusively; then the policy
+   scopes' advisory locks, sorted and shared; then generation rows by `(org, scope)`;
+   then heads by key; then deliveries by seq), each lock waited for at most
+   `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`:
    - the policy scopes are held shared to the commit (a blacklist or access change
      takes them exclusively, after the commits holding them and before the ones queued
      behind it), then their generations are read, in a statement of their own, and
      compared: a change since the capture sends the write back to its check;
    - before the namespace generation is taken, which every commit to the namespace
-     queues on, a row of a memory erased since its read answers 404
-     ([erasure](#erasure)), then a value a deletion refused answers 422 `forgotten`,
-     before any check made under the generation lock. Neither read needs that lock:
-     erasures and forgets write what these reads see under the refusal locks, taken
-     exclusively, so they wait for this commit; an erasure that records refusals
-     without those locks has an open ledger row, and the refusal check answers 503
-     while it is open;
+     queues on: a row of a memory erased since its read answers 404
+     ([erasure](#erasure)), then a value a deletion refused answers 422 `forgotten`.
+     Neither read needs that lock: erasures and forgets write what these reads see under
+     the refusal locks, taken exclusively, so they wait for this commit; an erasure that
+     records refusals without those locks has an open ledger row, and the refusal check
+     answers 503 while it is open;
    - the namespace generation is advanced by the number of rows, which locks it; when
      it had moved past the captured one, the rows committed in the gap are read in
      this transaction and the admission's gap check runs on them
@@ -811,10 +811,12 @@ retry after that is a new request.
 
 The first step that erases is `pg_memory.delete` (`server/erasure/store/steps_pg.py`);
 a namespace erasure only stops the namespace's document sources before it. In one
-transaction `pg_memory.delete` advances every affected namespace's generation (which
-locks it, so the scope's commits wait, and a verdict in flight that links a memory it
-removed is reached again), moves the audit rows ClickHouse does not have yet to
-`loom.audit_outbox`, deletes the scope's revisions (and with them
+transaction `pg_memory.delete` takes the scope's refusal locks exclusively (a commit of
+the scope that has not read the erasure evidence yet waits, then refuses a write of a
+memory it removed, or a verdict in flight that links one), advances every affected
+namespace's generation (which locks it, so the scope's commits wait, and an admission
+that captured the old one checks the gap again), moves the audit rows ClickHouse does
+not have yet to `loom.audit_outbox`, deletes the scope's revisions (and with them
 their deliveries) and heads, and reads the latest lease among the deliveries it removed.
 It then waits until every publisher that held one has stopped: a publisher sends nothing
 past its lease, every insert it sent starts on the server within a transit allowance of

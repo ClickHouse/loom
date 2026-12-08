@@ -2,15 +2,17 @@
 the replay answers, the first step of a saga so nothing is published again from
 what it removes.
 
-The step deletes inside one transaction that holds the scope's generation rows (so
-no commit of the scope lands meanwhile, and a semantic commit whose verdict links a
-memory it removed reads its peers anew: `pg_memory.PeerErased`); a user's scope takes
-the consolidated rows the user's memories fed in their own namespace. It then waits out
-every publisher that may still be sending what it deleted: a publisher stops sending
-when its lease is about to end, an insert it sent before then starts within the
-transit allowance of the lease's end (`pg_lease.leased`), and it runs for at most
-the write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps that follow
-then find every copy that arrives within that bound.
+The step deletes inside one transaction that takes the scope's refusal locks exclusively
+(a commit of the scope that has not read `loom.erased_memories` yet waits, then refuses
+a write of a memory it removed, `pg_memory.MemoryErased`, or a verdict linking one,
+`pg_memory.PeerErased`), then holds the scope's generation rows (no commit of the scope
+lands meanwhile, and an admission that captured the old generation checks the gap
+again); a user's scope takes the consolidated rows the user's memories fed in their own
+namespace. It then waits out every publisher that may still be sending what it deleted:
+a publisher stops sending when its lease is about to end, an insert it sent before then
+starts within the transit allowance of the lease's end (`pg_lease.leased`), and it runs
+for at most the write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps
+that follow then find every copy that arrives within that bound.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
 heads, deliveries, ingestion jobs and dataset catalog rows, and a namespace's source
