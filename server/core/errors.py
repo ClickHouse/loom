@@ -269,8 +269,9 @@ class ChecksRequiredError(LoomServerError):
     succeeds. A token narrowed below the namespace reads `state` as '' and no counts.
     `content_sha256` is '' for a row graded `high` whose value the request did not carry:
     read the row with `memory.get_by_id` for its hash, or, when a restore is refused, the
-    key's newest version with `memory.history`. Resending the write alone changes
-    nothing."""
+    key's newest version with `memory.history`, or, when a namespace rollback is refused,
+    the key's newest version at or before the rollback's instant with `memory.history`
+    (`until`). Resending the write alone changes nothing."""
 
     code = "CHECKS_REQUIRED"
     status_code = 409
@@ -280,6 +281,11 @@ class ChecksRequiredError(LoomServerError):
     # A restore's key holds no live row, so `memory.get_by_id` answers nothing for it.
     LIVE_ROW_READ = "the row with memory.get_by_id"
     DELETED_ROW_READ = "the key's newest version with memory.history"
+    # A rollback holds an earlier version: the live row holds another text and hash.
+    ROLLED_BACK_ROW_READ = (
+        "the key's newest version at or before the rollback's instant with "
+        "memory.history (its `until`)"
+    )
 
     def __init__(self, held: Sequence[Any], *, narrowed: bool = False) -> None:
         super().__init__("")

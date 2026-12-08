@@ -10911,6 +10911,8 @@ export interface NamespaceRollbackOutput {
   truncated?: boolean;
   sample?: Array<Record<string, unknown>>;
   applied_at?: string | null;
+  held?: ChecksHeld[];
+  held_total?: number;
 }
 
 export interface NamespaceSearchCategoriesInput {
