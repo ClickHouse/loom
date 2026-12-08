@@ -93,7 +93,9 @@ def plane(monkeypatch):
 
     async def _state(auth):
         kinds = dict.fromkeys(state["policies"], "code")
-        return state["policies"], kinds, state["standing"], state["roles"], state["maintained"]
+        return repos_mod._DirectoryState(
+            state["policies"], kinds, state["standing"], state["roles"], state["maintained"]
+        )
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     nc.reset()
@@ -170,8 +172,36 @@ async def test_failed_grants_read_fails_open_to_maintained(plane) -> None:
 
 
 @pytest.mark.asyncio
+async def test_directory_state_reads_no_deleted_namespace(monkeypatch) -> None:
+    """A namespace deleted from the directory (`active` false) has no rule and no kind
+    there, as the join and namespace.browse read it: the gate lists it to nobody it
+    refuses, where it offered a join that answers as for an absent name."""
+    import server.code.domain.index.repos as repos
+    import server.core.ch as ch_mod
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    monkeypatch.setattr(repos, "configured_repos", lambda: [_cfg(MASTER), _cfg(BRANCH)])
+    rows = ", ".join(
+        f"('{ORG}', '{ns}', 'code', 'private', 'approval', 0, 'standard', {live}, now(), now())"
+        for ns, live in ((MASTER, 1), (BRANCH, 0))
+    )
+    ch = LocalCH(
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        "INSERT INTO loom.namespaces (org, namespace, kind, visibility, join_policy, "
+        f"requires_approval, classification, active, created_at, updated_at) VALUES {rows}",
+    )
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    state = await repos_mod._repo_directory_state(None)
+    assert (state.policies, state.kinds) == ({(ORG, MASTER): "approval"}, {(ORG, MASTER): "code"})
+    assert state.maintained == set()
+
+
+@pytest.mark.asyncio
 async def test_directory_state_reads_admin_grants_for_all_keys_once(monkeypatch) -> None:
-    """The fourth element is one grouped read over the grants table for every
+    """The maintained set is one grouped read over the grants table for every
     configured key: the entries with an active admin, whoever holds it."""
     import server.code.domain.index.repos as repos
     import server.core.ch as ch_mod

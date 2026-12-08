@@ -123,10 +123,10 @@ def test_the_listing_hands_the_gate_its_grant() -> None:
     # The listing's per-entry loop lives in _code_repo_rows, its gate in _listing_gate
     body = src[src.index("async def _code_repo_rows(") :]
     body = body[: body.index("\nasync def ", 1)]
-    assert "grants_read=maintained is not None" in body
+    assert "_listing_gate(auth, cfg, state)" in body
     gate = src[src.index("async def _listing_gate(") :]
     gate = gate[: gate.index("\ndef ", 1)]
-    assert "**_known_grant_kw(roles, key, grants_read=grants_read)" in gate
+    assert "**_known_grant_kw(state.roles, key, grants_read=state.maintained is not None)" in gate
 
 
 @pytest.mark.parametrize(
@@ -159,11 +159,7 @@ def test_the_listing_gate_names_a_check_it_could_not_run_not_a_refusal(
         listed = await repos._listing_gate(
             caller,
             SimpleNamespace(org="o", namespace="n"),
-            policies={("o", "n"): "approval"},
-            kinds={("o", "n"): "code"},
-            standing={},
-            roles={},
-            grants_read=True,
+            repos._DirectoryState({("o", "n"): "approval"}, {("o", "n"): "code"}, {}, {}, set()),
         )
         return listed, degradations.current()
 

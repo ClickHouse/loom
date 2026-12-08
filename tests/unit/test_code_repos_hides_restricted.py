@@ -75,7 +75,7 @@ def plane(monkeypatch):
     }
 
     async def _state(auth):
-        return policies, dict.fromkeys(policies, "code"), {}, {}, set()
+        return repos_mod._DirectoryState(policies, dict.fromkeys(policies, "code"), {}, {}, set())
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     nc.reset()
@@ -178,7 +178,8 @@ async def test_a_restricted_entry_whose_row_is_not_a_repository_s_is_listed_to_i
     async def _state(auth):
         kinds = dict.fromkeys(policies, "code") | {key: "memory"}
         mine = {key: standing} if standing != "none" else {}
-        return policies, kinds, mine, {key: "viewer"} if mine else {}, set()
+        roles = {key: "viewer"} if mine else {}
+        return repos_mod._DirectoryState(policies, kinds, mine, roles, set())
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     set_current_auth(
@@ -208,7 +209,9 @@ async def test_another_org_sees_nothing(plane, monkeypatch) -> None:
 
     async def _state(auth):
         kinds = dict.fromkeys(keys, "code")
-        return policies, kinds, dict.fromkeys(keys, "member"), dict.fromkeys(keys, "viewer"), set()
+        return repos_mod._DirectoryState(
+            policies, kinds, dict.fromkeys(keys, "member"), dict.fromkeys(keys, "viewer"), set()
+        )
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     set_current_auth(
@@ -315,7 +318,9 @@ async def test_a_refused_entry_stays_listed_to_its_members_and_requesters(
     roles = {key: "viewer"} if standing == "member" else {}
 
     async def _state(auth):
-        return policies, dict.fromkeys(policies, "code"), {key: standing}, roles, set()
+        return repos_mod._DirectoryState(
+            policies, dict.fromkeys(policies, "code"), {key: standing}, roles, set()
+        )
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     set_current_auth(

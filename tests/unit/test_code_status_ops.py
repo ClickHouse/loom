@@ -266,7 +266,7 @@ async def _directory_state(auth: Any) -> Any:
     """The listing's one directory read, giving each entry its rule; one with none read
     is not listed to a caller who may not read it."""
     rules = {("clickhouse", ns): "approval" for ns in ("code-clickhouse", "code-clickhouse-25-8")}
-    return rules, dict.fromkeys(rules, "code"), {}, {}, None
+    return repos._DirectoryState(rules, dict.fromkeys(rules, "code"), {}, {}, None)
 
 
 @pytest.mark.asyncio

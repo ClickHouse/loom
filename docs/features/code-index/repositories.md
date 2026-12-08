@@ -151,9 +151,9 @@ Rules:
   so a copy there of the revoked grant stays when self-service is switched back on:
   revoke it on that branch.
 - `code.repo.add` and `code.repo.set_access` never make a restricted repository `open`
-  (`code.repo.add` sets `approval`); a public row its entry narrows to restricted keeps
-  its rule. Widening a restricted index to standard needs `confirm` equal to the
-  namespace.
+  (`code.repo.add` sets `approval`); a repository registered `open` (the entry's `public`)
+  keeps `open` when its entry later restricts it. Widening a restricted index to standard
+  needs `confirm` equal to the namespace.
 - A private repository's token is stored encrypted with a key derived from
   `LOOM_JWT_SECRET` and never returned. Rotating that secret makes stored tokens
   unusable until a maintainer enters them again.
@@ -242,8 +242,9 @@ A restricted repository is listed (`code.repos`, `namespace.browse`) to a person
 not read it and has no grant or request there, and takes their join as a request, only
 when its rule is `approval` and its directory row is a repository's. `code.repos` also
 lists any repository, whatever its rule, to its members and requesters; to a caller who
-may not read it, it lists none whose directory row is missing or unread. A repository's
-entry restricts it before an ingest pass writes `restricted` to its directory row.
+may not read it, it lists none whose directory row is missing, deleted or unread. A
+repository's entry restricts it before an ingest pass writes `restricted` to its directory
+row.
 
 A `code.repo.set_access` row wins over the configured classification and join policy
 and survives restarts. `code.refresh` (writer) and the admin ops always need a grant.
