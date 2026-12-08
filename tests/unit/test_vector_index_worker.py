@@ -12,8 +12,8 @@ ClickHouse's cache or a recall under the floor called ready, an index vouched fo
 a process below the migration was live, a stale stamp renewed without a catch-up or
 sent through the build's checks again, a build called ready in the room of an index
 that is catching up, a failed build written `building` by a pass with no budget for
-its check, a walk read as one that copied nothing after a pass ended in the middle of
-it, a missing chunk the audit does not copy or
+its check, a walk whose row counts a copied row read as one that copied nothing after
+a pass ended in the middle of it, a missing chunk the audit does not copy or
 count, dead rows left past their bound or past the last address that holds a chunk, a
 count that reads the whole partition in one statement, a recall check that starts at
 its first vector in every pass, one that goes on with another sample than the one it
@@ -824,31 +824,37 @@ async def test_two_builds_that_together_pass_the_cache_share_are_not_both_ready(
     assert "reason" not in ch.state(second).detail
 
 
-async def test_a_stale_index_keeps_its_room_in_the_cache_while_it_catches_up(ch: _CH) -> None:
+@pytest.mark.parametrize("stale", ["a", "b"])
+async def test_a_stale_index_keeps_its_room_in_the_cache_while_it_catches_up(
+    ch: _CH, stale: str
+) -> None:
     """An index that has been ready says `ready` again when its catch-up ends, with no
     cache check. Its graph is the one it had, so the row that says `building` in
-    between still takes its room: a build that failed for that room stays failed."""
-    early, late = (ORG, "a"), (ORG, "b")  # the turns of one pass, in the order of the read
-    ch.add(1, scope=early)
-    ch.method(vi.HNSW, scope=early)
-    ch.settling(scope=early)  # a build at its checks
-    ch.add(7, scope=late)
-    ch.method(vi.HNSW, scope=late)
-    ch.ready(scope=late, age_s=vi.STAMP_FRESH_SECONDS + 1, graph_bytes=700)
-    ch.add(8, scope=late)  # written while nobody vouched
-    ch.cache_bytes, ch.graph_bytes = 1000, {early: 300, late: 700}
+    between still takes its room: a build that failed for that room stays failed,
+    whether its turn comes before the stale index's or after it."""
+    # The turns of one pass come in the order of the read: `a`, then `b`.
+    building, caught_up = (ORG, "b" if stale == "a" else "a"), (ORG, stale)
+    ch.add(1, scope=building)
+    ch.method(vi.HNSW, scope=building)
+    ch.settling(scope=building)  # a build at its checks
+    ch.add(7, scope=caught_up)
+    ch.method(vi.HNSW, scope=caught_up)
+    ch.ready(scope=caught_up, age_s=vi.STAMP_FRESH_SECONDS + 1, graph_bytes=700)
+    ch.add(8, scope=caught_up)  # written while nobody vouched
+    ch.cache_bytes, ch.graph_bytes = 1000, {building: 300, caught_up: 700}
 
     await build.run_once()
-    assert (ch.state(early).build, ch.state(late).build) == (vi.FAILED, vi.BUILDING)
-    assert set(_doc(8)) <= set(ch.index[late])
+    assert (ch.state(building).build, ch.state(caught_up).build) == (vi.FAILED, vi.BUILDING)
+    assert ch.state(building).detail["graph_bytes"] == 1000
+    assert set(_doc(8)) <= set(ch.index[caught_up])
     for _ in range(3):
         ch.elapse(60)
         await build.run_once()
-        assert (ch.state(early).build, ch.state(late).build) == (vi.FAILED, vi.READY)
-        assert ch.state(early).detail["graph_bytes"] == 1000
+        assert (ch.state(building).build, ch.state(caught_up).build) == (vi.FAILED, vi.READY)
+        assert ch.state(building).detail["graph_bytes"] == 1000
 
-    assert vi.READY not in _written_of(ch, "a")
-    assert _written_of(ch, "b")[:3] == [vi.BUILDING, vi.BUILDING, vi.READY]
+    assert vi.READY not in _written_of(ch, building[1])
+    assert _written_of(ch, caught_up[1])[:3] == [vi.BUILDING, vi.BUILDING, vi.READY]
 
 
 async def test_an_index_being_built_again_takes_no_room_in_the_cache(ch: _CH) -> None:

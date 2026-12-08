@@ -341,8 +341,10 @@ async def _build(turn: _Turn) -> str:
         if done is None:
             return "waiting"
         if done and turn.copied != d.get(_WALK_FROM):
-            # A walk that copied something, in this pass or in the ones it resumed
-            # from, is walked again; so is one whose row holds no start count.
+            # A walk whose count of copied rows moved, in this pass or in the row it
+            # resumed from, is walked again; so is one whose row holds no start count.
+            # A fill's rows reach the row with its next write: a pass that ended
+            # before that write left them uncounted.
             turn.restart_walk()
             done = False
         if not done:

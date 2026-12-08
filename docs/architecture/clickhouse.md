@@ -866,11 +866,13 @@ process runs the next pass:
    namespace again and copy what a write left out, until one walk copies nothing. The
    `build` row holds the copied count a walk began with, so whether a walk copied rows
    is read from the row: a walk that a pass's budget cut, or that a pass ended in the
-   middle of, goes on from its cursor in the next pass, and one that copied rows in
-   any of its passes is followed by another from the first address. The
-   walk also counts the index: for each batch of addresses the rows, the distinct keys
-   and the dead rows, and after the last address that holds a chunk every row that
-   follows. No statement counts a whole partition.
+   middle of, goes on from its cursor in the next pass, and one whose row counts a
+   copied row is followed by another from the first address. A fill's rows are added
+   to the row at its next write, so the rows of a fill whose pass ended before that
+   write are not counted: a walk whose every fill ended so reads as one that copied
+   nothing. The walk also counts the index: for each batch of addresses the rows, the
+   distinct keys and the dead rows, and after the last address that holds a chunk
+   every row that follows. No statement counts a whole partition.
 5. Wait for ClickHouse's merges to build the graphs. Each pass reads the partition's
    active parts from `system.parts` and computes the rescoring estimate, the rows a
    candidate read fetches at full precision: at most 2,560 from a part that holds a
@@ -986,8 +988,9 @@ statement at its class deadline.
 **The audit.** Once an hour a ready index is compared with `chunks`. Live chunks with
 no index row are copied at once and counted in the row's `detail` (`missing`): the
 count should be zero, and the audit bounds any hole to an hour. The count is of every
-row copied since the audit before it, so it holds what the catch-up of an index whose
-stamp went stale copied in the walks before the one that found nothing. Dead rows, index rows
+row the `build` row counted since the audit before it (step 4), so it holds what the
+catch-up of an index whose stamp went stale copied in the walks before the one that
+found nothing. Dead rows, index rows
 whose chunk is no longer live, are counted (`dead`); the index is built again when they
 pass 20% of the partition, or when any exists and the build has been ready for seven
 days. A vector of a ready index therefore leaves the table within seven days of its
