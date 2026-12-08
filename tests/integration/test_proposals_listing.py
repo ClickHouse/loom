@@ -4,7 +4,6 @@ the queue the listing and its page start from."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Callable
 from typing import Any
@@ -25,8 +24,9 @@ _TEXTS = {
 async def test_each_page_carries_the_previews_of_its_own_rows(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
-    """Fails when a page's preview is another row's, is missing, or is cut elsewhere than
-    the first 400 bytes of the stored value."""
+    """Fails when a page of one or two holds other rows than the newest, or when a page's
+    preview is another row's, is missing, or is cut elsewhere than the first 400 bytes of
+    the stored value."""
     who = minted_identity(mint_test_token, "proposals-listing")
     scope = {"org": who["org"], "namespace": who["namespace"]}
     headers = {"Authorization": f"Bearer {who['token']}"}
@@ -59,12 +59,11 @@ async def test_each_page_carries_the_previews_of_its_own_rows(
         assert every["total"] == 3
         assert {p["memory_key"]: p["value_preview"] for p in every["proposals"]} == previews
 
-        # A page of one or two rows: each with its own text. Which rows is not asserted,
-        # since proposals written in one second have no order among them.
+        # A page of one or two rows from the newest end, each with its own text.
         for limit in (1, 2):
             page = await post("memory.proposals", {**scope, "limit": limit})
             assert page["total"] == 3
-            assert len({p["memory_key"] for p in page["proposals"]}) == limit
+            assert [p["memory_key"] for p in page["proposals"]] == list(_TEXTS)[::-1][:limit]
             for p in page["proposals"]:
                 assert p["value_preview"] == previews[p["memory_key"]]
 
@@ -92,9 +91,9 @@ async def test_order_oldest_lists_the_longest_waiting_first(
             answer: dict[str, Any] = r.json()
             return answer
 
-        for n, key in enumerate(written):
-            if n:
-                await asyncio.sleep(1.1)  # a proposal's created_at counts seconds
+        # Written within a second or so: `created_at` counts seconds, and the writes'
+        # versions order the ones it ties.
+        for key in written:
             wrote = await post(
                 "memory.set",
                 {

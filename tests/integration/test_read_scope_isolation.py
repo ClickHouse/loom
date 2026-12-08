@@ -82,6 +82,9 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # stewardship.review: the hash of the content that was read, in the same shape. The
     # gate refuses the review before the hash is compared with any memory.
     "if_match_sha256": {str: "a" * 64},
+    # knowledge.corrections.apply: a plan's hash in the same shape. The gate refuses the
+    # apply before the hash is compared with any plan.
+    "approved_sha256": {str: "a" * 64},
     "outcomes": {list: [{"case_id": "canary", "candidate": "pass"}]},
     "config": {dict: {"model": "canary"}},
     # knowledge.reports.evidence takes references; knowledge.source.worker_register takes
