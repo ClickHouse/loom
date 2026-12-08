@@ -295,8 +295,9 @@ stored key. Elsewhere an admin uses one of two commands:
   only when there is none and no analyst user exists; over a lost row with the user
   still there, it refuses: until the rotation of [analysis key rotation](#analysis-key-rotation-limits), the recovery is
   to drop the analyst user and run it again.
-- `loom ch-setup --apply-analyst-sql`, run with `LOOM_CH_USER` and `LOOM_CH_PASSWORD`
-  set to a user with access management, applies only the analyst entities under the same
+- `loom ch-setup --apply-analyst-sql`, run in a server's environment (it writes that
+  environment's `insights.query` caps) with `LOOM_CH_USER` and `LOOM_CH_PASSWORD` set to
+  a user with access management, applies only the analyst entities under the same
   lease and lost-key rules. It reads the native policy definitions for Loom's
   database before writing the policies and grants. The setup creates the analyst
   login on first use and keeps its existing password on later writes.

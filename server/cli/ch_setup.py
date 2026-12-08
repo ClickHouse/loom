@@ -547,9 +547,10 @@ def register_ch_setup_cli(sub: Any) -> None:
         "--apply-analyst-sql",
         action="store_true",
         help=(
-            "Apply only the analyst user, with LOOM_CH_USER and LOOM_CH_PASSWORD set to a user "
-            "with access management, after live policy, writer and private-event checks. "
-            "Does not prepare the reader."
+            "Apply only the analyst user, after live policy, writer and private-event checks. "
+            "Run it in a server's environment, whose insights.query caps it writes, with "
+            "LOOM_CH_USER and LOOM_CH_PASSWORD set to a user with access management. Does not "
+            "prepare the reader."
         ),
     )
     p.set_defaults(func=_cmd_ch_setup)
