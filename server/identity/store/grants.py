@@ -123,6 +123,53 @@ async def pending_for_admins(
     return [PendingGrant.from_row(r) for r in rows]
 
 
+async def pending_without_admin(
+    org: str,
+    subjects: list[str],
+    *,
+    limit: int = 500,
+    ch: _CHClient | None = None,
+) -> list[PendingGrant]:
+    """Every pending grant in the org's active namespaces where nobody holds an active
+    admin grant, excluding the requests of `subjects` (one person's spellings), newest
+    first: the requests no namespace admin can decide, which wait on the org's admins."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT p.namespace AS namespace,
+               n.kind AS kind,
+               p.subject AS subject,
+               p.role AS role,
+               p.status AS status,
+               p.pending_role AS pending_role,
+               p.pending_since AS pending_since,
+               p.granted_at AS granted_at
+        FROM (
+            SELECT namespace, subject, role,
+                   ifNull(toString(status), 'active') AS status,
+                   pending_role, pending_since, granted_at
+            FROM loom.namespace_grants FINAL
+            WHERE org = {org:String}
+              AND revoked_at IS NULL
+              AND (toString(status) = 'pending' OR pending_role IS NOT NULL)
+              AND subject NOT IN {subs:Array(String)}
+              AND namespace NOT IN (
+                  SELECT namespace FROM loom.namespace_grants FINAL
+                  WHERE org = {org:String} AND role = 'admin' AND {live}
+              )
+        ) AS p
+        INNER JOIN (
+            SELECT namespace, kind FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND active
+        ) AS n ON n.namespace = p.namespace
+        ORDER BY pending_since DESC, granted_at DESC
+        LIMIT {lim:UInt32}
+        """.replace("{live}", LIVE_GRANT),
+        params={"org": org, "subs": subjects, "lim": int(limit)},
+    )
+    return [PendingGrant.from_row(r) for r in rows]
+
+
 async def list_active(
     org: str,
     namespace: str,

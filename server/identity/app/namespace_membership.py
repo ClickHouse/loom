@@ -49,7 +49,9 @@ async def handle_namespace_join(
     is restricted also answers a caller with no grant or request there as an absent name
     does, unless it is a repository whose rule resolves to `approval`. A collection and a
     repository `writer` join are refused. A new request emails the namespace's admins
-    (`invites.tell_admins`).
+    (`invites.tell_admins`). On a namespace with no admin it waits on the org's admins
+    (`grants.pending_for_me`), and one on a restricted namespace with no admin, which no
+    org authority reaches, is refused.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -165,6 +167,19 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
             ), None
 
     if gated:
+        pending_admins = await _list_namespace_admins(ch, input.org, input.namespace)
+        if restricted and not pending_admins:
+            # A request no namespace admin can decide waits on the org's admins, but no org
+            # authority reaches a restricted namespace: refused, not filed to wait unseen.
+            # The caller knows the name (a grant or request of theirs, or a listed
+            # repository), and that repository's listing already says it has no maintainer.
+            from server.core.errors import PreconditionFailedError
+
+            raise PreconditionFailedError(
+                f"{input.namespace!r} is restricted and has no admin, so no one could approve "
+                "a request there; ask again once it has one",
+                reason="no_admin",
+            )
         # No active grant → status='pending' row (zero access until an
         # admin flips it active); a second request replaces the first, it
         # never becomes a base role. Active grant → keep that base role and
@@ -185,7 +200,6 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
                     "version": time.time_ns(),
                 }
             )
-            pending_admins = await _list_namespace_admins(ch, input.org, input.namespace)
             return NamespaceJoinOutput(
                 joined=False,
                 namespace=input.namespace,
@@ -212,7 +226,6 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
                 "version": time.time_ns(),
             }
         )
-        pending_admins = await _list_namespace_admins(ch, input.org, input.namespace)
         return NamespaceJoinOutput(
             joined=True,
             namespace=input.namespace,

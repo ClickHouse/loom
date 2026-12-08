@@ -27,9 +27,9 @@ from server.identity.api.models_grants import (
     _GrantEntry,
     _PendingForMeEntry,
 )
-from server.identity.domain.grants import GrantState
+from server.identity.domain.grants import GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
-from server.operations.base import grant_rank
+from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
 
 log = logging.getLogger(__name__)
@@ -341,9 +341,12 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
 async def handle_grants_pending_for_me(
     input: GrantsPendingForMeInput,
 ) -> GrantsPendingForMeOutput:
-    """Every pending request in the namespaces the caller administers, in one statement. The
-    caller is the request's principal (all spellings); their own requests are not
-    approvals."""
+    """Every pending request the caller can decide: those in the namespaces they
+    administer and, for an org admin, those on a namespace with no admin.
+
+    One statement reads the first; only an org admin pays for the second
+    (`_decidable_without_admin`). The caller is the request's principal (all spellings);
+    their own requests are not approvals."""
     from server.auth.aliases import subject_aliases
     from server.auth.context import current_auth
 
@@ -353,19 +356,44 @@ async def handle_grants_pending_for_me(
         return GrantsPendingForMeOutput(rows=[])
     subjects = await subject_aliases(input.org, subject)
     rows = await grants_repo.pending_for_admins(input.org, subjects, limit=input.limit)
-    return GrantsPendingForMeOutput(
-        rows=[
-            _PendingForMeEntry(
-                namespace=r.namespace,
-                kind=r.kind,
-                subject=r.subject,
-                current_role=r.role,
-                requested_role=r.pending_role or r.role,
-                pending_since=r.pending_since or r.granted_at,
-            )
-            for r in rows
-        ]
+    entries = [_pending_entry(r, has_admin=True) for r in rows]
+    if auth is not None and auth.has_role(Role.ORG_ADMIN) and not auth.has_ns_roles():
+        unowned = await _decidable_without_admin(input.org, subjects, limit=input.limit)
+        if unowned:
+            entries += [_pending_entry(r, has_admin=False) for r in unowned]
+            entries.sort(key=lambda e: e.pending_since or datetime.min, reverse=True)
+            entries = entries[: input.limit]
+    return GrantsPendingForMeOutput(rows=entries)
+
+
+def _pending_entry(r: PendingGrant, *, has_admin: bool) -> _PendingForMeEntry:
+    return _PendingForMeEntry(
+        namespace=r.namespace,
+        kind=r.kind,
+        subject=r.subject,
+        current_role=r.role,
+        requested_role=r.pending_role or r.role,
+        pending_since=r.pending_since or r.granted_at,
+        has_admin=has_admin,
     )
+
+
+async def _decidable_without_admin(
+    org: str, subjects: list[str], *, limit: int
+) -> list[PendingGrant]:
+    """The requests on namespaces with no admin that the caller may decide. With no
+    namespace admin, they wait on the org's admins, whom `namespace.adopt` also admits.
+    Each namespace is kept only where the gate admits the caller as its admin, the check
+    `grants.approve` makes, so a restricted namespace, which no org authority reaches,
+    is never named to them."""
+    from server.auth import authz
+
+    rows = await grants_repo.pending_without_admin(org, subjects, limit=limit)
+    admitted = {
+        ns: await authz.row_in_scope(org, ns, Role.ADMIN)
+        for ns in dict.fromkeys(r.namespace for r in rows)
+    }
+    return [r for r in rows if admitted[r.namespace]]
 
 
 async def _live_grant_rows(

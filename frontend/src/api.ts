@@ -692,7 +692,8 @@ export async function listGrants(
 }
 
 /** Every pending request in the namespaces the caller administers, org-wide, in one call
- *  — instead of a `grants.list` per administered namespace. */
+ *  — instead of a `grants.list` per administered namespace. An org admin also gets the
+ *  requests on namespaces with no admin that they may decide (`has_admin: false`). */
 export interface PendingApproval {
   namespace: string;
   kind?: string;
@@ -700,6 +701,7 @@ export interface PendingApproval {
   current_role: GrantRole;
   requested_role: GrantRole;
   pending_since: string | null;
+  has_admin?: boolean;
 }
 export async function listPendingApprovals(
   org: string,

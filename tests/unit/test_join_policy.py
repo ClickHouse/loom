@@ -190,7 +190,8 @@ async def test_a_restricted_namespace_answers_a_stranger_as_an_absent_one(
 ) -> None:
     """A restricted row is kept out of the directory; a stranger's join must neither
     pend a request nor list its admins, which would confirm the name. The one listed
-    shape, a restricted repository whose rule is approval, still takes a request."""
+    shape, a restricted repository whose rule is approval, still takes a request for its
+    maintainer."""
     import server.identity.app.namespace_membership as ns
     from server.core.errors import NotFoundError
 
@@ -202,6 +203,7 @@ async def test_a_restricted_namespace_answers_a_stranger_as_an_absent_one(
     assert ch.inserted == []
 
     ch = _wire(monkeypatch, _row(kind="code", join_policy="approval", classification="restricted"))
+    ch.admins = ["ann"]
     out = await ns.handle_namespace_join(_join("viewer"))
     assert out.status == "pending" and ch.inserted[0]["status"] == "pending"
 
@@ -485,6 +487,7 @@ async def test_a_restricted_namespace_grants_nothing_by_itself(
     from server.identity.store import grants as grants_repo
 
     ch = _wire(monkeypatch, _row(kind="memory", join_policy="open", classification="restricted"))
+    ch.admins = ["ann"]
 
     async def _pending_writer(*_: Any, **__: Any) -> GrantState:
         return GrantState.from_row({"role": "writer", "status": "pending", "granted_by": "alice"})
@@ -494,6 +497,57 @@ async def test_a_restricted_namespace_grants_nothing_by_itself(
     assert (out.joined, out.status, out.requested_role) == (False, "pending", "viewer")
     (row,) = ch.inserted
     assert (row["status"], row["role"]) == ("pending", "viewer")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "held"),
+    [
+        ("code", None),  # a stranger asking a listed restricted repository
+        ("memory", {"role": "viewer", "status": "active"}),  # a member asking for more
+        ("memory", {"role": "viewer", "status": "pending"}),  # a request replaced
+    ],
+)
+async def test_a_restricted_namespace_with_no_admin_refuses_a_request_no_one_could_decide(
+    monkeypatch: pytest.MonkeyPatch, kind: str, held: dict[str, Any] | None
+) -> None:
+    """No org authority reaches a restricted namespace, so with no admin of its own, a
+    request there could only wait unseen: it is refused, and nothing is written."""
+    import server.identity.app.namespace_membership as ns
+    from server.core.errors import PreconditionFailedError
+    from server.identity.store import grants as grants_repo
+
+    ch = _wire(monkeypatch, _row(kind=kind, join_policy="approval", classification="restricted"))
+
+    async def _held(*_: Any, **__: Any) -> GrantState | None:
+        return None if held is None else GrantState.from_row({**held, "granted_by": "ann"})
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", _held)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await ns.handle_namespace_join(_join("admin" if kind == "code" else "writer"))
+    assert refused.value.extra["reason"] == "no_admin"
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_standard_namespace_with_no_admin_files_the_request_for_the_org_admins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no admin to name, the request is still filed: it waits on the org's admins
+    (`grants.pending_for_me`), and no one is emailed."""
+    import server.identity.app.namespace_membership as ns
+
+    told: list[dict[str, Any]] = []
+
+    async def tell(*_: Any, **kw: Any) -> None:
+        told.append(kw)
+
+    ch = _wire(monkeypatch, _row(kind="memory", join_policy="approval"))
+    monkeypatch.setattr(ns, "tell_admins", tell)
+    out = await ns.handle_namespace_join(_join("writer"))
+    assert (out.status, out.requested_role, out.pending_admins) == ("pending", "writer", [])
+    assert ch.inserted[0]["status"] == "pending"
+    assert [kw["admins"] for kw in told] == [[]]
 
 
 @pytest.mark.asyncio

@@ -368,7 +368,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "once, and a join for more than the caller holds waits for an admin's "
         "grants.approve. A closed namespace, one whose row is restricted where "
         "the caller has no grant or request (unless a repository whose rule "
-        "resolves to approval), a collection and a repository writer join are "
+        "resolves to approval), a request on a restricted namespace with no admin, "
+        "a collection and a repository writer join are "
         "refused; to a closed or restricted namespace an admin adds a person "
         "with grants.invite or a service account with grants.create."
     ),

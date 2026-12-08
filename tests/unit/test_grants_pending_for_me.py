@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 import server.identity.app.grants as grants_mod
+from server.auth.authz import row_in_scope as _REAL_ROW_IN_SCOPE
 from server.auth.jwt import AuthInfo
 from server.identity.domain.grants import PendingGrant
 from server.identity.store import grants as grants_repo
@@ -79,6 +80,176 @@ async def test_pending_for_me_reads_one_query_scoped_by_the_callers_aliases(monk
     assert rows["team"].requested_role == "writer" and rows["team"].current_role == "viewer"
     # no pending_since → falls back to granted_at so the bell can sort
     assert rows["team"].pending_since == datetime(2026, 9, 18, 11)
+
+
+def _request(namespace: str, subject: str, at: datetime) -> PendingGrant:
+    return PendingGrant.from_row(
+        {
+            "namespace": namespace,
+            "kind": "memory",
+            "subject": subject,
+            "role": "writer",
+            "status": "pending",
+            "pending_role": None,
+            "pending_since": at,
+            "granted_at": at,
+        }
+    )
+
+
+def _wire_queues(
+    monkeypatch: pytest.MonkeyPatch,
+    auth: AuthInfo,
+    *,
+    unowned: list[PendingGrant],
+    admitted: set[str],
+) -> list[tuple[str, str, Role]]:
+    """The caller's own admin queue holds one request on `team`; `unowned` are the
+    requests on namespaces with no admin; the gate admits the caller as admin on
+    `admitted`. Returns the gate checks made."""
+    import server.auth.aliases as aliases
+    import server.auth.authz as authz
+    import server.auth.context as ctx
+
+    checked: list[tuple[str, str, Role]] = []
+
+    async def _pending(org: str, subjects: list[str], *, limit: int = 500, ch: Any = None):
+        return [_request("team", "carol", datetime(2026, 9, 18, 11))]
+
+    async def _unowned(org: str, subjects: list[str], *, limit: int = 500, ch: Any = None):
+        assert subjects == [auth.subject]
+        return unowned[:limit]
+
+    async def _aliases(org: str, subject: str, *, ch: Any = None) -> list[str]:
+        return [subject]
+
+    async def _in_scope(org: str, namespace: str, role: Role = Role.VIEWER, **_: Any) -> bool:
+        checked.append((org, namespace, role))
+        return namespace in admitted
+
+    monkeypatch.setattr(grants_repo, "pending_for_admins", _pending)
+    monkeypatch.setattr(grants_repo, "pending_without_admin", _unowned)
+    monkeypatch.setattr(aliases, "subject_aliases", _aliases)
+    monkeypatch.setattr(authz, "row_in_scope", _in_scope)
+    monkeypatch.setattr(ctx, "current_auth", lambda: auth)
+    return checked
+
+
+def _org_admin(**kw: Any) -> AuthInfo:
+    return AuthInfo(
+        **{
+            "subject": "boss",
+            "org": ORG,
+            "namespaces": ("*",),
+            "roles": (Role.ORG_ADMIN,),
+            "is_service_account": False,
+            **kw,
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_org_admin_is_shown_the_requests_on_a_namespace_with_no_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request on a namespace no one administers waits on the org's admins: each one the
+    gate admits as an admin of that namespace, where `grants.approve` will take their
+    decision. A namespace the gate refuses them (a restricted one) is not listed."""
+    from server.identity.api.models_grants import GrantsPendingForMeInput
+
+    checked = _wire_queues(
+        monkeypatch,
+        _org_admin(),
+        unowned=[
+            _request("orphan", "bob", datetime(2026, 9, 18, 12)),
+            _request("hidden", "dan", datetime(2026, 9, 18, 13)),
+            _request("orphan", "eve", datetime(2026, 9, 18, 10)),
+        ],
+        admitted={"orphan"},
+    )
+    out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
+    assert [(r.namespace, r.subject, r.has_admin) for r in out.rows] == [
+        ("orphan", "bob", False),
+        ("team", "carol", True),
+        ("orphan", "eve", False),
+    ]
+    # One gate check per namespace, at the role grants.approve needs.
+    assert sorted(checked) == [(ORG, "hidden", Role.ADMIN), (ORG, "orphan", Role.ADMIN)]
+
+    limited = await grants_mod.handle_grants_pending_for_me(
+        GrantsPendingForMeInput(org=ORG, limit=2)
+    )
+    assert [r.subject for r in limited.rows] == ["bob", "carol"]
+
+
+@pytest.mark.asyncio
+async def test_the_gate_keeps_a_restricted_namespace_with_no_admin_off_an_org_admins_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No org authority reaches a restricted namespace, so the real gate leaves its request
+    off the list: to an org admin who may not know the name, it would confirm it."""
+    import server.auth.authz as authz
+    import server.identity.app.namespace_classification as nc
+    from server.identity.api.models_grants import GrantsPendingForMeInput
+
+    async def _no_grant(*_: Any) -> None:
+        return None
+
+    async def _not_code(*_: Any) -> bool:
+        return False
+
+    _wire_queues(
+        monkeypatch,
+        _org_admin(),
+        unowned=[
+            _request("secret", "dan", datetime(2026, 9, 18, 13)),
+            _request("orphan", "bob", datetime(2026, 9, 18, 12)),
+        ],
+        admitted=set(),
+    )
+    monkeypatch.setattr(authz, "row_in_scope", _REAL_ROW_IN_SCOPE)
+    monkeypatch.setattr(authz, "_lookup_grant", _no_grant)
+    monkeypatch.setattr(authz, "is_org_readable_code_namespace", _not_code)
+    nc.reset()
+    nc._cache[ORG] = (1e12, frozenset({"secret"}))
+    try:
+        out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
+    finally:
+        nc.reset()
+    assert [(r.namespace, r.has_admin) for r in out.rows] == [
+        ("orphan", False),
+        ("team", True),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "auth",
+    [
+        # A namespace admin everywhere by claim is not an org admin.
+        AuthInfo(
+            subject="boss",
+            org=ORG,
+            namespaces=("*",),
+            roles=(Role.ADMIN,),
+            is_service_account=False,
+        ),
+        # A scoped token carries no org authority, whatever its flat roles.
+        _org_admin(ns_roles=(("team", "admin"),)),
+    ],
+)
+async def test_anyone_else_reads_only_the_namespaces_they_administer(
+    monkeypatch: pytest.MonkeyPatch, auth: AuthInfo
+) -> None:
+    from server.identity.api.models_grants import GrantsPendingForMeInput
+
+    async def _unread(*_: Any, **__: Any) -> list[PendingGrant]:
+        raise AssertionError("only an org admin reads the namespaces with no admin")
+
+    _wire_queues(monkeypatch, auth, unowned=[], admitted=set())
+    monkeypatch.setattr(grants_repo, "pending_without_admin", _unread)
+    out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
+    assert [(r.namespace, r.subject, r.has_admin) for r in out.rows] == [("team", "carol", True)]
 
 
 @pytest.mark.asyncio

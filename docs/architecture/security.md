@@ -512,7 +512,12 @@ The org-admin routes that change who administers a namespace (`/v1/admin/namespa
 `/v1/admin/claim_release`) follow the same rule. On a restricted namespace where the
 restricted gate refuses the caller at admin (it needs a token naming the namespace and a
 direct admin grant), they answer `NAMESPACE_NOT_FOUND`. So an org admin cannot adopt an
-orphaned restricted namespace, or a restricted repository no one holds a grant on.
+orphaned restricted namespace, or a restricted repository no one holds a grant on. For the
+same reason, `grants.pending_for_me` lists an org admin the requests on a namespace with no
+admin only where the gate admits them at admin, which leaves out every restricted one, and
+`namespace.join` refuses a request on a restricted namespace with no admin (409,
+`reason: "no_admin"`) rather than file one nobody can decide
+([sharing](sharing.md#invitations)).
 `namespace.adopt` gives the same answer for a name with no directory row and for a
 namespace whose classification cannot be read (counted as restricted, as release counts
 it), so none of the three can be told apart.

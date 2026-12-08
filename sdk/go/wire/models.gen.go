@@ -11912,6 +11912,7 @@ type PendingForMeEntry struct {
 	CurrentRole   string           `json:"current_role"`
 	RequestedRole string           `json:"requested_role"`
 	PendingSince  Optional[string] `json:"pending_since,omitempty"`
+	HasAdmin      *bool            `json:"has_admin,omitempty"`
 }
 
 // PolicyCheckInput is the request to policy.check.

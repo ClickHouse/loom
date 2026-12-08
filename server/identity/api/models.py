@@ -458,7 +458,8 @@ class NamespaceJoinOutput(BaseModel):
     status: str = "active"
     # The role a waiting request asks for; None when no request waits.
     requested_role: GrantRoleStr | None = None
-    # Active admins who can approve the pending request; empty when nothing is pending.
+    # Active admins who can approve the pending request; empty when nothing is pending, or
+    # when the namespace has no admin and the request waits on the org's admins.
     pending_admins: list[str] = Field(default_factory=list)
     # When the call ran, which is the written row's `granted_at` when it wrote one.
     joined_at: datetime
@@ -518,7 +519,8 @@ class _MineEntry(BaseModel):
     # Role queued for on a gated namespace; None when no request is outstanding.
     pending_role: str | None = None
     pending_since: datetime | None = None
-    # Admins who could approve; populated only when pending_role is set.
+    # Admins who could approve; populated only when pending_role is set, and empty when the
+    # namespace has no admin and the request waits on the org's admins.
     pending_admins: list[str] = Field(default_factory=list)
     visibility: VisibilityStr = "private"
     # `memory`, `code`, `tracker`, `qa`, `bench`, `collection` or `personal` (a `col-` name).
