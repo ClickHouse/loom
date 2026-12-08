@@ -4444,9 +4444,16 @@ async def test_the_sweep_reads_page_after_page(env, monkeypatch) -> None:
         assert dropped == 0
         assert after not in pages
         pages.add(after)
+    # earlier tests' memories share the remote, so some of them are linked here too
     assert set(mids) <= {page[-1] for page in pages}
     assert after[:2] == (ORG, adjacent["code_namespace"])
     assert after[-1] == adjacent["memory_id"] and dropped == 1
+    left = await get_client().query_all(
+        f"SELECT count() AS n FROM {store.TABLE} WHERE org = {{org:String}} "
+        "AND code_namespace = {ns:String}",
+        {"org": ORG, "ns": adjacent["code_namespace"]},
+    )
+    assert left[0]["n"] == 0
 
 
 async def test_a_memory_stored_without_a_user_or_session_keeps_its_links_through_backfill(
