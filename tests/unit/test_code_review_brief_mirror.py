@@ -760,15 +760,15 @@ async def test_a_merged_brief_with_regressions_and_no_history_mark_is_rebuilt_on
     assert payload[rb.DRIFT_PLACED] is True and payload[rb.HISTORY_NAMED] is True
     payload.pop(rb.HISTORY_RANKED)  # as a build before the mark stored it
     history = payload["sections"]["history"]
-    for marked, verdict, overlay in (
-        (True, "regressions", False),
-        (False, "file_fixes", False),
-        (False, "regressions", True),
+    cut_causes = [*history["causes"], f"{rb.NOT_READ}:2"]
+    for marked, verdict, overlay, causes in (
+        (True, "regressions", False, history["causes"]),
+        (True, "file_fixes", False, cut_causes),
+        (False, "file_fixes", False, history["causes"]),
+        (False, "regressions", True, history["causes"]),
     ):
-        stored = {
-            **payload,
-            "sections": {**payload["sections"], "history": {**history, "verdict": verdict}},
-        }
+        cases = {**history, "verdict": verdict, "causes": causes}
+        stored = {**payload, "sections": {**payload["sections"], "history": cases}}
         stored |= {rb.HISTORY_RANKED: True} if marked else {}
         stored |= {"overlay": True} if overlay else {}
         repo.stored = {**row, "payload": json.dumps(stored)}
@@ -789,13 +789,16 @@ async def test_a_merged_brief_with_regressions_and_no_history_mark_is_rebuilt_on
     again, notes = await _read()
     assert again.source == "precomputed" and notes == [] and len(repo.inserted) == 1
     # a history read the cap cut is rebuilt whatever its verdict: a hub may hold a slot
-    cut = {**history, "verdict": "file_fixes", "causes": [*history["causes"], f"{rb.NOT_READ}:2"]}
+    cut = {**history, "verdict": "file_fixes", "causes": cut_causes}
     repo.stored = {
         **row,
         "payload": json.dumps({**payload, "sections": {**payload["sections"], "history": cut}}),
     }
     out, notes = await _read()
     assert out.source == "built_from_mirror" and len(repo.inserted) == 2
+    repo.stored = repo.inserted[-1][1][0]  # once: the rebuilt brief keeps its cut and is served
+    again, notes = await _read()
+    assert again.source == "precomputed" and len(repo.inserted) == 2
 
 
 @pytest.mark.asyncio

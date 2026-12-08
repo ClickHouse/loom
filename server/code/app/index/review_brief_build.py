@@ -749,8 +749,8 @@ async def _decorate_callers(
     """The tier ids per (path, qualified_name) of the definitions the index holds in the
     touched paths (the compiler tier's first; its row carries the parser's id too when the
     two differ, and parser-tier edges point at that one), then one grouped edge read for
-    the touched rows' hop-1 call sites in both tiers and the weekly fan-in stats when they
-    are on, for every id of the key so a name's count reaches the row through any of its
+    the touched rows' hop-1 call sites in both tiers, and the weekly fan-in stats, when they
+    are on, for every id of the key, so a name's count reaches the row through any of its
     overloads. Returns that id map, for every definition read: a touched row's counts were
     read for its key's ids."""
     from server.code.app import fan_in as code_fan_in
