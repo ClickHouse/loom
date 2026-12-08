@@ -126,7 +126,8 @@ export type RepoRow = Pick<CodeRepoSummary, "org" | "namespace" | "my_role" | "m
 /**
  * Whether the caller may call `op` on the namespace of one `code.repos` row, by the rule
  * `server/auth/authz.py::check_authorized` applies, from the token's claims and the
- * row's `my_role` (the caller's grant there) and `my_status`:
+ * row's `my_role` (the caller's grant there, else, on a row that is not restricted, an
+ * inheriting service account's creator's) and `my_status` (from the caller's own rows):
  * - auth off with no bearer: the server checks nothing. With a stored token or the
  *   proxy's header, or before whoami has loaded, the claims are unknown here, so only
  *   the grant counts and a restricted namespace offers nothing;
@@ -136,9 +137,8 @@ export type RepoRow = Pick<CodeRepoSummary, "org" | "namespace" | "my_role" | "m
  *   the namespace (named, or `*`); a token naming a namespace where its subject holds a
  *   grant or a request is held to that grant (`claim_cap`).
  * It cannot follow what whoami and the row do not carry: per-namespace token roles,
- * `ns_write`, delegation, service-account inheritance, a revoked grant row that still
- * caps a claim, the restricted kill switch and grants under other alias spellings. The
- * server stays the authority.
+ * `ns_write`, delegation, a revoked grant row that still caps a claim, the restricted
+ * kill switch and grants under other alias spellings. The server stays the authority.
  */
 export function canCallOn(op: RowOp, row: RepoRow, whoami: WhoAmI | null): boolean {
   const bearer = isProxyMode() || !!storedToken();

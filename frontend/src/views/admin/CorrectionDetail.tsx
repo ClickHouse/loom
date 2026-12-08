@@ -1,11 +1,9 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
-import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
-  cancelCorrection,
   getCorrection,
   type CorrectionDetail as Correction,
   type CorrectionInspected,
@@ -15,24 +13,14 @@ import {
 } from "../../api/corrections";
 import { NameBadge } from "../../components/AgentBadge";
 import { TableSkeleton } from "../../components/Skeleton";
-import {
-  Alert,
-  fieldError,
-  ListTime,
-  MetaList,
-  MetaRow,
-  Panel,
-  SectionHeading,
-  Unavailable,
-} from "../../components/ui";
-import { BusyButton } from "../../components/ui/BusyButton";
+import { Alert, ListTime, MetaList, MetaRow, Panel, SectionHeading, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
-import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { ApiError } from "../../lib/errors";
-import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
-import { useAbortableEffect, useMounted } from "../../lib/hooks";
+import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { CorrectionPlan, worded } from "./CorrectionPlan";
+import { CorrectionReasonDialog } from "./CorrectionReasonDialog";
 
 const STATE: Record<string, string> = { open: "Open", closed: "Closed", cancelled: "Cancelled" };
 const RESULT: Record<string, string> = {
@@ -53,8 +41,6 @@ const OUTCOME: Record<string, string> = { completed: "Completed", skipped: "Skip
 const GAP: Record<string, string> = { unreadable: "Not read: no access", missing: "Not read: missing" };
 const EXTERNAL: Record<string, string> = { read: "Read", unavailable: "Unavailable", no_access: "No access" };
 
-/** A code in words; one this build does not know, as the server sent it. */
-const worded = (words: Record<string, string>, code: string) => words[code] ?? code;
 export const stateWords = (code: string) => worded(STATE, code);
 export const resultWords = (code: string) => worded(RESULT, code);
 
@@ -89,8 +75,6 @@ export const CORRECTIONS_ABSENT = "Corrections are not available on this deploym
 /** Why Cancel is unavailable, by the reason code the server gives for it. */
 const cancelRefusal = (code: string | undefined) =>
   code === "state" ? "This correction is already final." : "Only its opener or an admin of this namespace can cancel.";
-/** The op's bound on a stored reason. */
-const REASON_MAX = 500;
 
 type Read =
   | { at: "loading" }
@@ -104,21 +88,22 @@ export interface CorrectionDetailProps {
   namespace: string;
   correctionId: string;
   onBack: () => void;
-  /** A cancel changed the correction: the list behind this one is out of date. */
+  /** A cancel or a decision on its plan changed the correction: the list behind this one
+   *  is out of date. */
   onChanged: () => void;
 }
 
 /**
  * One correction, in place of the list: its state, its inputs and limits, and each stage
  * the host recorded, in the stored order, with what it inspected, what it read outside
- * Loom and what it cost. For a correction with a plan it shows the plan's state and how
- * many of its changes are published, and nothing of the plan's content.
+ * Loom and what it cost. A correction with a plan shows it under the stages
+ * (`CorrectionPlan`), where it is accepted or rejected.
  *
  * The server decides what the caller reads: a correction that does not exist and one the
  * caller may not read are one sentence. Cancel is offered on an open correction where the
  * server's `actions` names it; where they do not, it stays in view with the reason. Every
  * string the server sends is drawn as text: an address is never a link. It reads when it
- * opens, on Retry and after a cancel.
+ * opens, on Retry, after a cancel and after a decision on its plan.
  */
 export function CorrectionDetail({ org, namespace, correctionId, onBack, onChanged }: CorrectionDetailProps) {
   const [read, setRead] = useState<Read>({ at: "loading" });
@@ -198,11 +183,33 @@ export function CorrectionDetail({ org, namespace, correctionId, onBack, onChang
               </ol>
             )}
           </section>
+          {held.plan_state && (
+            <CorrectionPlan
+              // Another correction starts with no refusal of the one before.
+              key={held.correction_id}
+              org={org}
+              namespace={namespace}
+              correction={held}
+              state={planWords(held, true)}
+              onChanged={() => {
+                setReload((n) => n + 1);
+                onChanged();
+              }}
+            />
+          )}
           {cancelling && (
-            <CancelDialog
+            // The correction is read again before the write: one that is no longer open
+            // gets no call, and the dialog closes on the correction as it is.
+            <CorrectionReasonDialog
               org={org}
               namespace={namespace}
               correctionId={correctionId}
+              title="Cancel this correction"
+              description="The correction ends as cancelled, with the reason stored on it. Opening the same inputs again starts a new attempt."
+              keepLabel="Keep it open"
+              submitLabel="Cancel correction"
+              waitReason="Wait for the cancel to finish."
+              openOnly
               onClose={() => setCancelling(false)}
               onDone={() => {
                 setCancelling(false);
@@ -230,7 +237,6 @@ function Facts({ correction, onCancel }: { correction: Correction; onCancel: () 
         </MetaRow>
         <MetaRow label="State">{stateWords(correction.state)}</MetaRow>
         {correction.result && <MetaRow label="Result">{resultWords(correction.result)}</MetaRow>}
-        {correction.plan_state && <MetaRow label="Plan">{planWords(correction, true)}</MetaRow>}
         <MetaRow label="Opened by">
           <NameBadge name={correction.opened_by} />
         </MetaRow>
@@ -354,102 +360,5 @@ function Stage({ stage }: { stage: CorrectionStage }) {
         )}
       </Panel>
     </li>
-  );
-}
-
-/**
- * End an open correction with a reason. The correction is read again before the write, and
- * one that is no longer open gets no call: the dialog closes on the correction as it is.
- * One write runs at a time, and nothing is sent again without a press. A refusal is one
- * alert in the dialog, in the server's words, and the dialog stays open with what was typed.
- */
-function CancelDialog({
-  org,
-  namespace,
-  correctionId,
-  onClose,
-  onDone,
-}: {
-  org: string;
-  namespace: string;
-  correctionId: string;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const [reason, setReason] = useState("");
-  // The field error shows from the first press on.
-  const [checked, setChecked] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [line, setLine] = useState<string | null>(null);
-  // Set before the first render that shows `busy`: a second press in the same turn sends nothing.
-  const inFlight = useRef(false);
-  const mounted = useMounted();
-  const id = useId();
-  const typed = reason.trim();
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (inFlight.current) return;
-    if (!typed) {
-      setChecked(true);
-      document.getElementById(`${id}reason`)?.focus();
-      return;
-    }
-    inFlight.current = true;
-    setBusy(true);
-    setLine(null);
-    let sent = false;
-    try {
-      // The server judges the correction as it is now, and on one that closed with a plan
-      // the same call rejects that plan: nothing is sent unless it is still open.
-      const now = await getCorrection({ org, namespace }, correctionId);
-      if (now.found && now.correction?.state === "open") {
-        sent = true;
-        await cancelCorrection({ org, namespace }, correctionId, typed);
-      }
-      // Either way the detail and the list behind it read again.
-      if (mounted.current) onDone();
-    } catch (error) {
-      // A failure of the read before the write left nothing behind.
-      if (mounted.current) setLine(errorLine(error, { read: !sent }));
-    } finally {
-      inFlight.current = false;
-      if (mounted.current) setBusy(false);
-    }
-  };
-
-  return (
-    <Modal
-      open
-      // Escape, Close and a press beside the dialog do nothing while the write runs.
-      onOpenChange={(open) => !open && !busy && onClose()}
-      title="Cancel this correction"
-      description="The correction ends as cancelled, with the reason stored on it. Opening the same inputs again starts a new attempt."
-      className="w-full max-w-[520px]"
-    >
-      <form noValidate className="space-y-4" onSubmit={(e) => void submit(e)}>
-        <TextAreaField
-          id={`${id}reason`}
-          label="Reason"
-          value={reason}
-          onChange={setReason}
-          readOnly={busy}
-          maxLength={REASON_MAX}
-          rows={3}
-          {...fieldError(`${id}error`, checked && !typed ? "Enter a reason." : null)}
-        />
-        {line && <Alert role="alert" state="danger" text={line} />}
-        <ModalFooter>
-          <Unavailable reason={busy ? "Wait for the cancel to finish." : null}>
-            <Button type="secondary" htmlType="button" onClick={onClose}>
-              Keep it open
-            </Button>
-          </Unavailable>
-          <BusyButton type="danger" htmlType="submit" busy={busy}>
-            Cancel correction
-          </BusyButton>
-        </ModalFooter>
-      </form>
-    </Modal>
   );
 }
