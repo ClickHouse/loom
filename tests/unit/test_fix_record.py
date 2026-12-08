@@ -247,6 +247,9 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "while true; do grep -q passed /tmp/t.out && break; sleep 5; done; tail /tmp/t.out",
                 "for i in $(seq 1 30); do test -f /tmp/done && break; sleep 9; done; cat /tmp/t.out",
                 "if pgrep -f runner >/dev/null; then wait; else ps; fi; : ; tail /tmp/t.out",
+                # with a redirection after the word that ends the loop or the condition
+                "until grep -q passed /tmp/t.out; do sleep 5; done 2>/dev/null; tail /tmp/t.out",
+                "if pgrep -f runner >/dev/null; then wait; fi 2>/dev/null; tail /tmp/t.out",
                 "timeout 110 bash -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
                 'timeout 110 bash -c "until grep -q \\"passed\\|failed\\" /tmp/t.out; do sleep 3; done"; cat /tmp/t.out',
                 "if pgrep -f a >/dev/null; then wait; elif pgrep -f b; then wait; fi; tail /tmp/t.out",

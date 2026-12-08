@@ -346,7 +346,13 @@ def _stashed(command: str) -> bool | None:
     # start was cut, or be brought back in the part cut away.
     if not runs or _CUT.search(command):
         return None if any(put for _, put in moves) else False
-    away = [next((put for at, put in reversed(moves) if at < run), False) for run in runs]
+    # Both lists are in the order of the script, so one walk reads each stash once.
+    away: list[bool] = []
+    put, seen = False, 0
+    for run in runs:
+        while seen < len(moves) and moves[seen][0] < run:
+            put, seen = moves[seen][1], seen + 1
+        away.append(put)
     if not any(away):
         return False
     # After the stash is brought back, a part that does more than show text may be a run
