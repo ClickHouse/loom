@@ -30,7 +30,6 @@ const VIEW_TITLE: Partial<Record<View, string>> = {
   skills: "Skills",
   graph: "Graph",
   "admin:review_queue": "Review queue",
-  "admin:guardrails": "Guardrails",
   "admin:policies": "Policies",
   "admin:suites": "Regression suites",
 };

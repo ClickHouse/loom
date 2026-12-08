@@ -266,7 +266,7 @@ function ItemLabel({ icon, children }: { icon: IconName; children: ReactNode }) 
   );
 }
 
-/** "New" for a read-only role: unavailable, with the reason. */
+/** "New" for a read-only role, or with no namespace picked: unavailable, with the reason. */
 function DisabledNew({ reason }: { reason: string }) {
   return (
     <Unavailable reason={reason}>

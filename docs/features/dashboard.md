@@ -273,7 +273,8 @@ of its org that names it, and a direct grant) is checked by its settings, its bu
 a repository's Access tab and Refresh now; its other controls follow the role, and the
 server refuses a token that gate does not admit. The header's New menu (below 768 px the
 **New** group at the top of the phone's **More** sheet, so the top bar stays one row)
-follows the role the dashboard knows, and the server decides the rest. On a repository's
+follows the role the dashboard knows, and the server decides the rest; with no namespace
+selected it is unavailable, with the reason. On a repository's
 namespace, a member's memory writes (add, and edit or delete a row) stay available
 whatever its role, and the server checks that the row is the member's. Only what is for
 the org or the platform rather than a namespace is left out: the platform pages, Health's
@@ -918,6 +919,12 @@ shows the same namespace.
   page then opens on none and says so. An account that reaches no namespace but reads a
   shared collection (as `collection.list` says, or by a grant of its own when that cannot
   be read) lands on the Library; a person's own collection alone does not count.
+- **With no namespace selected**, the memory pages and Skills, Graph, the Review queue,
+  Policies and Regression suites, which read only the namespace in use, say so instead of
+  reading, and a `?memory=` link opens no memory. The header's search lists nothing, and
+  New and an agent's **Forget its memories** are unavailable, with the reason. Guardrails,
+  Health, the Audit log, Settings and Usage keep what they show of the org and say why
+  their namespace's parts are empty.
 - **When the membership read fails**, a link to the saved pick still opens, since the server
   answers its reads, and any other link opens a page that says its access could not be
   checked, with Retry and a way to continue in the default namespace. A URL without
@@ -957,7 +964,7 @@ entry that would answer 403.
 
 | Group      | Page                    | URL                 | What it is for                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ---------- | ----------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Review     | **Guardrails**          | `/admin/guardrails` | Blacklist patterns: content Loom should never store, each added as text to find or as a regular expression, with a sweep that deletes the stored memories it already matches; for an org admin, the org's and the namespace's extraction rules and the org's model-call switch.                                                                                                                                              |
+| Review     | **Guardrails**          | `/admin/guardrails` | Blacklist patterns: content Loom should never store, each added as text to find or as a regular expression, with a sweep that deletes the stored memories it already matches; for an org admin, the org's and the namespace's extraction rules and the org's model-call switch, and with no namespace selected only the org's rules and the switch.                                                                          |
 | Review     | **Policies**            | `/admin/policies`   | History policy rules, a dry run of a hypothetical call, and the decision ledger.                                                                                                                                                                                                                                                                                                                                             |
 | Review     | **Regression suites**   | `/admin/suites`     | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes and cases and publishes the changes as one revision; Retire leaves a suite covering no key. See [Regression suites](#regression-suites).                                                                                  |
 | Observe    | **Health**              | `/admin/health`     | Worker status and how agents in the namespace spend their calls; the namespace's memory report over a window of 7, 30, 90 or 365 days (it counts the memories older than the window that were not recalled in it), search gates and recent extractions; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore); an org admin's projection failures, retried or dismissed. |

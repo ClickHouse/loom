@@ -198,7 +198,9 @@ export function Agents() {
                         name={r.agent}
                         items={[
                           {
-                            label: `Forget its memories in ${identity.namespace}`,
+                            label: identity.namespace
+                              ? `Forget its memories in ${identity.namespace}`
+                              : "Forget its memories",
                             icon: "trash",
                             danger: true,
                             reason: forgetReason,

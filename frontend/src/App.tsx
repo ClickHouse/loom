@@ -715,7 +715,9 @@ export default function App() {
           panel and its chunk, so it is live from the first paint and never inert. */}
       <p id="loom-assistant-status" role="status" aria-live="polite" aria-atomic="true" className="sr-only" />
 
-      {inspectedKey && inspectorIdentity && !denied && (
+      {/* A memory is read in a namespace: with none picked and none named by how it was
+          opened, there is none to read it in (memory.get requires one). */}
+      {inspectedKey && inspectorIdentity?.namespace && !denied && (
         <Suspense fallback={null}>
           <MemoryInspector
             identity={inspectorIdentity}

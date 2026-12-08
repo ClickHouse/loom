@@ -4,18 +4,20 @@
  *  those reads while its namespace's parts say why they read nothing. */
 import { Suspense } from "react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, within } from "../test/rtl";
 
 vi.mock("./registry", () => ({ preloadView: vi.fn(), VIEW_LOADERS: {} }));
 vi.mock("../lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
 
-import { ViewSwitch } from "../App";
+import App, { ViewSwitch } from "../App";
 import { HeaderSearch } from "../components/HeaderSearch";
 import { Header } from "../layout/Header";
+import MoreSheet from "../layout/MobileMore";
 import { NO_NAMESPACE_PICKED, resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useNewDialogs } from "../lib/newDialogs";
 import { invalidateShared } from "../lib/sharedReads";
+import { generatedOpsText } from "../test/opNames";
 import { type View, useStore } from "../lib/state";
 import { Agents } from "./admin/Agents";
 import { Audit } from "./admin/Audit";
@@ -37,8 +39,29 @@ let answers: Record<string, unknown> = {};
 
 /** Every POST /v1/{op}, with its body. */
 let posts: { op: string; body: Record<string, unknown> }[] = [];
-/** The POSTs that sent a blank namespace. */
-const blank = () => posts.filter((p) => p.body.namespace === "");
+/** The ops whose input requires `namespace`, from the SDK's generated table (empty in a
+ *  frontend-only checkout, where only a blank or "-" one is caught). */
+const requiresNamespace = new Set<string>();
+beforeAll(async () => {
+  const text = await generatedOpsText();
+  if (text === null) return;
+  const inputs = new Set<string>();
+  for (const m of text.matchAll(/export interface (\w+) \{\n([\s\S]*?)\n\}/g))
+    if (/^ {2}namespace: /m.test(m[2])) inputs.add(m[1]);
+  for (const m of text.matchAll(/^ {2}"([a-z0-9_.]+)": \{ input: (\w+);/gm))
+    if (inputs.has(m[2])) requiresNamespace.add(m[1]);
+  // The table's shape changed if a read every memory page makes is not among them.
+  expect(requiresNamespace.has("memory.get")).toBe(true);
+});
+
+/** The POSTs that name no namespace the server reads: a blank or "-" one, or none on an op
+ *  that requires one. */
+const blank = () =>
+  posts.filter((p) => {
+    const ns = p.body.namespace;
+    if (typeof ns === "string") return ns.trim() === "" || ns.trim() === "-";
+    return requiresNamespace.has(p.op);
+  });
 
 /** Lets the reads a mount, a tab or a debounced search starts reach fetch. */
 const settle = () => act(() => new Promise((r) => setTimeout(r, 300)));
@@ -84,6 +107,53 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   history.replaceState(null, "", "/");
+});
+
+function jwt(payload: Record<string, unknown>): string {
+  const b64 = (s: string) => btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `${b64(JSON.stringify({ alg: "HS256" }))}.${b64(JSON.stringify(payload))}.sig`;
+}
+
+describe("a link into a memory with no namespace picked", () => {
+  // A token that reaches only a repository index: the boot picks no namespace for it.
+  const CODE_NS = "code-clickhouse";
+  const codeOnly = { sub: "alice", org: "acme", namespaces: [CODE_NS], roles: ["VIEWER"] };
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    Element.prototype.scrollTo = vi.fn();
+    useStore.setState({ authed: true, whoami: null, myNamespaces: null, identity: null, view: "setup" });
+    localStorage.setItem("loom_token_v1", jwt(codeOnly));
+    answers = {
+      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["VIEWER"], namespaces: [CODE_NS] },
+      "namespace.list_mine": {
+        rows: [
+          {
+            namespace: CODE_NS,
+            role: "jwt",
+            status: "active",
+            visibility: "private",
+            kind: "code",
+            description: "",
+            joined_at: null,
+            is_new: false,
+          },
+        ],
+      },
+    };
+  });
+
+  for (const link of ["/memories?memory=api%2Frate-limit", "/?memory=api%2Frate-limit"]) {
+    it(`${link} reads no memory with a blank namespace`, async () => {
+      history.replaceState(null, "", link);
+      render(<App />);
+      await screen.findByText("No namespace selected", { exact: true }, { timeout: 5000 });
+      await settle();
+      expect(useStore.getState().identity?.namespace).toBe("");
+      expect(posts.filter((p) => p.op === "memory.get")).toEqual([]);
+      expect(blank()).toEqual([]);
+    });
+  }
 });
 
 describe("with no namespace picked", () => {
@@ -139,6 +209,44 @@ describe("with no namespace picked", () => {
     expect(blank()).toEqual([]);
   });
 
+  it("Health's operation mix is the org's, with no namespace scope to pick", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["org_admin"], namespaces: [] },
+    });
+    answers = {
+      "ops.health": {
+        checks: [
+          {
+            name: "op_mix",
+            status: "ok",
+            detail: "ok",
+            repair: "",
+            data: { counts: { read: 1 }, window_days: 7, agents: 1 },
+          },
+        ],
+      },
+    };
+    const user = userEvent.setup();
+    render(<Health />);
+    await user.click(await screen.findByRole("tab", { name: /Operation mix/ }));
+    expect(await screen.findByText("org · acme")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "This namespace" })).toBeNull();
+    await settle();
+    // The org's mix: the read names no namespace.
+    expect(posts.filter((p) => p.op === "ops.health" && "namespace" in p.body)).toEqual([]);
+  });
+
+  it("the Audit log's Erasures offer no namespace to erase or export, and say why", async () => {
+    const user = userEvent.setup();
+    render(<Audit />);
+    await user.click(await screen.findByRole("tab", { name: /Erasures/ }));
+    for (const name of ["Export data", "Erase data"]) {
+      const button = await screen.findByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(NO_NAMESPACE_PICKED);
+    }
+  });
+
   it("the Audit log's Exposure tab reads nothing and says why", async () => {
     const user = userEvent.setup();
     render(<Audit />);
@@ -188,6 +296,19 @@ describe("with no namespace picked", () => {
     expect(screen.getByRole("button", isNew)).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("button", isNew)).toHaveAccessibleDescription(NO_NAMESPACE_PICKED);
     expect(blank()).toEqual([]);
+  });
+
+  it("the phone's New is unavailable and says why, so neither dialog opens", async () => {
+    const user = userEvent.setup();
+    render(<MoreSheet onClose={() => undefined} />);
+    const group = await screen.findByRole("region", { name: "New" });
+    for (const name of ["New memory", "New document"]) {
+      const button = within(group).getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(NO_NAMESPACE_PICKED);
+      await user.click(button);
+    }
+    expect(useNewDialogs.getState()).toMatchObject({ memory: false, document: false });
   });
 
   it("Agents' Forget is unavailable and says why, and clears nothing", async () => {
