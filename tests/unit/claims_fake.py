@@ -90,7 +90,7 @@ def held_leases(monkeypatch: Any) -> list[HeldLease]:
 
 def keys_one_by_one(monkeypatch: Any) -> None:
     """Send every wave of a fence through `leases.take`, for tests that stub it: the
-    batched `take_free` answers that some key is held."""
+    batched `take_free` answers that the wave must go key by key."""
 
     async def take_free(names: list[str], **_: Any) -> None:
         return None
@@ -148,7 +148,12 @@ class FakeLockTable:
             return [{"engine": "KeeperMap"}] if p.get("table") == "_migration_lock" else []
         self._fail(sql)
         if "FROM loom._migration_lock WHERE name IN" in sql:  # a wave's holder read
-            return [{"name": n} for n in p["names"] if n in self.keys][:1]
+            held = [
+                {"name": n, "stale": self._stale(self.keys[n])}
+                for n in p["names"]
+                if n in self.keys
+            ]
+            return sorted(held, key=lambda r: r["stale"])[:1]
         if "FROM loom._migration_lock" in sql:
             key = self.keys.get(p["name"])
             if key is None:
