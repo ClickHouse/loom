@@ -338,7 +338,8 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
             degradations.partial("identity", "listing_gate_unchecked", exc)
         # A refused entry is listed request-only (name, branch, rule, own standing; no
         # counts, no freshness) to a caller of its org: its members and requesters on any
-        # rule, anyone else only where they may ask to join it.
+        # rule, anyone else only where they may ask to join it, and a flat admin a standard
+        # closed one.
         # An unread rule lists nothing: with no directory row the join takes nothing
         # there, and after a failed read the rule is unknown.
         policy = state.policies.get(key)
