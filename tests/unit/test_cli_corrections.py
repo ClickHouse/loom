@@ -619,3 +619,94 @@ def test_accept_exits_nonzero_on_a_partly_applied_plan(
         "plan state: partly_applied 1/2",
         "",
     ]
+
+
+def _two_kinds() -> dict[str, Any]:
+    """A plan of a procedure item and a definition item, as `get` serves them."""
+    procedure = {
+        "item": "steps",
+        "action": "procedure",
+        "target": {"memory_key": "procedure_refund", "agent": "cli", "graph_digest": "0" * 16},
+        "proposed": {"nodes": [], "edges": []},
+        "proposed_steps": ["Check the order", "Ask a manager", "Refund the card"],
+        "existing": {
+            "graph": {"nodes": [], "edges": []},
+            "revision": 2,
+            "digest": "0" * 16,
+            "steps": ["Check the order", "Refund the card"],
+        },
+        "target_changed": False,
+        "supports": [{"ref": "report:r1", "kind": "report", "readable": True}],
+        "readers": "namespace",
+    }
+    target = {"memory_key": "definition/arr", "memory_type": "definition", "agent": "-"}
+    definition = {
+        "item": "term",
+        "action": "add",
+        "target": target,
+        "proposed": "Yearly revenue.",
+        "supports": [{"ref": "report:r1", "kind": "report", "readable": True}],
+        "readers": "namespace",
+    }
+    return _planned(plan=[procedure, definition])
+
+
+def test_show_prints_a_procedure_items_step_diff(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a procedure item prints without its key, the digest it was written
+    against or the diff of the serving and the proposed steps, when a definition item
+    does not say who it is served to, or when `accept` hides the revision under test
+    or the promotion."""
+    server = _wired(monkeypatch, tmp_path, _Server(correction=_two_kinds()))
+    code, out, err = _run(capsys, "show", CID)
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    assert lines[lines.index("  plan") : lines.index("  plan state      awaiting_review 0/2")] == [
+        "  plan",
+        "    steps  procedure  procedure_refund  digest 0000000000000000  readers: namespace",
+        "      --- serving steps",
+        "      +++ proposed steps",
+        "      @@ -1,2 +1,3 @@",
+        "       Check the order",
+        "      +Ask a manager",
+        "       Refund the card",
+        "      supports      report:r1",
+        "      conflicting   -",
+        "      resolves      -",
+        "    term  add  definition/arr  a new key  readers: namespace",
+        "      served to every reader of the namespace after promotion",
+        "      --- existing",
+        "      +++ proposed",
+        "      @@ -0,0 +1 @@",
+        "      +Yearly revenue.",
+        "      supports      report:r1",
+        "      conflicting   -",
+        "      resolves      -",
+    ]
+    hidden = _two_kinds()
+    hidden["plan"][0] |= {"existing": None, "target_changed": None}
+    server.correction = hidden
+    code, out, _ = _run(capsys, "show", CID)
+    assert code == 0 and "      the procedure is not readable by you\n" in out
+    moved = _two_kinds()
+    moved["plan"][0]["target_changed"] = True
+    server.correction = moved
+    code, out, _ = _run(capsys, "show", CID)
+    assert code == 0 and "      the procedure has changed since the plan was written\n" in out
+    revised = {"item": "steps", "state": "applied", "memory_key": "procedure_refund"}
+    revised |= {"revision": 3, "digest": "1" * 16, "under_test": True}
+    promoted = {"item": "term", "version": 1765000000000000009, **APPLIED, "promoted": True}
+    done = {"plan_state": "applied", "applied_items": 2, "outcomes": [revised, promoted]}
+    server.correction, server.accepted = _two_kinds(), done
+    code, out, _ = _run(capsys, "accept", CID, "--sha256", HASH, "--apply")
+    assert code == 0 and out.split("\n") == [
+        "steps  applied  procedure_refund revision 3 (under test)",
+        "term  applied  definition/arr v1765000000000000009 (promoted)",
+        "plan state: applied 2/2",
+        "",
+    ]
+    # The accepted graph proposed again leaves no revision under test.
+    done["outcomes"] = [{**revised, "under_test": False}, promoted]
+    code, out, _ = _run(capsys, "accept", CID, "--sha256", HASH, "--apply")
+    assert out.split("\n")[0] == "steps  applied  procedure_refund revision 3"

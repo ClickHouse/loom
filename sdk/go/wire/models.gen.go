@@ -3846,14 +3846,20 @@ type CorrectionListItem struct {
 
 // CorrectionOutcome is a model used by Loom operations.
 type CorrectionOutcome struct {
-	Item          string  `json:"item"`
-	State         string  `json:"state"`
-	MemoryID      *string `json:"memory_id,omitempty"`
-	Version       *int64  `json:"version,omitempty"`
-	VersionText   *string `json:"version_text,omitempty"`
-	ContentSHA256 *string `json:"content_sha256,omitempty"`
-	Code          *string `json:"code,omitempty"`
-	Reason        *string `json:"reason,omitempty"`
+	Item           string  `json:"item"`
+	State          string  `json:"state"`
+	MemoryID       *string `json:"memory_id,omitempty"`
+	Version        *int64  `json:"version,omitempty"`
+	VersionText    *string `json:"version_text,omitempty"`
+	ContentSHA256  *string `json:"content_sha256,omitempty"`
+	Code           *string `json:"code,omitempty"`
+	Reason         *string `json:"reason,omitempty"`
+	Promoted       *bool   `json:"promoted,omitempty"`
+	PromotionEvent *string `json:"promotion_event,omitempty"`
+	MemoryKey      *string `json:"memory_key,omitempty"`
+	Revision       *int64  `json:"revision,omitempty"`
+	Digest         *string `json:"digest,omitempty"`
+	UnderTest      *bool   `json:"under_test,omitempty"`
 }
 
 // CorrectionPlanAffected is a model used by Loom operations.
@@ -3862,6 +3868,7 @@ type CorrectionPlanAffected struct {
 	MemoryID    *string `json:"memory_id,omitempty"`
 	MemoryKey   string  `json:"memory_key"`
 	VersionText *string `json:"version_text,omitempty"`
+	Revision    *int64  `json:"revision,omitempty"`
 }
 
 // CorrectionPlanCitation is a model used by Loom operations.
@@ -3877,10 +3884,14 @@ type CorrectionPlanCitation struct {
 
 // CorrectionPlanExisting is a model used by Loom operations.
 type CorrectionPlanExisting struct {
-	Value         json.RawMessage `json:"value,omitempty"`
-	Version       int64           `json:"version"`
-	VersionText   *string         `json:"version_text,omitempty"`
-	ContentSHA256 string          `json:"content_sha256"`
+	Value         json.RawMessage                      `json:"value,omitempty"`
+	Version       *int64                               `json:"version,omitempty"`
+	VersionText   *string                              `json:"version_text,omitempty"`
+	ContentSHA256 *string                              `json:"content_sha256,omitempty"`
+	Graph         Optional[map[string]json.RawMessage] `json:"graph,omitempty"`
+	Revision      *int64                               `json:"revision,omitempty"`
+	Digest        *string                              `json:"digest,omitempty"`
+	Steps         *[]string                            `json:"steps,omitempty"`
 }
 
 // CorrectionPlanItem is a model used by Loom operations.
@@ -3902,6 +3913,7 @@ type CorrectionPlanItemServed struct {
 	Target        CorrectionPlanTargetServed       `json:"target"`
 	Proposed      json.RawMessage                  `json:"proposed,omitempty"`
 	Redacted      *bool                            `json:"redacted,omitempty"`
+	ProposedSteps *[]string                        `json:"proposed_steps,omitempty"`
 	Existing      Optional[CorrectionPlanExisting] `json:"existing,omitempty"`
 	TargetChanged Optional[bool]                   `json:"target_changed,omitempty"`
 	Citations     *[]CorrectionPlanCitation        `json:"citations,omitempty"`
@@ -3932,6 +3944,7 @@ type CorrectionPlanTarget struct {
 	Agent         *string         `json:"agent,omitempty"`
 	UserID        *string         `json:"user_id,omitempty"`
 	SessionID     *string         `json:"session_id,omitempty"`
+	GraphDigest   *string         `json:"graph_digest,omitempty"`
 }
 
 // CorrectionPlanTargetServed is a model used by Loom operations.
@@ -3945,6 +3958,7 @@ type CorrectionPlanTargetServed struct {
 	Agent         *string `json:"agent,omitempty"`
 	UserID        *string `json:"user_id,omitempty"`
 	SessionID     *string `json:"session_id,omitempty"`
+	GraphDigest   *string `json:"graph_digest,omitempty"`
 }
 
 // CorrectionStage is a model used by Loom operations.
