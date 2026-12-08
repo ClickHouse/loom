@@ -2,8 +2,8 @@
 whether a name is in use with or without one, and which registered bench
 namespaces have gone idle.
 
-The SQL lives here so the `namespaces-gc` worker and CLI and the `namespaces-adopt`
-CLI read the same statements. The invariants census in
+The SQL lives here so the `namespace_gc` worker, `loom namespaces-gc` and
+`loom namespaces-adopt` read the same statements. The invariants census in
 `server.observability.otel_probes` counts unregistered names in its own pass, and an
 integration test holds it equal to `UNREGISTERED_LIVE_SQL`. The in-use lookup for a
 name registered as new lives here beside them.
@@ -32,9 +32,8 @@ GROUP BY m.org, m.namespace
 
 # Registered `kind = 'bench'` namespaces whose registry row is older than
 # {idle:UInt32} hours, so a namespace registered ahead of its first write is never a
-# candidate. An empty {org:String} or {nss:Array(String)} narrows nothing. The
-# registry is read once per pass, in its own statement: it is partitioned by org, and
-# a CTE would be read again at every reference.
+# candidate. An empty {org:String} or {nss:Array(String)} narrows nothing. The registry
+# is read in its own statement so a pass opens its per-org partitions once.
 BENCH_NAMES_SQL = """
 SELECT org, namespace, owner_email
 FROM loom.namespaces FINAL
@@ -46,11 +45,12 @@ WHERE kind = 'bench' AND created_at < now() - INTERVAL {idle:UInt32} HOUR
 # written to for {idle:UInt32} hours: both the newest write mark and the newest live
 # memory row must be older than the window. `unmarked` drops the names with a recent
 # write mark first, so the memory read covers only names that can still qualify.
+# `unmarked` is evaluated twice, a bounded cost: one slice of names and their marks.
 BENCH_GC_CANDIDATES_SQL = """
 WITH unmarked AS (
     SELECT b.org AS org, b.namespace AS namespace,
            ifNull(w.last_write, toDateTime64(0, 3)) AS last_mark
-    FROM (SELECT tupleElement(n, 1) AS org, tupleElement(n, 2) AS namespace
+    FROM (SELECT n.1 AS org, n.2 AS namespace
           FROM (SELECT arrayJoin({names:Array(Tuple(String, String))}) AS n)) AS b
     LEFT JOIN (SELECT org, namespace, max(last_write) AS last_write
                FROM loom.namespace_write_marks
@@ -154,6 +154,26 @@ async def in_use(
     return row is not None
 
 
+# ClickHouse refuses a bound parameter longer than `http_max_field_value_size` (128 KiB
+# by default), and the registry keeps every bench name a pass has already purged, so the
+# names are bound in slices of at most half that.
+_SLICE_BYTES = 64 * 1024
+
+
+def _slices(names: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
+    """`names` cut into consecutive runs that each bind under `_SLICE_BYTES`."""
+    out: list[list[tuple[str, str]]] = [[]]
+    size = 0
+    for org, ns in names:
+        cost = len(org.encode()) + len(ns.encode()) + 8  # quotes, comma, parentheses
+        if out[-1] and size + cost > _SLICE_BYTES:
+            out.append([])
+            size = 0
+        out[-1].append((org, ns))
+        size += cost
+    return out
+
+
 async def bench_gc_candidates(
     *,
     idle_hours: int,
@@ -172,14 +192,18 @@ async def bench_gc_candidates(
     if not bench:
         return []
     owners = {(r["org"], r["namespace"]): r["owner_email"] for r in bench}
-    params: dict[str, Any] = {"idle": int(idle_hours), "names": list(owners)}
-    lim = ""
-    if limit and limit > 0:
-        lim = "LIMIT {lim:UInt32}"
-        params["lim"] = int(limit)
-    rows = await ch.query_all(
-        f"{BENCH_GC_CANDIDATES_SQL} ORDER BY last_write ASC, namespace {lim}", params
-    )
+    lim = "LIMIT {lim:UInt32}" if limit > 0 else ""
+    rows: list[dict[str, Any]] = []
+    for names in _slices(list(owners)):
+        params: dict[str, Any] = {"idle": int(idle_hours), "names": names}
+        if lim:
+            params["lim"] = int(limit)
+        rows += await ch.query_all(
+            f"{BENCH_GC_CANDIDATES_SQL} ORDER BY last_write ASC, namespace {lim}", params
+        )
+    rows.sort(key=lambda r: (r["last_write"], r["namespace"]))
+    if lim:
+        rows = rows[:limit]
     return [
         BenchGcCandidate.from_row({**r, "owner_email": owners[(r["org"], r["namespace"])]})
         for r in rows

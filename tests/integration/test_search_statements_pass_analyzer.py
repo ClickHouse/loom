@@ -526,7 +526,7 @@ async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
 
     ch = _StubCHWithOne()
     # no unregistered names, then one bench name for the candidate read
-    ch.query_all_returns = [[], [{"org": "o", "namespace": "lme-a", "owner_email": "b"}]]
+    ch.query_all_returns.extend([[], [{"org": "o", "namespace": "lme-a", "owner_email": "b"}]])
     await namespace_census.unregistered_live(org="o", ch=ch)
     await namespace_census.bench_gc_candidates(
         idle_hours=24, org="o", namespaces=("lme-a", "mb-b"), limit=200, ch=ch

@@ -36,7 +36,7 @@ def _cand(org: str, ns: str, rows: int = 3) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_candidates_are_registered_bench_rows_with_live_memory_and_no_recent_write() -> None:
+async def test_a_pass_binds_the_bench_names_and_skips_memory_without_one() -> None:
     ch = _CH([_cand("clickhouse", "lme-a")])
     await census.bench_gc_candidates(
         idle_hours=24, org="clickhouse", namespaces=("lme-a",), limit=5, ch=ch
@@ -80,8 +80,21 @@ def _mark(org: str, ns: str, hours_ago: int = 1) -> str:
     )
 
 
-def _gc_store(*statements: str) -> LocalCH:
-    return LocalCH(ddl("memory"), ddl("namespaces"), ddl("namespace_write_marks"), *statements)
+class _Bound(LocalCH):
+    """A LocalCH that keeps the bench names each candidate read binds."""
+
+    def __init__(self, *setup: str) -> None:
+        super().__init__(*setup)
+        self.names: list[list[Any]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        if params and "names" in params:
+            self.names.append(params["names"])
+        return await super().query_all(sql, params)
+
+
+def _gc_store(*statements: str) -> _Bound:
+    return _Bound(ddl("memory"), ddl("namespaces"), ddl("namespace_write_marks"), *statements)
 
 
 @local
@@ -169,6 +182,31 @@ async def test_a_pass_reads_only_the_rows_of_names_it_can_purge() -> None:
     )
     found = await census.bench_gc_candidates(idle_hours=24, limit=200, ch=ch)
     assert [(c.namespace, c.live_rows) for c in found] == [("lme-a", 3)]
+
+
+@local
+@pytest.mark.asyncio
+async def test_a_pass_over_thousands_of_purged_bench_names_still_answers() -> None:
+    """A purge leaves the registry row and the write mark, so the registry keeps every
+    bench name ever purged. Six thousand of them bind in slices under the server's
+    128 KiB parameter cap, and another tenant's 20,000 memory rows stay unread."""
+    ch = _gc_store(
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, kind, created_at)"
+        " SELECT 'dev', concat('lme-purged-', toString(number)), 'b', 'bench',"
+        " now() - INTERVAL 30 DAY FROM numbers(6000)",
+        "INSERT INTO loom.namespace_write_marks SELECT org, namespace, 'memory',"
+        " now64(3) - INTERVAL 29 DAY FROM loom.namespaces",
+        _registered("big", "prod", kind="memory"),
+        _memory("big", "prod", 20_000),
+        _registered("dev", "lme-a"),
+        _memory("dev", "lme-a", 3, days=3),
+        "SET max_rows_to_read = 15000",
+    )
+    found = await census.bench_gc_candidates(idle_hours=24, limit=200, ch=ch)
+    assert [(c.namespace, c.live_rows) for c in found] == [("lme-a", 3)]
+    assert len(ch.names) > 1
+    assert sum(len(names) for names in ch.names) == 6001
+    assert all(len(repr(names)) < 128 * 1024 for names in ch.names)
 
 
 @pytest.mark.asyncio
