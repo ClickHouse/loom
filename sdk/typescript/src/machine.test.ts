@@ -2,7 +2,6 @@ import { generateKeyPairSync, type KeyObject, verify } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readEnv } from "./client.js";
 import { AuthError, BackendUnavailable, type LoomError, TimeoutError } from "./errors.js";
@@ -613,70 +612,6 @@ describe("Transport with a token provider", () => {
     release("shared");
     expect(await patient).toEqual({ ok: true });
     expect(v1(srv).map(auth)).toEqual(["Bearer shared"]);
-  });
-
-  it("cancels only the selected callers wherever their cancel lands in the token and response schedule", async () => {
-    const indices = [0, 1, 2, 3, 4, 5];
-    await fc.assert(
-      fc.asyncProperty(fc.scheduler(), fc.subarray(indices), async (scheduler, cancelled) => {
-        let releaseToken!: (token: string) => void;
-        const pending = new Promise<string>((resolve) => {
-          releaseToken = resolve;
-        });
-        const srv = server();
-        const transport = new Transport({
-          baseUrl: BASE,
-          tokenProvider: { token: () => pending, origin: BASE },
-          fetch: scheduler.scheduleFunction(srv.fetch),
-        });
-        const controllers = indices.map(() => new AbortController());
-        const outcomes = indices.map(async (index) => {
-          try {
-            const answer = await transport.post(
-              "memory.get",
-              { org: "o", memory_key: `key-${index}` },
-              { signal: controllers[index].signal },
-            );
-            expect(answer).toEqual({ ok: true });
-            return "answered";
-          } catch (e) {
-            expect(String(e)).toContain("aborted by caller");
-            return "aborted";
-          }
-        });
-        // The token and each cancel are separate tasks, so a cancel can land before the
-        // token, after it, or while that caller's response is pending.
-        let released = false;
-        const token = scheduler.schedule(Promise.resolve(), "token").then(() => {
-          released = true;
-          releaseToken("shared");
-        });
-        const early = new Set<number>();
-        const cancels = cancelled.map((index) =>
-          scheduler.schedule(Promise.resolve(), `cancel ${index}`).then(() => {
-            if (!released) early.add(index);
-            controllers[index].abort();
-          }),
-        );
-        const results = await scheduler.waitFor(Promise.all(outcomes));
-        await scheduler.waitFor(Promise.all([token, ...cancels]));
-
-        const sent = v1(srv).map(({ init }) => JSON.parse(String(init.body)).memory_key as string);
-        expect(new Set(sent).size).toBe(sent.length);
-        for (const index of indices) {
-          const key = `key-${index}`;
-          if (!cancelled.includes(index)) {
-            expect(results[index]).toBe("answered");
-            expect(sent).toContain(key);
-          } else if (early.has(index)) {
-            expect(results[index]).toBe("aborted");
-            expect(sent).not.toContain(key);
-          }
-        }
-        expect(v1(srv).map(auth)).toEqual(sent.map(() => "Bearer shared"));
-      }),
-      { numRuns: 100 },
-    );
   });
 
   it("leaves no timer behind when a caller gives up on a stalled token", async () => {

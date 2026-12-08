@@ -176,4 +176,69 @@ describe("Transport properties", () => {
       parameters,
     );
   });
+
+  it("cancels only the selected callers wherever their cancel lands in the token and response schedule", async () => {
+    const indices = [0, 1, 2, 3, 4, 5];
+    await fc.assert(
+      fc.asyncProperty(fc.scheduler(), fc.subarray(indices), async (scheduler, cancelled) => {
+        let releaseToken!: (token: string) => void;
+        const pending = new Promise<string>((resolve) => {
+          releaseToken = resolve;
+        });
+        const sent: Array<{ key: string; authorization: string }> = [];
+        const fetch: FetchLike = async (_url, init) => {
+          const headers = init.headers as Record<string, string>;
+          sent.push({ key: JSON.parse(String(init.body)).memory_key, authorization: headers.Authorization });
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        };
+        const transport = new Transport({
+          baseUrl: "https://loom.test",
+          tokenProvider: { token: () => pending, origin: "https://loom.test" },
+          fetch: scheduler.scheduleFunction(fetch),
+        });
+        const controllers = indices.map(() => new AbortController());
+        const outcomes = indices.map((index) =>
+          transport
+            .post("memory.get", { org: "o", memory_key: `key-${index}` }, { signal: controllers[index].signal })
+            .then(
+              (answer) => ({ answer, error: undefined }),
+              (error: unknown) => ({ answer: undefined, error }),
+            ),
+        );
+        // The token and each cancel are separate tasks, so a cancel can land before the
+        // token, after it, or while that caller's response is pending.
+        let released = false;
+        const tokenTask = scheduler.schedule(Promise.resolve(), "token").then(() => {
+          released = true;
+          releaseToken("shared");
+        });
+        const early = new Set<number>();
+        const cancels = cancelled.map((index) =>
+          scheduler.schedule(Promise.resolve(), `cancel ${index}`).then(() => {
+            if (!released) early.add(index);
+            controllers[index].abort();
+          }),
+        );
+        const results = await scheduler.waitFor(Promise.all(outcomes));
+        await scheduler.waitFor(Promise.all([tokenTask, ...cancels]));
+
+        const keys = sent.map(({ key }) => key);
+        expect(new Set(keys).size).toBe(keys.length);
+        for (const index of indices) {
+          const { answer, error } = results[index];
+          if (error !== undefined) expect(String(error)).toContain("aborted by caller");
+          else expect(answer).toEqual({ ok: true });
+          if (!cancelled.includes(index)) {
+            expect(error).toBeUndefined();
+            expect(keys).toContain(`key-${index}`);
+          } else if (early.has(index)) {
+            expect(error).toBeDefined();
+            expect(keys).not.toContain(`key-${index}`);
+          }
+        }
+        expect(sent.map(({ authorization }) => authorization)).toEqual(sent.map(() => "Bearer shared"));
+      }),
+      parameters,
+    );
+  });
 });
