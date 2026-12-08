@@ -370,8 +370,8 @@ export function linkedToast(
  *  a repository or branch from the page is refused (`SANDBOX_UNAVAILABLE`): "warn" while
  *  LOOM_CODE_REPOS_JSON entries still index, "error" when LOOM_CODE_SANDBOX_REQUIRED
  *  refuses them too, null when the sandbox runs or health has not said. Health lists it
- *  as `info` where git goes through the operator's proxy and nothing else runs; the
- *  page offers no add there either, so that reads as "warn". */
+ *  as `info` where git goes through the operator's proxy and no background job runs
+ *  anything else; the page offers no add there either, so that reads as "warn". */
 export function sandboxProblem(health: Record<string, unknown> | null): "warn" | "error" | null {
   const problems = health?.problems;
   if (!Array.isArray(problems)) return null;

@@ -783,8 +783,9 @@ _SANDBOX_FIX = (
     "the docs list."
 )
 _SANDBOX_DOCS = "'Repository-job sandbox' in docs/operations/code-index-operations.md"
-# The switch of each compiler-tier worker (`workers.registry`). Theirs are the repository
-# jobs that are not git: the checkout move, dependency installs, module downloads, builds.
+# The switch of each compiler-tier worker (`workers.registry`). Theirs are the background
+# repository jobs that are not git: the checkout move, dependency installs, module
+# downloads, builds. `loom code scip-full`, run by hand, is a command, not one of them.
 COMPILER_TIER_SWITCHES = (
     "code_scip_delta_enabled",
     "code_scip_ts_delta_enabled",
@@ -801,11 +802,12 @@ def _sandbox_problems(settings: Any, state: HealthState) -> list[Problem]:
     adding one is refused. LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED lifts the last
     two, and the warning stays: their git jobs then reach the remote with
     nothing vetting its address. Where those git jobs connect only to the
-    operator's proxy (LOOM_CODE_GIT_PROXY_URL) and no compiler tier is switched
-    on, git is the only repository job left and nothing reaches a remote
-    directly: the report is `info`. With no repository configured no job is owed,
-    and nothing is reported until this process probes (it refused a
-    `code.repo.add`), unless the deployment requires the sandbox."""
+    operator's proxy (LOOM_CODE_GIT_PROXY_URL) and no compiler-tier worker is
+    switched on, git is the only repository job a background worker runs and
+    nothing reaches a remote directly: the report is `info`, and it names the
+    build `loom code scip-full` still runs by hand. With no repository configured
+    no job is owed, and nothing is reported until this process probes (it refused
+    a `code.repo.add`), unless the deployment requires the sandbox."""
     if not settings.code_ingest_enabled:
         return []
     unprobed = state.code_repos == 0 and state.repo_sandbox is None
@@ -839,10 +841,12 @@ def _sandbox_problems(settings: Any, state: HealthState) -> list[Problem]:
                 "repo_jobs_unsandboxed",
                 "info",
                 "Repository jobs run without the sandbox, as this deployment is set up: no "
-                "compiler tier is switched on, so no dependency install, module download or "
-                "build runs on this host, and clone and fetch run as plain processes that "
-                "connect only to the proxy in LOOM_CODE_GIT_PROXY_URL.",
-                "Keep the compiler tiers off on this host: switching one on "
+                "compiler-tier worker is switched on, so no background job installs "
+                "dependencies, downloads modules or builds on this host, and clone and fetch "
+                "run as plain processes that connect only to the proxy in "
+                "LOOM_CODE_GIT_PROXY_URL. `loom code scip-full`, run by hand, still runs an "
+                "operator repository's build on this host without the sandbox.",
+                "Keep the compiler-tier workers off on this host: switching one on "
                 "(LOOM_CODE_SCIP_FULL_ENABLED or a LOOM_CODE_SCIP_*DELTA_ENABLED) runs its jobs "
                 f"here without the sandbox and makes this a warning — {_SANDBOX_DOCS}.",
                 source="runtime",

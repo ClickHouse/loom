@@ -781,12 +781,13 @@ def _tiers(monkeypatch, on: str | None = None) -> None:
         (True, "http://proxy.example:3128", "code_scip_full_enabled", "warn"),
     ],
 )
-def test_the_missing_sandbox_is_info_where_git_through_the_proxy_is_the_only_job(
+def test_the_missing_sandbox_is_info_where_proxied_git_is_the_only_background_job(
     monkeypatch, waived: bool, proxy: str, tier_on: str | None, severity: str
 ) -> None:
-    """With the git waiver, the operator's proxy and every compiler tier off, the only
-    repository jobs are git jobs that connect to the proxy: nothing the warning names
-    can happen, and the dashboard's banner does not carry the report."""
+    """With the git waiver, the operator's proxy and every compiler-tier worker off, the
+    only repository jobs a background worker runs are git jobs that connect to the
+    proxy, and the dashboard's banner does not carry the report. The report still names
+    the build `loom code scip-full` runs by hand, which no switch stops."""
     from server.observability.problems import HealthState, collect_problems
     from server.settings import settings
 
@@ -799,6 +800,8 @@ def test_the_missing_sandbox_is_info_where_git_through_the_proxy_is_the_only_job
     assert found.severity == severity
     if severity == "info":
         assert "LOOM_CODE_GIT_PROXY_URL" in found.message
+        assert "no background job" in found.message
+        assert "`loom code scip-full`, run by hand, still runs" in found.message
         assert "no egress proxy" not in found.message
         assert "execute repository code" not in found.message
 
