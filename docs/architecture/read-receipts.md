@@ -895,10 +895,11 @@ What a run does not reach:
 
 ## Rolling upgrades
 
-An older build's erasure saga has no step for `loom.read_receipts`, so the table gains no
-row while such a replica serves: a receipt is written only when every live replica's
-schema is at the table's migration or later (`every_live_replica_at` in
-`server/core/instances.py`). The gate also closes while the process has no recent read
+An older build's erasure saga has no step for `loom.read_receipts`, so no receipt is
+queued while such a replica serves: an answer's receipt is queued only when every live
+replica's schema is at the table's migration or later (`every_live_replica_at` in
+`server/core/instances.py`). A receipt queued before stays queued until the process's
+sender writes it. The gate also closes while the process has no recent read
 of the list of live replicas: with none, it cannot tell that no older replica serves.
 The process's heartbeat reads the list and waits for a connection-pool slot as a read
 does, so read load that fills the pool closes the gate while reads still answer. Answers
@@ -910,13 +911,14 @@ total are the sign
 Before a rollback to an older build, the operator turns `read_receipts_enabled` off for
 the deployment (`loom settings set read_receipts_enabled false`) and runs
 `TRUNCATE TABLE loom.read_receipts SETTINGS max_table_size_to_drop = 0`, and runs it
-again once every process of this build has exited and the send bound has passed since
-the last one exited (`send_bound_s` in `server/core/rmt_carry.py`, 80 s by default), for
-what this build wrote in between: a process leaves the list of live replicas before its
-shutdown drain sends the receipts still queued. With `LOOM_CH_TIMEOUT_WRITE_S` at zero a
-receipt insert has no bound, so the operator also checks `system.processes` on every
-ClickHouse replica that none is left
-([rollback](../operations/upgrades.md#rollback)).
+again for what this build wrote in between: a process leaves the list of live replicas
+before its shutdown drain sends the receipts still queued. The second truncate waits
+until every process of this build has exited and the send bound has passed since the
+last one exited (`send_bound_s` in `server/core/rmt_carry.py`, 80 s by default). A
+receipt insert is not guarded and is a waited async insert, whose rows stay queued when
+its query ends early, so elapsed time alone does not settle it: the operator also
+confirms that on every ClickHouse replica neither `system.processes` nor
+`system.asynchronous_inserts` shows an insert into the table.
 Without the setting, ClickHouse refuses to truncate a table above its
 `max_table_size_to_drop`, 50 GB by default. Once this build serves alone again,
 `loom settings reset read_receipts_enabled` turns receipts back on
