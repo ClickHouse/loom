@@ -170,30 +170,24 @@ class DependencyReviewTests(unittest.TestCase):
         )
         result = POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
         self.assertEqual(result["blocked_advisories"], 1)
+        self.assertEqual(result["snapshot_inputs"], "unchanged")
         self.assertEqual(
             opener.requests[1][0].full_url,
             f"https://api.github.com/repos/{REPOSITORY}/compare/{BASE}...{HEAD}?per_page=1",
         )
+        # The base branch's own changes since the merge base are not compared.
+        self.assertEqual(len(opener.requests), 2)
 
     def test_missing_snapshot_requires_a_complete_diff(self):
         with self.assertRaisesRegex(POLICY.ReviewError, "Too many changed files"):
             review(missing_head([]), comparison(["docs/example.md"] * 300))
-
-    def test_a_missing_snapshot_compares_only_the_pull_requests_own_changes(self):
-        opener = Opener(missing_head([change()]), comparison(["docs/example.md"]))
-        result = POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
-        self.assertEqual(result["blocked_advisories"], 1)
-        self.assertEqual(result["snapshot_inputs"], "unchanged")
-        # The base branch's own changes since the merge base are not compared.
-        self.assertEqual(len(opener.requests), 2)
-        with self.assertRaisesRegex(POLICY.ReviewError, "snapshot inputs changed"):
-            review(missing_head([]), comparison(["sdk/rust/Cargo.toml"]))
 
     def test_missing_snapshot_refuses_modified_build_inputs(self):
         for path in (
             "sdk/java/pom.xml",
             ".mvn/maven.config",
             ".cargo/config.toml",
+            "sdk/rust/Cargo.toml",
             "sdk/rust/src/lib.rs",
             ".github/scripts/rust-dependency-snapshot.py",
             ".github/scripts/test_rust_dependency_snapshot.py",
