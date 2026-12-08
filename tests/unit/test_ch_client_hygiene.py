@@ -665,15 +665,16 @@ async def test_share_statements_past_the_share_wait_and_are_never_refused(
 async def test_a_request_read_takes_a_slot_at_once_while_the_share_is_full(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake = _FakeAsync(plan={"SELECT slow": [0.3] * 10})
-    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=30.0)
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [held] * 10})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=5.0)
     fan = asyncio.gather(*(_in_share(c, f"SELECT slow {i}") for i in range(10)))
     await asyncio.sleep(0.02)
     assert ch_mod.pool_reading()["share_waiters"] == 8
-    await c.query_all("SELECT own")
+    await asyncio.wait_for(c.query_all("SELECT own"), timeout=1.0)  # while the share is full
+    held.set()
     await asyncio.wait_for(fan, timeout=5.0)
     sent = [key for k, key, _s in fake.calls if k == "query"]
-    # sent before every queued share statement, which wait for the first two to end
     assert sent[2] == "SELECT own"
 
 
@@ -838,13 +839,16 @@ async def test_a_share_wait_past_the_class_deadline_is_refused_and_counted(
 async def test_a_share_wait_has_no_ceiling_when_its_class_has_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake = _FakeAsync(plan={"SELECT slow": [0.3]})
+    release = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [release]})
     c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=60, ch_timeout_read_s=0)
     held = asyncio.create_task(_in_share(c, "SELECT slow"))
-    await asyncio.sleep(0.02)
-    # waits past ch_pool_wait_ms for the share
-    await asyncio.wait_for(_in_share(c, "SELECT queued"), timeout=2.0)
-    await held
+    await asyncio.sleep(0.01)
+    queued = asyncio.create_task(_in_share(c, "SELECT queued"))
+    await asyncio.sleep(0.2)
+    assert not queued.done()  # still waiting for the share, past ch_pool_wait_ms
+    release.set()
+    await asyncio.wait_for(asyncio.gather(held, queued), timeout=2.0)
     assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT slow", "SELECT queued"]
 
 
@@ -856,6 +860,8 @@ async def test_a_pool_of_one_slot_has_a_share_of_one(monkeypatch: pytest.MonkeyP
     await asyncio.sleep(0.01)
     second = asyncio.create_task(_in_share(c, "SELECT b"))
     await asyncio.sleep(0.2)  # past ch_pool_wait_ms: the second waits on the share, unrefused
+    r = ch_mod.pool_reading()
+    assert (r["share_in_use"], r["share_waiters"]) == (1, 1)
     held.set()
     await asyncio.wait_for(asyncio.gather(first, second), timeout=2.0)
     assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT a", "SELECT b"]
@@ -948,8 +954,9 @@ async def test_share_waits_show_in_pool_reading_and_on_the_request(
     meter = _Meter()
     metrics_gauges._register_process_gauges(meter)
 
-    fake = _FakeAsync(plan={"SELECT slow": [0.1] * 6})
-    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=30.0)
+    held = asyncio.Event()
+    fake = _FakeAsync(plan={"SELECT slow": [held] * 6})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=5.0)
     seen: list[dict[str, int]] = []
     waits: list[float] = []
 
@@ -964,6 +971,7 @@ async def test_share_waits_show_in_pool_reading_and_on_the_request(
         for key in ("share_in_use", "share_waiters"):
             [reading] = meter.callbacks[f"loom.ch.pool.{key}"](None)
             seen[0][f"gauge_{key}"] = reading.value
+        held.set()
 
     bag = request_work.RequestWork()
     with request_work.bind(bag):

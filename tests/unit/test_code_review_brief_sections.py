@@ -1135,9 +1135,7 @@ async def test_a_brief_on_a_busy_pool_serves_every_section(
             await asyncio.sleep(0.05)
             return type("R", (), {"column_names": ("n",), "result_rows": [(1,)]})()
 
-    # a read deadline far above the build's ~1 s, short enough that a leaked share slot
-    # fails the test in seconds
-    for key, value in (("ch_pool_maxsize", 8), ("ch_pool_wait_ms", 50), ("ch_timeout_read_s", 5)):
+    for key, value in (("ch_pool_maxsize", 8), ("ch_pool_wait_ms", 50), ("ch_timeout_read_s", 30)):
         monkeypatch.setattr(settings, key, value)
     client = ch_mod.CHClient()
     client._client = _Driver()
@@ -1153,7 +1151,8 @@ async def test_a_brief_on_a_busy_pool_serves_every_section(
             )
             return payload, degradations.current()
 
-    payload, notes = await _build()
+    # about 2 s of statements through a share of 4; a leaked share slot fails at the bound
+    payload, notes = await asyncio.wait_for(_build(), timeout=15.0)
     assert notes == []
     assert not [n for n, sec in payload["sections"].items() if sec.get("failed")]
     # the same fan-out outside the share is refused
