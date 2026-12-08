@@ -30,9 +30,22 @@ from server.operations.base import Role, grant_rank
 ORG = "clickhouse"
 CODE_NS = "code-clickhouse"
 MEMORY_NS = "team-notes"
+# The hints a refusal on a repository ends with, word for word: the caller's own join, and
+# a scoped token's, whose subject joins with another token (it cannot call namespace.join).
 JOIN = (
-    "This is a repository namespace: unless it is closed, join it from the dashboard's "
-    "Repositories page or with namespace.join and role viewer, or call code.repos"
+    " This is a repository namespace: unless it is closed, join it from the dashboard's "
+    "Repositories page or with namespace.join and role viewer, or call code.repos to see what "
+    "you can join."
+)
+SCOPED_JOIN = (
+    " This is a repository namespace: unless it is closed, the token's subject can join it from "
+    "the dashboard's Repositories page or with namespace.join and role viewer from a token "
+    "without per-namespace roles."
+)
+SCOPED_ASK = (
+    " This is a repository namespace: unless it is closed, the token's subject can ask the "
+    "repository's maintainers for maintainer access with namespace.join and role admin from a "
+    "token without per-namespace roles."
 )
 SCOPED_HOW = "To hold it: a token minted with {role} on that namespace; a grant does not raise a scoped token."
 # Where the token does not name the namespace, it never read the grant that caps a new one.
@@ -46,8 +59,8 @@ NO_WRITE_HOW = (
 )
 # A write that is not a member's own needs a maintainer's grant, which a reader's join does not give.
 MAINTAINER_HINT = (
-    " This is a repository namespace: unless it is closed, ask its maintainers for maintainer "
-    "access with namespace.join and role admin."
+    " This is a repository namespace: unless it is closed, ask the repository's maintainers for "
+    "maintainer access with namespace.join and role admin."
 )
 # A delegated token is admitted through its creator, whose join is the remedy: a reader's, or
 # where only a maintainer's grant admits the call, a request for maintainer access.
@@ -56,8 +69,8 @@ CREATOR_JOIN = (
     "dashboard's Repositories page or with namespace.join and role viewer."
 )
 CREATOR_ASK = (
-    "unless it is closed, the account that created this token can ask its maintainers for "
-    "maintainer access with namespace.join and role admin."
+    "unless it is closed, the account that created this token can ask the repository's "
+    "maintainers for maintainer access with namespace.join and role admin."
 )
 # The grant read the plane fixture replaces, for a test that reads through inheritance.
 _LOOKUP_GRANT = authz._lookup_grant
@@ -135,7 +148,7 @@ async def test_scoped_token_refused_on_a_repository_names_the_join(plane) -> Non
         await authz.check_authorized(_scoped(), Role.VIEWER, org=ORG, namespace=CODE_NS)
     msg = str(ei.value)
     assert f"cannot access {ORG}/{CODE_NS}" in msg
-    assert JOIN in msg
+    assert msg.endswith(SCOPED_JOIN)
 
 
 @pytest.mark.asyncio
@@ -192,7 +205,7 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_join(
     with pytest.raises(PermissionError) as ei:
         await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants {said}{authz._JOIN_HINT}"
+        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants {said}{SCOPED_JOIN}"
     )
 
     joined = True
@@ -490,8 +503,7 @@ async def test_flat_viewer_refused_on_a_repository_names_the_join(plane) -> None
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(_flat_viewer(), Role.VIEWER, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"principal 'someone@x' cannot access {ORG}/{CODE_NS} (JWT namespaces + no grant)."
-        f"{authz._JOIN_HINT}"
+        f"principal 'someone@x' cannot access {ORG}/{CODE_NS} (JWT namespaces + no grant).{JOIN}"
     )
 
 
@@ -521,14 +533,14 @@ _NO_WRITE_CLAIM = AuthInfo(
         pytest.param(
             _flat_viewer(),
             True,
-            f"{_UNCOVERED}{authz._JOIN_HINT}",
+            f"{_UNCOVERED}{JOIN}",
             True,
             id="uncovered-member-write",
         ),
         pytest.param(
             _flat_viewer(CODE_NS),
             True,
-            f"{_CAPPED_WRITE}{authz._JOIN_HINT}",
+            f"{_CAPPED_WRITE}{JOIN}",
             True,
             id="capped-member-write",
         ),
@@ -551,7 +563,7 @@ _NO_WRITE_CLAIM = AuthInfo(
             "role WRITER required; principal has ['VIEWER'] (no per-namespace grant elevates). "
             f"To hold it: a grant from an admin of {ORG}/{CODE_NS}, or a token minted with "
             "WRITER on it, which holds nothing while its subject has a pending request or a "
-            f"revoked grant there.{authz._JOIN_HINT}",
+            f"revoked grant there.{JOIN}",
             True,
             id="covered-member-write",
         ),
@@ -627,10 +639,9 @@ def test_hint_is_one_sentence_appended_to_the_original_text(plane) -> None:
         "scoped token: VIEWER required on x/y; token grants no access there. "
         f"{SCOPED_HOW.format(role='VIEWER')}"
     )
-    e = authz._refused(refusal, ORG, CODE_NS)
+    e = authz._refused(refusal, ORG, CODE_NS, hint=JOIN)
     assert isinstance(e, PermissionError)  # same class → AUTH_INSUFFICIENT at the transport
-    assert str(e).startswith(f"{refusal} ")
-    assert str(e).endswith("or call code.repos to see what you can join.")
+    assert str(e) == f"{refusal}{JOIN}"
 
 
 @pytest.mark.asyncio
@@ -849,7 +860,7 @@ async def test_a_scoped_token_with_no_live_grant_is_told_to_join_only_if_its_rol
         "which does not allow ADMIN. To hold it, the grant held there and the token's own "
         "role must both allow ADMIN."
     )
-    assert str(ei.value) == capped + (MAINTAINER_HINT if offered else "")
+    assert str(ei.value) == capped + (SCOPED_ASK if offered else "")
 
 
 @pytest.mark.asyncio
