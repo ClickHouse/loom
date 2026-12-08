@@ -321,11 +321,14 @@ async def uses_brief(
             return unread_block(skipped), stats
         return mention_block(lines, truncated=truncated), stats
     names = bare_names(rows)
-    only: dict[str, Any] = {"production_only": True} if production_only else {}
     try:
         edges, misses = await asyncio.gather(
-            repo.edges_for_symbols(org, ns, ids, direction="callers", limit=READ_CAP, **only),
-            repo.live_call_misses_for_names(org, ns, names, limit=READ_CAP, **only)
+            repo.edges_for_symbols(
+                org, ns, ids, direction="callers", limit=READ_CAP, production_only=production_only
+            ),
+            repo.live_call_misses_for_names(
+                org, ns, names, limit=READ_CAP, production_only=production_only
+            )
             if names
             else _none(),
         )

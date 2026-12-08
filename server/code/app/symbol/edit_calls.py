@@ -119,10 +119,8 @@ async def _callee_read(
         degradations.partial("code_index", "edit_callees_dropped", e)
         logger.debug("code.edit_context callees read failed: %s", e)
         return None
-    # `own_first` reads a tier's own callees before its library ones, so a full read cut
-    # own rows when its last row is one (a parser copy of a site the compiler bound is
-    # not). A compiler tier that fills the read alone hides parser-only callees, which
-    # this cannot see: the flag counts the own callees of the rows read.
+    # a full read whose last row is an own callee may have cut more; a compiler tier that
+    # fills the read alone hides the callees only the parser resolved
     cut = len(rows) >= CALLEE_READ_CAP and bool(kept) and kept[-1] is rows[-1]
     return _CalleeRead(picked, definitions, len(first) > len(picked) or cut)
 
