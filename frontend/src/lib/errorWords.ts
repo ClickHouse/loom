@@ -157,7 +157,7 @@ function bareJoin(sentence: string, message: string): string {
 
 /** A server message closed with a full stop, and otherwise left as written, since its first
  *  word may be a name (a lowercase namespace, a subject) that a capital would change. */
-function asSentence(msg: string): string {
+export function asSentence(msg: string): string {
   const t = msg.trim();
   return /[.!?]$/.test(t) ? t : `${t}.`;
 }
