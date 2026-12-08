@@ -54,6 +54,14 @@ Two things meet when a receipted op returns (`records_receipts` in
 | `knowledge.get`                                     | the document                               | the handler, for an ordinary document         |
 | `skill.get`                                         | the served revision of a namespace's skill | the handler, where it answers the served text |
 
+A search hit that is a disputed definition carries the other definitions of its name
+([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
+Each one is an item of the answer too, at the version the hit names for it, noted where
+the search reads the dispute. `memory.brief` serves an evidence entry for each hit and no
+other definition, so its items are the hits alone. `context.pack` lists the guidance of
+each hit it printed beside its text, so its items include the other definitions that
+guidance carries, in the namespace of the row they were listed with.
+
 The op the caller invoked writes the receipts. A handler another op runs (the search
 inside `memory.ask`, the stack inside `context.pack`) notes into the outer op's notes and
 writes nothing itself, so one answer has one set of receipts.

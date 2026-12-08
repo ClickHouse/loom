@@ -462,9 +462,15 @@ string, so two definitions that say the same in another case or spacing do not d
 Each dispute carries its `names` (names held by the same definitions are one dispute), its
 `state` and its `claims` in key order: each definition's key, id, version, content hash,
 term, aliases, `body` and `applies_to`. None is preferred: the read marks no row, writes
-nothing and changes no search result, so a caller shows both or asks which applies. The
+nothing and changes no search ranking, so a caller shows both or asks which applies. The
 claim an admin approved is the one whose key a `governed: true` search hit carries. `term`
 narrows the answer to the dispute that holds one name.
+
+One definition per name is governed in a namespace. A promotion under a name another
+shared definition holds is refused (409 `DEFINITION_NAME_TAKEN`) whatever scope it
+declares, so a second team's definition stays a row saved for the whole namespace with
+its declared `applies_to`. A search that serves the governed one carries the other with
+it ([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
 
 A definition says which team or product it is for in its value's `applies_to`: an object
 of `team`, `product` or both, each a string of at most 64 characters. A claim's
@@ -554,6 +560,14 @@ admin, **Allow both** on a name whose two definitions disagree.
 `memory.search` serves a governed definition first when the query names its term or one of
 its aliases, marked `governed: true`. This term leg runs wherever `memory.search` runs:
 inside `memory.ask` and `context.pack`, and in `loom_search`'s memory section.
+
+A governed hit says whether another live definition of the namespace holds one of its
+names with different text, and carries those definitions in
+`use_guidance.definition_dispute`
+([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
+The copy is compared through the row it was promoted from, at the text it holds. Where
+two governed copies share a name, both of their source rows are definitions of that
+name, so the copy the search serves, the latest promotion, carries the other.
 
 - **What it reads.** The names of the live shared definitions of the addressed namespace
   only, whatever `namespace_scope` fans out over, at most `memory_shared_definitions_max` of
