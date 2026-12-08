@@ -5,8 +5,7 @@ import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Table } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { useStore, useIdentity } from "../../lib/state";
-import { canCall } from "../../lib/canCall";
-import { hasAdminClaim, hasOrgAdminClaim } from "../../lib/role";
+import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import {
   getJson,
   listConsolidations,
@@ -172,9 +171,9 @@ export function Health() {
   const identity = useIdentity();
   const [hasConsolidations, setHasConsolidations] = useState(false);
   // Each operator tab follows the gate of the endpoint it reads: Workers is
-  // /v1/admin/workers.status (an ADMIN claim), Operation mix is ops.health (ORG_ADMIN).
+  // /v1/admin/workers.status (PLATFORM_ADMIN), Operation mix is ops.health (ORG_ADMIN).
   const whoami = useStore((s) => s.whoami);
-  const seesWorkers = hasAdminClaim(whoami);
+  const seesWorkers = hasPlatformAdminClaim(whoami);
   const seesOpMix = hasOrgAdminClaim(whoami);
   // Namespace reads memory.health (VIEWER); every repair is ADMIN, as memory.sweep_expired
   // is, and none reads on open; Projection failures is ORG_ADMIN, like Operation mix.
@@ -353,6 +352,10 @@ function fmtDuration(ms: number): string {
   return `${Math.round(ms / 60000)} min`;
 }
 
+/** What the Workers panel says to a token short of platform admin, in place of the workers. */
+const NEEDS_PLATFORM_ADMIN =
+  "Needs platform admin: the workers serve every org on this Loom. An operator of it can grant that.";
+
 // A worker's interval is in its own column ("Every"), so the pass line keeps to the pass.
 const WORKER_HEADERS = [
   { label: "Worker" },
@@ -367,21 +370,18 @@ export function WorkersPanel() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [showAll, setShowAll] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  // workers.status is a /v1/admin/* handler: the JWT claim alone opens it. Without the
-  // claim there is no request — the panel's empty state says the page could not read the
-  // workers' status (the dashboard never issues a request the token cannot make).
+  // workers.status is on `admin_router`, which admits a platform admin alone
+  // (`server/insights/app/admin_routes.py::require_admin`). Without that claim the panel
+  // says what it needs and reads nothing (the dashboard never issues a request the token
+  // cannot make).
   const whoami = useStore((s) => s.whoami);
-  const canReadWorkers = canCall("admin/workers.status", null, whoami);
+  const canReadWorkers = hasPlatformAdminClaim(whoami);
   // Refresh keeps the workers on screen, marked busy, until the read answers.
   const [refreshing, setRefreshing] = useState(false);
 
   useAbortableEffect(
     (signal, live) => {
-      if (!canReadWorkers) {
-        setRows([]);
-        setStore(null);
-        return;
-      }
+      if (!canReadWorkers) return;
       setRefreshing(true);
       setError(null);
       getJson<unknown>("/v1/admin/workers.status", { signal })
@@ -400,6 +400,8 @@ export function WorkersPanel() {
     },
     [refreshKey, canReadWorkers],
   );
+
+  if (!canReadWorkers) return <p className="m-0 text-sm text-text-muted">{NEEDS_PLATFORM_ADMIN}</p>;
 
   const issues = (rows || []).filter((w) => {
     const s = statusOf(w);

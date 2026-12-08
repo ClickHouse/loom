@@ -39,7 +39,7 @@ import {
 type Filter = "all" | "pending" | "active7d";
 
 /**
- * Users — platform-admin-only view. Aggregates every subject in the
+ * Users — org-admin view. Aggregates every subject in the
  * org with the set of namespaces they hold + role on each + last
  * activity. Service accounts hidden by default; toggle to surface.
  *
@@ -63,10 +63,12 @@ export function Users() {
   // A refresh keeps the list on screen, marked busy, until it answers.
   const [refreshing, setRefreshing] = useState(false);
 
+  // admin.users requires ORG_ADMIN: without it the page says so and reads nothing.
+  const operator = hasOrgAdminClaim(whoami);
   // Refresh and Retry read again through the effect, so a newer read drops an older one.
   const [reads, setReads] = useState(0);
   const load = (signal: AbortSignal, live: () => boolean) => {
-    if (!identity) return;
+    if (!identity || !operator) return;
     setError(null);
     setRefreshing(true);
     adminListUsers(
@@ -90,14 +92,13 @@ export function Users() {
         if (live()) setRefreshing(false);
       });
   };
-  useAbortableEffect(load, [identity?.org, includeServiceAccounts, reads]);
+  useAbortableEffect(load, [identity?.org, includeServiceAccounts, reads, operator]);
 
   const rows = useMemo(() => filtered(data, filter), [data, filter]);
 
   if (!identity) return null;
 
-  // admin.users requires ORG_ADMIN.
-  if (!hasOrgAdminClaim(whoami)) {
+  if (!operator) {
     return (
       <PageContainer>
         <EmptyState
