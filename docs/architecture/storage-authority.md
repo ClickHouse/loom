@@ -375,7 +375,7 @@ sequenceDiagram
     W->>P: capture generations (published watermark)
     W->>W: embed
     W->>C: peer rows and verdict
-    W->>P: commit: refusal locks, erasure and refusal checks, generation lock, gap check, head recheck, head + revision + delivery + idempotency
+    W->>P: commit: refusal locks, erasure and refusal checks, generation lock, open-erasure recheck, gap check, head recheck, head + revision + delivery + idempotency
     P-->>W: committed (seq, lease token 1)
     W->>B: rows, audit rows, search document (the write answers)
     B->>C: one insert per table for every commit queued
@@ -415,13 +415,18 @@ sequenceDiagram
      check, then a value a deletion refused answers 422 `forgotten`. These reads need no
      generation lock: erasures and forgets write what these reads see under one of the
      commit's refusal locks, taken exclusively, so either they wait for this commit or
-     it waits for them and reads what they wrote. An erasure's ClickHouse capture
-     (`erasure.store.refusals._capture_source`) takes none, and the refusal check
-     answers 503 while its ledger row is open; an instance import
-     (`cli.instance_import._write_refusals`) takes no refusal or generation lock;
-   - the namespace generation is advanced by the number of rows, which locks it; when
-     it had moved past the captured one, the rows committed in the gap are read in
-     this transaction and the admission's gap check runs on them
+     it waits for them and reads what they wrote. An instance import
+     (`cli.instance_import._write_refusals`) takes neither lock, so a commit running
+     alongside it may land a value the import then refuses, as a commit made just before
+     the import does: the import's refusals stop later writes of values deleted on the
+     source deployment and remove nothing the target holds;
+   - the namespace generation is advanced by the number of rows, which locks it; the
+     unfinished erasures that may reach the namespace are then read again and answer
+     503, since an erasure's ClickHouse capture
+     (`erasure.store.refusals._capture_source`) records refusals under no lock the
+     commit takes, and a user erasure does not remove another identity's rows; when the
+     generation had moved past the captured one, the rows committed in the gap are read
+     in this transaction and the admission's gap check runs on them
      ([admission](#admission-under-concurrency));
    - each written key's head is locked and rechecked against the row the write read:
      never a delete, a pin, a lock, a status or a redaction the write did not see;

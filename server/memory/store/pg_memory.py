@@ -761,15 +761,17 @@ async def commit_versions(
                 conn, {s: g for s, g in admission.generations.items() if s not in per_scope}
             )
         # Before _BUMP, so the namespace's commits do not queue behind these reads. The
-        # refusal locks order them against erasures and forgets; an erasure's ClickHouse
-        # capture (`_capture_source`) takes no refusal lock, and the refusal check
-        # answers 503 while its ledger row is open.
+        # refusal locks order them against erasures and forgets.
         await _refuse_stale_rows(conn, stored, admission)
         await refusals.check_postgres(conn, stored)
         bumped = await conn.fetch(
             _BUMP, [s[0] for s in scopes], [s[1] for s in scopes], [per_scope[s] for s in scopes]
         )
         last = {(b["org"], b["scope"]): int(b["generation"]) for b in bumped}
+        # Read again after the wait for the generation row: an erasure's capture
+        # (`_capture_source`) records refusals under no lock the commit takes, and a user
+        # erasure does not remove what this commit writes for another identity.
+        await refusals.wait_for_erasures_postgres(conn, stored)
         await _refuse_moved_sources(conn, scopes, admission)
         if admission is not None:
             moved = {

@@ -163,7 +163,7 @@ async def test_native_commit_checks_decoded_review_state_before_publishing(monke
 
     class Conn:
         async def fetch(self, sql, *args):
-            if "loom.memory_refusals" in sql:
+            if "loom.memory_refusals" in sql or "loom.erasure_ledger" in sql:
                 return []
             if "loom.memory_current c" in sql:
                 return [{**head, "row": head}]

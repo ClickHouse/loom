@@ -16,7 +16,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import httpx
 import pytest
@@ -1200,14 +1200,20 @@ async def _commit(row: dict[str, Any], admission: Admission | None = None) -> Co
     return await pg_memory.commit_versions([row], audits, admission=admission)
 
 
+class Holding(NamedTuple):
+    watcher: Any
+    tx: Any
+    tasks: list[asyncio.Task[Any]]
+
+
 @pytest.fixture
 async def holding(
     pg_conn: Any, pg_authority: str, monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[tuple[Any, Any, list[asyncio.Task[Any]]]]:
+) -> AsyncIterator[Holding]:
     """An open transaction on `pg_conn` for the test to take locks in, a watcher
     connection for `_blocked_by`, and a list for the tasks that queue behind them. A
-    commit waits up to 60 s for a lock; at teardown the transaction is rolled back if
-    still open, the tasks are cancelled, the watcher is closed and the pool too."""
+    commit waits up to 60 s for a lock; all of it is rolled back and cleaned up at
+    teardown."""
     import asyncpg
 
     from server.core import pg
@@ -1219,7 +1225,7 @@ async def holding(
     await tx.start()
     tasks: list[asyncio.Task[Any]] = []
     try:
-        yield watcher, tx, tasks
+        yield Holding(watcher, tx, tasks)
     finally:
         if pg_conn.is_in_transaction():
             await tx.rollback()
@@ -1232,7 +1238,7 @@ async def holding(
 
 @pytest.mark.usefixtures("process_ch")
 async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_waits_for_it(
-    call: Any, pg_conn: Any, org: str, holding: tuple[Any, Any, list[asyncio.Task[Any]]]
+    call: Any, pg_conn: Any, org: str, holding: Holding
 ) -> None:
     """A commit blocked on its namespace's generation row has already read the refusals
     and the erasure evidence; a memory.delete of the same value waits for that commit,
@@ -1283,7 +1289,7 @@ async def test_a_commit_waits_for_an_erasure_or_a_forget_holding_its_refusal_loc
     pg_conn: Any,
     org: str,
     holder: str,
-    holding: tuple[Any, Any, list[asyncio.Task[Any]]],
+    holding: Holding,
 ) -> None:
     """A commit that reaches its refusal locks while an erasure or a forget holds them
     waits, then reads what that transaction wrote: the erased memory answers 404 and the
@@ -1329,7 +1335,7 @@ async def test_an_erasure_waits_for_a_commit_that_read_its_evidence_then_removes
     pg_conn: Any,
     org: str,
     scope: str,
-    holding: tuple[Any, Any, list[asyncio.Task[Any]]],
+    holding: Holding,
 ) -> None:
     """A commit blocked on its namespace's generation row has already read the erasure
     evidence: the erasure step waits for it on a refusal lock, then removes what it
@@ -1382,6 +1388,50 @@ async def test_an_erasure_waits_for_a_commit_that_read_its_evidence_then_removes
     )
     with pytest.raises(pg_memory.MemoryErased):
         await _commit({**head, "version": rows.next_version()})
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_commit_that_queued_while_a_user_erasure_began_answers_503(
+    call: Any, pg_conn: Any, org: str, holding: Holding
+) -> None:
+    """A user erasure registered while a commit of another identity waits for its
+    namespace's generation row refuses that commit: the erasure's capture records
+    refusals for other identities under no lock, and its Postgres step removes only its
+    user's rows."""
+    from server.core.errors import BackendUnavailableError
+    from server.memory.store import rows
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "the gate code is 9753"))).status_code == 200
+    head = await _head_row(pg_conn, org, ns)
+    watcher, tx, tasks = holding
+    await pg_conn.execute(
+        "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR UPDATE",
+        org,
+        ns,
+    )
+    commit = asyncio.create_task(_commit({**head, "version": rows.next_version()}))
+    tasks.append(commit)
+    await eventually(
+        lambda: _blocked_by(watcher, pg_conn.get_server_pid()),
+        description="the commit waits for the namespace's generation row",
+    )
+    saga = uuid.uuid4()
+    await watcher.execute(
+        "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at) "
+        "VALUES ($1, $2, 'user_id', $3, now())",
+        org,
+        saga,
+        f"u-{uuid.uuid4().hex[:6]}",
+    )
+    try:
+        await tx.rollback()
+        with pytest.raises(BackendUnavailableError, match="unfinished erasure"):
+            await asyncio.wait_for(commit, timeout=30)
+    finally:
+        await watcher.execute(
+            "DELETE FROM loom.erasure_ledger WHERE org = $1 AND id = $2", org, saga
+        )
 
 
 @pytest.mark.usefixtures("process_ch")
