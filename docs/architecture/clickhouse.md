@@ -727,10 +727,11 @@ Each server process caches a namespace's count and mean length, and each term's
 document frequency in a namespace, for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds. The
 count and the mean are read when the namespace is first searched and a frequency when
 its term is first used, so on a corpus that is changing each number is at most one such
-period old and their ages differ by up to it. A namespace with no chunk is not cached:
-the search after its first upload reads it again. The cache is bounded, the oldest
-entries leave first, and it holds nothing another replica needs: a process that
-restarts reads the numbers again.
+period old and their ages differ by up to it. A frequency above the count it is scored
+against counts as the count, so a term's weight stays positive. A namespace with no
+chunk is not cached: the search after its first upload reads it again. The cache is
+bounded, the oldest entries leave first, and it holds nothing another replica needs: a
+process that restarts reads the numbers again.
 
 The frequency cache keeps 50,000 entries, one for each namespace and term. A search with
 more pairs of namespace and term than that, such as six terms over 10,000 namespaces,

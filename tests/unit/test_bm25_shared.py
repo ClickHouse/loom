@@ -52,6 +52,10 @@ def test_query_tokens_split_only_on_ascii_whitespace_and_punctuation() -> None:
 def test_idf_and_term_shapes() -> None:
     assert bm25.idf(1, 100) > bm25.idf(50, 100) > bm25.idf(100, 100) >= 0.0
     assert math.isclose(bm25.idf(0, 10), math.log(1 + 10.5 / 0.5))
+    # A frequency read later than the corpus size can exceed it: it counts as the size,
+    # so the weight of a match stays positive.
+    assert bm25.idf(500, 10) == bm25.idf(10, 10) > 0.0
+    assert bm25.idf(3, 0) == bm25.idf(0, 0) > 0.0
     one = bm25.term(1, 2.0, dl=100, avgdl=100.0)
     assert 0 < one < 2.0 * (bm25.K1 + 1)
     assert bm25.term(3, 2.0, dl=100, avgdl=100.0) > one  # tf saturates but grows
