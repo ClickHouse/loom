@@ -68,6 +68,24 @@ class _Inserts:
         return await self._ch.insert(table, rows, **kw)
 
 
+class _Reads:
+    """A client that keeps the text of each statement it is asked to read."""
+
+    def __init__(self, ch: Any) -> None:
+        self._ch = ch
+        self.statements: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._ch, name)
+
+    async def query_all(self, sql: str, **kw: Any) -> Any:
+        self.statements.append(sql)
+        return await self._ch.query_all(sql, **kw)
+
+    def naming(self, text: str) -> int:
+        return sum(text in sql for sql in self.statements)
+
+
 async def _pass(ch: Any, org: str, **budget: Any) -> Any:
     """One pass over the test's namespace, from its first key."""
     from server.memory.app.graph_relink import relink_namespace
@@ -439,13 +457,18 @@ async def test_a_facet_of_a_row_gets_no_link_from_a_pass(ch, org) -> None:
     assert (done.found, again.found) == (1, 0)
 
 
-async def _retired_behind(ch: Any, loser: dict[str, Any], winner: dict[str, Any]) -> None:
-    """`loser` retired behind `winner`, with no follow of the retirement."""
+async def _retired_behind(
+    ch: Any, loser: dict[str, Any], winner: dict[str, Any], *, dated: bool = True
+) -> None:
+    """`loser` retired behind `winner`, with no follow of the retirement. The new
+    version keeps the row's `updated_at`, as the store's retirement does: a duplicate's
+    stamps `invalid_at` (`dated`), a value update's only draws its version."""
     from server.memory import store as M
 
     retired = {**loser, "version": M.next_version(), "status": "superseded"}
     retired["superseded_by"] = str(winner["memory_id"])
-    retired["updated_at"] = naive_utc_now()
+    if dated:
+        retired["invalid_at"] = naive_utc_now()
     await M.insert_memory_versions([retired], ch=ch)
 
 
@@ -491,6 +514,95 @@ async def test_a_triple_the_winner_does_not_keep_is_not_linked_to_it(ch, org) ->
     ]
 
 
+@pytest.mark.parametrize("dated", [True, False], ids=["invalid_at", "version_alone"])
+async def test_a_later_sweep_links_what_a_retirement_since_the_sweep_before_kept(
+    ch, org, dated
+) -> None:
+    # Fails when a later sweep finds the retired rows by `updated_at`: a retirement
+    # carries it forward, so a row first written two hours ago and retired now would be
+    # read by no sweep after the first and its winner would never be linked.
+    from server.memory import store as M
+    from server.memory.app.graph_relink import relink_namespace
+
+    knows = ("alice", "know", "bob")
+    two_hours_ago = naive_utc_now() - timedelta(hours=2)
+    loser = await _legacy_stated(ch, org, "Alice knows Bob", knows, "old", two_hours_ago)
+    winner = _row(org, "s1", "Alice knows Bob well", naive_utc_now(), memory_key="new")
+    await M.insert_memory_versions([winner], ch=ch)
+    await _retired_behind(ch, loser, winner, dated=dated)
+    at_no_value = (org, NS, str(loser["memory_id"]), USER, NO_VALUE, knows, False)
+    began_after = (naive_utc_now() + timedelta(hours=1)).isoformat()
+    began_before = (naive_utc_now() - timedelta(hours=1)).isoformat()
+
+    # A sweep whose predecessor began after the retirement leaves it.
+    await relink_namespace(ch, Cursor(1, org, NS, since=began_after))
+    assert await _triple_links(ch, org) == [at_no_value]
+
+    since = await relink_namespace(ch, Cursor(1, org, NS, since=began_before))
+
+    assert await _triple_links(ch, org) == sorted(
+        [at_no_value, (org, NS, str(winner["memory_id"]), USER, _sha(winner), knows, True)]
+    )
+    assert since.found == 1
+
+
+async def test_a_triple_kept_at_the_end_of_a_long_chain_is_linked_to_that_row(ch, org) -> None:
+    # Fails when the pass follows a retirement only as far as a write does: the row
+    # that ends a chain of more retirements than that keeps the triple with no link. A
+    # page of one row reads each chain from its own retirement.
+    from server.memory import store as M
+
+    knows = ("alice", "know", "bob")
+    loser = await _legacy_stated(ch, org, "Alice knows Bob", knows, "old")
+    now = naive_utc_now()
+    chain = [_row(org, "s1", "Alice moved to Rome", now, memory_key=f"c{i}") for i in range(9)]
+    chain.append(_row(org, "s1", "Alice knows Bob well", now, memory_key="c9"))
+    await M.insert_memory_versions(chain, ch=ch)
+    for behind, ahead in zip([loser, *chain[:-1]], chain, strict=True):
+        await _retired_behind(ch, behind, ahead)
+
+    await _pass(ch, org, page=1)
+
+    end = chain[-1]
+    assert await _triple_links(ch, org) == sorted(
+        [
+            (org, NS, str(loser["memory_id"]), USER, NO_VALUE, knows, False),
+            (org, NS, str(end["memory_id"]), USER, _sha(end), knows, True),
+        ]
+    )
+
+
+async def test_a_triple_another_retirement_would_close_is_linked_to_a_winner_that_attests_it(
+    ch, org, monkeypatch
+) -> None:
+    # Fails when the links of the retirements planned apart are not merged as the
+    # follow merges them: a winner that attests a triple another retirement of the page
+    # would close is then linked only when both are planned together. One retirement
+    # to a plan here.
+    from server.memory import store as M
+    from server.memory.app import triple_follow
+
+    knows = ("alice", "know", "bob")
+    now = naive_utc_now()
+    stated = await _legacy_stated(ch, org, "Alice knows Bob", knows, "old")
+    moved = _row(org, "s1", "Alice moved to Rome", now, memory_key="moved")
+    other = _row(org, "s2", "Cara likes tea", now, memory_key="other")
+    attests = _row(org, "s3", "Alice knows Bob too", now, memory_key="attests")
+    await M.insert_memory_versions([moved, other, attests], ch=ch)
+    await _retired_behind(ch, stated, moved)
+    await _retired_behind(ch, other, attests)
+    monkeypatch.setattr(triple_follow, "_FOLLOW_CHUNK", 1)
+
+    await _pass(ch, org)
+
+    assert await _triple_links(ch, org) == sorted(
+        [
+            (org, NS, str(stated["memory_id"]), USER, NO_VALUE, knows, False),
+            (org, NS, str(attests["memory_id"]), USER, _sha(attests), knows, True),
+        ]
+    )
+
+
 async def test_a_declared_pair_linked_only_at_a_replaced_value_is_linked_at_the_current_one(
     ch, org
 ) -> None:
@@ -533,12 +645,10 @@ async def test_a_declared_pair_linked_only_at_a_replaced_value_is_linked_at_the_
     assert (done.found, again.found) == (1, 0)
 
 
-async def test_a_key_many_rows_share_is_read_a_page_of_rows_at_a_time(ch, org) -> None:
-    # Fails when a page returns, judges and inserts every row of its keys: a key that
-    # many rows share would give one page all of them. Five rows share the key here and
-    # a page is two.
+async def _rows_sharing_a_key(ch: Any, org: str) -> list[dict[str, Any]]:
+    """Five rows written before row links that share one memory key, which a triple's
+    key link names."""
     from server.memory import store as M
-    from server.memory.app.graph_relink import relink_namespace
     from server.memory.app.projections import entity_triple_row
 
     now = naive_utc_now()
@@ -562,6 +672,16 @@ async def test_a_key_many_rows_share_is_read_a_page_of_rows_at_a_time(ch, org) -
         "loom.entity_triple_memories",
         [{"org": org, "namespace": NS, **link, "memory_key": "shared", "seen_at": now}],
     )
+    return rows
+
+
+async def test_a_key_many_rows_share_is_read_a_page_of_rows_at_a_time(ch, org) -> None:
+    # Fails when a page returns, judges and inserts every row of its keys: a key that
+    # many rows share would give one page all of them. Five rows share the key here and
+    # a page is two.
+    from server.memory.app.graph_relink import relink_namespace
+
+    rows = await _rows_sharing_a_key(ch, org)
     inserts = _Inserts(ch)
 
     done = await relink_namespace(inserts, Cursor(0, org, NS), page=2)
@@ -570,6 +690,22 @@ async def test_a_key_many_rows_share_is_read_a_page_of_rows_at_a_time(ch, org) -
         (org, NS, str(row["memory_id"]), USER, _sha(row), JAZZ, True) for row in rows
     )
     assert (done.found, done.finished, inserts.sizes) == (5, True, [2, 2, 1])
+
+
+async def test_a_linked_key_many_rows_share_is_one_statement(ch, org) -> None:
+    # Fails when a page counts the rows of a key that are linked already: a sweep with
+    # nothing to link would then run a statement per page of rows, not per page of key
+    # links. Five rows share the key here and a page is two.
+    from server.memory.app.graph_relink import relink_namespace
+
+    await _rows_sharing_a_key(ch, org)
+    await relink_namespace(ch, Cursor(0, org, NS), page=2)
+    reads = _Reads(ch)
+
+    again = await relink_namespace(reads, Cursor(0, org, NS), page=2)
+
+    assert (again.found, again.finished) == (0, True)
+    assert reads.naming("FROM loom.entity_triple_memories") == 1
 
 
 async def test_a_later_sweep_judges_only_the_rows_written_since_the_sweep_before_began(

@@ -98,9 +98,9 @@ _FACET_ONLY_SQL = """
 
 def _unlinked_sql(tables: LinkTables, keys_where: str, heads_where: str) -> str:
     """One page of key links and, of them, the first `more` (key link, row of that key)
-    pairs in the order (fact, memory key, row), each with whether no link of the row
-    names the fact at any value. One row per pair, and one row with an empty `id` when
-    there is none: the page's size and last key link come with both."""
+    pairs in the order (fact, memory key, row) for which no link of the row names the
+    fact at any value. One row per pair, and one row with an empty `id` when there is
+    none: the page's size and last key link come with both."""
     fact = ", ".join(tables.fact)
     key = f"{fact}, memory_key"
     facts = ", ".join(f"k.{col}" for col in tables.fact)
@@ -116,32 +116,31 @@ def _unlinked_sql(tables: LinkTables, keys_where: str, heads_where: str) -> str:
             ORDER BY {key}
             LIMIT {{limit:UInt32}}
         ),
-        -- A key many rows share gives a page no more of them than it can return.
         heads AS (
             SELECT memory_id, memory_key, user_id, content_sha256
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND memory_key IN (SELECT memory_key FROM keys) {heads_where}
-            ORDER BY memory_key, memory_id
-            LIMIT {{more:UInt32}} BY memory_key
         )
         SELECT w.size AS size, w.last AS last, c.id AS id, c.user_id AS user_id,
-               c.sha AS sha, c.memory_key AS memory_key, c.unlinked AS unlinked,
+               c.sha AS sha, c.memory_key AS memory_key,
                {", ".join(f"c.{col} AS {col}" for col in tables.fact)}
         FROM (SELECT 1 AS one, count() AS size, max(({key})) AS last FROM keys) AS w
         LEFT JOIN (
             SELECT 1 AS one, h.memory_id AS row_id, toString(h.memory_id) AS id,
                    h.user_id AS user_id, toString(h.content_sha256) AS sha,
                    k.memory_key AS memory_key,
-                   {", ".join(f"k.{col} AS {col}" for col in tables.fact)},
-                   -- The row links of the page's facts, read by fact.
-                   ((h.memory_id, {facts}) NOT IN (
-                       SELECT memory_id, {fact} FROM {tables.rowed}
-                       WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                         AND ({fact}) IN (SELECT {fact} FROM keys)
-                   ) {facet}) AS unlinked
+                   {", ".join(f"k.{col} AS {col}" for col in tables.fact)}
             FROM keys AS k
             INNER JOIN heads AS h ON h.memory_key = k.memory_key
+            -- The row links of the page's facts, read by fact. The test comes before
+            -- the limit, so a page with nothing to link is one statement however many
+            -- rows share its keys.
+            WHERE (h.memory_id, {facts}) NOT IN (
+                SELECT memory_id, {fact} FROM {tables.rowed}
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND ({fact}) IN (SELECT {fact} FROM keys)
+            ) {facet}
             ORDER BY {facts}, k.memory_key, h.memory_id
             LIMIT {{more:UInt32}}
         ) AS c ON c.one = w.one
@@ -171,9 +170,10 @@ async def unlinked_page(
 ) -> Page:
     """The next page of the namespace's key links, in the key-link table's order, with
     the facts a row of their key links at no value: at most `limit` key links and
-    `limit` (key link, row) pairs, cut between two key links (`plan.whole_key_links`).
-    `after` is where the page before stopped: a key link and the last row read of it,
-    empty for a key link read whole; empty for the first page."""
+    `limit` such (key link, row) pairs, cut between two key links
+    (`plan.whole_key_links`). `after` is where the page before stopped: a key link and
+    the last row read of it, empty for a key link read whole; empty for the first
+    page."""
     columns = (*tables.fact, "memory_key")
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit, "more": limit + 1}
     keys_where = heads_where = ""
@@ -192,9 +192,9 @@ async def unlinked_page(
     if not size:
         # A key link read part of and no longer stored: on to the next.
         return Page(inside, (*after[:-1], "") if inside else (), [])
-    read = [(_candidate(tables, r), bool(r["unlinked"])) for r in rows if r["id"]]
-    kept, cut = plan.whole_key_links([c for c, _ in read], limit)
-    candidates = [c for c, unlinked in read[: len(kept)] if unlinked]
+    read = [_candidate(tables, r) for r in rows if r["id"]]
+    kept, cut = plan.whole_key_links(read, limit)
+    candidates = list(kept)
     if cut is not None:
         return Page(True, cut, candidates)
     if inside:
@@ -325,7 +325,7 @@ async def retired_page(
     """The next `limit` rows of the namespace retired behind another row and not
     deleted, after the row `after` names (its agent, user, session and memory key; the
     first ones when it is empty), in the memory table's order. With `since`, only the
-    rows whose head was written from then on."""
+    rows retired from then on."""
     columns = ("agent", "user_id", "session_id", "memory_key")
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     where = written = ""
@@ -333,7 +333,11 @@ async def retired_page(
         where = f"AND ({_past(columns)})"
         params.update({f"after_{i}": value for i, value in enumerate(after)})
     if since is not None:
-        written = "AND updated_at >= {since:DateTime}"
+        # A retirement carries `updated_at` forward. A duplicate's stamps `invalid_at`;
+        # a value update's is dated by its version, the wall-clock nanoseconds it was
+        # written at (`next_version`).
+        written = """AND (updated_at >= {since:DateTime} OR invalid_at >= {since:DateTime}
+               OR version >= toUnixTimestamp64Nano(toDateTime64({since:DateTime}, 9)))"""
         params["since"] = since
     rows = await ch.query_all(
         f"""

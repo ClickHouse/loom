@@ -287,8 +287,11 @@ async def _link_kept(ch: Any, at: Cursor, progress: Progress, page: int) -> stor
         since=at.written_since(),
     )
     scope = _scope(at)
-    # What the follow of each retirement links to the live end of its chain.
-    links = await triple_follow.kept_links(scope, read.pairs, ch=ch)
+    # What the follow of each retirement links to the live end of its chain, read to
+    # the end of any chain that ends, as the repair reads it.
+    links = await triple_follow.kept_links(
+        scope, read.pairs, ch=ch, hops=triple_follow.REPAIR_CHAIN_HOPS
+    )
     have = await store.triple_links_of(
         ch, org=at.org, namespace=at.namespace, rows=sorted({link.memory_id for link in links})
     )

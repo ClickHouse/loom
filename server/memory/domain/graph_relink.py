@@ -123,12 +123,13 @@ def whole_key_links(
     rows: Sequence[Candidate], limit: int
 ) -> tuple[Sequence[Candidate], tuple[str, ...] | None]:
     """The rows of one page to judge, and where the next page starts when the page was
-    cut. `rows` are the (key link, row of its key) pairs read, in the order (fact,
-    memory key, row), one more than `limit` when there are more. A page ends between
-    two key links, so every row of a key link is judged before a link of any of them
-    lands; a key link with more rows than a page is read `limit` rows at a time. The
-    place to start from is a key link and the last row read of it, empty for a key
-    link read whole. None: nothing was cut."""
+    cut. `rows` are the (key link, row of its key) pairs read that no row link covers,
+    in the order (fact, memory key, row), one more than `limit` when there are more. A
+    page ends between two key links, so every such row of a key link is judged before
+    a link of any of them lands; a key link with more of them than a page is read
+    `limit` rows at a time; the rows of its later pages are judged after the links of
+    the earlier ones landed. The place to start from is a key link and the last row
+    read of it, empty for a key link read whole. None: nothing was cut."""
     if len(rows) <= limit:
         return rows, None
     cut = key_link(rows[limit])
