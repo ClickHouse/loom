@@ -327,19 +327,19 @@ in their order as JSON with sorted keys and no spaces. It is what a reviewer app
 `applied_items`. Everything below is computed under the reader's token on each read and
 never stored.
 
-| Field                             | Holds                                                                                                                                             |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `item`, `action`, `target`        | as stored; `target.version_text` is the version as a decimal string                                                                               |
-| `proposed`                        | the item's value                                                                                                                                  |
-| `existing`                        | the row's `value`, `version`, `version_text` and `content_sha256` now; `null` for an `add` and for a reader who cannot read the row               |
-| `target_changed`                  | `revise`: whether the row is no longer at the item's version and hash; `add`: whether the key now holds a row; `null` when the row cannot be read |
-| `citations`                       | one entry per kept token, then one per missed quote                                                                                               |
-| `verdict_counts`, `reason_counts` | the item's citations by verdict, always the three verdicts, and by reason                                                                         |
-| `note`                            | what the verdicts mean, the quote check's fixed text                                                                                              |
-| `supports`, `conflicting`         | `{ref, kind, readable}` each; `ref` is `null` for a record the reader cannot read now                                                             |
-| `resolves`                        | the report ids                                                                                                                                    |
-| `readers`                         | `namespace` when the target's `user_id` and `session_id` are both `-`, else `user`                                                                |
-| `affects`                         | a list of one `{kind: "memory", memory_id, memory_key, version_text}`; the id and version are empty for an `add`                                  |
+| Field                             | Holds                                                                                                                                                                                                                                       |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `item`, `action`, `target`        | as stored; `target.version_text` is the version as a decimal string                                                                                                                                                                         |
+| `proposed`                        | the item's value                                                                                                                                                                                                                            |
+| `existing`                        | the row's `value`, `version`, `version_text` and `content_sha256` now; `null` for an `add` and for a reader who cannot read the row                                                                                                         |
+| `target_changed`                  | `revise`: whether the row is no longer at the item's version and hash; `add`: whether the key now holds a row; `null` when the row cannot be read, and for an `add` read with a token narrowed to another user or session than the target's |
+| `citations`                       | one entry per kept token, then one per missed quote                                                                                                                                                                                         |
+| `verdict_counts`, `reason_counts` | the item's citations by verdict, always the three verdicts, and by reason                                                                                                                                                                   |
+| `note`                            | what the verdicts mean, the quote check's fixed text                                                                                                                                                                                        |
+| `supports`, `conflicting`         | `{ref, kind, readable}` each; `ref` is `null` for a record the reader cannot read now                                                                                                                                                       |
+| `resolves`                        | the report ids                                                                                                                                                                                                                              |
+| `readers`                         | `namespace` when the target's `user_id` and `session_id` are both `-`, else `user`                                                                                                                                                          |
+| `affects`                         | a list of one `{kind: "memory", memory_id, memory_key, version_text}`; the id and version are empty for an `add`                                                                                                                            |
 
 A citation entry is `{namespace, key, version, verdict, reason, passage, quote_spans}`.
 One quote check answers every stored token of the plan; the close that stores a plan

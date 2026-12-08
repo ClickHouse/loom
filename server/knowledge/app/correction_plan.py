@@ -468,8 +468,13 @@ async def _existing(
     reader reads it: `memory.get_by_id`'s own read, so its receipt and its audit of a
     sensitive read apply. A row the reader cannot read and one that is gone are both
     (None, None). An `add` has no row: its second value is whether the key holds one
-    now."""
-    from server.memory.app.handlers import handle_memory_get_by_id, readable_version
+    now, and None for a reader whose token reads another user or session than the
+    target's, who cannot tell."""
+    from server.memory.app.handlers import (
+        handle_memory_get_by_id,
+        readable_version,
+        reads_as_named,
+    )
 
     org, namespace, target = row["org"], row["namespace"], item["target"]
     if item["action"] == "add":
@@ -481,6 +486,8 @@ async def _existing(
             session_id=target["session_id"],
             memory_key=target["memory_key"],
         )
+        if not reads_as_named(key):
+            return None, None
         return None, await readable_version(key, exact=True) is not None
     out = await handle_memory_get_by_id(MemoryGetByIdInput(org=org, memory_id=target["memory_id"]))
     if not out.found or out.namespace != namespace:

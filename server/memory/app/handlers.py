@@ -402,6 +402,18 @@ def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
     return input.model_copy(update=identity_updates) if identity_updates else input
 
 
+def reads_as_named(input: MemoryGetInput) -> bool:
+    """Whether the caller's read scope reads the row at the input's own user and session.
+    False for a token narrowed to another user or session: `readable_version` would
+    move that read to the caller's own row, or refuse it."""
+    from server.core.errors import AuthInsufficientError, IdentityIncompleteError
+
+    try:
+        return _within_read_scope(input) is input
+    except (AuthInsufficientError, IdentityIncompleteError):
+        return False
+
+
 class ReadableRow(NamedTuple):
     """A row `readable_version` found: its version, its served content hash, the identity
     tuple it is stored under, its status and whether it awaits review, never its value."""
