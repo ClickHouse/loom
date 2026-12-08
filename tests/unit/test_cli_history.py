@@ -329,3 +329,166 @@ def test_history_list_all_prints_each_page_as_it_arrives(
     code, out, err = _run_list(capsys, *args, "--fail-incomplete")
     assert (code, err) == (3, "")
     assert out.splitlines()[-1] == "Incomplete." and "more:" not in out
+
+
+class _Ops:
+    """A server that answers each operation with its next reply and keeps what it was
+    sent, by operation."""
+
+    def __init__(self, **replies: list[Any]) -> None:
+        self.replies = replies
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/memory.")
+        self.calls.append((op, json.loads(request.content)))
+        return httpx.Response(200, json=self.replies[op].pop(0))
+
+
+def _run_history(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    code = cli.main(["history", *args, "--namespace", "team", "--org", "acme"])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+CHANGE: dict[str, Any] = {
+    "memory_key": "deploy/window",
+    "agent": "bot",
+    "user_id": "-",
+    "session_id": "-",
+    "kind": "revised",
+    "version_before": 1893400000000000000,
+    "version_after": 1893488400000000000,
+    "changed_at": "2029-12-30T10:00:00Z",
+    "actor": "human:ana",
+    "source_class": "direct",
+    "source_trace": "",
+    "text_changed": True,
+}
+COUNTS = {"added": 1, "revised": 1, "retired": 0, "deleted": 0, "restored": 0}
+
+
+def test_history_changes_prints_counts_and_coverage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The counts first, one line a change with no text, the coverage sentence last.
+    An unset axis is not sent, so the list is not narrowed to the command's own agent;
+    `--all` follows the cursor with the same bounds, and `--fail-incomplete` exits 3
+    for a gap other than `cut` and 0 for a list that is only cut."""
+    cut = {**COVERAGE, "complete": False, "gaps": [{"kind": "memory", "reason": "cut", "count": 1}]}
+    added = {**CHANGE, "memory_key": "deploy/freeze", "kind": "added", "version_before": None}
+    first = {"changes": [added], "counts": COUNTS, "truncated": True, "next_cursor": "c-2"}
+    last = {"changes": [CHANGE], "counts": COUNTS, "truncated": False, "coverage": COVERAGE}
+    pages = [{**first, "coverage": cut}, last]
+    wire = _wired(monkeypatch, tmp_path, _Ops(changes=[*pages, *pages, pages[0]]))
+    bounds = ("--since", "2029-12-01", "--until", "2030-01-01T09:00:00Z")
+    code, out, err = _run_history(capsys, "changes", *bounds, "--kind", "added", "--all")
+    assert (code, err) == (0, "")
+    for op, body in wire.calls:
+        assert op == "changes" and (body["org"], body["namespace"]) == ("acme", "team")
+        assert (body["since"], body["until"]) == ("2029-12-01", "2030-01-01T09:00:00Z")
+        assert body["kinds"] == ["added"] and body["limit"] == 500
+        assert not {"agent", "user_id", "session_id"} & set(body)
+    assert [body.get("cursor") for _, body in wire.calls] == [None, "c-2"]
+    assert out.splitlines() == [
+        "added: 1  revised: 1  retired: 0  deleted: 0  restored: 0",
+        "added  deploy/freeze  2029-12-30T10:00:00Z  human:ana",
+        "revised  deploy/window  2029-12-30T10:00:00Z  human:ana",
+        COVERAGE["summary"],
+    ]
+    # Every page read and only `cut` on the way: the read is complete.
+    code, out, _ = _run_history(capsys, "changes", *bounds, "--all", "--fail-incomplete", "--json")
+    assert code == 0 and [json.loads(line) for line in out.splitlines()] == pages
+    # One page of a longer list: it names what it left out and how to continue.
+    code, out, _ = _run_history(capsys, "changes", *bounds, "--user-id", "u-1", "--fail-incomplete")
+    assert code == 3 and wire.calls[-1][1]["user_id"] == "u-1"
+    assert out.splitlines()[2:4] == ["  not covered: cut (1)", "more: --cursor c-2"]
+    code, out, err = _run_history(capsys, "changes")
+    assert (code, out) == (2, "") and "--since" in err
+
+
+def test_history_changes_ignored_bound_is_a_failed_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An answer that names a bound in `ignored_args`, or carries no coverage, or lists
+    a gap other than `cut` under `--fail-incomplete`, is not printed as a clean read."""
+    page = {"changes": [CHANGE], "counts": COUNTS, "truncated": False, "coverage": COVERAGE}
+    gaps = [{"kind": "memory", "reason": "retention_window", "count": None}]
+    removed = {**page, "coverage": {**COVERAGE, "complete": False, "gaps": gaps}}
+    bare = {k: v for k, v in page.items() if k != "coverage"}
+    history = {"rows": [], "ignored_args": ["since", "until"]}
+    replies = [{**page, "ignored_args": ["until"]}, bare, removed]
+    _wired(monkeypatch, tmp_path, _Ops(changes=replies, history=[history, {"rows": []}]))
+    bounds = ("--since", "2029-12-01", "--until", "2030-01-01T09:00:00Z")
+    code, out, err = _run_history(capsys, "changes", *bounds)
+    assert (code, out) == (1, "") and "did not read until" in err
+    code, out, err = _run_history(capsys, "changes", *bounds)
+    assert (code, out) == (1, "") and "carries no coverage" in err
+    code, out, _ = _run_history(capsys, "changes", *bounds, "--fail-incomplete")
+    assert code == 3 and "  not covered: retention_window" in out.splitlines()
+    code, out, err = _run_history(capsys, "versions", "deploy/window", *bounds)
+    assert (code, out) == (1, "") and "did not read since, until" in err
+    # No period asked: an answer that names none is the newest revisions, as asked.
+    assert _run_history(capsys, "versions", "deploy/window") == (0, "", "")
+
+
+def test_versions_diff_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`versions` prints one line a revision with the period it stood for; `--diff`
+    reads the two versions and prints who wrote each and a unified diff, or says which
+    side has no text to serve instead of printing one."""
+    older, newer = 1893400000000000000, 1893488400000000000
+    row = {
+        "version": newer,
+        "version_text": str(newer),
+        "written_at": "2029-12-30T10:00:00Z",
+        "actor": "human:ana",
+        "status": "active",
+        "held_for": {"start": "2029-12-30T10:00:00Z", "end": None},
+    }
+    before = {**row, "version": older, "version_text": str(older), "tombstoned_at": "2029-12-30"}
+    before["held_for"] = {"start": "2029-12-29T09:26:40Z", "end": "2029-12-30T10:00:00Z"}
+    a = {**ANSWER, "value": "ship on Monday\nafter the freeze", "actor": "agent:bot"}
+    b = {**ANSWER, "actor": "human:ana"}
+    hidden = {**b, "value": None, "verdict": "redacted"}
+    wire = _wired(
+        monkeypatch,
+        tmp_path,
+        _Ops(history=[{"rows": [row, before], "next_cursor": "c-2"}], get=[a, b, a, hidden]),
+    )
+    code, out, err = _run_history(
+        capsys, "versions", "deploy/window", "--since", "2029-12-01", "--limit", "2"
+    )
+    assert (code, err) == (0, "")
+    [(op, body)] = wire.calls
+    assert op == "history" and (body["memory_key"], body["agent"]) == ("deploy/window", "*")
+    assert (body["since"], body["limit"]) == ("2029-12-01", 2) and "until" not in body
+    assert out.splitlines() == [
+        f"{newer}  2029-12-30T10:00:00Z  human:ana  active  held 2029-12-30T10:00:00Z to now",
+        f"{older}  2029-12-30T10:00:00Z  human:ana  deleted"
+        "  held 2029-12-29T09:26:40Z to 2029-12-30T10:00:00Z",
+        "more: --cursor c-2",
+    ]
+    diff = ("versions", "deploy/window", "--agent", "bot", "--diff", str(older), str(newer))
+    code, out, err = _run_history(capsys, *diff)
+    assert (code, err) == (0, "")
+    assert [(op, body["version"], body["agent"]) for op, body in wire.calls[1:]] == [
+        ("get", older, "bot"),
+        ("get", newer, "bot"),
+    ]
+    assert out.splitlines() == [
+        f"version {older}  recorded 2029-12-30T10:00:00Z  by agent:bot",
+        f"version {newer}  recorded 2029-12-30T10:00:00Z  by human:ana",
+        f"--- version {older}",
+        f"+++ version {newer}",
+        "@@ -1,2 +1,2 @@",
+        "-ship on Monday",
+        "+ship on Tuesday",
+        " after the freeze",
+    ]
+    code, out, _ = _run_history(capsys, *diff)
+    assert code == 0 and out.splitlines()[1] == (
+        f"version {newer}  recorded 2029-12-30T10:00:00Z  by human:ana  (redacted)"
+    )
+    assert "@@" not in out and "ship on Monday" not in out

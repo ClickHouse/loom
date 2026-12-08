@@ -116,7 +116,7 @@ def _apply_top_k_ceiling(input: Any) -> tuple[Any, int]:
         return input, 0
     role = auth.effective_role(input.org, input.namespace)
     if role is None:
-        role = max(auth.roles) if auth.roles else None
+        role = max(auth.wielded_roles, default=None)
     if role is None or role >= Role.ADMIN:
         return input, 0
     if role >= Role.WRITER:

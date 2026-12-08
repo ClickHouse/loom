@@ -252,8 +252,9 @@ Who can read an index is governed by the namespace's join policy and grants ([to
 grants](../guides/tokens-and-grants.md)). `LOOM_CODE_ORG_READABLE=true` lets
 authenticated org members read standard code namespaces without a grant; the default is
 off. Restricted namespaces still need a token naming the namespace and a live direct
-grant, except for a platform administrator's own unscoped authority; see [restricted
-namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
+grant, except for a token that wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)); see
+[restricted namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 
 ## First index
 

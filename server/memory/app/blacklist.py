@@ -70,7 +70,7 @@ def _require_scope_authority(scope: str, verb: str, row_org: str | None = None) 
     No-op when auth is off (auth is None: nothing is enforced anywhere)."""
     if scope == "namespace":
         return
-    from server.auth.authz import may_act_in_org
+    from server.auth.authz import may_act_in_org, with_unwielded_note
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
 
@@ -80,9 +80,12 @@ def _require_scope_authority(scope: str, verb: str, row_org: str | None = None) 
     needed = required_role_for_scope(scope)
     if not auth.has_role(needed):
         raise AuthInsufficientError(
-            f"blacklist.{verb} scope={scope!r} requires role {needed.name}; "
-            f"principal has {[r.name for r in auth.roles]} "
-            "(namespace-scoped patterns need only the op's own role)"
+            with_unwielded_note(
+                f"blacklist.{verb} scope={scope!r} requires role {needed.name}; "
+                f"principal has {[r.name for r in auth.wielded_roles]} "
+                "(namespace-scoped patterns need only the op's own role)",
+                auth,
+            )
         )
     if scope == "org" and row_org is not None and not may_act_in_org(auth, row_org):
         raise AuthInsufficientError(
