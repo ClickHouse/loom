@@ -260,14 +260,14 @@ def test_http_and_mcp_carry_the_same_detail_for_a_loom_error() -> None:
     )
 
 
-def test_a_role_refusal_names_the_role_the_catalogue_names() -> None:
+async def test_a_role_refusal_names_the_role_the_catalogue_names() -> None:
     """`required_role` on MCP's role refusal is the role's name, as
     ops.capabilities and the action schema spell it — not the IntEnum's
     ordinal ("30"), which tells a model nothing."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME["memory.clear"]
-    out = mcp_call._forbidden_result(op, PermissionError("no"), None, "o", "n")
+    out = await mcp_call._forbidden_result(op, PermissionError("no"), None, "o", "n")
     assert out["isError"] is True
     assert out["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
     assert out["structuredContent"]["required_role"] == op.required_role.name == "ADMIN"
