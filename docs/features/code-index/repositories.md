@@ -158,19 +158,18 @@ Rules:
   unusable until a maintainer enters them again.
 - `code.repo.remove` retires the registry rows, deletes the namespace and erases
   everything in it, the `code_*` rows and any memories and documents stored there,
-  through a resumable erasure saga. The mirror is deleted when no other branch
-  uses it.
+  through a resumable erasure saga. The mirror is deleted when no other branch uses it.
 - An admin of an operator-configured entry (`LOOM_CODE_REPOS_JSON` or `LOOM_CODE_REPO`)
   retires it the same way. The retirement is a removed page row for the namespace in
   `loom.code_repos`, so every replica stops listing, indexing and serving the entry
   while the configuration still lists it, and logs once that it skips the entry. An
   operator then removes the entry from the configuration. An entry whose namespace's
-  directory row is missing or not `kind = code` is refused with
-  `REPO_NAMESPACE_SHARED`. The code plane writes a `code` row only for a name with no
-  directory row, so a namespace registered for something else first is refused. Rows
-  written under a name that had no directory row of its own are not told apart.
-  Retiring the entry of `LOOM_CODE_NAMESPACE` also ends that default: a code call that
-  names no namespace is refused with `DEFAULT_NAMESPACE_REFUSED`.
+  directory row is missing or not `kind = code` is refused with `REPO_NAMESPACE_SHARED`.
+  The code plane writes a `code` row only for a name with no directory row, so a
+  namespace registered for something else first is refused. Rows written under a name
+  that had no directory row of its own are not told apart. Retiring the entry of
+  `LOOM_CODE_NAMESPACE` also ends that default: a code call that names no namespace is
+  refused with `DEFAULT_NAMESPACE_REFUSED`.
 - `code.repo.remove_all` retires a repository with every branch of it the caller
   administers, in one call: `namespace` is any branch's index and `confirm` is the
   repository's name. ADMIN is checked on each branch's namespace; a branch the caller
@@ -197,10 +196,11 @@ Rules:
   with auth off, when no transport asks for a token. With auth on it is refused like any
   caller that is not a platform admin. The other `code.repo.*` ops keep their namespace
   admin gate, and the platform admin who added a repository is its first maintainer.
-- `LOOM_CODE_INTEL_ENABLED=false` refuses every `code.repo.*` op but `code.repo.remove`,
-  with `PRECONDITION_FAILED`, as it does every other `code.*` op. A retirement with the
-  switch off purges the index and this replica's mirror; the other replicas sweep their
-  copy of the mirror only once code intelligence is on again.
+- `LOOM_CODE_INTEL_ENABLED=false` refuses every `code.repo.*` op but `code.repo.remove`
+  and `code.repo.remove_all`, with `PRECONDITION_FAILED`, as it does every other
+  `code.*` op. A retirement with the switch off purges the index and this replica's
+  mirror; the other replicas sweep their copy of the mirror only once code intelligence
+  is on again.
 
 Add a public repository and a release branch in one call:
 

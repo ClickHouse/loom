@@ -818,10 +818,11 @@ and what it leaves:
 
 - Boot still applies every migration. An empty table costs nothing to serve, and erasure
   covers every table whatever is in use.
-- Every `code.*` operation but `code.repo.remove` answers a precondition error. Retire any
-  code index before turning the switch off: [code-index
-  operations](./code-index-operations.md#rollout-and-shutdown) covers retirement, erasure
-  and what stays on disk. The dashboard's code pages show the precondition error.
+- Every `code.*` operation but `code.repo.remove` and `code.repo.remove_all` answers a
+  precondition error. Retire any code index before turning the switch off: [code-index
+  operations](./code-index-operations.md#rollout-and-shutdown) covers retirement,
+  erasure and what stays on disk. The dashboard's code pages show the precondition
+  error.
 - The server's default MCP tool list (`LOOM_MCP_TOOLSET=core`, `LOOM_MCP_CODE_TOOLS`
   off) leaves the code tools out, but any client entry whose toolset includes `coding`,
   `tracker` (`code.bisect_candidates`, `code.pr_check`, `code.impact`) or `assistant`

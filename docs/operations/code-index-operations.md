@@ -1371,24 +1371,23 @@ has a gold question set; it is never run in CI, whose embedder is fake
   toolset. The `coding` toolset lists them regardless, and HTTP and the SDKs can always
   call them, so you can evaluate an index before exposing it to chat clients.
 - `LOOM_CODE_INTEL_ENABLED=false` makes every `code.*` operation but `code.repo.remove`
-  return a precondition error. It also stops the coverage import and notify workers and
-  the mirror host loop; every other code worker keeps its own switch
-  ([workers](../reference/workers.md)).
+  and `code.repo.remove_all` return a precondition error. It also stops the coverage
+  import and notify workers and the mirror host loop; every other code worker keeps its
+  own switch ([workers](../reference/workers.md)).
 - **Retire a repository.** A maintainer uses **Retire…** on the repository's Access tab
   (`code.repo.remove` with `confirm` set to the namespace). The registry and directory
   entries go inactive, and a resumable namespace erasure saga purges selected index
   tables plus search traces and outcomes. The inactive registry row remains. The index
   purge excludes `code_answers`; a separate step deletes the namespace's cached answers
   and any answer in another code namespace that quoted its memories. The bare mirror is
-  deleted when no other branch uses it. An operator-configured entry is retired the
-  same way and stays retired on every replica while `LOOM_CODE_REPOS_JSON` lists it;
-  remove the entry there. With self-service off it is refused with `REPO_FROM_CONFIG`.
-  **Retire every branch…** (`code.repo.remove_all`) retires each branch the maintainer
-  administers and lists any it could not. With
-  `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
-  `code.repo.remove` (over HTTP, MCP or the SDK) and `code.repo.remove_all` (over HTTP or
-  the SDK) are still served; the other replicas then
-  sweep their copy of the mirror only once code intelligence is on again.
+  deleted when no other branch uses it. An operator-configured entry is retired the same
+  way and stays retired on every replica while `LOOM_CODE_REPOS_JSON` lists it; remove
+  the entry there. With self-service off it is refused with `REPO_FROM_CONFIG`. **Retire
+  every branch…** (`code.repo.remove_all`) retires each branch the maintainer
+  administers and lists any it could not. With `LOOM_CODE_INTEL_ENABLED=false` the page
+  cannot list repositories, but `code.repo.remove` (over HTTP, MCP or the SDK) and
+  `code.repo.remove_all` (over HTTP or the SDK) are still served; the other replicas
+  then sweep their copy of the mirror only once code intelligence is on again.
 - **Erase an index.** `erasure.request` with `scope_type = namespace` on a code namespace
   also purges indexed content and the `git_head` watermark. An active self-service
   entry can bootstrap again; an operator-configured entry needs a full
