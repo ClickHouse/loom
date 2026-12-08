@@ -1220,9 +1220,9 @@ def _seed_report_canaries(base: str, tok_a: str, s: _Seed) -> None:
 
 
 def _report_reads(s: _Seed) -> list[tuple[str, dict[str, Any]]]:
-    """Each of the five reports with the body the walk sends against namespace A. The
-    audit asks for its largest sample, so a namespace with other hash-shaped keys still
-    lists the canary's."""
+    """Each of the five reports with the body the walk sends against namespace A, field
+    for field: a canary the walk's body stops listing (the audit samples five keys of a
+    kind, the inventory twenty agents) fails the control instead of passing beside it."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     reads = []
@@ -1235,7 +1235,7 @@ def _report_reads(s: _Seed) -> list[tuple[str, dict[str, Any]]]:
     ):
         body = _synth_payload(OPERATIONS_BY_NAME[name].input_model, seed=s, namespace=s.ns_a)
         assert body is not None, f"{name}: the walk cannot build its body"
-        reads.append((name, {**body, "sample_limit": 50} if name == "namespace.audit" else body))
+        reads.append((name, body))
     return reads
 
 
