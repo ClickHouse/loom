@@ -121,7 +121,10 @@ identities, not a current lifecycle participant whose context was lost.
 ## Rebuild staging
 
 The rebuild inventory accounts for all known live vector columns. History vectors
-are preserved; caches and derived code prefixes have separate actions. Unknown
+are preserved; caches and derived code prefixes have separate actions. The index
+table `chunk_vectors` has the `derive_index` action: its rows are copies of `chunks`
+vectors under a vector index of one width, so it gets no staging copy and no prepared
+table, and [publication](#publication-primitives) empties it. Unknown
 vector surfaces fail the preflight instead of being silently omitted.
 
 The implemented staging primitives require an exclusive coordinator lease and
@@ -253,6 +256,18 @@ views are preserved, and view rebinding completes before backup cleanup.
 Discovery follows the source tables' `dependencies_database` and
 `dependencies_table` arrays, not their asynchronous loading dependencies.
 Missing view metadata and cross-database dependencies fail closed.
+
+After the last replacement table is live and before the views are re-created,
+publication resets the `derive_index` surface
+(`server/insights/store/provider_index.py`). `chunk_vectors` is truncated when it holds
+rows; the statement carries `max_table_size_to_drop = 0`, so the server's table-size
+limit does not refuse it. Its index is dropped and declared again when the declared
+dimension or quantization differs from the active model's width
+([the index table](clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)),
+and ClickHouse then refuses every insert of another width. Each statement is decided by
+what the table holds and declares, so a publication repeated after a lost response
+truncates nothing twice and leaves a declared index alone; at most it sends a
+`DROP INDEX IF EXISTS` that finds no index. No worker writes the table, so it stays empty afterwards.
 
 These one-way renames leave a temporary gap at the live name. All readers and
 writers must remain drained until every table is published and verified. The

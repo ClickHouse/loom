@@ -17,7 +17,7 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { listMine, cancelNamespaceRequest, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
-import { WILDCARD_NAMESPACE, isCollectionName } from "../lib/namespace";
+import { WILDCARD_NAMESPACE, isCollectionName, withReached } from "../lib/namespace";
 import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind, parseChTime } from "../lib/format";
 import { isNamespaceAdmin } from "../lib/role";
@@ -110,6 +110,7 @@ export function NamespacePickerList({
   // own read lands, so a token whose access is grants only (no claim) has a picker at all
   // — and its code/QA rows carry their kind tag from the first paint.
   const stored = useStore((s) => s.myNamespaces);
+  const reached = useStore((s) => s.reachedNamespaces);
   const [query, setQuery] = useState("");
   const [showSystem, setShowSystem] = useState(false);
   const [rows, setRows] = useState<MyNamespaceEntry[] | null>(null);
@@ -157,8 +158,12 @@ export function NamespacePickerList({
   }, [identity?.org]);
 
   const current = identity?.namespace || "—";
-  // The stored rows until the panel's read lands, and again if it fails.
-  const known = unread ? (stored ?? []) : (rows ?? stored);
+  // The stored rows until the panel's read lands, and again if it fails; the panel's read
+  // keeps the namespaces a platform admin reached by link or saved pick, as the stored rows do.
+  const known = useMemo(
+    () => (unread ? (stored ?? []) : rows ? withReached(rows, reached) : stored),
+    [unread, stored, rows, reached],
+  );
   const currentRow = known?.find((r) => r.namespace === current);
 
   // The search field takes the focus: the popover finds none to focus while this panel

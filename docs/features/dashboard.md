@@ -896,7 +896,18 @@ shows the same namespace.
   namespace.
 - **A namespace the account cannot read**, a pending request included, opens a page that
   says so, with the namespace picker in the header and a way to continue in the default
-  namespace. Nothing of the link's namespace is read.
+  namespace. Without the platform admin role, nothing of the link's namespace is read.
+- **A platform admin's link** to a namespace no claim or active grant opens, a pending
+  request included, first reads `namespace.get` for it. Found live, the namespace opens,
+  and its pages, the picker and the header search's Jump to follow its kind. Not found (a
+  repository before its first index pass has no namespace row yet), deleted, or refused (a
+  restricted namespace other than a repository), the page above opens. Where a request is
+  waiting, it says so. Otherwise it says Loom finds no namespace by that name that the role
+  reaches, and that such a restricted namespace also needs a grant and a token that names
+  it. When `namespace.get` cannot answer, the link opens and the server answers each read.
+  A URL without `?namespace=`, or a link that stays denied, reads `namespace.get` the same
+  way for a saved pick that neither a claim nor a `namespace.list_mine` row names, and
+  opens it when found live.
 - **A link whose `?namespace=` is a collection** opens that collection in the Library
   (`?collection=`), on the default namespace: the header never holds a collection.
 - **A URL without `?namespace=`** opens the default namespace: the saved pick while the
@@ -1250,8 +1261,25 @@ routes serve the dashboard; they are not an integration surface.
   namespace on their next call; a list token saves where its mint recorded
   ([tokens and grants](../guides/tokens-and-grants.md)). A link's namespace is never
   saved.
-- A token whose namespaces claim is `*` reads namespaces the picker does not list; a link
-  to one of those opens the page that says the account has no access.
+- A platform admin's pick of a namespace no live claim or active grant names is saved in
+  this browser only. The server-side default, which steers the person's agent calls that
+  name no namespace, keeps the last pick saved there. A fresh `namespace.list_mine`, read
+  as the pick is made, decides whether a live claim or active grant names it; a claim whose
+  grant went does not count. When that read fails, the pick stays in this browser only.
+- Staying on a link's namespace after the question about unsent work puts back the pick
+  made before the switch, if any.
+- A pick that question or a tracker's Back puts back is saved as any pick is, server-side
+  only where the rules above allow. When nothing is saved server-side (no earlier pick, or
+  a platform admin's pick no live claim or active grant names), the default stays where
+  the switch left it.
+- Boot trusts the token's claims, as for every account: a platform admin's link to a
+  namespace a claim still names after its grant went opens without `namespace.get`, and
+  its pages treat it as a memory namespace.
+- A namespace platform reach opened stays in the picker and Jump to, with its kind, until
+  a reload or the role goes, even if it is deleted or made restricted meanwhile.
+- A token whose namespaces claim is `*` reads namespaces the picker does not list; without
+  the platform admin role, a link to one of those opens the page that says the account has
+  no access. A platform admin's link reads `namespace.get` first (above).
 - The rail's links carry no namespace: one opened in a new tab shows the saved pick.
 - Admin badges poll only for a confirmed admin of a memory namespace; a code or tracker
   namespace has no conflicts or budget to count.

@@ -1,8 +1,18 @@
 import { create } from "zustand";
 import type { Identity, MyNamespaceEntry, WhoAmI } from "../api";
-import { hasToken, isAuthDisabled, isProxyMode } from "../api";
+import {
+  getSavedNamespace,
+  hasToken,
+  isAuthDisabled,
+  isProxyMode,
+  keepSavedNamespace,
+  listMine,
+  postDefaultNamespace,
+  setSavedNamespace,
+} from "../api";
 import { sameIdentity } from "./boot";
-import { NAMESPACE_NAME, isCollectionName } from "./namespace";
+import { NAMESPACE_NAME, canReadNamespace, isCollectionName, withReached } from "./namespace";
+import { hasPlatformAdminClaim } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
 import {
   patchEntry,
@@ -426,13 +436,22 @@ export interface AppState {
   /** The server refused the stored token mid-session: a card among the toasts says so and
    *  offers the sign-in, and the page stays as it is, so nothing typed into it is lost. */
   sessionExpired: boolean;
-  /** The caller's namespaces with roles (`namespace.list_mine`), set once at
-   *  boot. null = not fetched / the fetch failed, which the role helpers
-   * treat as "unknown", not "no access". */
+  /** The caller's namespaces with roles: `namespace.list_mine`'s rows plus the reached rows
+   *  they do not name (`reachedNamespaces`). null = not fetched / the fetch failed, which the
+   *  role helpers treat as "unknown", not "no access". */
   myNamespaces: MyNamespaceEntry[] | null;
+  /** Namespaces a platform admin opened by link or saved pick that no claim or active grant
+   *  names (`server/auth/authz.py`'s platform reach). Every view and the picker read a
+   *  namespace's kind from its row, so each is a token row with the kind `namespace.get` gave:
+   *  merged into `myNamespaces` where its rows do not name them (a pending request's row
+   *  stays), and removed from it when whoami loses platform_admin. */
+  reachedNamespaces: MyNamespaceEntry[];
   /** The namespace a link named that the account cannot read. The page says so, over the
    *  namespace a visit without the link opens, until a navigation or a pick leaves it. */
   deniedNamespace: string | null;
+  /** The denied link's namespace when namespace.get, asked at boot for a platform admin,
+   *  found no live one or refused it: its no-access page speaks to that role. */
+  reachRefused: string | null;
   /** The namespace a link opened for this tab: never saved as the pick, so what saves a
    *  namespace on the way back from elsewhere (a tracker's Patterns board) skips it. A
    *  switch ends it, except a return to it (`setLinkOpened`). */
@@ -483,6 +502,8 @@ export interface AppState {
   setGateReason: (r: GateReason) => void;
   setSessionExpired: (v: boolean) => void;
   setMyNamespaces: (rows: MyNamespaceEntry[] | null) => void;
+  addReachedNamespace: (row: MyNamespaceEntry) => void;
+  setReachRefused: (namespace: string) => void;
   setWhoami: (w: WhoAmI | null) => void;
   setIdentity: (i: Identity | null) => void;
   /** Boot's identity, provisional or settled: not a switch, so the URL's object stays, and
@@ -559,7 +580,9 @@ export const useStore = create<AppState>((set, get) => ({
   gateReason: null,
   sessionExpired: false,
   myNamespaces: null,
+  reachedNamespaces: [],
   deniedNamespace: null,
+  reachRefused: null,
   linkOpened: null,
   setLinkOpened: (linkOpened) => set({ linkOpened }),
   view: "memories",
@@ -582,8 +605,32 @@ export const useStore = create<AppState>((set, get) => ({
   setAuthed: (authed) => set({ authed }),
   setGateReason: (gateReason) => set({ gateReason }),
   setSessionExpired: (sessionExpired) => set({ sessionExpired }),
-  setMyNamespaces: (myNamespaces) => set({ myNamespaces }),
-  setWhoami: (whoami) => set({ whoami }),
+  setMyNamespaces: (rows) => set((s) => ({ myNamespaces: rows && withReached(rows, s.reachedNamespaces) })),
+  // Once per namespace: a second boot (StrictMode's) asks namespace.get again. Neither
+  // reach setter keeps anything once whoami lacks the role (gone while namespace.get was out).
+  addReachedNamespace: (row) =>
+    set((s) => {
+      if (!hasPlatformAdminClaim(s.whoami) || s.reachedNamespaces.some((r) => r.namespace === row.namespace)) return {};
+      const reachedNamespaces = [...s.reachedNamespaces, row];
+      return { reachedNamespaces, myNamespaces: s.myNamespaces && withReached(s.myNamespaces, reachedNamespaces) };
+    }),
+  setReachRefused: (reachRefused) => set((s) => (hasPlatformAdminClaim(s.whoami) ? { reachRefused } : {})),
+  // What platform reach found (its rows) or refused lasts only while whoami holds the role;
+  // withReached put these very row objects in myNamespaces.
+  setWhoami: (whoami) =>
+    set((s) =>
+      hasPlatformAdminClaim(whoami)
+        ? { whoami }
+        : {
+            whoami,
+            reachRefused: null,
+            reachedNamespaces: [],
+            myNamespaces:
+              s.reachedNamespaces.length === 0
+                ? s.myNamespaces
+                : s.myNamespaces && s.myNamespaces.filter((m) => !s.reachedNamespaces.includes(m)),
+          },
+    ),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The
   // address names the new namespace and drops the keys that name an object of the one left
   // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?suite=`, `?collection=`), and the entry is stamped with the new
@@ -740,6 +787,27 @@ export const useStore = create<AppState>((set, get) => ({
       return { sidebarCollapsed: next };
     }),
 }));
+
+/** Save a namespace pick: in this browser, and as the server-side default, which steers the
+ *  person's agent calls that name no namespace. A platform admin's pick becomes that default
+ *  only once a fresh list_mine has an active row for it, while it is still the pick, so
+ *  platform reach alone never moves those calls. list_mine lists each live claim as a token
+ *  row, so a claim that outlived its grant does not count. A namespace the person has just
+ *  created, accepted or opened from their own tracker list is theirs: those callers save it
+ *  with `setSavedNamespace`. */
+export function savePick(ns: string): void {
+  const { whoami, identity } = useStore.getState();
+  // Auth-off mode saves no pick (`setSavedNamespace`), so it asks nothing.
+  if (!hasPlatformAdminClaim(whoami) || isAuthDisabled()) return setSavedNamespace(ns);
+  keepSavedNamespace(ns);
+  if (!identity) return;
+  listMine(identity.org).then(
+    (rows) => {
+      if (getSavedNamespace() === ns && canReadNamespace(ns, [], rows)) postDefaultNamespace(ns);
+    },
+    () => {}, // fail-quiet: the pick stays in this browser
+  );
+}
 
 /**
  * The caller's identity, for components App renders only once identity is set

@@ -3,8 +3,8 @@
 Each saga runs end to end against a recording ClickHouse stub that reports
 one live row for every count, so every step reaches its mutation. The trace
 is the ordered step names with the statements each one submitted, reduced to
-(kind, table): `UPDATE` / `DELETE` for an `ALTER TABLE`, `LIGHTWEIGHT` for a
-`DELETE FROM`. A refactor of how the steps are declared or submitted must
+(kind, table): `UPDATE` / `DELETE` / `DROP PARTITION` for an `ALTER TABLE`,
+`LIGHTWEIGHT` for a `DELETE FROM`. A refactor of how the steps are declared or submitted must
 leave the trace unchanged; a change to the trace is a change to what erasure
 does. Step names are stored in the ledger's `steps_completed`, so a rename is
 a resume break too. CH-free.
@@ -27,6 +27,8 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 U, D, L = "UPDATE", "DELETE", "LIGHTWEIGHT"
+# the index table's partitions: a drop in every mode, never a row delete
+_CHUNK_VECTORS = ("chunk_vectors.drop", (("DROP PARTITION", "loom.chunk_vectors"),))
 USER_BACKENDS = ["langfuse.delete_user", "clickstack.delete_user"]
 NS_BACKENDS = [
     "langfuse.delete_namespace",
@@ -136,6 +138,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("chunks.supersede", ((U, "loom.chunks"),)),
+    _CHUNK_VECTORS,
     (
         "documents.tombstone",
         (
@@ -273,6 +276,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ((D, "loom.memory_term_freq"), (D, "loom.memory_doc_stats"), (D, "loom.chunk_term_freq")),
     ),
     ("chunks.supersede", ((U, "loom.chunks"),)),
+    _CHUNK_VECTORS,
     (
         "documents.tombstone",
         (
@@ -428,6 +432,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ((D, "loom.memory_term_freq"), (D, "loom.memory_doc_stats"), (D, "loom.chunk_term_freq")),
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
+    _CHUNK_VECTORS,
     (
         "documents.tombstone",
         (
@@ -634,6 +639,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
+    _CHUNK_VECTORS,
     (
         "documents.tombstone",
         (

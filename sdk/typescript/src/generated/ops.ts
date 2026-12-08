@@ -10349,11 +10349,13 @@ export interface NamespaceRegisterCategoryInput {
   name: string;
   description?: string;
   summary?: string;
+  if_match_sha256?: string;
 }
 
 export interface NamespaceRegisterCategoryOutput {
   category_id: string;
   embedded: boolean;
+  written?: boolean | null;
 }
 
 export interface NamespaceRegisterOntologyInput {

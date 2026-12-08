@@ -55850,6 +55850,8 @@ impl NamespaceRegisterInput {
 pub struct NamespaceRegisterCategoryOutput {
     pub category_id: String,
     pub embedded: bool,
+    #[serde(default = "default_namespace_register_category_output_written")]
+    pub written: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55880,6 +55882,12 @@ pub struct NamespaceRegisterCategoryInput {
         deserialize_with = "present_value"
     )]
     pub summary: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub if_match_sha256: Option<String>,
 }
 impl NamespaceRegisterCategoryInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -55889,6 +55897,7 @@ impl NamespaceRegisterCategoryInput {
             name: name.into(),
             description: None,
             summary: None,
+            if_match_sha256: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -55905,6 +55914,10 @@ impl NamespaceRegisterCategoryInput {
     }
     pub fn summary(mut self, summary: impl Into<String>) -> Self {
         self.summary = Some(summary.into());
+        self
+    }
+    pub fn if_match_sha256(mut self, if_match_sha256: impl Into<String>) -> Self {
+        self.if_match_sha256 = Some(if_match_sha256.into());
         self
     }
     pub async fn send(
@@ -78897,6 +78910,9 @@ fn default_ontology_entry_cardinality() -> String {
 }
 fn default_namespace_register_output_visibility() -> NamespaceRegisterOutputVisibility {
     serde_json::from_str("\"private\"").expect("schema default")
+}
+fn default_namespace_register_category_output_written() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_restore_output_publication_pending() -> bool {
     serde_json::from_str("false").expect("schema default")

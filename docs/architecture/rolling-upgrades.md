@@ -205,7 +205,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     new text, and removes no link of an unchanged value. `memory.get_by_id`'s
     `omit_high_value` does not hold there either: N-1 answers a `high` row with its value
     and hash, and audits that read as a sensitive one. `memory.verify`'s `if_match_sha256`
-    does not hold on an N-1 replica, which attests or revokes the row it reads. N's conflict
+    does not hold on an N-1 replica, which attests or revokes the row it reads.
+    `namespace.register_category`'s `if_match_sha256` does not hold there either: N-1
+    replaces the category unguarded and takes no claim on its name, so its write can also
+    land between an N replica's check and insert. Its answer names the field in
+    `ignored_args` and carries no `written`, which is how a caller tells: N answers
+    `written` as `true` or `false` on every path, and each client decodes a missing
+    `written` as no value, never as `true`. N's conflict
     resolver does not read the `memory.unsupersede` record of an Undo made on an N-1
     replica, or before the upgrade: it carries neither the restored hash nor the restore
     version. The restored row then reads as a statement made at the Undo, newer than the
@@ -2289,10 +2295,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      and with `as_of`.
 
 130. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
-     `instance_transfer_orgs`, migration `154_instance_transfers.sql`): N-1's erasure
+     `instance_transfer_orgs`, migration `155_instance_transfers.sql`): N-1's erasure
      saga has no step for a stored bundle, nor for an import's map and plan, which name
      subjects. So while any live replica, in every deployment sharing the database, has
-     a schema version below 154, or no heartbeat has been read, `instance.export`,
+     a schema version below 155, or no heartbeat has been read, `instance.export`,
      `instance.import` and an upload's first part answer 503, as knowledge reports do
      under rule 101, and N's worker runs no transfer: it waits, with no run counted, and
      one under way, or cut off, goes back to the queue, up to its last check of the
