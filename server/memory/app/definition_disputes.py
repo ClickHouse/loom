@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Set
+from dataclasses import dataclass
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core.ch import own_write_reads
+from server.core.ch import own_write_reads, statement_timeout
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_scope
@@ -78,32 +80,46 @@ async def handle_memory_definitions_disputes(
         return await _disputes(input.org, input.namespace, only)
 
 
-async def _disputes(org: str, namespace: str, only: str | None) -> MemoryDefinitionsDisputesOutput:
+@dataclass
+class _Located:
+    """The live namespace-wide definitions a locate found, inside the work bound."""
+
+    held: dict[str, set[str]]  # key to its folded names
+    sizes: dict[str, int]  # key to the length of its stored value
+    skipped: int  # live rows that hold no valid names
+    capped: bool  # the ceiling or the bound ended the walk
+    left: int  # what the bound has left
+
+
+async def _locate(org: str, namespace: str, now: Any) -> _Located:
     ceiling = settings.memory_shared_definitions_max
     rows = await definition_claims(
         org, namespace, scope=request_scope(), limit=ceiling + 1, names_max=ON_LOOP_CHARS
     )
-    capped = len(rows) > ceiling
-    left = DEFINITION_WORK_CHARS
-    now = naive_utc_now()
-    held: dict[str, set[str]] = {}
-    sizes: dict[str, int] = {}
-    skipped = 0
+    found = _Located({}, {}, 0, len(rows) > ceiling, DEFINITION_WORK_CHARS)
     for row in rows[:ceiling]:
         await asyncio.sleep(0)
         cost = _ROW_CHARS + len(row["term"]) + len(row["aliases_raw"])
-        if cost > left:
-            capped = True
+        if cost > found.left:
+            found.capped = True
             break
-        left -= cost
+        found.left -= cost
         if not _live(row, now):
             continue
         names = _located_names(row)
         if names is None:
-            skipped += 1
+            found.skipped += 1
             continue
-        held[row["memory_key"]] = names
-        sizes[row["memory_key"]] = int(row["value_len"])
+        found.held[row["memory_key"]] = names
+        found.sizes[row["memory_key"]] = int(row["value_len"])
+    return found
+
+
+async def _disputes(org: str, namespace: str, only: str | None) -> MemoryDefinitionsDisputesOutput:
+    now = naive_utc_now()
+    located = await _locate(org, namespace, now)
+    held, sizes, left = located.held, located.sizes, located.left
+    skipped, capped = located.skipped, located.capped
 
     # The definitions that share a name, a group at a time while their stored text fits
     # what the bound has left. A key in two groups is charged in each.
@@ -142,6 +158,88 @@ async def _disputes(org: str, namespace: str, only: str | None) -> MemoryDefinit
     )
 
 
+@dataclass(frozen=True)
+class KeyDisputes:
+    """What `disputes_holding` read for the keys it was asked about."""
+
+    # The ceiling or the work bound ended the locate: a key in no dispute may be in one.
+    capped: bool
+    # Asked keys whose text, or the text of a group they are in, the bound did not read.
+    unread: frozenset[str]
+    # Every key read that is a claim at its head, with that head.
+    claims: dict[str, tuple[Claim, MemoryRow]]
+    # The keys of each located group that holds an asked key and was read.
+    groups: tuple[tuple[str, ...], ...]
+    # The disputes among the claims that hold an asked key, each with its state.
+    disputes: tuple[tuple[Dispute, State], ...]
+
+    def moved(self, key: str) -> bool:
+        """Whether a located key that shared a name with `key` was no claim at its head."""
+        return any(key in group and not self.claims.keys() >= set(group) for group in self.groups)
+
+
+async def disputes_holding(
+    org: str, namespace: str, keys: Set[str], *, timeout_s: float
+) -> KeyDisputes:
+    """The disputes of `namespace` that hold one of `keys`, read as `_disputes` reads
+    them: the locate, one read of the heads of `keys` and of the definitions that share
+    a name with one, and the allowed pairs of the disputes found. The three statements
+    run one after another inside `timeout_s`, each with the time left as its deadline,
+    and a TimeoutError ends the read once none is left. No statement reads sequentially
+    and none waits for the Postgres projection: the caller was admitted with the memory
+    rows it owes."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+
+    def time_left() -> float:
+        if (left_s := deadline - loop.time()) <= 0:
+            raise TimeoutError
+        return left_s
+
+    now = naive_utc_now()
+    with statement_timeout(time_left()):
+        located = await _locate(org, namespace, now)
+    left = located.left
+    wanted: dict[str, None] = {}
+    unread: set[str] = set()
+    groups = [g for _, g in name_groups(located.held) if not keys.isdisjoint(g)]
+    grouped = set().union(*groups) if groups else set()
+    # A group is read whole or not at all; an asked key no other holds is a group of one.
+    for group in [*groups, *((k,) for k in sorted(keys & located.held.keys() - grouped))]:
+        await asyncio.sleep(0)
+        cost = sum(located.sizes[k] for k in group)
+        if unread or cost > left:
+            unread.update(keys & set(group))
+            continue
+        left -= cost
+        wanted.update(dict.fromkeys(group))
+    with statement_timeout(time_left()):
+        heads = await _claim_heads(org, namespace, list(wanted), now, strong=False)
+    claims = {claim.memory_key: (claim, head) for claim, head in heads}
+    found = [
+        d
+        for d in dispute_candidates(claim for claim, _ in heads)
+        if any(c.memory_key in keys for c in d.claims)
+    ]
+    with statement_timeout(time_left()):
+        recorded = await _exceptions(org, namespace, found)
+    states: list[tuple[Dispute, State]] = []
+    for dispute, exceptions in zip(found, recorded, strict=True):
+        await asyncio.sleep(0)
+        by_key = {c.memory_key: c for c in dispute.claims}
+        current = {(e.memory_key_a, e.memory_key_b) for e in exceptions if holds(e, by_key)}
+        state, checked = dispute_state(dispute.claims, checks=left // _PAIR_CHARS, allowed=current)
+        left -= checked * _PAIR_CHARS
+        states.append((dispute, state))
+    return KeyDisputes(
+        capped=located.capped,
+        unread=frozenset(unread),
+        claims=claims,
+        groups=tuple(g for g in groups if wanted.keys() >= set(g)),
+        disputes=tuple(states),
+    )
+
+
 def _live(row: dict[str, Any], now: Any) -> bool:
     """Whether a located row (already `active`) is live as `liveness_lapse` judges it."""
     lapse = liveness_lapse(
@@ -168,14 +266,22 @@ def _located_names(row: dict[str, Any]) -> set[str] | None:
 
 
 async def _claims(org: str, namespace: str, keys: list[str], now: Any) -> list[Claim]:
-    """The claims the heads of `keys` make, read from the memory authority. The whole
-    projection carries `invalid_at` and the rendering memory.promote hashes, so a
-    claim's `content_sha256` is the one promotion checks. A `high` row is not read."""
+    """The claims the heads of `keys` make, read sequentially."""
+    return [claim for claim, _ in await _claim_heads(org, namespace, keys, now, strong=True)]
+
+
+async def _claim_heads(
+    org: str, namespace: str, keys: list[str], now: Any, *, strong: bool
+) -> list[tuple[Claim, MemoryRow]]:
+    """The claims the heads of `keys` make, each with its head, read from the memory
+    authority. The whole projection carries `invalid_at` and the rendering
+    memory.promote hashes, so a claim's `content_sha256` is the one promotion checks. A
+    `high` row is not read."""
     heads = await memory_repo.get_many_by_keys(
         memory_repo.Identity(org=org, namespace=namespace, agent="-"),
         keys,
         scope=request_scope(),
-        strong=True,
+        strong=strong,
         exclude_high_sensitivity=True,
     )
     claims = []
@@ -184,7 +290,7 @@ async def _claims(org: str, namespace: str, keys: list[str], now: Any) -> list[C
         await asyncio.sleep(0)
         claim = head_claim(head, now)
         if claim is not None:
-            claims.append(claim)
+            claims.append((claim, head))
     return claims
 
 

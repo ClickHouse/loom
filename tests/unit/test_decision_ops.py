@@ -653,7 +653,7 @@ def _commit_verdict(first: str, second: str, *, policy: str = "", pinned: bool =
             resolved_threshold=0.8,
             resolved_duplicate_threshold=0.9,
             resolved_policy=policy or DEFAULT_CONFLICT_POLICY,
-            allowlisted_keys=set(),
+            allowlisted_keys={},
         )
     )
     return out.verdict
@@ -762,7 +762,7 @@ def test_a_foreign_pinned_decision_leaves_a_clear_write_marked_for_review(monkey
             resolved_threshold=0.8,
             resolved_duplicate_threshold=0.9,
             resolved_policy=DEFAULT_CONFLICT_POLICY,
-            allowlisted_keys=set(),
+            allowlisted_keys={},
         )
     )
     assert (out.verdict, out.peers, out.review) == ("clear", [], True)

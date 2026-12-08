@@ -48,7 +48,7 @@ def test_the_policy_is_a_declared_value() -> None:
 async def test_prefetched_append_only_answers_clear_with_no_statement(monkeypatch) -> None:
     ch = _RowsCH(_peer())
     monkeypatch.setattr(cf, "get_client", lambda: ch)
-    cfg = conflict_rules.WriteConfig(0.85, 0.97, "append_only", set(), None, "semantic")
+    cfg = conflict_rules.WriteConfig(0.85, 0.97, "append_only", {}, None, "semantic")
     res = await _check(**cfg.check_kwargs())
     assert res.verdict == "clear" and res.peers == [] and res.duplicate_of_id is None
     assert ch.sql == []  # the peer statement was never issued
@@ -75,7 +75,7 @@ async def test_other_policies_still_reach_a_verdict(monkeypatch) -> None:
     auto_reinforce — the verdict this decision switches off, still there."""
     ch = _RowsCH(_peer())
     monkeypatch.setattr(cf, "get_client", lambda: ch)
-    cfg = conflict_rules.WriteConfig(0.85, 0.97, "auto_reinforce", set(), None, "semantic")
+    cfg = conflict_rules.WriteConfig(0.85, 0.97, "auto_reinforce", {}, None, "semantic")
     res = await _check(**cfg.check_kwargs())
     assert res.verdict != "clear" and len(ch.sql) >= 1
 
@@ -94,5 +94,5 @@ async def test_an_unreadable_policy_keeps_the_gate(monkeypatch) -> None:
         return 0.85
 
     monkeypatch.setattr(cf, "_resolve_threshold", thr)
-    res = await _check(resolved_duplicate_threshold=0.97, allowlisted_keys=set())
+    res = await _check(resolved_duplicate_threshold=0.97, allowlisted_keys={})
     assert res.verdict != "clear"  # the cosine path ran against the peer

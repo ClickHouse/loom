@@ -483,6 +483,7 @@ export interface UseGuidance {
   review: "human" | "process" | "stale" | "none" | "unknown";
   freshness: GuidanceFreshness;
   dispute: "unresolved" | "none" | "unknown";
+  definition_dispute?: DefinitionDisputeDetail | null;
 }
 
 export interface GuidanceLifecycle {
@@ -494,6 +495,25 @@ export interface GuidanceLifecycle {
 export interface GuidanceFreshness {
   source: "unchanged" | "changed" | "missing" | "not_applicable" | "unknown";
   code: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "not_applicable" | "unknown";
+}
+
+export interface DefinitionDisputeDetail {
+  state: "suspected" | "alternatives" | "allowed";
+  names: string[];
+  applies_to: Record<string, string>;
+  others: OtherClaim[];
+  incomplete: boolean;
+}
+
+export interface OtherClaim {
+  memory_key: string;
+  memory_id: string;
+  version: number;
+  content_sha256: string;
+  actor: string;
+  term: string;
+  applies_to: Record<string, string>;
+  body: string | null;
 }
 
 export interface CodeEdgeWire {
@@ -2240,6 +2260,7 @@ export interface AllowlistRow {
   allowed_at: string; // date-time
   allowed_by: string;
   reason: string;
+  bound?: boolean;
 }
 
 export interface ConflictsAllowlistListOutput {

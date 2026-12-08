@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core.ch import get_client
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
+from server.core.hashing import sha256_value_json
 from server.core.naming import is_anonymous_user
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import (
@@ -42,6 +43,7 @@ from server.memory.domain.conflicts import (
     _as_datetime,
     canonical,
     merge_or_run_duplicate,
+    pair_exempts,
     query_max_distance,
     same_content_words,
     substitution_result,
@@ -123,11 +125,35 @@ async def _resolve_duplicate_threshold(org: str, namespace: str) -> float:
     return await _dup_threshold_from(row, org, namespace)
 
 
-async def _allowlisted_keys(org: str, namespace: str, my_key: str) -> set[str]:
-    """Keys allow-listed against `my_key`: a pair (a, b) in
-    conflict_allowlist means a write to either treats the other as no
-    conflict even though the embeddings are close."""
+async def _allowlisted_keys(org: str, namespace: str, my_key: str) -> dict[str, tuple[str, str]]:
+    """Keys allow-listed against `my_key`, each with the content hashes its pair holds
+    (`my_key`'s first): a pair (a, b) in conflict_allowlist means a write to either
+    treats the other as no conflict even though the embeddings are close, for any text
+    when the pair holds no hash and else only for the two texts it was allowed for."""
     return await _conflicts_repo.allowlisted_peers(org, namespace, my_key, ch=get_client())
+
+
+def _without_exempt(
+    rows: list[dict[str, Any]], allowlisted: Mapping[str, tuple[str, str]], new_value: str
+) -> list[dict[str, Any]]:
+    """`rows` without the candidates an allowed pair exempts (`pair_exempts`), judged a
+    row at a time: another identity's row under an allowed key is exempt only when it
+    holds the recorded text. The written value is hashed at most once, and only when a
+    candidate's pair holds a hash."""
+    judged = []
+    written: str | None = None
+    for r in rows:
+        kept = allowlisted.get(r["memory_key"])
+        if kept is None:
+            judged.append(r)
+            continue
+        peer = ""
+        if any(kept):
+            written = sha256_value_json(new_value) if written is None else written
+            peer = sha256_value_json(str(r["value"]))
+        if not pair_exempts(kept, written or "", peer):
+            judged.append(r)
+    return judged
 
 
 def _peer_query_distance(threshold: float) -> float:
@@ -524,7 +550,7 @@ async def check_on_commit(
     resolved_threshold: float | None = None,
     resolved_duplicate_threshold: float | None = None,
     resolved_policy: str | None = None,
-    allowlisted_keys: set[str] | None = None,
+    allowlisted_keys: dict[str, tuple[str, str]] | None = None,
 ) -> ConflictResult:
     """Run the 4-step algorithm. Caller raises 409 on verdict=='rejected'
     and applies merge/conflict flags on insert.
@@ -597,14 +623,15 @@ async def check_on_commit(
     if not rows:
         return ConflictResult(verdict="clear", peers=[])
 
-    # Allowlisted pairs (decision='allow') coexist by operator decision —
-    # drop them before canonical/pinned checks so they're never re-flagged.
+    # Allowlisted pairs (decision='allow') coexist by operator decision: drop them
+    # before the canonical and pinned checks, each while it holds the text it was
+    # allowed for, so an allowed text is never re-flagged and an edit is judged again.
     allowlisted = (
         allowlisted_keys
         if allowlisted_keys is not None
         else await _allowlisted_keys(org, namespace, memory_key)
     )
-    rows = [r for r in rows if r["memory_key"] not in allowlisted]
+    rows = _without_exempt(rows, allowlisted, new_value)
     if not rows:
         return ConflictResult(verdict="clear", peers=[])
 
@@ -723,7 +750,7 @@ async def prefetch_write_config(
     except Exception as e:  # noqa: BLE001 — the write reads per statement instead
         log.warning("write config prefetch failed (per-read fallback): %s", e)
         return WriteConfig()
-    return WriteConfig(threshold, dup, _policy_from(ns_row), set(allow), type_cfg, memory_type)
+    return WriteConfig(threshold, dup, _policy_from(ns_row), dict(allow), type_cfg, memory_type)
 
 
 def start_write_config(org: str, namespace: str, memory_type: str, memory_key: str) -> Any:

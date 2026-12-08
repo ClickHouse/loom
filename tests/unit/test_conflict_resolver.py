@@ -2160,7 +2160,7 @@ async def test_a_peer_below_the_threshold_marks_the_write_but_never_flags_it(mon
         resolved_threshold=0.85,
         resolved_duplicate_threshold=0.97,
         resolved_policy="auto_reinforce",
-        allowlisted_keys=set(),
+        allowlisted_keys={},
     )
     assert res.verdict == "clear" and res.peers == [] and res.review is True
     monkeypatch.setattr(settings, "memory_conflict_resolver_min_similarity", 0.60)

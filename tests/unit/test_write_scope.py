@@ -849,7 +849,7 @@ def _check_on_commit(
         resolved_threshold=0.85,
         resolved_duplicate_threshold=0.9,
         resolved_policy="auto_reinforce",
-        allowlisted_keys=set(),
+        allowlisted_keys={},
     )
 
 
@@ -1022,7 +1022,7 @@ def test_bulk_and_single_both_reject_a_write_close_to_a_foreign_pinned_row(
             resolved_threshold=0.85,
             resolved_duplicate_threshold=0.9,
             resolved_policy="auto_reinforce",
-            allowlisted_keys=set(),
+            allowlisted_keys={},
         )
 
     async def bulk() -> Any:
@@ -1102,7 +1102,7 @@ def test_a_bulk_fact_with_prefetched_rows_runs_no_pinned_statement(monkeypatch) 
             candidate_rows=[dict(_V_PINNED_ROW)],
             resolved_threshold=0.85,
             resolved_policy="auto_reinforce",
-            allowlisted_keys=set(),
+            allowlisted_keys={},
         )
 
     out = _run_as(_pinned("U"), check)

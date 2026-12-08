@@ -376,7 +376,9 @@ async def test_update_reads_its_write_config_in_one_prefetch(wired, monkeypatch)
 
     async def _prefetch(org: str, namespace: str, memory_type: str, memory_key: str) -> Any:
         fetched.append((namespace, memory_type, memory_key))
-        return conflict_rules.WriteConfig(0.9, 0.97, "newest_wins", {"allowed"}, None, memory_type)
+        return conflict_rules.WriteConfig(
+            0.9, 0.97, "newest_wins", {"allowed": ("", "")}, None, memory_type
+        )
 
     policies: list[Any] = []
 
@@ -390,7 +392,9 @@ async def test_update_reads_its_write_config_in_one_prefetch(wired, monkeypatch)
     assert fetched == [("personal", "semantic", "deploy_day")]
     kw = calls.check[0]
     assert kw["resolved_threshold"] == 0.9 and kw["resolved_duplicate_threshold"] == 0.97
-    assert kw["resolved_policy"] == "newest_wins" and kw["allowlisted_keys"] == {"allowed"}
+    assert kw["resolved_policy"] == "newest_wins" and kw["allowlisted_keys"] == {
+        "allowed": ("", "")
+    }
     assert policies == ["newest_wins"], "supersession takes the prefetched policy, no re-read"
 
 

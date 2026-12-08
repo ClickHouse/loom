@@ -77,6 +77,7 @@ async def test_allowlist_list_maps_rows_and_passes_the_limit(ch) -> None:
                     "allowed_at": _WHEN,
                     "allowed_by": "human:ops",
                     "reason": "both hold",
+                    "bound": 1,
                 }
             ]
         }
@@ -89,7 +90,8 @@ async def test_allowlist_list_maps_rows_and_passes_the_limit(ch) -> None:
         "human:ops",
         "both hold",
     )
-    assert row.allowed_at == _WHEN
+    assert row.allowed_at == _WHEN and row.bound is True
+    assert "sha256" not in out.model_dump_json()
     ((sql, params),) = fake.sql_for("loom.conflict_allowlist")
     assert "tombstoned_at IS NULL" in sql
     assert params == {"org": "o", "ns": "ns", "lim": 7}

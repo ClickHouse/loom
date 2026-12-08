@@ -439,6 +439,14 @@ def substitution_result(
     return ConflictResult(verdict="refines", peers=peers, refined_peers=subst)
 
 
+def pair_exempts(kept: tuple[str, str], written_sha256: str, peer_sha256: str) -> bool:
+    """Whether an allowed pair exempts a write from the check against one peer row.
+    `kept` is the pair's recorded hashes, the written key's first: a pair recorded
+    without hashes exempts any text, and one with hashes only the two texts it was
+    allowed for. A pair that holds one hash exempts nothing."""
+    return not any(kept) or (all(kept) and kept == (written_sha256, peer_sha256))
+
+
 @dataclass(frozen=True)
 class WriteConfig:
     """The per-namespace reads a point write makes before its statement,
@@ -448,7 +456,8 @@ class WriteConfig:
     threshold: float | None = None
     duplicate_threshold: float | None = None
     policy: str | None = None
-    allowlisted: set[str] | None = None
+    # Peer key to the hashes its allowed pair holds, the written key's first.
+    allowlisted: dict[str, tuple[str, str]] | None = None
     type_config: Any = None
     memory_type: str = ""
 

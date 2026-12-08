@@ -14,6 +14,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.code_link_reads import guidance_code_states, unlinked
+from server.memory.app.search.dispute_mark import apply_marks, read_marks
 from server.memory.app.search.pg_validation import doc_key, doc_version
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain.code_change import UNLINKED, worst
@@ -336,14 +337,22 @@ async def attach_search_guidance(
     }
     code_states: dict[int, str] = {}
     source_states: dict[int, str] = {}
+    # The version of the head that holds the body each hit served: what a definition's
+    # dispute mark compares with the claim it read. A replay reads no mark.
+    served_versions = {i: int(row["version"]) for i, row in usable.items() if "version" in row}
+    marking = read_marks(input, [] if replay else hits, served_versions, timeout_s=timeout_s)
     if usable:
         eligible = list(usable.values())
-        code_states, source_states = await asyncio.gather(
+        code_states, source_states, marks = await asyncio.gather(
             _evidence_states(guidance_code_states(input.org, eligible), usable, timeout_s, "code"),
             _evidence_states(
                 guidance_source_states(input.org, eligible), usable, timeout_s, "source"
             ),
+            marking,
         )
+    else:
+        # A governed definition has no head read here and may be the only hit to mark.
+        marks = await marking
 
     kept = []
     for i, hit in enumerate(hits):
@@ -368,4 +377,5 @@ async def attach_search_guidance(
                 if unlinked(hit):  # no link state, which the rewrite left blank
                     hit.code_state = UNLINKED
         kept.append(hit)
+    apply_marks(hits, marks)
     return kept

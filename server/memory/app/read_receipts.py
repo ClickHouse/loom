@@ -429,8 +429,25 @@ def hit_item(hit: Any, namespace: str) -> Item | None:
     return Item(MEMORY, *hit_row(hit, namespace), version or None)
 
 
+def _other_claims(hit: Any, namespace: str) -> list[Item]:
+    """The other definitions a hit's dispute mark carries, each at the version the mark
+    names: the answer serves their text beside the hit's."""
+    guidance = _field(hit)("use_guidance")
+    detail = _field(guidance)("definition_dispute") if guidance else None
+    if not detail:
+        return []
+    place = hit_row(hit, namespace)[0]
+    others = [_field(other) for other in _field(detail)("others") or []]
+    return [Item(MEMORY, place, str(get("memory_key")), int(get("version") or 0)) for get in others]
+
+
 def _hit_items(hits: Iterable[Any], namespace: str) -> list[Item]:
-    return [item for hit in hits if (item := hit_item(hit, namespace)) is not None]
+    items: list[Item] = []
+    for hit in hits:
+        if (item := hit_item(hit, namespace)) is not None:
+            items.append(item)
+        items.extend(_other_claims(hit, namespace))
+    return items
 
 
 def _document_items(hits: Iterable[Any], namespace: str) -> list[Item]:

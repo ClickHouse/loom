@@ -15,6 +15,9 @@ export interface AllowlistRow {
   allowed_at: string;
   allowed_by: string;
   reason: string;
+  /** True when the exception applies only to the two texts it was allowed for. Absent
+   *  from a server that keeps every exception by key, which applies to any text. */
+  bound?: boolean;
 }
 
 export async function listAllowlist(
