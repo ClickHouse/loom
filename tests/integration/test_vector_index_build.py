@@ -7,7 +7,9 @@ A defect these fail on: a build that never reaches `ready`, a live chunk with no
 row, a key the index holds twice, a retired or deleted chunk's vector copied by a
 build, an audit that leaves a chunk a write skipped out of the index or does not count
 it, dead rows past their bound that start no build, a stale index that retired
-copies of one vector fail or build again, live copies of one vector that fail a sound
+copies of one vector fail or build again, a stale index whose audit row leaves out the
+rows its catch-up copied, a build that stays failed once the cache has room for its
+graph, live copies of one vector that fail a sound
 index, a stamp written for an index that was not checked, a recall check that goes on
 with another sample than the one it began with or counts what an earlier one found, an
 exact scan that names a key twice, a partition left after the method is turned off,
@@ -150,8 +152,9 @@ class _Namespace:
     async def state(self) -> vi.IndexState:
         return await repo.build_state(self.org, self.ns)
 
-    async def turn(self) -> str:
-        """One turn of the namespace, as a pass gives it."""
+    async def turn(self, *, other_graphs: int = 0) -> str:
+        """One turn of the namespace, as a pass gives it. `other_graphs` is the bytes
+        of the graphs the pass read for the other namespaces' ready indexes."""
         below_age_ms, below_live = await instances.read_below(
             get_client(), vi.VECTOR_INDEX_MIGRATION
         )
@@ -160,6 +163,7 @@ class _Namespace:
             width=await repo.declared_width(),
             below_age_ms=below_age_ms,
             below_live=below_live,
+            ready_graphs={(self.org, "another"): other_graphs} if other_graphs else {},
         )
         return await build.advance(await self.state(), env)
 
@@ -353,6 +357,57 @@ async def test_a_stale_index_that_retired_copies_crowd_catches_up_and_is_ready()
     indexed = await ns.rows(_INDEX_ROWS)
     assert len(live) == 301 * CHUNKS_PER_DOC and set(live) <= set(indexed)
     assert len(indexed) == len(set(indexed)) == len(live) + 400
+
+
+async def test_a_stale_index_counts_the_rows_its_catch_up_copied() -> None:
+    """Chunks written with no index row while nobody vouched for the index are copied
+    by the catch-up, which then walks again and finds nothing missing. The audit row
+    that ends it counts the rows of both walks."""
+    ns = _Namespace("idx-stale-missing")
+    await ns.add_documents("a", 40)
+    await ns.set_method(vi.HNSW)
+    first = await ns.until_ready()
+    await ns.add_documents("b", 20)
+
+    await ns.found_stale()
+    assert await ns.turn() == vi.BUILDING  # the walk copied rows: it is walked again
+    again = await ns.until_ready()
+
+    assert (again.detail["missing"], again.detail["dead"]) == (20 * CHUNKS_PER_DOC, 0)
+    assert again.detail[vi.READY_AT] == first.detail[vi.READY_AT]
+    assert "inserted" not in again.detail and "phase" not in again.detail
+    assert await ns.index_is_the_live_chunks() == 60 * CHUNKS_PER_DOC
+
+
+async def test_a_build_failed_for_the_cache_is_ready_once_its_graph_fits() -> None:
+    """The graphs of the other ready indexes leave no room in ClickHouse's index cache:
+    the build fails with both figures, and fails again on its next turn. On the turn
+    that finds the room back it goes on to the recall check, with no reset."""
+    ns = _Namespace("idx-cache")
+    await ns.add_documents("a", 30)
+    await ns.set_method(vi.HNSW)
+    cache = await repo.index_cache_bytes()
+    assert cache > 0
+
+    outcomes = [await ns.turn(other_graphs=cache)]
+    while outcomes[-1] == vi.BUILDING and len(outcomes) < 6:
+        outcomes.append(await ns.turn(other_graphs=cache))
+    assert outcomes[-1] == vi.FAILED, outcomes
+    failed = await ns.state()
+    d = failed.detail
+    assert (d["reason"], d["cache_bytes"]) == (vi.CACHE_TOO_SMALL, cache)
+    assert d["graph_bytes"] >= cache and failed.reset == 0
+    stamped = await ns.stamp()
+    assert await ns.turn(other_graphs=cache) == vi.FAILED
+    assert await ns.stamp() > stamped
+    assert await ns.index_is_the_live_chunks() == 30 * CHUNKS_PER_DOC
+
+    ready = await ns.until_ready()
+
+    assert "reason" not in ready.detail and "cache_bytes" not in ready.detail
+    assert ready.detail["checked_recall"] >= vi.RECALL_FLOOR and ready.reset == 0
+    assert set(ready.ages_ms) == set(vi.BUILD_TIMES)
+    assert await ns.index_is_the_live_chunks() == 30 * CHUNKS_PER_DOC
 
 
 async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_check() -> None:

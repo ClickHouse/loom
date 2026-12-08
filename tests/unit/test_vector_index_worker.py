@@ -344,6 +344,124 @@ async def test_a_reset_newer_than_the_build_starts_a_rebuild(ch: _CH) -> None:
     assert ch.state().detail["reset"] == 9
 
 
+def _vouched(state: vi.IndexState) -> bool:
+    """Whether the state says the namespace's index is whole, as a reader of it decides:
+    the method is `hnsw`, no erasure's drop is to come, and a `ready` row written in
+    the last ten minutes names the newest reset, the serving model and the width."""
+    return (
+        state.method == vi.HNSW
+        and not state.reset_pending
+        and state.build == vi.READY
+        and state.names(model=MODEL, width=WIDTH)
+        and state.build_age_ms <= vi.STAMP_FRESH_SECONDS * 1000
+    )
+
+
+def _during(ch: _CH, monkeypatch: pytest.MonkeyPatch, sql: str, write: Any) -> None:
+    """Another writer's `write`, landing once, right after the pass's first read of
+    `sql`: between the pass's read of the state and its next `build` row."""
+    read, due = ch.query_all, [write]
+
+    async def query_all(text: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        rows = await read(text, params, **kw)
+        if text == sql and due:
+            due.pop()()
+        return rows
+
+    monkeypatch.setattr(ch, "query_all", query_all)
+
+
+# Where a pass writes `ready`, and a read it issues after its state read and before
+# that write: the recall check of a build, the count of a stale index's catch-up, and
+# the candidate read of the pass that vouches.
+_READY_WRITES = {
+    "check": (lambda ch: ch.settling(), repo.NEAREST_KEYS),
+    "count": (lambda ch: ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1), repo.COUNTS_TAIL),
+    "stamp": (lambda ch: ch.ready(), repo.CANDIDATES_OF_STORED),
+}
+
+
+@pytest.mark.parametrize("pending", [False, True])
+@pytest.mark.parametrize("lands", ["before", "after"])
+@pytest.mark.parametrize("at", sorted(_READY_WRITES))
+async def test_a_reset_beside_a_ready_write_leaves_a_row_that_vouches_for_nothing(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, at: str, lands: str, pending: bool
+) -> None:
+    """A `ready` row vouches for the reset it names. A reset written while the pass
+    counts or checks, before its `ready` row or after it, is newer than the one that
+    row names, so the row says nothing of the index a reader would search, and the
+    next pass builds from an empty partition. An erasure's first reset, whose drop is
+    to come, is such a reset: the build waits for its second."""
+    held, read = _READY_WRITES[at]
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    held(ch)
+
+    def reset() -> None:
+        ch.reset(7, pending=pending)
+
+    if lands == "before":
+        _during(ch, monkeypatch, read, reset)
+    await build.run_once()
+    if lands == "after":
+        reset()
+
+    state = ch.state()
+    assert ch.written() == [vi.READY] and state.build_age_ms == 0
+    assert state.detail["reset"] == 0 and state.reset == 7
+    assert not _vouched(state)
+    ch.builds.clear()
+    await build.run_once()
+    if pending:
+        assert ch.builds == [] and _drops(ch) == 0  # the erasure's drop is to come
+        ch.reset(8)
+        await build.run_once()
+    assert ch.written()[0] == vi.BUILDING and vi.READY not in ch.written()
+    assert ch.builds[0][1]["reset"] == ch.state().reset
+    assert ch.builds[0][1]["phase"] == vi.PHASE_DROP
+    assert not _vouched(ch.state())
+    await _until(ch, vi.READY, step_s=120)
+    assert _vouched(ch.state())
+
+
+@pytest.mark.parametrize("back", ["after_the_drop", "inside_the_wait"])
+async def test_a_method_turned_off_beside_a_ready_write_ends_in_a_new_build(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, back: str
+) -> None:
+    """A method row turned to `brute_force` while a build is at its checks leaves the
+    `ready` row the pass writes, and a namespace whose method is not `hnsw` has no
+    index to read. Once every writer has read the method the pass drops the
+    partitions and writes `off`, so a namespace turned on again after that is built
+    from an empty partition. Turned on again inside the wait, with the reset that asks
+    for a build, the row names an older reset than the newest."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.settling()
+    _during(ch, monkeypatch, repo.NEAREST_KEYS, lambda: ch.method(vi.BRUTE_FORCE, age_s=0))
+
+    await build.run_once()
+
+    assert ch.written() == [vi.READY] and not _vouched(ch.state())
+    if back == "after_the_drop":
+        ch.elapse(120)
+        await build.run_once()
+        assert ch.written() == [vi.READY, vi.OFF] and ch.index[SCOPE] == []
+        ch.method(vi.HNSW, age_s=0)
+    else:
+        ch.elapse(60)
+        await build.run_once()
+        assert ch.written() == [vi.READY] and _drops(ch) == 0  # writers may not have read it
+        ch.method(vi.HNSW, age_s=0)
+        ch.reset(7)
+    assert not _vouched(ch.state())
+    ch.builds.clear()
+    await build.run_once()
+    assert ch.written()[0] == vi.BUILDING and vi.READY not in ch.written()
+    assert ch.builds[0][1]["phase"] == vi.PHASE_DROP
+    await _until(ch, vi.READY, step_s=120)
+    assert _vouched(ch.state()) and sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2))
+
+
 async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> None:
     """The whole life of a build: drop, fill, wait until every writer writes index
     rows, a catch-up walk that copies nothing, the checks, `ready`."""
@@ -586,15 +704,88 @@ async def test_a_graph_larger_than_the_cache_fails_with_both_figures(ch: _CH) ->
 
     d = ch.state().detail
     assert (d["reason"], d["graph_bytes"], d["cache_bytes"]) == (vi.CACHE_TOO_SMALL, 801, 1000)
-    # A failed build is left until a newer reset: no statement for it, and no stamp.
-    failed = ch.rows[SCOPE]["build_detail"]
+    # The check is taken again on every pass: while the graphs do not fit, the row
+    # says `failed` with the figures of the last check, and the recall check is not run.
     ch.elapse(300)
+    ch.cache_bytes = 1001
     await build.run_once()
-    assert ch.state().build == vi.FAILED and ch.state().build_age_ms >= 300_000
-    assert ch.rows[SCOPE]["build_detail"] == failed
-    ch.reset(3)
-    ch.graph_bytes[SCOPE] = 300
-    await _until(ch, vi.READY, step_s=120)
+    state = ch.state()
+    assert (state.build, state.build_age_ms) == (vi.FAILED, 0)
+    assert (state.detail["graph_bytes"], state.detail["cache_bytes"]) == (801, 1001)
+    assert [c for c in ch.calls if c[1] == repo.NEAREST_KEYS] == []
+    # A larger cache is room no reset announces: the build goes on.
+    ch.cache_bytes = 1002
+    await build.run_once()
+    state = ch.state()
+    assert state.build == vi.READY and state.detail["graph_bytes"] == 301
+    assert "reason" not in state.detail and "cache_bytes" not in state.detail
+    assert state.detail["checked_recall"] == 1.0 and state.ages_ms[vi.READY_AT] == 0
+
+
+def _written_of(ch: _CH, namespace: str) -> list[str]:
+    """The value of each `build` row written for one namespace, in order."""
+    written = ch.statements("INSERT INTO loom.chunk_vector_state")
+    return [p["value"] for p in written if p["ns"] == namespace]
+
+
+async def test_a_build_failed_for_room_an_index_built_again_gives_back_goes_on(
+    ch: _CH,
+) -> None:
+    """The cache check counts every ready index, among them a stale one whose turn
+    comes later in the pass and builds it again. The build that failed for its graph
+    takes the check again on the next pass, with no reset of its own."""
+    early, late = (ORG, "a"), (ORG, "b")  # the turns of one pass, in the order of the read
+    ch.add(1, scope=early)
+    ch.method(vi.HNSW, scope=early)
+    ch.settling(scope=early)  # a build at its checks
+    ch.add(7, scope=late)
+    ch.method(vi.HNSW, scope=late)
+    ch.ready(scope=late, age_s=vi.STAMP_FRESH_SECONDS + 1, graph_bytes=700)
+    ch.rows[late]["reset"] = 9  # an erasure reset it: it is built again
+    ch.cache_bytes, ch.graph_bytes = 1000, {early: 300, late: 700}
+
+    await build.run_once()
+    assert ch.state(early).build == vi.FAILED and ch.state(late).build == vi.BUILDING
+    assert ch.state(early).detail["reason"] == vi.CACHE_TOO_SMALL
+    ch.elapse(60)
+    await build.run_once()
+
+    state = ch.state(early)
+    assert state.build == vi.READY and "reason" not in state.detail
+    assert _written_of(ch, "a") == [vi.FAILED, vi.READY]
+    # The index built again finds the cache taken: the two never are ready together.
+    ch.elapse(120)
+    for _ in range(3):
+        await build.run_once()
+        ch.elapse(60)
+    assert ch.state(late).build == vi.FAILED and ch.state(early).build == vi.READY
+    assert ch.state(late).detail["graph_bytes"] == 1000
+    assert vi.READY not in _written_of(ch, "b")
+
+
+async def test_two_builds_that_together_pass_the_cache_share_are_not_both_ready(
+    ch: _CH,
+) -> None:
+    """Each graph fits alone and the two do not: the first to reach its checks is
+    ready, the other fails and stays failed on every pass while the first is ready,
+    and goes on once the first is turned off: no search reads its graph any more."""
+    first, second = (ORG, "a"), (ORG, "b")
+    for scope in (first, second):
+        ch.add(1, scope=scope)
+        ch.method(vi.HNSW, scope=scope)
+        ch.settling(scope=scope)
+    ch.cache_bytes, ch.graph_bytes = 1000, {first: 500, second: 500}
+
+    for _ in range(3):
+        await build.run_once()
+        ch.elapse(60)
+        assert (ch.state(first).build, ch.state(second).build) == (vi.READY, vi.FAILED)
+    assert vi.READY not in _written_of(ch, "b")
+    ch.method(vi.BRUTE_FORCE, scope=first)
+    await build.run_once()
+
+    assert (ch.state(first).build, ch.state(second).build) == (vi.OFF, vi.READY)
+    assert "reason" not in ch.state(second).detail
 
 
 async def test_an_index_being_built_again_takes_no_room_in_the_cache(ch: _CH) -> None:
@@ -975,6 +1166,47 @@ async def test_a_stamp_older_than_ten_minutes_catches_up_first(ch: _CH) -> None:
     assert state.ages_ms[vi.READY_AT] >= 600_000  # it keeps the time it was first ready
     assert state.ages_ms[vi.AUDITED_AT] == 0 and state.detail["dead"] == 0
     assert "phase" not in state.detail and "cursor" not in state.detail
+    # The audit row counts what the catch-up copied, in the walk before the one that
+    # found nothing missing.
+    assert state.detail["missing"] == 2 and "inserted" not in state.detail
+    ch.audit_due()
+    await build.run_once()
+    assert ch.state().detail["missing"] == 0  # the count is of one audit
+
+
+async def test_a_stale_catch_up_cut_by_the_budget_counts_every_row_it_copied(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A catch-up walk that copied rows and ran out of budget copies the rest in the
+    next pass and then walks again from the first address: the index is `ready` only
+    after a walk that copied nothing, and its audit row counts the rows of every walk
+    since the last one."""
+    monkeypatch.setattr(vi, "FILL_BATCH_ROWS", 2)
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1)
+    ch.add(3, 4, 5)  # written while nobody vouched
+    clock = ManualClock()
+    monkeypatch.setattr(build.time, "monotonic", clock.monotonic)
+    ch.after_fill = lambda: clock.advance(1000)
+
+    await build.run_once()  # copies one batch, then the budget is spent
+    state = ch.state()
+    assert state.build == vi.BUILDING and state.detail["cursor"] == "doc://003"
+    assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2) + _doc(3))
+    ch.after_fill = None
+    counts = (repo.COUNTS, repo.COUNTS_TAIL)
+    held = len(ch.calls)
+    await build.run_once()
+
+    state = ch.state()
+    assert state.build == vi.READY and state.detail["missing"] == 6
+    assert sorted(ch.index[SCOPE]) == sorted(key for n in range(1, 6) for key in _doc(n))
+    # The walk that ends the catch-up starts at the first address and copies nothing.
+    after = [(sql, p) for _, sql, p, _ in ch.calls[held:] if sql in (repo.FILL, *counts)]
+    last_fill = max(i for i, (sql, _) in enumerate(after) if sql == repo.FILL)
+    assert after[last_fill + 1][0] in counts and after[last_fill + 1][1]["after"] == ""
+    assert _drops(ch) == 0
 
 
 async def test_the_audit_fills_a_missing_chunk_and_counts_it(ch: _CH) -> None:

@@ -6,6 +6,8 @@ graphs, checks the result on the namespace's own vectors, and drops the partitio
 when the index is turned off, erased or stale. It is the only writer of the `build`
 slot, and a `ready` row it wrote in the last ten minutes is the one thing that says an
 index is whole: a pass that cannot read the fleet, the state or the parts writes none.
+The row says so of the reset, the model and the width it names (`IndexState.names`),
+so a reset written beside it, before or after, leaves a row that vouches for nothing.
 
 Every decision is made from rows: the state table, the `build` row's `detail` (the
 phase, the cursor, the counts) and ClickHouse's own clock, which computes every age.
@@ -29,7 +31,8 @@ A namespace's turn, by its `build` row:
   parts, runs one candidate read, which keeps the graph loaded, and writes the row
   again. Hourly it also audits: chunks the index lacks are copied and counted, and
   dead rows past their bound start the build again.
-- `failed`: nothing, until a newer reset.
+- `failed`: for the recall check, nothing, until a newer reset. For the cache, the
+  build takes its checks again: the room other indexes take can come back.
 
 A reset whose partition drop is still to come belongs to an erasure: the build waits
 for the erasure's second reset.
@@ -72,6 +75,7 @@ PASS_INTERVAL_SECONDS = 60.0
 # inside the stamp's freshness, with the longest statement a turn may start to spare.
 MAX_PASS_SECONDS = vi.STAMP_FRESH_SECONDS - PASS_INTERVAL_SECONDS - vi.FILL_TIME_LIMIT_SECONDS
 _CURSOR = "cursor"
+# The rows the walks copied since the build began or the index was last audited.
 _INSERTED = "inserted"
 # The sums of the counts of the ranges a walk has passed, and what a recall check that
 # a pass's budget cut kept: the sampled keys still to search and what the others found.
@@ -188,9 +192,15 @@ class _Turn:
         return await _build(self)
 
     def restart_walk(self) -> None:
-        """Send the walk back to the first address, with nothing copied or counted."""
-        self.detail.update({_CURSOR: "", _INSERTED: 0})
+        """Send the walk back to the first address, with nothing counted."""
+        self.detail[_CURSOR] = ""
         self.detail.pop(_COUNTED, None)
+
+    @property
+    def copied(self) -> int:
+        """The rows the walks copied since the build began or the index was last
+        audited."""
+        return int(self.detail.get(_INSERTED) or 0)
 
     async def still_asked(self) -> bool:
         """Whether the state, read now, still asks for this build: the method is
@@ -218,7 +228,11 @@ async def advance(state: IndexState, env: Pass) -> str:
     ):
         return await turn.begin()
     if state.build == vi.FAILED:
-        return vi.FAILED
+        if state.detail.get("reason") != vi.CACHE_TOO_SMALL:
+            return vi.FAILED  # the index failed its own check: a reset builds it again
+        # The cache is every index's: the room may be back, with no reset of this one.
+        for key in ("reason", "cache_bytes"):
+            turn.detail.pop(key, None)
     ready = state.build == vi.READY
     begun_ms = state.build_age_ms if ready else state.ages_ms.get(vi.STARTED_AT, 0)
     if not state.names(model=env.model, width=env.width) or env.below_age_ms < begun_ms:
@@ -270,7 +284,7 @@ async def _walk(turn: _Turn, value: str, *, count: bool = False) -> bool | None:
                     return None
                 await turn.write(value, vi.FILL_STARTED_AT)
                 await repo.fill(org, namespace, rows=vi.FILL_BATCH_ROWS, **span)
-                d[_INSERTED] = int(d.get(_INSERTED) or 0) + min(lacking, vi.FILL_BATCH_ROWS)
+                d[_INSERTED] = turn.copied + min(lacking, vi.FILL_BATCH_ROWS)
                 if lacking > vi.FILL_BATCH_ROWS:
                     continue
         if count:
@@ -310,13 +324,18 @@ async def _build(turn: _Turn) -> str:
     if d.get("phase") == vi.PHASE_CATCH_UP:
         if min(state.method_age_ms, dropped_ms or 0) < whole_after_ms():
             return await turn.write(vi.BUILDING)  # a write may still skip its index row
+        held = turn.copied
         done = await _walk(turn, vi.BUILDING, count=True)
         if done is None:
             return "waiting"
-        if not done or d.get(_INSERTED):
-            # Out of budget, or the walk copied something: walk again from the start.
-            if done:
-                turn.restart_walk()
+        copied = turn.copied != held
+        if copied and done:
+            turn.restart_walk()  # a walk that copied something is walked again
+        elif copied:
+            # Out of budget: the fill copies the rest, without counting, and the
+            # catch-up then walks again from the start.
+            d["phase"] = vi.PHASE_FILL
+        if copied or not done:
             return await turn.write(vi.BUILDING)
         if turn.was_ready:
             # The index was checked when it was first ready, and nothing the time
@@ -364,7 +383,8 @@ async def _settle(turn: _Turn) -> str:
     )
     cache = await repo.index_cache_bytes()
     if graphs > vi.INDEX_CACHE_SHARE * cache:
-        # A graph larger than the cache is loaded again by every read, silently.
+        # A graph larger than the cache is loaded again by every read, silently. The
+        # next pass takes the check again: the other graphs or the cache may change.
         d.update(reason=vi.CACHE_TOO_SMALL, graph_bytes=graphs, cache_bytes=cache)
         return await turn.write(vi.FAILED)
     checked = await _recall(turn)
@@ -461,7 +481,7 @@ async def _audited(turn: _Turn) -> str:
     counts = _counted(d)
     if _worn(turn, counts):
         return await turn.begin()
-    d.update(missing=int(d.get(_INSERTED) or 0), dead=counts["dead"])
+    d.update(missing=turn.copied, dead=counts["dead"])
     for key in ("phase", _CURSOR, _INSERTED, _COUNTED):
         d.pop(key, None)
     return await turn.write(vi.READY, vi.AUDITED_AT)

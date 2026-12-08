@@ -863,7 +863,9 @@ process runs the next pass:
    a changed method, and writes the cursor and the fill start.
 4. Catch up: once the state cache period and a write's time limit (90 s under the
    defaults) have passed since the later of the method row and the drop, walk the
-   namespace again and copy what a write left out, until one walk copies nothing. The
+   namespace again and copy what a write left out, until one walk copies nothing. A
+   walk that copied rows and ran out of the pass's budget copies the rest in the next
+   pass, and the catch-up then starts again at the first address. The
    walk also counts the index: for each batch of addresses the rows, the distinct keys
    and the dead rows, and after the last address that holds a chunk every row that
    follows. No statement counts a whole partition.
@@ -894,8 +896,17 @@ process runs the next pass:
    sampled vectors writes the keys still to search and what the others found into the
    `build` row, and the next pass goes on with those keys while the index holds every
    one of them; otherwise the check starts again with a new sample. `ready` is written
-   only once every key of one sample was searched. A `failed` build is left as it is
-   until a newer `reset`.
+   only once every key of one sample was searched.
+
+A build that failed the recall check is left as it is until a newer `reset`: the index
+itself fell short. A build that failed for the cache takes its checks again on every
+pass, because the room the other namespaces' graphs take and the size of the cache
+change with no reset of this namespace. While the graphs do not fit, the row says
+`failed` with the figures of the last check and no search reads the index; once they
+fit, the build goes on to the recall check. The check counts every ready index of a
+namespace whose method is `hnsw`, one whose turn comes later in the pass among them, so
+of two builds that fit only apart the first to reach its checks is `ready` and the
+other `failed`.
 
 A namespace with no live chunk of the serving model builds an empty, `ready` index.
 
@@ -931,7 +942,14 @@ in size, and the namespace's turn with it. The next pass counts the keys the che
 that the index holds, and draws a new sample when one is gone.
 
 **The stamp.** A `ready` row is written again on every pass that verified the index,
-and a row written in the last ten minutes is what says the index is whole. A pass
+and a row written in the last ten minutes is what says the index is whole. It says so
+of the reset, the model and the width it names, for a namespace whose method is `hnsw`.
+A reset takes a version above every row of its slot, so one written while a pass counts
+or checks, before that pass's `ready` row or after it, is newer than the reset the row
+names: the row then vouches for nothing, and the next pass builds from an empty
+partition, or waits while the reset is an erasure's with its drop to come. A `ready`
+row written after the method was turned off stands beside a method that is not `hnsw`
+until the pass drops the partitions and writes `off`. A pass
 verifies a ready index in this order. A process below the state table's migration
 writes chunks with no index row and erases without the partition drop, so while one is
 live (`loom.instances`, which keeps a stopped process for an hour) the pass writes no
@@ -952,7 +970,9 @@ statement at its class deadline.
 
 **The audit.** Once an hour a ready index is compared with `chunks`. Live chunks with
 no index row are copied at once and counted in the row's `detail` (`missing`): the
-count should be zero, and the audit bounds any hole to an hour. Dead rows, index rows
+count should be zero, and the audit bounds any hole to an hour. The count is of every
+row copied since the audit before it, so it holds what the catch-up of an index whose
+stamp went stale copied in the walks before the one that found nothing. Dead rows, index rows
 whose chunk is no longer live, are counted (`dead`); the index is built again when they
 pass 20% of the partition, or when any exists and the build has been ready for seven
 days. A vector of a ready index therefore leaves the table within seven days of its
