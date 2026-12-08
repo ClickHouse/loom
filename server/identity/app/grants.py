@@ -343,8 +343,8 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
 
 # At most _MAX_WINDOWS windows of at least _WINDOW rows a poll: past them, a request on a
 # namespace with no admin behind a longer run the gate refuses is not listed until it shrinks.
-_WINDOW = 500
-_MAX_WINDOWS = 4
+_WINDOW = 500  # not a setting: one poll's statement size; the request's limit raises it
+_MAX_WINDOWS = 4  # not a setting: one poll's statement count, a cost bound per request
 
 
 async def handle_grants_pending_for_me(
