@@ -902,7 +902,7 @@ class SymbolsMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         return await self._ch.query_all(
             """
-            SELECT qualified_name, symbol_id, name, kind, path, start_line, end_line
+            SELECT qualified_name, symbol_id, name, kind, path, start_line, end_line, signature
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
               AND (qualified_name IN {qns:Array(String)}

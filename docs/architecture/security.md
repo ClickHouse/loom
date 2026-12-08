@@ -289,8 +289,11 @@ authenticated call, from `gates.authorize` in both transports:
 2. A delegated token (a `creator` claim, minted by `server/auth/delegation.py`) is refused
    when its creator's account is disabled, on an op with no namespace that writes unless the
    creator holds that role somewhere in the org, and on a namespace needs its own claim to reach
-   the role and the creator's live grant to reach it too (`_check_delegated`; restricted
-   namespaces also take the restricted gate). Nothing below applies to it.
+   the role (for a write, its namespaces and the write claim it inherits both) and the
+   creator's live grant to reach it too (`_check_delegated`; restricted namespaces also take
+   the restricted gate). A viewer read of a standard repository needs no claim: one that is
+   org-readable admits the token in its own org, and on any other the creator's grant alone
+   admits it, as the join is the read. Nothing below applies to it.
 3. A restricted namespace goes to the restricted gate, including its repository read
    exception below.
 4. An authenticated platform administrator using its own unscoped authority reads every
@@ -488,7 +491,10 @@ before repository admission; a repository read does not expose its document mirr
 internal data.
 
 The member-write fallback checks the ordinary read rules without the platform read
-exception. A live viewer grant alone cannot widen a token's restricted write scope.
+exception, then the token's own write ceiling and write claim (`delegation.write_ceiling`):
+a scoped token's role map names the repository, a delegated token's claim covers it, and
+`ns_write`, on any token that has one, holds it. A live viewer grant alone cannot widen a
+token's restricted write scope.
 
 Classification must remain available, `restricted_serve=false` refuses restricted reads
 even for platform administrators, and tenancy and token verification still run first.
@@ -517,10 +523,11 @@ admin on every namespace of the source, since each changes what all of them read
 it lists the tables, columns and row counts the source's one credential reads, which an
 admin of any of its namespaces already relies on, and returns no record. They decide a
 restricted namespace of the source by these rules but one: the token need not name the
-namespace, since the registrant's token is minted before the namespace exists. A read
-claim that leaves the namespace out therefore admits, while a write claim (`ns_write`)
-that leaves it out refuses, and a trusted caller acting for a person
-(`X-Loom-On-Behalf-Of`) keeps the naming rule, since it carries its own claims. A
+namespace, since the registrant's token is minted before the namespace exists. So a
+primary token and a delegated `*` claim admit there, while a scoped token's role map and
+a delegated token's namespace list must still hold the namespace. A write claim
+(`ns_write`) that leaves it out refuses (`write_ceiling`), and a trusted caller acting for a
+person (`X-Loom-On-Behalf-Of`) keeps the naming rule, since it carries its own claims. A
 namespace the source registered as restricted counts as one until its directory row is
 written; the row then decides, as it does for every read. The token's own role there
 still caps the grant, so a dashboard session of anyone but a platform admin (a `writer`
