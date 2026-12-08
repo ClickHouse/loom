@@ -108,8 +108,10 @@ def test_bulk_accept_rechecks_loser_deletion_lock_at_write_fence(mode: str) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lookup_fails", [False, True])
 async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_suggestion(
     monkeypatch: pytest.MonkeyPatch,
+    lookup_fails: bool,
 ) -> None:
     import server.memory.store as memory_repo
     from server.memory.api.models_conflicts import ConflictsResolveInput
@@ -128,11 +130,13 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
         ("other", "peer"): loser_record,
         ("changed-winner", "changed-loser"): changed_record,
     }
-    monkeypatch.setattr(
-        conflicts_repo,
-        "latest_resolver_pair_audit",
-        lambda org, ns, mid, peer: _async_value(records.get((mid, peer))),
-    )
+
+    async def latest_audit(org: str, ns: str, mid: str, peer: str):
+        if lookup_fails and {mid, peer} == {"other", "peer"}:
+            raise OSError("audit lookup unavailable")
+        return records.get((mid, peer))
+
+    monkeypatch.setattr(conflicts_repo, "latest_resolver_pair_audit", latest_audit)
     rows = {
         "winner": SimpleNamespace(
             memory_id="winner",
@@ -248,8 +252,17 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
         )
     )
 
-    assert [r.status for r in out.results] == ["resolved", "stale", "stale"]
-    assert (out.requested, out.resolved, out.stale, out.failed) == (3, 1, 2, 0)
+    assert [r.status for r in out.results] == [
+        "resolved",
+        "failed" if lookup_fails else "stale",
+        "stale",
+    ]
+    assert (out.requested, out.resolved, out.stale, out.failed) == (
+        3,
+        1,
+        1 if lookup_fails else 2,
+        int(lookup_fails),
+    )
     assert len(called) == 1
     assert out.results[2].reason == "Resolver suggestion changed"
     assert called[0][0].decision == "revise" and called[0][0].peer_id == "loser"

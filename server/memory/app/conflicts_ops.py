@@ -488,17 +488,25 @@ async def handle_conflicts_bulk_accept(
         )
         grouped.setdefault(pair, []).append(item)
     selected: dict[tuple[str, str], Any] = {}
+    failed_pairs: set[tuple[str, str]] = set()
     from server.memory.store import conflicts as conflicts_repo
 
     for pair, items in grouped.items():
-        event = await conflicts_repo.latest_resolver_pair_audit(
-            input.org, input.namespace, pair[0], pair[1]
-        )
-        direction = ""
-        if event is not None:
-            import json
+        try:
+            event = await conflicts_repo.latest_resolver_pair_audit(
+                input.org, input.namespace, pair[0], pair[1]
+            )
+            direction = ""
+            if event is not None:
+                import json
 
-            direction = str(json.loads(str(event.get("subject") or "{}")).get("memory_id") or "")
+                direction = str(
+                    json.loads(str(event.get("subject") or "{}")).get("memory_id") or ""
+                )
+        except Exception as e:  # noqa: BLE001 — other pairs can still be processed
+            log.warning("conflicts.bulk_accept: suggestion lookup failed for %s: %s", pair, e)
+            failed_pairs.add(pair)
+            continue
         selected[pair] = next((item for item in items if item.memory_id == direction), items[0])
     seen: set[tuple[str, str]] = set()
     for item in input.items:
@@ -507,6 +515,9 @@ async def handle_conflicts_bulk_accept(
             if item.memory_id < item.peer_id
             else (item.peer_id, item.memory_id)
         )
+        if pair in failed_pairs:
+            results.append(_bulk_accept_result(item, "failed", "Suggestion lookup failed"))
+            continue
         if not _bulk_item_selected(pair, item, selected, seen):
             results.append(_bulk_accept_result(item, "failed", "Duplicate item"))
             continue
