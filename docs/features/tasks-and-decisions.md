@@ -710,7 +710,7 @@ that widens what agents may do also writes a `policy.widened` audit row.
 
 The dashboard's **Policies** page (admin drawer) manages rules, dry-runs a call and reads the ledger. Settings:
 `LOOM_POLICY_MODE`, `LOOM_POLICY_MAX_WINDOW_SECONDS` (default 86,400), `LOOM_POLICY_CACHE_TTL_SECONDS` (default 30;
-other replicas see a rule change within it) and `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` (default 30; the age at which a
+other replicas see a rule change within it) and `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` (default 300; the age at which a
 process recounts a namespace's live rows), in [configuration: auth](../reference/configuration.md#auth).
 
 ## Limits
@@ -719,15 +719,19 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   make the result write idempotent.
 - `decision.chain` stops at 4 hops; `decision.precedents` returns at most 25.
 - Policy evaluation is past-only: the current call is not in the trace yet, so a witness is always an earlier event.
-- A `breadth_within` `fraction` may divide by a count up to twice `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` old, so a
-  namespace that grows or shrinks shifts the ratio by the rows written in that window. Under `enforce`, a gated write is
-  denied when its process has no count that recent and the count fails; the next gated call counts again.
-- The count is per process, so each web worker (`LOOM_WEB_WORKERS`) of each replica keeps its own: a process runs one
-  count at a time per namespace that evaluates a `fraction`, and counts it at most once per TTL, when a gated call finds
-  its count stale, so the reads grow with the number of processes across the replicas times the counted namespaces'
-  rows. A count that keeps failing, such as one that hits its deadline on a large namespace, is retried by the next
-  gated call, so the process counts back to back until one succeeds. A count is aged from its start, so with a TTL
-  under half of how long the count takes, every gated call waits for a recount.
+- A `breadth_within` `fraction` reads the namespace's live-row count only when the actor was shown at least one key, and
+  may divide by a count up to twice `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` old, so a namespace that grows or shrinks
+  shifts the ratio by the rows written in that window. A count of 0 with keys shown makes the fraction 1, so a count
+  taken before the namespace filled cannot turn the rule off. Under `enforce`, a gated write is denied when its process
+  has no count that recent and the count fails; the next gated call counts again.
+- The count is per process, so each web worker (`LOOM_WEB_WORKERS`) of each replica keeps its own. A process serves its
+  cached count only when it gets a gated call on that namespace at least once every two TTLs. A namespace's calls are
+  spread over every process, so a namespace with fewer such calls than one per process per two TTLs waits for a count on
+  each of them, one statement more than the leaf alone. A process runs one count at a time per namespace and counts it
+  at most once per TTL, so the reads grow with the number of processes times the counted namespaces' rows. A count that
+  keeps failing, such as one that hits its deadline on a large namespace, is retried by the next gated call, so the
+  process counts back to back until one succeeds. A count is aged from its start, so with a TTL under half of how long
+  the count takes, every gated call waits for a recount.
 
 ## Related
 

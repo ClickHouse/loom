@@ -135,9 +135,6 @@ def test_evaluates_count_and_fraction_forms(clock):
     assert out[-1].value["fraction"] == 0.08
     leaf_f2 = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", fraction=0.10)
     assert asyncio.run(pol._eval_leaf(leaf_f2, _ctx(), ch, out)) is False
-    # Empty namespace: fraction is 0, never holds on gt.
-    ch0 = _Counted([{"protected_history": 0, "n": 0}], total=0)
-    assert asyncio.run(pol._eval_leaf(leaf_f, _ctx(namespace="empty"), ch0, out)) is False
 
 
 def test_forbid_rule_denies_when_breadth_exceeds_the_budget(clock):
@@ -238,6 +235,27 @@ def test_a_count_leaf_reads_no_denominator(clock):
     leaf = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=100)
     assert asyncio.run(pol._eval_leaf(leaf, _ctx(), ch, out)) is True
     assert ch.counts == [] and out[-1].value == {"distinct_keys": 120}
+
+
+def test_a_fraction_with_no_keys_shown_reads_no_count(clock):
+    ch = _Counted([{"protected_history": 0, "n": 0}], total=1500)
+    out: list = []
+    assert asyncio.run(pol._eval_leaf(_FRACTION, _ctx(), ch, out)) is False
+    assert ch.counts == [] and out[-1].value == {"distinct_keys": 0, "fraction": 0.0}
+
+
+def test_a_count_of_0_cannot_turn_the_rule_off_as_the_namespace_fills(clock):
+    ch = _Counted([{"protected_history": 0, "n": 1}], total=0)
+    out: list = []
+
+    async def calls():
+        assert await pol._eval_leaf(_FRACTION, _ctx(), ch, out) is True  # a count of 0
+        ch.rows, ch.total = [{"protected_history": 0, "n": 120}], 10_000
+        assert await pol._eval_leaf(_FRACTION, _ctx(), ch, out) is True  # the cached 0
+
+    asyncio.run(calls())
+    assert len(ch.counts) == 1
+    assert out[-1].value == {"distinct_keys": 120, "namespace_rows": 0, "fraction": 1.0}
 
 
 class _CountUnavailable(OSError):

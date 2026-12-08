@@ -1807,7 +1807,7 @@ async def live_tally(
 
 
 async def live_row_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """Every memory row of the namespace that is not tombstoned, served or not (unlike
+    """How many memory rows of the namespace are not tombstoned, served or not (unlike
     `live_tally`), with no read scope."""
     ch = ch or _default_client()
     row = await ch.query_one(

@@ -122,12 +122,16 @@ async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]
         if leaf.value is not None:
             holds = _compare(n, leaf.cmp, leaf.value)
         else:
-            try:
-                total = await _cached_namespace_rows(ctx.org, ctx.namespace, ch)
-            except Exception as e:  # reported on the decision, then raised
-                raise _leaf_failure(leaf, e, started, out) from e
-            frac = (n / total) if total else 0.0
-            value.update(namespace_rows=total, fraction=round(frac, 4))
+            frac = 0.0  # with no key shown, the count cannot change the verdict
+            if n:
+                try:
+                    total = await _cached_namespace_rows(ctx.org, ctx.namespace, ch)
+                except Exception as e:  # reported on the decision, then raised
+                    raise _leaf_failure(leaf, e, started, out) from e
+                value["namespace_rows"] = total
+                # A cached 0 can predate the rows the actor was shown: count them all.
+                frac = n / total if total else 1.0
+            value["fraction"] = round(frac, 4)
             holds = _compare_float(frac, leaf.cmp, float(leaf.fraction or 0.0))
     else:
         n = int(row.get("n", 0) or 0)
