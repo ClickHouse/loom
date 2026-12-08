@@ -450,7 +450,8 @@ async def test_the_resolver_keeps_its_invariants_under_concurrent_writes(
 
     monkeypatch.setattr(write, "_set_embed", slow_embed)
     for old, new, axis in _PAIRS:
-        # A deletion refuses the same value under other keys in this namespace.
+        # A deletion refuses its value, and any value holding it, under every key of the
+        # user's namespace: no pair's text may hold another's.
         await _pair(
             ch,
             org,
