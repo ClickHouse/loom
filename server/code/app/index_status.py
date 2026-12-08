@@ -10,7 +10,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.code.api.models_status import (
     CodeCommitCoverage,
@@ -41,6 +41,9 @@ from server.code.store.index import CodeRepo
 from server.core.background import create_deferred_task
 from server.observability import degradations
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.code.domain.index.repos import RepoConfig
 
 logger = logging.getLogger(__name__)
 
@@ -474,15 +477,28 @@ async def _calibration_warnings(org: str, namespace: str) -> list[str]:
     ]
 
 
+def _unselected_tier_note(tool: str, producer: str, cfg: RepoConfig) -> str:
+    """A detected tier the entry's named producer leaves out, and how to select it: a
+    repository added from the dashboard has no `scip_extra_producers` to set."""
+    note = f"{tool} is detected for this tree but not selected"
+    if cfg.source == "config":
+        return f"{note}; adding {producer} to scip_extra_producers selects it."
+    return (
+        f"{note}; a repository added from the dashboard keeps the compiler producer it was "
+        f"added with ({cfg.scip_producer}). Selecting the tree's tiers means removing the "
+        "repository, which purges its index, and adding it again with no producer."
+    )
+
+
 async def _index_quality(
     repo: CodeRepo,
-    cfg: Any,
+    cfg: RepoConfig,
     state: IndexState,
     *,
     git_head: str,
     fetch_overdue: bool,
 ) -> tuple[list[str], list[str]]:
-    from server.code.app.index.producer_inference import tree_producers
+    from server.code.app.index.producer_inference import tree_producers, worker_owns
     from server.code.domain.index.compiler_tiers import TIERS
 
     try:
@@ -502,7 +518,11 @@ async def _index_quality(
         warnings.append("The repository mirror is overdue for a fetch.")
     for producer in candidates:
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
-        if spec and not value(spec.watermark_key):
+        if spec is None or value(spec.watermark_key):
+            continue
+        if cfg.scip_producer and not await worker_owns(repo, cfg, producer):
+            warnings.append(_unselected_tier_note(spec.tool, producer, cfg))
+        else:
             names = ", ".join(spec.workers)
             warnings.append(f"{spec.tool} is available for this tree but has not run ({names}).")
     return candidates, warnings
