@@ -311,14 +311,14 @@ export const OUT_OF_SCOPE_MAINTAINER = "Sign in again — a fresh login names th
 /** What a retirement of an index the deployment's configuration lists adds: it stays
  *  retired, and the entry is the operator's to remove. */
 export const CONFIGURED_NOTE =
-  "The deployment config still lists this index: it stays retired, and an operator should remove its entry there.";
+  "The deployment config still lists this index: it stays retired, its mirror stays the operator's, and an operator should remove its entry there.";
 
 /** The confirmation of a retirement; `again` names what adding back re-indexes. */
 export function retireMessage(
   r: Pick<CodeRepoSummary, "namespace" | "source">,
   again: "branch" | "repository",
 ): string {
-  const base = `The index ${r.namespace} is retired now: its readers are refused from this moment, everything stored in it (the index, and the memories and documents in its namespace) is erased in the background (Audit log → Erasures), and the mirror goes if no other branch uses it. This cannot be undone; adding the ${again} again re-indexes from scratch.`;
+  const base = `The index ${r.namespace} is retired now: its readers are refused from this moment, everything stored in it (the index, and the memories and documents in its namespace) is erased in the background (Audit log → Erasures)${r.source === "registry" ? ", and the mirror goes if no other branch uses it" : ""}. This cannot be undone; adding the ${again} again re-indexes from scratch.`;
   return r.source === "registry" ? base : `${base} ${CONFIGURED_NOTE}`;
 }
 
@@ -327,10 +327,10 @@ type RetiredBranch = Pick<CodeRepoSummary, "namespace" | "branch" | "source">;
 /** The confirmation of a repository's retirement: it names every branch's namespace. */
 export function retireAllMessage(repo: string, branches: readonly RetiredBranch[]): string {
   const names = branches.map((b) => `${b.namespace} (${b.branch})`).join(", ");
-  const base = `Every branch of ${repo} you maintain is retired now: ${names}. Their readers are refused from this moment, everything stored in them (the index, and the memories and documents in their namespaces) is erased in the background (Audit log → Erasures), and the mirror goes once no branch uses it. This cannot be undone; adding the repository again re-indexes from scratch.`;
+  const base = `Every branch of ${repo} you maintain is retired now: ${names}. Their readers are refused from this moment, everything stored in them (the index, and the memories and documents in their namespaces) is erased in the background (Audit log → Erasures), and a mirror Loom made goes once no branch uses it. This cannot be undone; adding the repository again re-indexes from scratch.`;
   const configured = branches.some((b) => b.source !== "registry");
   return configured
-    ? `${base} The deployment config still lists some of them: they stay retired, and an operator should remove their entries there.`
+    ? `${base} The deployment config lists some of them: the server may refuse one whose namespace is not the index's own, the rest stay retired, and an operator should remove their entries there.`
     : base;
 }
 

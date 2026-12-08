@@ -952,3 +952,25 @@ def test_the_remove_all_audit_row_names_what_it_retired_and_refused() -> None:
         "removed": ["code-w-1-2", "code-w"],
         "refused": ["code-w-26-1"],
     }
+
+
+@pytest.mark.asyncio
+async def test_remove_all_reports_a_configured_branch_on_a_shared_namespace(
+    widgets, monkeypatch
+) -> None:
+    real = widgets.query_one
+
+    async def _query_one(sql: str, params: dict[str, Any] | None = None) -> Any:
+        if "loom.namespaces" in sql and (params or {}).get("ns") == "code-widgets-26-1":
+            return {"org": ORG, "namespace": "code-widgets-26-1", "kind": "memory", "active": True}
+        return await real(sql, params)
+
+    monkeypatch.setattr(widgets, "query_one", _query_one)
+    out = await admin.handle_code_repo_remove_all(
+        CodeRepoRemoveAllInput(org=ORG, namespace="code-widgets", confirm="acme/widgets")
+    )
+    assert [r.namespace for r in out.removed] == ["code-widgets-1-2", "code-widgets"]
+    assert [(r.namespace, r.code) for r in out.refused] == [
+        ("code-widgets-26-1", "REPO_NAMESPACE_SHARED")
+    ]
+    assert _erased(widgets) == ["code-widgets-1-2", "code-widgets"]

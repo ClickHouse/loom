@@ -145,8 +145,8 @@ export async function remoteBranches(
   return post<CodeRepoRemoteBranches>("/v1/code.repo.remote_branches", { org, repo, access_token, query, limit });
 }
 
-/** A maintainer retires a repository index they added; `confirm` must equal the
- *  namespace. The rows leave through an erasure saga — `erasure_id` follows it under
+/** A maintainer retires a repository index, however it was added; `confirm` must equal
+ *  the namespace. The rows leave through an erasure saga — `erasure_id` follows it under
  *  Audit log → Erasures; the mirror goes when no other branch uses it. An operator-configured
  *  entry stays retired while the deployment's configuration lists it. */
 export interface CodeRepoRemoveResult {

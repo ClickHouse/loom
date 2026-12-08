@@ -166,7 +166,9 @@ Rules:
   operator then removes the entry from the configuration. Only a namespace Loom
   registered as a code namespace is retired: an entry listed under a namespace that
   already held other rows is refused with `REPO_NAMESPACE_SHARED`, so a retirement
-  never erases what the index merely shares. Retiring the entry of
+  never erases what the index merely shares. The check reads the directory row: rows
+  written under the name before the code plane registered it, with no directory row of
+  their own, are not told apart. Retiring the entry of
   `LOOM_CODE_NAMESPACE` also ends that default: a code call that names no namespace is
   refused with `DEFAULT_NAMESPACE_REFUSED`.
 - `code.repo.remove_all` retires a repository with every branch of it the caller
