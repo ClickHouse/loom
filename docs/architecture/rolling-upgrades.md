@@ -2397,18 +2397,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      a retry on N, where N-1 logs it and answers no default. Such reads include the
      saved pick in `loom.user_state`, the ranked grants, the collection tree, the groups
      read, the subject check's SCIM read and the owner lookup for the personal namespace
-     being given to the person. Every MCP request that reads the defaults answers 504 or
-     503 but `initialize`, which leaves its instructions out: every call of an op,
+     being given to the person. The retry answers 504 or 503 to every call of an op,
      whether or not it names a namespace and `code.*` included, as the transport reads
      the defaults before it looks at the call's namespace
-     (`mcp_call._bind_caller_identity`), and `loom_activate`, the `loom` prompt and the
-     `loom://primer` resource. An assistant answer that names no namespace answers 504
-     or 503 too. A grant map that cannot be read, and an outage, are a 503 on both
-     builds. A service account or personal token minted while such a read fails is
-     handed over on both builds: with `saves_to: ""` on N-1, which the dashboard shows as
-     each call having to name a namespace, and `saves_to: null` on N, which it shows as
-     worked out on each call. An `all_mine` search whose home cannot be asked stays on
-     the default filled in.
+     (`mcp_call._bind_caller_identity`), and to `loom_activate`, the `loom` prompt and
+     the `loom://primer` resource. `initialize` and `server/discover` catch it and
+     answer without their instructions. An assistant answer that names no namespace
+     answers 504 or 503 too. A grant map that cannot be read, and an outage, are a 503
+     on both builds. A service account or personal token minted while such a read fails
+     is handed over on both builds: with `saves_to: ""` on N-1, which the dashboard
+     shows as each call having to name a namespace, and `saves_to: null` on N, which it
+     shows as worked out on each call. An `all_mine` search whose home cannot be asked
+     stays on the default filled in.
 
      Nothing is written differently, so a rollback leaves nothing to repair, and on N-1
      these defaults come back. `tests/unit/test_mcp_default_namespace.py`,
