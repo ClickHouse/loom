@@ -178,6 +178,8 @@ async def test_the_search_barrier_reads_the_namespaces_asked_for(fake: _PG) -> N
     assert await pg_memory.unsearchable_through("o", ["n", NUL]) == {"n": 4}
     sql, args = fake.only()
     assert args[2] == ["n"] and "d.namespace = ANY($3::text[])" in sql
+    # The predicate of the index of the deliveries owed (019_memory_deliveries_owed.sql).
+    assert "NOT d.settled AND d.lease_until <> 'infinity'" in sql
     fake.calls.clear()
     await pg_memory.unsearchable_through("o", None)
     sql, args = fake.only()

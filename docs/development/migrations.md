@@ -179,9 +179,11 @@ USING btree (cell COLLATE "C", org COLLATE "C");
 
 The declaration and statement must name the same schema, table, index and ordered
 columns. Only ordinary identifiers, a non-unique btree and C collations are
-accepted. Expressions, predicates, included columns and additional statements
-are refused before the ledger changes. This is not a general escape from
-transactional migrations.
+accepted. A partial index ends the declaration and the statement with the same
+`WHERE` predicate, on one line and written as Postgres prints it (`pg_get_expr`),
+since the catalog check compares that text (`019_memory_deliveries_owed.sql`). Expressions, included
+columns and additional statements are refused before the ledger changes. This is
+not a general escape from transactional migrations.
 
 The runner takes session advisory locks by retrying `pg_try_advisory_lock`, with
 no transaction or snapshot between attempts. It releases the ordinary migration
@@ -192,7 +194,7 @@ runner reacquires the ordinary key, records the file's checksum in the existing
 ledger and commits a WAL-message fence. Later files wait for this ledger entry.
 
 Catalog validation checks the table, ordered columns and collations, btree
-method, absence of constraints and expressions, and valid/ready state. A
+method, predicate, absence of constraints and expressions, and valid/ready state. A
 matching incomplete index is dropped concurrently and rebuilt; a different
 same-named object refuses without being dropped. A recorded but absent or
 invalid index refuses as corruption. Even when every file is recorded, a build

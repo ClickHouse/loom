@@ -22,6 +22,37 @@ def test_the_online_index_declaration_has_one_exact_target() -> None:
     assert pg_online_index.parse("CREATE TABLE loom.t (id int);") is None
 
 
+# A partial index, its predicate as Postgres prints it.
+PARTIAL = """-- loom:online-index loom.d_owed ON loom.d (org) WHERE ((NOT settled) AND (n <> 'x'::text))
+CREATE INDEX CONCURRENTLY d_owed ON loom.d
+USING btree (org COLLATE "C")
+WHERE ((NOT settled) AND (n <> 'x'::text));
+"""
+
+
+def test_a_partial_index_declares_its_predicate() -> None:
+    parsed = pg_online_index.parse(PARTIAL)
+    assert parsed is not None and parsed.columns == ("org",)
+    assert parsed.predicate == "((NOT settled) AND (n <> 'x'::text))"
+    assert pg_online_index.parse(SQL).predicate is None  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        PARTIAL.replace("(n <> 'x'::text))\n", "(n <> 'y'::text))\n", 1),
+        PARTIAL.replace("\nWHERE ((NOT settled) AND (n <> 'x'::text))", ""),
+        PARTIAL.replace(" WHERE ((NOT settled) AND (n <> 'x'::text))\n", "\n", 1),
+        PARTIAL.replace("'x'::text));", "'x'::text)); SELECT 1;"),
+        PARTIAL.replace("(n <> 'x'::text)", "(n <> 'x'::text) -- c"),
+        PARTIAL.replace("(n <> 'x'::text)", '(n <> "x")'),
+    ],
+)
+def test_a_predicate_other_than_its_declaration_is_refused(sql: str) -> None:
+    with pytest.raises(ValueError, match="online.index"):
+        pg_online_index.parse(sql)
+
+
 @pytest.mark.parametrize(
     "sql",
     [
