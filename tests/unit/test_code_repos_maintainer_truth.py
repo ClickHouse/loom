@@ -410,7 +410,7 @@ async def test_directory_state_reads_the_callers_grants_in_any_case(monkeypatch)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["inherits", "delegated", "map-fails"])
+@pytest.mark.parametrize("case", ["inherits", "org-wide", "delegated", "map-fails"])
 async def test_directory_state_reads_an_inheriting_account_through_its_creator(
     monkeypatch, case: str
 ) -> None:
@@ -418,8 +418,9 @@ async def test_directory_state_reads_an_inheriting_account_through_its_creator(
     on an entry of its org where it holds no grant of its own, a request of its own
     included, as the gate's grant read (`authz._lookup_grant`) gives it, and its own where
     it holds one; not on a repository its directory row or the classification snapshot
-    restricts, where the gate reads no inheritance. The gate, handed that role, admits a
-    token whose claim leaves the repository out. A delegated token reads as its creator,
+    restricts, where the gate reads no inheritance. It reads the account row in the
+    entry's org, as the gate does, so an org-wide (`*`) token inherits there too. The gate,
+    handed that role, admits a token whose claim leaves the repository out. A delegated token reads as its creator,
     whose gate reads no inheritance (`authz._check_delegated`), so it gains nothing more.
     A failed read of the creator's grant map leaves each gate its own read."""
     import server.code.domain.index.repos as repos
@@ -450,14 +451,17 @@ async def test_directory_state_reads_an_inheriting_account_through_its_creator(
                 return [{**row, **restricted, "org": ORG, "namespace": PRIVATE}]
             return []
 
+    asked: list[str] = []
+
     async def _inherits(org: str, sub: str, **_k: Any) -> str | None:
-        return "ann" if sub == "sa:bot" else None
+        asked.append(org)  # the account row lives in ORG
+        return "ann" if sub == "sa:bot" and org == ORG else None
 
     async def _map(org: str, subject: str) -> grant_cache.GrantMap:
         if case == "map-fails":
             raise RuntimeError("grants table unreachable")
-        held = dict.fromkeys([MASTER, BRANCH, PRIVATE, snap, "code-other"], 1)
-        return grant_cache.GrantMap(ranks=held if subject == "ann" else {})
+        ranks = dict.fromkeys([MASTER, BRANCH, PRIVATE, snap, "code-other"], 1)
+        return grant_cache.GrantMap(ranks=ranks if (org, subject) == (ORG, "ann") else {})
 
     _al._CACHE.clear()
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
@@ -465,7 +469,7 @@ async def test_directory_state_reads_an_inheriting_account_through_its_creator(
     monkeypatch.setattr(grant_cache, "grant_map", _map)
     token = AuthInfo(
         subject="sa:child" if case == "delegated" else "sa:bot",
-        org=ORG,
+        org="*" if case == "org-wide" else ORG,
         namespaces=("u-bot",),
         roles=(Role.VIEWER,),
         is_service_account=True,
@@ -475,7 +479,8 @@ async def test_directory_state_reads_an_inheriting_account_through_its_creator(
     if case == "map-fails":
         assert state.maintained is None
         return
-    inherited = case == "inherits"
+    inherited = case in ("inherits", "org-wide")
+    assert asked == {"org-wide": [ORG, "other"], "delegated": []}.get(case, [ORG])
     assert state.roles == {
         (ORG, BRANCH): "writer",
         **({(ORG, MASTER): "viewer"} if inherited else {}),

@@ -375,11 +375,11 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     """The `_DirectoryState` of every configured code namespace, from the directory rows
     still active (a deleted namespace's row reads as none). Up to four statements: the
     policies, the maintainers and, on a cache miss, the caller's aliases together, then the
-    caller's grants; for an `sa:` subject of a token with no creator claim, up to two more:
-    its account row (cached once found), and where that account inherits, its creator's
-    cached grant map. A failed policies or maintainers read lists only what the caller reads; a
-    failed grants or grant-map read leaves the gate its own read; the listing fails on none
-    of them."""
+    caller's grants; for an `sa:` subject of a token with no creator claim, up to two more
+    in each org the token reaches: its account row (cached once found), and where that
+    account inherits, its creator's cached grant map. A failed policies or maintainers read
+    lists only what the caller reads; a failed grants or grant-map read leaves the gate its
+    own read; the listing fails on none of them."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
@@ -484,26 +484,28 @@ async def _read_inherited(
     roles: _Keyed,
     standing: _Keyed,
 ) -> None:
-    """Fill `roles` and `standing` for each entry of `org` where a service account that
-    inherits its creator's grants (`service_accounts.inheriting_creator`) holds no grant of
-    its own, from the creator's live one, as the other listings' gate (`CachedGate`) reads
-    it: from the creator's cached grant map, which the gate's own read
-    (`authz._lookup_grant`) reads fresh. Not on a restricted entry (`_is_restricted`), whose
-    check reads no inheritance (`authz._check_restricted`)."""
+    """Fill `roles` and `standing` for each entry the token's `org` reaches (every
+    configured org for an org-wide `*` token) where a service account that inherits its
+    creator's grants (`service_accounts.inheriting_creator`) holds no grant of its own,
+    from the creator's live one. As the gate (`authz._lookup_grant`), it reads the account
+    row in the entry's org, and as the other listings' gate (`CachedGate`), the creator's
+    cached grant map, which the gate's own read reads fresh. Not on a restricted entry
+    (`_is_restricted`), whose check reads no inheritance (`authz._check_restricted`)."""
     from server.auth.service_accounts import inheriting_creator
     from server.core import grant_cache
 
-    creator = await inheriting_creator(org, subject)
-    if creator is None:
-        return
-    creator_grants = await grant_cache.grant_map(org, creator)
-    for key in keys:
-        if key in roles or key[0] != org or _is_restricted(restricted_rows, *key):
+    for entry_org in sorted({k[0] for k in keys if org in ("*", k[0])}):
+        creator = await inheriting_creator(entry_org, subject)
+        if creator is None:
             continue
-        role = rank_role(creator_grants.rank(key[1]) or 0)
-        if role is not None:
-            roles[key] = role.name.lower()
-            standing[key] = "member"
+        creator_grants = await grant_cache.grant_map(entry_org, creator)
+        for key in keys:
+            if key[0] != entry_org or key in roles or _is_restricted(restricted_rows, *key):
+                continue
+            role = rank_role(creator_grants.rank(key[1]) or 0)
+            if role is not None:
+                roles[key] = role.name.lower()
+                standing[key] = "member"
 
 
 async def _maintained_entries(ch: Any, keys: list[tuple[str, str]]) -> _KeySet:
