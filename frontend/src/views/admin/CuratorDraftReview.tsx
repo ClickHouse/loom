@@ -24,7 +24,7 @@ export const DRAFT_NEEDS_PERSON = "A human administrator must review the draft."
 /** The passage as plain text with each quoted span marked. The spans count code points, in
  *  order and apart; one that does not fit the passage is left unmarked. Nothing in the
  *  passage is drawn as markup or as a link. */
-function Passage({ passage, spans }: { passage: string; spans: number[][] }) {
+export function Passage({ passage, spans }: { passage: string; spans: number[][] }) {
   const points = Array.from(passage);
   const parts: ReactNode[] = [];
   let at = 0;

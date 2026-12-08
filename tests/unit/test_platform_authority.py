@@ -415,9 +415,13 @@ async def test_the_screens_note_tells_no_index_it_cannot_read_from_a_missing_nam
     gate. Its note adds nothing that tells that index from a name that does not exist: it
     is the read's, from the token alone, and none above a read. While a self-service
     registry is unread every name is refused as given, so the three answers are one; once
-    it is read, or with self-service off, a missing name is UNKNOWN_NAMESPACE, which
-    differs by its code already."""
+    it is read, or with self-service off, a missing name is UNKNOWN_NAMESPACE, and so is
+    the restricted repository, which the listings keep from the caller (it has no
+    directory row), while the closed one is refused on its name."""
+    from server.identity.app import registration
+
     monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *_a, **_k: None)
+    monkeypatch.setattr(registration, "namespace_row", AsyncMock(return_value=None))
     session = HOLDS_ONLY["third-party session"]
 
     async def screened(tool: str, namespace: str) -> dict[str, Any]:
@@ -436,12 +440,12 @@ async def test_the_screens_note_tells_no_index_it_cannot_read_from_a_missing_nam
             closed, restricted, missing = [
                 await screened(op.mcp_tool_name, ns) for ns in (CLOSED, RESTRICTED, "code-missing")
             ]
-            assert closed == restricted, (closed, restricted)
-            said = restricted["result"]["structuredContent"]
+            said = closed["result"]["structuredContent"]
             assert said["code"] == "AUTH_INSUFFICIENT"
             assert (authz.UNWIELDED_NOTE in said["error"]) is (op.required_role == Role.VIEWER)
+            assert restricted == missing, (restricted, missing)
             if repos.registry_unread():
-                assert missing == restricted, (missing, restricted)
+                assert missing == closed, (missing, closed)
                 continue
             unknown = missing["result"]["structuredContent"]
             assert unknown["code"] == "UNKNOWN_NAMESPACE", unknown

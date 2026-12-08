@@ -103,6 +103,17 @@ async def _caller_rows(org: str, namespace: str, subject: str) -> list[tuple[str
     return [(s, row) for s, row in rows if row is not None]
 
 
+async def holds_live_row(org: str, namespace: str, subject: str) -> bool:
+    """Whether `subject` holds a grant or a pending request on `namespace` under any of
+    their spellings, the rows the join counts as the caller's (`_caller_rows`). Raises
+    when the directory or the grants cannot be read."""
+    from server.auth.aliases import verified_spellings
+    from server.identity.store import grants as grants_repo
+
+    spellings = await verified_spellings(org, subject)
+    return bool(await grants_repo.stored_spellings(org, namespace, spellings))
+
+
 def _asked(row: GrantState) -> GrantRole | None:
     """The role `row`'s request asks for: a pending row's own role, since it holds none,
     or an active grant's `pending_role`; None when it asks for nothing."""

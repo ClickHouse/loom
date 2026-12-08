@@ -340,12 +340,13 @@ which a token wielding the role reads on its own authority whether or not the cl
 names the repository, and on the own-role factor when the direct grant reaches the role;
 any other restricted namespace the claim does not name refuses without it, and an update
 of a restricted namespace reads the gate's answer (`authz.restricted_refusal`). The
-gate's message is the same for every restricted refusal, so its note is the one thing
-that tells a token holding the role whether a restricted namespace it cannot read is a
-repository. A
-delegated token refused on its creator's grant gets none, and a namespace-scoped token
-(one with `ns_roles`) refused on its role for a namespace gets none: no scoped token
-wields the role, and the refusal names the token to mint. Neither transport adds it to a
+gate's message is a missing name's for a token whose claim does not cover the
+namespace, and the generic line for one whose claim covers it (by name or `*`), so its
+note is the one thing that tells a token holding the role whether a restricted
+namespace it cannot read is a repository. A delegated token refused on its creator's
+grant gets none, and a namespace-scoped token (one with `ns_roles`) refused on its role
+for a namespace gets none: no scoped token wields the role, and the refusal names the
+token to mint. Neither transport adds it to a
 refused subject (`ActedForRefused`), and the error envelope adds it to no 403: one the
 role does not decide (a restricted namespace made public, a poster an inbox's policy
 denies, `TASK_POSTER_DENIED`) would name a remedy that does not exist, and
@@ -604,9 +605,42 @@ actual heads and counts only after that gate admits the read. Restricted-access 
 behavior also applies to platform administrators. No schema or stored-grant migration is
 needed. Auth-off behavior is unchanged.
 
-No org-readable rule, `visibility=public` or `org_admin` bypasses the restricted gate. A
-refusal is the generic "cannot access". If the classification cannot be read, access is
-denied.
+No org-readable rule, `visibility=public` or `org_admin` bypasses the restricted gate. If
+the classification cannot be read, access is denied.
+
+A caller who may not read a restricted namespace is answered as for a name that does not
+exist:
+
+- The gate refuses a token whose claim does not cover it in the words a name that does
+  not exist gets (`authz._unnamed_message`: the uncovered claim's, a scoped token's or a
+  delegated token's). One whose claim covers it, by name or `*`, gets the generic
+  "cannot access".
+- The listings (`code.repos`, `namespace.browse`) leave it out unless it is a repository
+  whose rule resolves to approval (`join_policy.listed_when_restricted`). `code.repos`
+  also lists it to a caller who holds a grant or a request there, when its directory row
+  is active, and `namespace.join` answers such a caller too; to anyone else the join
+  answers it as a missing name.
+- Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
+  it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near name
+  resolves past it (`namespace_resolve.kept_from`), as a `<repository>@<branch>`
+  spelling does on either transport (`namespace_resolve.resolve_branch`). It is kept as
+  `code.repos` keeps it: unless its directory row is active and its rule resolves to
+  approval or the caller holds a grant or a request there. The screen reads the
+  directory row and the caller's rows only for a configured name the gate refused and
+  the classification restricts, and for every such name while the classification
+  cannot be read. A namespace is passed over only on reads that all ran, and a branch
+  spelling reads for it only where another repository could take the name. So while
+  the gate's check or one of these reads fails, a name or branch spelling that another
+  configured repository could take, readable or not, is refused and counted as the
+  server's, instead of answered as it would be without the hidden namespace.
+- A refusal suggests a restricted namespace only to a token whose claim names it, a
+  tracker namespace being restricted by its source's flag or by its directory row, and
+  the checkout's code scope (the client's `X-Loom-Code-Scope` header) only when it is a
+  namespace the refusal may suggest.
+
+A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
+that does not exist, so for it the refusal itself sets a restricted namespace apart, and
+so can the note above.
 
 The org-admin routes that change who administers a namespace (`/v1/admin/namespace.adopt`,
 `/v1/admin/claim_release`) follow the same rule. On a restricted namespace where the
