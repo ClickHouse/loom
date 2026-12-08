@@ -883,6 +883,7 @@ jobs:
           tests/integration/test_provider_cache_live_ch.py
           tests/integration/test_provider_coordination_live_ch.py
           tests/integration/test_provider_cleanup_live_ch.py
+          tests/integration/test_provider_index_live_ch.py
           tests/integration/test_provider_inventory_live_ch.py
           tests/integration/test_provider_large_page_live_ch.py
           tests/integration/test_provider_prefix_live_ch.py
