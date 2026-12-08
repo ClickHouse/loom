@@ -1201,8 +1201,9 @@ class CHClient:
         self._ensure_state()
         self._disconnecting = True
         idle, self._coordination_idle = self._coordination_idle, []
-        # `connect` reads the connection settings again and may reach another server or
-        # database, as tests and the CLI do: no proof from before answers for it.
+        # A client connected again after this, as tests and the CLI do, may reach another
+        # server or database: no proof from before answers for it. `_reconnect` replaces
+        # a failed connection to the same one and keeps the proof.
         self.latch_proof = None
         proofs = list(self.proof_tasks)
         for proof in proofs:
