@@ -1195,11 +1195,16 @@ than the default 120000 ms.` The sentence on a filtered run is printed
   reaches the file through its folder (`pytest tests/`, a bare `pytest`)
   or names it by a path relative to a folder below the checkout, a command
   that spells the runner `py.test` (the handler starts for the text
-  `pytest`), and a run that stands after a `docker`, `podman`, `kubectl`
-  or `ssh` command. What it reads too widely costs that call a longer
-  timeout and nothing else: quotes and heredocs are not read, so a
-  command that only holds the run's text is given the timeout, as is one
-  whose selection is in `PYTEST_ADDOPTS`. The answer carries the call's
+  `pytest`), a run that stands after a `docker`, `podman`, `kubectl`
+  or `ssh` command, a run under a launcher the reader does not know
+  (`time`, `coverage run -m`, `uv run -m`, `pipenv run`) and a run inside
+  a shell construct (`if …; then pytest <file>; fi`). What it reads too
+  widely costs that call a longer timeout and nothing else: quotes and
+  heredocs are not read, so a command that only holds the run's text is
+  given the timeout, as is one whose selection is in `PYTEST_ADDOPTS`;
+  the file is matched by the end of its path, so a run after a `cd` into
+  another folder, or of a file with the same path in a checkout below
+  this one, is taken for the row's file. The answer carries the call's
   own input, so where another PreToolUse hook rewrites the same call the
   host uses one answer and the other's change is lost. In auto mode the
   host may refuse a call whose input a hook changed and have the model

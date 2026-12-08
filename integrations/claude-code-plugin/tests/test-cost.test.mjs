@@ -2216,6 +2216,8 @@ test("a command runs the file whole where a pytest run names it with no selectio
     `python -m pytest ${FILE} --lf`,
     `python -m pytest -qk parse ${FILE}`,
     `python -m pytest ${FILE} 2>&1 -k parse`,
+    `python -m pytest tests --ignore ${FILE}`,
+    `python -m pytest tests --ignore=/work/app/${FILE}`,
     `python -m pytest tests/test_app.py -q`,
     `python -m pytest tests/other/${FILE.split("/").pop()}`,
     `echo "pytest ${FILE}"`,
@@ -2271,6 +2273,12 @@ test("a call that runs the row's file whole is given the timeout the line names,
   assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "600000" }), 0);
   assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "210000" }), 0);
   assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "5000" }), 210000);
+  assert.equal(limit({ command: WHOLE_COMMAND, timeout: 150000 }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "600000" }), 210000);
+  // A value that is empty or no number is the host's default.
+  assert.equal(
+    limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "", BASH_MAX_TIMEOUT_MS: "long" }),
+    210000,
+  );
   // A session whose calls cannot ask for that much.
   assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_MAX_TIMEOUT_MS: "180000" }), 0);
   // A whole run the default timeout covers, and one no call can wait for.
@@ -2295,6 +2303,8 @@ test("the hook answers a whole run with the call's own input and the longer time
   // No bug report yet: the session holds no row.
   assert.deepEqual(await before(call), QUIET);
   assert.equal(context(await ask(box, { extra: { LOOM_PROMPT_PACK: "off" } })), LINE);
+  await settled(box);
+  const sent = server.requests.length;
   const answered = JSON.parse((await before(call)).stdout);
   assert.deepEqual(answered, {
     hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...call, timeout: 210000 } },
@@ -2303,6 +2313,6 @@ test("the hook answers a whole run with the call's own input and the longer time
   assert.deepEqual(await before({ command: FILTERED_COMMAND }), QUIET);
   assert.deepEqual(await before({ ...call, timeout: 300000 }), QUIET);
   assert.deepEqual(await before(call, { LOOM_TEST_REPORT: "off" }), QUIET);
-  // It sent nothing: the one read is the prompt's.
-  assert.equal(server.sent("memory.get").length, 1);
+  // It sent nothing.
+  assert.equal(server.requests.length, sent);
 });
