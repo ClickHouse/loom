@@ -37,9 +37,10 @@ async def admin_agent(control_plane_url: str, mint_test_token):
     """An agent representing the platform admin who initiates erasures.
 
     Sets no timeout, so the erasure ops read for the time the server declares
-    for them: a saga runs several `mutations_sync=2` ALTER UPDATEs, and under
-    the Postgres storage authority it outlasts the SDK's 60 s default. A
-    timeout set here would be used instead of the declared one.
+    for them: under the Postgres storage authority an erasure first waits until
+    no process can still be copying what it removes into ClickHouse
+    (`pg.wait_out`), which outlasts the SDK's 60 s default. A timeout set here
+    would be used instead of the declared one.
 
     Mints an admin-role token: erasure.request / status / export are all
     role=admin endpoints.

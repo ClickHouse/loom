@@ -841,9 +841,9 @@ async def test_a_row_written_without_the_column_reads_as_no_consumer(ch_client: 
 
 @pytest.fixture
 async def admin(control_plane_url: str, mint_test_token: Any) -> Any:
-    """The org's admin, who runs erasures. It sets no timeout, so they read for the time
-    the server declares for them: a saga's synchronous mutations outlast the SDK's
-    default."""
+    """The org's admin, who runs erasures. It sets no timeout, so the erasure ops read for
+    the time the server declares for them, which under the Postgres storage authority
+    outlasts the SDK's default."""
     from loom import Agent
 
     token = mint_test_token(org=ORG, namespaces=["*"], roles=["org_admin", "admin", "writer"])
