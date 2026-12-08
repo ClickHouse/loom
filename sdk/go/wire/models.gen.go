@@ -641,6 +641,16 @@ type CitedChunk struct {
 	Locator   Optional[map[string]json.RawMessage] `json:"locator,omitempty"`
 }
 
+// CitedDocument is a model used by Loom operations.
+type CitedDocument struct {
+	Namespace string  `json:"namespace"`
+	Key       string  `json:"key"`
+	Revision  int64   `json:"revision"`
+	Verdict   string  `json:"verdict"`
+	Reason    *string `json:"reason,omitempty"`
+	Missed    *int64  `json:"missed,omitempty"`
+}
+
 // CodeAskInput is the request to code.ask.
 type CodeAskInput struct {
 	Org         *string         `json:"org,omitempty"`
@@ -9381,28 +9391,29 @@ type MemoryPromoteOutput struct {
 
 // MemoryProposal is a model used by Loom operations.
 type MemoryProposal struct {
-	MemoryKey     string                   `json:"memory_key"`
-	MemoryID      string                   `json:"memory_id"`
-	ContentSHA256 *string                  `json:"content_sha256,omitempty"`
-	Agent         *string                  `json:"agent,omitempty"`
-	Actor         *string                  `json:"actor,omitempty"`
-	MemoryType    *string                  `json:"memory_type,omitempty"`
-	ValuePreview  *string                  `json:"value_preview,omitempty"`
-	Sensitivity   *string                  `json:"sensitivity,omitempty"`
-	Tags          *[]string                `json:"tags,omitempty"`
-	CreatedAt     *string                  `json:"created_at,omitempty"`
-	GradedPasses  *int64                   `json:"graded_passes,omitempty"`
-	GradedFails   *int64                   `json:"graded_fails,omitempty"`
-	LastGradedAt  *string                  `json:"last_graded_at,omitempty"`
-	UsedCount     *int64                   `json:"used_count,omitempty"`
-	HarmCount     *int64                   `json:"harm_count,omitempty"`
-	Ready         *string                  `json:"ready,omitempty"`
-	ConflictWith  *[]string                `json:"conflict_with,omitempty"`
-	Advice        *string                  `json:"advice,omitempty"`
-	AdviceReasons *[]ProposalAdviceReason  `json:"advice_reasons,omitempty"`
-	Checks        Optional[ProposalChecks] `json:"checks,omitempty"`
-	CopiedFrom    *string                  `json:"copied_from,omitempty"`
-	CopyRule      *string                  `json:"copy_rule,omitempty"`
+	MemoryKey     string                          `json:"memory_key"`
+	MemoryID      string                          `json:"memory_id"`
+	ContentSHA256 *string                         `json:"content_sha256,omitempty"`
+	Agent         *string                         `json:"agent,omitempty"`
+	Actor         *string                         `json:"actor,omitempty"`
+	MemoryType    *string                         `json:"memory_type,omitempty"`
+	ValuePreview  *string                         `json:"value_preview,omitempty"`
+	Sensitivity   *string                         `json:"sensitivity,omitempty"`
+	Tags          *[]string                       `json:"tags,omitempty"`
+	CreatedAt     *string                         `json:"created_at,omitempty"`
+	GradedPasses  *int64                          `json:"graded_passes,omitempty"`
+	GradedFails   *int64                          `json:"graded_fails,omitempty"`
+	LastGradedAt  *string                         `json:"last_graded_at,omitempty"`
+	UsedCount     *int64                          `json:"used_count,omitempty"`
+	HarmCount     *int64                          `json:"harm_count,omitempty"`
+	Ready         *string                         `json:"ready,omitempty"`
+	ConflictWith  *[]string                       `json:"conflict_with,omitempty"`
+	Advice        *string                         `json:"advice,omitempty"`
+	AdviceReasons *[]ProposalAdviceReason         `json:"advice_reasons,omitempty"`
+	Checks        Optional[ProposalChecks]        `json:"checks,omitempty"`
+	CopiedFrom    *string                         `json:"copied_from,omitempty"`
+	CopyRule      *string                         `json:"copy_rule,omitempty"`
+	CitationCheck Optional[ProposalCitationCheck] `json:"citation_check,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
@@ -9427,12 +9438,13 @@ type MemoryProposalDecideOutput struct {
 
 // MemoryProposalDecision is a model used by Loom operations.
 type MemoryProposalDecision struct {
-	MemoryKey string  `json:"memory_key"`
-	Decided   bool    `json:"decided"`
-	Status    *string `json:"status,omitempty"`
-	Reason    *string `json:"reason,omitempty"`
-	Code      *string `json:"code,omitempty"`
-	MemoryID  *string `json:"memory_id,omitempty"`
+	MemoryKey     string                          `json:"memory_key"`
+	Decided       bool                            `json:"decided"`
+	Status        *string                         `json:"status,omitempty"`
+	Reason        *string                         `json:"reason,omitempty"`
+	Code          *string                         `json:"code,omitempty"`
+	MemoryID      *string                         `json:"memory_id,omitempty"`
+	CitationCheck Optional[ProposalCitationCheck] `json:"citation_check,omitempty"`
 }
 
 // MemoryProposalsInput is the request to memory.proposals.
@@ -10272,6 +10284,7 @@ type MemorySetInput struct {
 	Sensitivity      *string            `json:"sensitivity,omitempty"`
 	DryRun           *bool              `json:"dry_run,omitempty"`
 	Proposed         *bool              `json:"proposed,omitempty"`
+	Citations        *[]Citation        `json:"citations,omitempty"`
 }
 
 // MemorySetOutput is the response from memory.set.
@@ -12623,6 +12636,16 @@ type ProposalChecks struct {
 	Failed      int64  `json:"failed"`
 	Unavailable int64  `json:"unavailable"`
 	Required    *bool  `json:"required,omitempty"`
+}
+
+// ProposalCitationCheck is a model used by Loom operations.
+type ProposalCitationCheck struct {
+	Checked       bool              `json:"checked"`
+	Reason        *string           `json:"reason,omitempty"`
+	VerdictCounts *map[string]int64 `json:"verdict_counts,omitempty"`
+	ReasonCounts  *map[string]int64 `json:"reason_counts,omitempty"`
+	Note          *string           `json:"note,omitempty"`
+	Documents     *[]CitedDocument  `json:"documents,omitempty"`
 }
 
 // ProposalPolicy is a model used by Loom operations.

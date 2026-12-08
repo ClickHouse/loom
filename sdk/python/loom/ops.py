@@ -18400,6 +18400,7 @@ class MemorySetInput(TypedDict, total=False):
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
     dry_run: NotRequired[bool]
     proposed: NotRequired[bool]
+    citations: NotRequired[list["Citation"]]
 
 
 class MemorySetBody(TypedDict, total=False):
@@ -18433,6 +18434,7 @@ class MemorySetBody(TypedDict, total=False):
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
     dry_run: NotRequired[bool]
     proposed: NotRequired[bool]
+    citations: NotRequired[list["Citation"]]
 
 
 class MemorySetOutput(TypedDict, total=False):
@@ -18527,6 +18529,25 @@ class MemoryProposalDecision(TypedDict, total=False):
     reason: NotRequired[str]
     code: NotRequired[str]
     memory_id: NotRequired[str]
+    citation_check: NotRequired[Optional["ProposalCitationCheck"]]
+
+
+class ProposalCitationCheck(TypedDict, total=False):
+    checked: Required[bool]
+    reason: NotRequired[str]
+    verdict_counts: NotRequired[dict[str, int]]
+    reason_counts: NotRequired[dict[str, int]]
+    note: NotRequired[str]
+    documents: NotRequired[list["CitedDocument"]]
+
+
+class CitedDocument(TypedDict, total=False):
+    namespace: Required[str]
+    key: Required[str]
+    revision: Required[int]
+    verdict: Required[Literal["found", "not_in_cited_revision", "unchecked"]]
+    reason: NotRequired[str]
+    missed: NotRequired[int]
 
 
 class MemoryProposalsInput(TypedDict, total=False):
@@ -18582,6 +18603,7 @@ class MemoryProposal(TypedDict, total=False):
     checks: NotRequired[Optional["ProposalChecks"]]
     copied_from: NotRequired[str]
     copy_rule: NotRequired[str]
+    citation_check: NotRequired[Optional["ProposalCitationCheck"]]
 
 
 class ProposalAdviceReason(TypedDict, total=False):

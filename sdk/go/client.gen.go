@@ -206,6 +206,9 @@ type CitationRef = wire.CitationRef
 // CitedChunk is a model used by Loom operations.
 type CitedChunk = wire.CitedChunk
 
+// CitedDocument is a model used by Loom operations.
+type CitedDocument = wire.CitedDocument
+
 // CodeAskInput is the request to code.ask.
 type CodeAskInput = wire.CodeAskInput
 
@@ -3091,6 +3094,9 @@ type ProposalAdviceReason = wire.ProposalAdviceReason
 
 // ProposalChecks is a model used by Loom operations.
 type ProposalChecks = wire.ProposalChecks
+
+// ProposalCitationCheck is a model used by Loom operations.
+type ProposalCitationCheck = wire.ProposalCitationCheck
 
 // ProposalPolicy is a model used by Loom operations.
 type ProposalPolicy = wire.ProposalPolicy
