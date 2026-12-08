@@ -482,3 +482,68 @@ async def test_more_pending_rows_than_the_scan_cap_are_refused_before_any_whole_
     with pytest.raises(errors.ValidationError, match="send fewer keys"):
         await bench.decide("reject", hashes)
     assert await bench.table() == before and len(bench.audits) == 1
+
+
+async def test_a_requirement_published_during_an_accept_answers_per_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a required suite's refusal at the commit, for a requirement published
+    after the accept read the suites, fails the whole call, leaves the held key answered
+    as accepted, or drops the rows the suite does not hold."""
+    from server.core.errors import ChecksRequiredError
+    from server.memory import store as memory_repo
+    from server.memory.domain.suite_gate import Held
+    from tests.unit.test_memory_verify import _row as head
+
+    heads = [
+        head(memory_key=key, status="proposed", requires_review=True) for key in ("held", "free")
+    ]
+    rows = [
+        memory_repo.build_memory_version_row(h, status="active", version=h.version + 1)
+        for h in heads
+    ]
+    out = [p.DecideResult(str(h.memory_key), True, "active") for h in heads]
+    refusal = ChecksRequiredError(
+        [
+            Held(
+                memory_key="held",
+                suite="deploys",
+                revision=4,
+                state="failed",
+                passed=1,
+                failed=2,
+                unavailable=0,
+                content_sha256="c" * 64,
+                high=False,
+                identity=memory_repo.identity_key(rows[0]),
+            )
+        ]
+    )
+    inserts: list[list[str]] = []
+
+    async def insert(batch: list[dict[str, Any]], _heads: Any, **_k: Any) -> None:
+        inserts.append([str(r["memory_key"]) for r in batch])
+        if len(inserts) == 1:
+            raise refusal
+
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
+    written, decided = await p._write_unrefused(rows, heads, "accept", out, ch=None)
+    assert inserts == [["held", "free"], ["free"]]
+    assert written == [rows[1]] and decided == [heads[1]]
+    assert (out[0].decided, out[0].status, out[0].code) == (False, "proposed", "checks_required")
+    assert out[0].reason == triage.checks_reason("deploys", 4, "failed", 2, 0)
+    assert out[0].memory_id == str(heads[0].memory_id)
+    assert out[1].decided and out[1].status == "active"
+
+    # A refusal of the second insert fails the call: the suites changed under it twice.
+    inserts.clear()
+
+    async def always(batch: list[dict[str, Any]], _heads: Any, **_k: Any) -> None:
+        inserts.append([str(r["memory_key"]) for r in batch])
+        raise refusal
+
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", always)
+    again = [p.DecideResult(str(h.memory_key), True, "active") for h in heads]
+    with pytest.raises(ChecksRequiredError):
+        await p._write_unrefused(rows, heads, "accept", again, ch=None)
+    assert inserts == [["held", "free"], ["free"]]

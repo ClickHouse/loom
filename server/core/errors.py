@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 if TYPE_CHECKING:
@@ -253,6 +254,86 @@ class PreconditionFailedError(LoomServerError):
         super().__init__(message, current_sha256=current_sha256, **extra)
         if peer_current_sha256 is not None:
             self.extra["peer_current_sha256"] = peer_current_sha256
+
+
+class ChecksRequiredError(LoomServerError):
+    """409 — a write holds new served text under a memory key a required regression suite
+    covers, and the suite holds no satisfied checks for that exact text at its current
+    revision. Nothing was written. `held` lists up to 50 held keys in batch order, each
+    with `memory_key`, `suite`, `revision`, `state`, the deciding set's `passed`, `failed`
+    and `unavailable` cases, and `content_sha256`, the hash results are recorded under;
+    `held_total` counts every held key. An administrator of the namespace records passing
+    results for each hash with `knowledge.suites.submit_results`; the same write then
+    succeeds. A token narrowed below the namespace reads `state` as '' and no counts.
+    `content_sha256` is '' for a row graded `high` whose value the request did not carry:
+    read the row with `memory.get_by_id` for its hash, or, when a restore is refused, the
+    key's newest version with `memory.history`. Resending the write alone changes
+    nothing."""
+
+    code = "CHECKS_REQUIRED"
+    status_code = 409
+    # The entries `detail.held` serves; the error keeps every one in `held`.
+    WIRE_MAX = 50
+    # The read the message names for the hash of a `high` row the request did not carry.
+    # A restore's key holds no live row, so `memory.get_by_id` answers nothing for it.
+    LIVE_ROW_READ = "the row with memory.get_by_id"
+    DELETED_ROW_READ = "the key's newest version with memory.history"
+
+    def __init__(self, held: Sequence[Any], *, narrowed: bool = False) -> None:
+        super().__init__("")
+        # Each entry answers `wire(narrowed=..., value_carried=...)` with its served shape
+        # (`server.memory.domain.suite_gate.Held`).
+        self.held = list(held)
+        self.narrowed = narrowed
+        self.value_carried = False
+        self.hash_read = self.LIVE_ROW_READ
+        self._render()
+
+    def mark_value_carried(self, carried: bool = True) -> ChecksRequiredError:
+        """Say whether the request carried the held values, which decides whether the
+        hash of a row graded `high` is served. Returns the error, to raise."""
+        self.value_carried = carried
+        self._render()
+        return self
+
+    def mark_hash_read(self, read: str) -> ChecksRequiredError:
+        """Name the read that serves the hash of a held `high` row, as the message
+        words it (`LIVE_ROW_READ` unless told). Returns the error, to raise."""
+        self.hash_read = read
+        self._render()
+        return self
+
+    def _render(self) -> None:
+        wire = [
+            entry.wire(narrowed=self.narrowed, value_carried=self.value_carried)
+            for entry in self.held
+        ]
+        self.extra = {"held": wire[: self.WIRE_MAX], "held_total": len(wire)}
+        self.message = _checks_required_message(wire, self.hash_read)
+        self.args = (self.message,)
+
+
+def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
+    first = wire[0]
+    state = f", {first['state']}" if first["state"] else ""
+    if first["content_sha256"]:
+        act = (
+            "an administrator of the namespace records passing results for content hash "
+            f"{first['content_sha256']} with knowledge.suites.submit_results, then send "
+            "the same write again"
+        )
+    else:
+        act = (
+            f"read {hash_read} for its content hash; an administrator of the namespace "
+            "records passing results for it with knowledge.suites.submit_results, then "
+            "send the same write again"
+        )
+    more = len(wire) - 1
+    rest = f"; {more} more {'key is' if more == 1 else 'keys are'} held" if more else ""
+    return (
+        f"'{first['memory_key']}' is held by required regression suite '{first['suite']}' "
+        f"(revision {first['revision']}{state}): {act}{rest}."
+    )
 
 
 class CollectionNameTakenError(LoomServerError):
@@ -776,6 +857,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "IDEMPOTENT_TAKEN_OVER": ("capacity", True),
     "ADMISSION_CONTENDED": ("capacity", True),
     "PROJECTION_BEHIND": ("capacity", True),
+    # Passing results for the held text end it; resending the same write alone does not.
+    "CHECKS_REQUIRED": ("input", False),
     # Committed already, and its message says not to make the write again.
     "PUBLICATION_PENDING": ("dependency", False),
     # Only an operator's fix ends these; resending changes nothing.

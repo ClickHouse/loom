@@ -602,6 +602,27 @@ def _no_deleted_value_read(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Every memory commit reads the required regression suites for the rows it would
+    serve (`suite_gate.read`). A unit test's client holds no suite, so the read answers
+    every pair as covered by none unless a test is marked `suite_gate`. No `monkeypatch`:
+    requesting it would set it up ahead of the settings guard."""
+    if request.node.get_closest_marker("suite_gate"):
+        yield
+        return
+    from server.memory.domain.suite_gate import SuiteAnswer
+    from server.memory.store import suite_gate
+
+    async def _none_covered(org: str, namespace: str, pairs: Any) -> SuiteAnswer:
+        return SuiteAnswer(answered=frozenset((org, namespace, k, sha) for k, sha in pairs))
+
+    before = suite_gate._reader
+    suite_gate.use_reader(_none_covered)
+    yield
+    suite_gate.use_reader(before)
+
+
+@pytest.fixture(autouse=True)
 def _no_code_lead(request: pytest.FixtureRequest) -> Iterator[None]:
     """code.symbol and code.grep lead with three op reads per definition, each run
     in-process through its own handler and repository (`server.code.app.lead`). A unit
