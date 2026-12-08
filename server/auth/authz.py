@@ -554,6 +554,34 @@ async def _check_authorized_claims(
     )
 
 
+def _denied_message(auth: AuthorizationClaims, org: str, namespace: str) -> str:
+    """The generic refusal's words, which say nothing of why."""
+    return f"principal {auth.subject!r} cannot access {org}/{namespace}"
+
+
+def _uncovered_message(auth: AuthorizationClaims, org: str, namespace: str) -> str:
+    """The refusal's words where neither the claim nor a grant reaches (org, namespace)."""
+    return f"{_denied_message(auth, org, namespace)} (JWT namespaces + no grant)"
+
+
+def _unnamed_message(
+    auth: AuthorizationClaims, required_role: Role, org: str, namespace: str
+) -> str:
+    """The words the gate refuses a namespace in that the token's claim does not name and
+    that has no repository entry or grant row, which is how a name that does not exist is
+    refused: a delegated token's generic refusal (`_check_delegated`), a scoped token's
+    role refusal (`_scoped_refusal`), else the uncovered claim's (`_claims_refusal`), with
+    no join hint. The restricted gate refuses a token whose claim does not name its
+    namespace in them, so no refusal tells the two apart."""
+    if auth.creator:
+        return _denied_message(auth, org, namespace)
+    if auth.has_ns_roles():
+        return str(
+            _scoped_refusal(auth, required_role, org, namespace, None, cap=None, member_write=False)
+        )
+    return _uncovered_message(auth, org, namespace)
+
+
 def _claims_refusal(
     auth: AuthorizationClaims,
     required_role: Role,
@@ -611,8 +639,7 @@ def _claims_refusal(
     if not covered:
         # An end user's grant comes from an admin: the join ops are not open to it.
         return _refused(
-            f"principal {auth.subject!r} cannot access {org}/{namespace} "
-            f"(JWT namespaces + no grant)",
+            _uncovered_message(auth, org, namespace),
             org,
             namespace,
             hint="" if principal_id(auth.subject, USER) else join,
@@ -742,7 +769,7 @@ async def _check_delegated(
             return known_grant
         return await _creator_grant(org, namespace, auth.creator)
 
-    denied = f"principal {auth.subject!r} cannot access {org}/{namespace}"
+    denied = _denied_message(auth, org, namespace)
     is_read = required_role.value <= Role.VIEWER.value
     restricted = await may_be_restricted(org, namespace)
     if restricted:
@@ -1142,8 +1169,10 @@ async def _check_restricted(
     A token that wields platform_admin (`AuthorizationClaims.wielded_roles`) also admits
     repository viewer reads after the kill switch and classification check, within held
     orgs.
-    The refusal text is the generic "cannot access" line so a caller learns
-    nothing about whether the namespace exists or why it was refused, but for the note.
+    A token whose claim does not name the namespace is refused in the words a name that
+    does not exist gets (`_unnamed_message`); one whose claim names it, in the generic
+    "cannot access" line, which says nothing of why. So a caller learns nothing about
+    whether the namespace exists or why it was refused, but for the note.
     For a token that holds `platform_admin` without wielding it, the refusals a wielding
     token would pass are an `UnwieldedRefusal` (`wielding_admits`): a repository read,
     and the own-role factor where the direct grant reaches the role (`_wielding_passes`).
@@ -1155,7 +1184,13 @@ async def _check_restricted(
     """
     from server.settings import settings
 
-    message = f"principal {auth.subject!r} cannot access {org}/{namespace}"
+    # A token whose claim does not name the namespace has not learned the name, and is
+    # refused as a name that does not exist is (`_unnamed_message`).
+    message = (
+        _denied_message(auth, org, namespace)
+        if names_namespace(auth, org, namespace)
+        else _unnamed_message(auth, required_role, org, namespace)
+    )
 
     def refused(passes: bool) -> PermissionError:
         # `passes`: the token, wielding the platform_admin it holds, would pass.

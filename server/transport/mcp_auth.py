@@ -6,6 +6,7 @@ authenticated `tools/call`.
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Request, Response
@@ -200,8 +201,10 @@ async def _plane_namespace(
     the UNKNOWN_NAMESPACE result when it names nothing, or None when it
     exists (the caller refuses as before). A repository's name the caller
     cannot read is refused on the real namespace; a commit-hash near miss
-    resolves only to a namespace the caller reads. Beside it, whether that
-    refusal was made because a read it needed failed. `org`: the org the call
+    resolves only to a namespace the caller reads. A restricted namespace the
+    listings keep from the caller (`nr.kept_from`) counts as no name: given or
+    matched, the call is answered as if it were not configured. Beside it, whether
+    that refusal was made because a read it needed failed. `org`: the org the call
     acts in, where the name resolves; one the token may not act in, or none (the
     resolver reads an empty org as every org), resolves nothing, so every name is
     refused on the name as given. `role`: the one the call needs."""
@@ -216,18 +219,31 @@ async def _plane_namespace(
     if registry_unread() and str(tool_name or "").startswith("loom_code_"):
         return None, False  # which code names exist is not known yet: refuse as before
     known = nr.known_namespaces(org)
-    if ns in known:
+    # Each configured name the gate refuses is checked against the listings before it
+    # answers, and one they keep from the caller leaves `known`, so the next match is
+    # the one an unconfigured name would get. Only refused names are read for.
+    kept: dict[str, bool] = {}  # name → whether a read it needed failed
+
+    async def told_of(name: str) -> bool:
+        hidden, kept_unverified = await nr.kept_from(auth, org, name)
+        if hidden:
+            kept[name] = kept_unverified
+            del known[name]
+        return not hidden
+
+    if ns in known and await told_of(ns):
         return None, False
-    to = nr.match(ns, known, default_branch=nr.default_branches(org))
-    if to and to != ns:
+    branches = nr.default_branches(org)
+    while to := nr.match(ns, known, default_branch=branches):
         allowed, unverified = await _may_read(auth, org, to)
-        if not allowed:
+        if allowed:
+            nr.RESOLVED.set({"from": ns, "to": to})
+            return to, False
+        if await told_of(to):
             refused = _not_accessible_result(
                 tool_name, auth, to, unverified=unverified, org=org, role=role
             )
             return refused, unverified
-        nr.RESOLVED.set({"from": ns, "to": to})
-        return to, False
     # The same name with a longer or shorter commit hash. Only what the caller reads
     # counts, so a namespace it cannot read neither resolves nor changes the answer.
     checks = {c: await _may_read(auth, org, c) for c in nr.revision_matches(ns, known)}
@@ -240,8 +256,10 @@ async def _plane_namespace(
         return near[0], False
     if registry_unread():
         return None, False  # a code name not listed yet is no unknown name: refuse as before
-    names = [s for s in nr.suggestable(org, auth.can_access) if s not in unchecked]
-    return nr.unknown_result(ns, nr.suggest(ns, names)), bool(unchecked)
+    named = functools.partial(authz.names_namespace, auth)
+    names = [s for s in nr.suggestable(org, named) if s not in unchecked and s not in kept]
+    unverified = bool(unchecked) or any(kept.values())
+    return nr.unknown_result(ns, nr.suggest(ns, names)), unverified
 
 
 async def _verify_bearer(request: Request) -> AuthInfo | None:

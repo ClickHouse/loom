@@ -17,15 +17,19 @@ elsewhere, so:
   namespace (`revision_matches`).
 - Any other unknown name gets "no namespace 'X'" and the nearest namespaces
   the caller can read, never the claim text.
-- The claim text stays for a real refusal on a namespace that exists.
+- The claim text stays for a real refusal on a namespace that exists, except a
+  restricted one the listings keep from the caller (`kept_from`): it is answered as a
+  name that does not exist, and no near name resolves to it.
 
-Pure except `resolve`, which reads the process's configured repositories and
-tracker namespaces (no ClickHouse read).
+The resolvers read the process's configured repositories and tracker namespaces (no
+ClickHouse read); `kept_from` reads a refused restricted namespace's directory row and
+the caller's grant there.
 """
 
 from __future__ import annotations
 
 import difflib
+import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
@@ -35,6 +39,8 @@ if TYPE_CHECKING:  # the registry reads are lazy: no import cycle at runtime
     from server.code.domain.index.repos import RepoConfig
 
 UNKNOWN_NAMESPACE = "UNKNOWN_NAMESPACE"
+
+log = logging.getLogger(__name__)
 
 # the {from, to} of this request's resolution, attached to its result
 RESOLVED: ContextVar[dict[str, str] | None] = ContextVar("loom_namespace_resolved", default=None)
@@ -203,11 +209,11 @@ def suggest(name: str, readable: list[str], *, limit: int = 3) -> list[str]:
     return out[:limit]
 
 
-def suggestable(org: str, can_access: Any) -> list[str]:
-    """The namespaces a refusal may name to this caller: the checkout's own
-    code scope first, then every namespace the token names, then the
-    standard (not restricted) code and tracker namespaces. A restricted
-    namespace is never named to a caller outside it."""
+def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
+    """The namespaces a refusal may name to this caller: the checkout's own code scope
+    first, then the configured code and tracker namespaces, a restricted one only where
+    `names(org, namespace)` says the token's claim names it literally
+    (`authz.names_namespace`: a `*` claim names none, as the restricted gate reads it)."""
     from server.code.domain.index.repos import derived_once
     from server.code.domain.scope import current_code_scope
     from server.identity.app.namespace_classification import is_restricted_cached
@@ -225,14 +231,51 @@ def suggestable(org: str, can_access: Any) -> list[str]:
             restricted = r.classification == "restricted" or is_restricted_cached(
                 r.org, r.namespace
             )
-            if can_access(org, r.namespace) or not restricted:
+            if names(org, r.namespace) or not restricted:
                 out.append(r.namespace)
     for ns, t in configured_namespaces().items():
         if org and t.org != org:
             continue
-        if can_access(org, ns) or not t.restricted:
+        if names(org, ns) or not t.restricted:
             out.append(ns)
     return list(dict.fromkeys(out))
+
+
+async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
+    """Whether a configured `namespace` of `org` that the gate refused to the caller is
+    answered as a name that does not exist, as the listings and the join answer it
+    (`join_policy`): a restricted one is, unless it is a repository whose rule resolves to
+    approval (`join_policy.listed_when_restricted`) or the caller holds a live grant there
+    (a delegated token, its creator); any other is not. Beside it, whether a read it
+    needed failed, which keeps the name from the caller too. A namespace the cached
+    classification and the repository entries call standard reads nothing."""
+    from server.auth.authz import grant_role_for, may_be_restricted
+    from server.core.logging_config import log_value
+    from server.identity.app.namespace_classification import RESTRICTED, is_restricted_cached
+    from server.identity.app.registration import namespace_row
+    from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
+
+    if not await may_be_restricted(org, namespace):
+        return False, False
+    try:
+        row = await namespace_row(org, namespace)
+    except Exception as e:  # noqa: BLE001 — an unread rule keeps the name, as the listing does
+        log.warning(
+            "directory row of %s/%s unread: %s", log_value(org), log_value(namespace), log_value(e)
+        )
+        return True, True
+    # `may_be_restricted` is True while the classification cannot be read: the repository
+    # entry, the last snapshot and the row just read decide then.
+    if not (
+        is_restricted_cached(org, namespace) or (row or {}).get("classification") == RESTRICTED
+    ):
+        return False, False
+    if row and row.get("active"):
+        kind = str(row.get("kind") or "memory")
+        if listed_when_restricted(kind, effective_join_policy(row)):
+            return False, False
+    subject = str(getattr(auth, "creator", "") or getattr(auth, "subject", "") or "")
+    return await grant_role_for(org, namespace, subject) is None, False
 
 
 def default_branches(org: str) -> set[str]:

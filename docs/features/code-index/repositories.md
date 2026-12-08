@@ -246,7 +246,10 @@ A restricted repository is listed (`code.repos`, `namespace.browse`) to a person
 not read it and has no grant or request there, and takes their join as a request, only
 when its rule is `approval` and its directory row is a repository's. `code.repos` also
 lists any repository, whatever its rule, to its members and requesters; to a caller who
-may not read it, it lists none whose directory row is missing, deleted or unread. A
+may not read it, it lists none whose directory row is missing, deleted or unread. Over
+MCP, a code or tracker tool that names a restricted repository the caller may not read,
+by its namespace, its repository or a near name, gets `UNKNOWN_NAMESPACE`, as a name that
+does not exist does, unless its rule is `approval` or the caller holds a grant there. A
 repository's entry restricts it before an ingest pass writes `restricted` to its directory
 row.
 
