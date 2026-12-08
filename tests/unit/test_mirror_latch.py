@@ -25,7 +25,7 @@ from server.core.ch import (
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.knowledge.store import mirror_latch as store
 from tests.unit.clock_fake import ManualClock, idle_time
-from tests.unit.mirror_latch_fake import A, B, HeldHeads, KeeperWorld, one_proof_a_request
+from tests.unit.mirror_latch_fake import A, B, KeeperWorld, one_proof_a_request
 
 
 @pytest.fixture(autouse=True)
@@ -547,49 +547,18 @@ async def test_an_absence_is_reused_only_inside_its_window(monkeypatch):
     assert not world.leases and world.counts["barrier"] == 2
 
 
-async def test_ensure_takes_only_a_kept_set(monkeypatch):
-    """Fails when `ensure` takes a kept absence as its answer: a process that must write
-    the latch would admit with the latch unwritten. Fails too when the kept absence it
-    did not take is counted as a kept answer."""
+async def test_ensure_never_takes_an_enabled_proofs_absence(monkeypatch):
+    """Fails when `ensure` takes the absence an `enabled` proof kept: a process that must
+    write the latch would admit with the latch unwritten."""
     # A stopped clock: every call is inside the window.
     monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
-    counted = []
-    monkeypatch.setattr(store, "_count_kept", lambda proof, outcome: counted.append(proof))
     world = KeeperWorld()
     assert not await store.enabled(ch=world)
     await store.ensure(ch=world)
     assert world.counts["set"] == 1 and world.enabled
-    # The `set` that write confirmed is kept for both.
+    # The `set` that write confirmed answers the next `ensure`.
     await store.ensure(ch=world)
-    assert await store.enabled(ch=world)
-    assert world.counts["set"] == 1 and world.counts["barrier"] == 1 and not world.leases
-    assert counted == ["ensure", "enabled"]
-
-
-async def test_ensure_takes_no_kept_absence_while_its_own_proof_runs(monkeypatch):
-    """Fails when `ensure` takes the absence of a kept proof that answers after the kept
-    wait, while the request's own proof still runs: it would admit with the latch
-    unwritten."""
-    # A stopped clock: the ensure arrives inside the kept proof's window.
-    monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
-    monkeypatch.setattr(store, "KEPT_WAIT_SECONDS", 0.01)
-    counted = []
-    monkeypatch.setattr(store, "_count_kept", lambda *args: counted.append(args))
-    world = KeeperWorld()
-    heads = HeldHeads(monkeypatch, world, 2)
-    kept = asyncio.create_task(store.enabled(ch=world))
-    await heads.began(1)
-    ensured = asyncio.create_task(store.ensure(ch=world))
-    await heads.began(2)
-    heads.releases[0].set()
-    assert not await kept
-    await asyncio.wait((ensured,), timeout=0.05)
-    assert not ensured.done() and not world.enabled
-    heads.releases[1].set()
-    await ensured
-    assert world.enabled and world.counts["set"] == 1 and not world.leases
-    # The ensure waited for the kept proof and stopped waiting.
-    assert counted == [("ensure", "timeout")]
+    assert world.counts["set"] == 1 and not world.leases
 
 
 async def test_known_positive_latch_needs_no_barrier_or_cleanup():

@@ -309,7 +309,7 @@ async def test_a_refused_proof_is_never_kept(kept_clock, mirror_latch_world):
         with pytest.raises(SessionProtectionRequiredError):
             await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         # The proof that distrusted the engines, and the one more the request was due.
-        assert world.calls == ["head", "head"] and world.latch_proof is None
+        assert world.calls == ["head", "head"] and not world.kept_proofs
         world.fault = ""
         await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.counts["barrier"] == 1
@@ -513,7 +513,7 @@ async def test_a_disconnect_refuses_a_request_waiting_on_the_kept_proof_retryabl
             with pytest.raises(BackendUnavailableError) as caught:
                 await request
             assert classified(caught.value.to_detail(), 503) == UNREADABLE
-    assert world.sessions == 1 and not world.proof_tasks and world.latch_proof is None
+    assert world.sessions == 1 and not world.proof_tasks and not world.kept_proofs
 
 
 async def test_an_earlier_proof_never_replaces_the_state_a_later_one_read(

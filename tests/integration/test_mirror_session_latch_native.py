@@ -58,7 +58,7 @@ def test_physical_session_latch(ch_client, mode):
 async def _proof(client):
     assert not await mirror_latch.enabled(ch=client)
     # Forget the kept absence: the second call runs a proof of its own.
-    client.latch_proof = None
+    client.kept_proofs.clear()
     assert not await mirror_latch.enabled(ch=client)
     assert await client.query_one("SELECT count() AS n FROM loom._migration_lock") == {"n": 0}
     with caller_shaped():
@@ -72,6 +72,8 @@ async def _proof(client):
         await client.execute(mirror_latch._SET, {"backend": str(uuid.UUID(int=0))})
     assert not await mirror_latch.enabled(ch=client)
     await mirror_latch.ensure(ch=client)
+    # The `ensure` proof is kept for `ensure` only: forget the kept absence.
+    client.kept_proofs.clear()
     assert await mirror_latch.enabled(ch=client)
     await mirror_latch.ensure(ch=client)
     assert await client.query_one("SELECT count() AS n FROM loom.knowledge_mirror_latch") == {

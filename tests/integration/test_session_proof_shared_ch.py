@@ -141,7 +141,8 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
     child process: a hundred whole requests a second are more than one server process
     answers on a small machine, and a process that busy has no time for a proof either,
     which is the store's limit and not the gate's. The child holds each Keeper statement
-    20 ms, so every proof is slow enough to count."""
+    20 ms, so calls arrive while a proof runs and wait for it, yet no proof outlasts the
+    1-second kept wait."""
     org = unique_org("proof-shared")
     token = mint_test_token(org=org, namespaces=["*"])
     probes = 0
@@ -448,8 +449,8 @@ async def _drained(client: CHClient) -> bool:
 
 async def _hundred_a_second(client: CHClient, relay: _Relay) -> dict[str, Any]:
     # The window shares the proofs; the calls waiting on a proof that runs past
-    # `KEPT_WAIT_SECONDS` start proofs of their own, so its five statements are held
-    # 20 ms each, a tenth of that wait.
+    # `KEPT_WAIT_SECONDS` start proofs of their own, so a proof's five statements are
+    # held 20 ms each, 0.1 s in all, a tenth of that wait.
     relay.keeper_delay = 0.02
     proofs: list[tuple[str, int, float]] = []
     kept: list[str] = []
@@ -610,8 +611,8 @@ async def _statements(client: CHClient, relay: _Relay) -> dict[str, Any]:
     marks.append(await now())
     await mirror_latch.ensure(ch=client)
     marks.append(await now())
-    # Forget the kept `set`: this call runs a proof of its own.
-    client.latch_proof = None
+    # Forget the kept absence: this call runs a proof of its own.
+    client.kept_proofs.clear()
     assert await mirror_latch.enabled(ch=client)
     marks.append(await now())
     await client.execute("SYSTEM FLUSH LOGS query_log")
