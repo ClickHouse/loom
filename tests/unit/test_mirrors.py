@@ -395,6 +395,18 @@ async def test_a_status_read_never_starts_a_clone(monkeypatch, tmp_path) -> None
 
 
 @pytest.mark.asyncio
+async def test_the_directory_check_does_not_read_the_history_setting(monkeypatch, tmp_path) -> None:
+    """`dir_on_disk` is the check `present_dir` runs after the setting: the mirror's
+    directory when the disk holds it, for a writer of the index."""
+    cfg = _Cfg(str(tmp_path / "r.git"))
+    assert await mirrors.dir_on_disk(cfg) == "" and await mirrors.dir_on_disk(None) == ""
+    os.makedirs(cfg.git_dir)
+    monkeypatch.setattr(settings, "git_history", "none")
+    assert await mirrors.present_dir(cfg) == ""
+    assert await mirrors.dir_on_disk(cfg) == cfg.git_dir
+
+
+@pytest.mark.asyncio
 async def test_index_as_of_on_a_host_without_the_mirror_clones_nothing(
     monkeypatch, tmp_path
 ) -> None:

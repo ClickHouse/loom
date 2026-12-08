@@ -105,12 +105,22 @@ def _present(cfg: Any) -> bool:
     return bool(cfg.git_dir) and os.path.isdir(cfg.git_dir)
 
 
-async def present_dir(cfg: Any) -> str:
-    """`cfg`'s mirror when it is on this host, else ''. Never clones: for status
-    reads, which fall back to what the leader published."""
-    if cfg is None or not history_enabled():
+async def dir_on_disk(cfg: Any) -> str:
+    """`cfg`'s mirror directory when this host's disk holds it, else '', whatever
+    `LOOM_GIT_HISTORY` says. For a writer of the index, which reads the mirror its own
+    pass cloned (`history_bound.publish`): a host that keeps no mirrors for its history
+    reads still publishes what it indexed. A read made for a request asks `present_dir`
+    or `history_dir`, which answer for the setting too."""
+    if cfg is None:
         return ""
     return cfg.git_dir if await asyncio.to_thread(_present, cfg) else ""
+
+
+async def present_dir(cfg: Any) -> str:
+    """`cfg`'s mirror when it is on this host (`dir_on_disk`) and the host reads
+    history from its mirrors (`LOOM_GIT_HISTORY`), else ''. Never clones: for status
+    reads, which fall back to what the leader published."""
+    return await dir_on_disk(cfg) if history_enabled() else ""
 
 
 def _standing_gap(cfg: Any) -> str:
@@ -643,6 +653,7 @@ def doctor_checks() -> list[tuple[str, str, str]]:
 __all__ = [
     "NO_ENTRY_MIRROR",
     "NO_GIT_HISTORY",
+    "dir_on_disk",
     "doctor_checks",
     "history_dir",
     "host_round",

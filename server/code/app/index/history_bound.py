@@ -128,11 +128,14 @@ async def publish(cfg: Any, repo: Any) -> None:
     changes. The state is read with sequential consistency: the caller may have written
     `git_head` a moment ago, on another replica. Soft: a failure leaves the row of an
     earlier head, which the reads ignore, so history is unbounded until a later call
-    publishes. A host without the mirror (`mirrors.present_dir`) reads no chain and
-    writes nothing: the row is left to a pass on a host that has it."""
+    publishes. A host whose disk does not hold the mirror starts no git and writes
+    nothing: the row is left to a pass on a host that has it. The directory alone
+    decides (`mirrors.dir_on_disk`), not `LOOM_GIT_HISTORY`: a writer of `git_head`
+    reads the mirror its own pass cloned, so a host that keeps no mirrors for its
+    history reads still publishes the bound of what it indexed."""
     org, ns = cfg.org, cfg.namespace
     try:
-        git_dir = await mirrors.present_dir(cfg)
+        git_dir = await mirrors.dir_on_disk(cfg)
         if not git_dir:
             return
         with sequential_reads():

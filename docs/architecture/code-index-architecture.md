@@ -189,10 +189,12 @@ remote, and any host can rebuild the mirror from it.
   a review brief built from the ledger or from a posted post-image, and the memory link
   pass, which leaves an entry's first clone to the ingest pass. Its answer names the
   state the clone is in (`cloning <entry>`, `<entry>: clone failed (…)`,
-  `<entry> not on this host yet`). The ancestry check of a memory's use guidance and
-  the publication of the history bound ask `present_dir` and start no git without the
-  mirror: the first reads as unknown, and the second is left to a pass on a host that
-  has it.
+  `<entry> not on this host yet`). The ancestry check of a memory's use guidance asks
+  `present_dir` and starts no git without the mirror: it reads as unknown. The
+  publication of the history bound tests the mirror directory alone (`dir_on_disk`),
+  whatever `LOOM_GIT_HISTORY` says: a pass that cloned its mirror publishes the bound of
+  what it indexed, and a host without the directory starts no git and leaves the row to
+  a pass on a host that has it.
 - **The host loop.** Only the leader asks the remote what changed (`ls-remote` of the
   extra branches and the PR heads). What its pass fetched is in ClickHouse: each
   entry's branch tip (`clone_head`), the open PRs' heads (`code_gh_items.head_sha`) and

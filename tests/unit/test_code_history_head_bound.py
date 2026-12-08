@@ -438,20 +438,20 @@ async def test_publishing_never_fails_the_pass(chain: tuple[str, list[str]]) -> 
 
 @pytest.mark.parametrize("history", ["local", "none"])
 @pytest.mark.asyncio
-async def test_a_host_without_the_mirror_publishes_nothing_and_logs_no_warning(
+async def test_a_host_without_the_mirror_directory_publishes_nothing_and_logs_no_warning(
     chain: tuple[str, list[str]],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     history: str,
 ) -> None:
-    """The mirror directory is not on this host, or the host keeps none
-    (LOOM_GIT_HISTORY=none) whatever its disk holds: no git is started, and the row is
-    left as it was for a pass on a host that has the mirror, with nothing logged."""
+    """The mirror directory is not on this host, under either LOOM_GIT_HISTORY: no git
+    is started, and the row is left as it was for a pass on a host that has the mirror,
+    with nothing logged."""
     from server.code.app.index import gitrepo
     from server.settings import settings
 
-    git_dir, (_, _, head) = chain
+    _, (_, _, head) = chain
     started: list[str] = []
 
     async def chain_of(git_dir: str, sha: str, limit: int) -> list[tuple[str, int]]:
@@ -461,11 +461,27 @@ async def test_a_host_without_the_mirror_publishes_nothing_and_logs_no_warning(
     monkeypatch.setattr(gitrepo, "first_parent_times", chain_of)
     monkeypatch.setattr(settings, "git_history", history)
     repo = _Ledger(head, {head: _COMMITTED + 2 * 3600 + 5})
-    cfg = _cfg(git_dir if history == "none" else str(tmp_path / "absent.git"))
     with caplog.at_level("WARNING", logger="loom.code_index.history_bound"):
-        await history_bound.publish(cfg, repo)
+        await history_bound.publish(_cfg(str(tmp_path / "absent.git")), repo)
     assert started == [] and repo.writes == 0 and HISTORY_UNTIL_KEY not in repo.state
     assert caplog.records == []
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_keeps_no_mirrors_publishes_from_the_directory_it_holds(
+    chain: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LOOM_GIT_HISTORY=none is about the host's history reads. The ingest pass clones
+    and reads its mirror under either value, and the bound of the head it indexed is
+    part of what it writes: the directory alone decides."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "git_history", "none")
+    git_dir, (_, _, head) = chain
+    landed = _COMMITTED + 2 * 3600 + 5
+    repo = _Ledger(head, {head: landed})
+    await history_bound.publish(_cfg(git_dir), repo)
+    assert repo.state[HISTORY_UNTIL_KEY] == {"value": str(landed), "detail": head}
 
 
 @pytest.mark.asyncio
