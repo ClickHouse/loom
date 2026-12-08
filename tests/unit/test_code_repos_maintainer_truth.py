@@ -410,6 +410,76 @@ async def test_directory_state_reads_the_callers_grants_in_any_case(monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delegated", [False, True], ids=["inherits", "delegated"])
+async def test_directory_state_reads_an_inheriting_account_through_its_creator(
+    monkeypatch, delegated: bool
+) -> None:
+    """A service account that inherits its creator's grants holds the creator's live role
+    where it holds none of its own, as the gate's grant read (`authz._lookup_grant`) gives
+    it, and its own where it holds one; not on a repository its directory row restricts,
+    where the gate reads no inheritance. A delegated token reads as its creator, whose gate
+    reads no inheritance (`authz._check_delegated`), so it gains nothing more."""
+    import server.code.domain.index.repos as repos
+    import server.core.ch as ch_mod
+    import server.core.grant_cache as grant_cache
+    from server.auth import aliases as _al
+    from server.auth import service_accounts
+
+    monkeypatch.setattr(
+        repos, "configured_repos", lambda: [_cfg(MASTER), _cfg(BRANCH), _cfg(PRIVATE)]
+    )
+    row = {"visibility": "private", "requires_approval": 1, "kind": "code"}
+
+    class _CH:
+        async def query_all(self, sql, params=None):
+            if "lower(subject) IN" in sql:  # the caller's grants
+                return [{"org": ORG, "namespace": BRANCH, "status": "active", "role": "writer"}]
+            if "FROM loom.namespaces FINAL" in sql:  # PRIVATE's row restricts it
+                restricted = {"join_policy": "approval", "classification": "restricted"}
+                return [{**row, **restricted, "org": ORG, "namespace": PRIVATE}]
+            return []
+
+    async def _inherits(org: str, sub: str, **_k: Any) -> str | None:
+        return "ann" if sub == "sa:bot" else None
+
+    async def _map(org: str, subject: str) -> grant_cache.GrantMap:
+        held = {MASTER: 1, BRANCH: 1, PRIVATE: 1}
+        return grant_cache.GrantMap(ranks=held if subject == "ann" else {})
+
+    _al._CACHE.clear()
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
+    monkeypatch.setattr(grant_cache, "grant_map", _map)
+    token = AuthInfo(
+        subject="sa:child" if delegated else "sa:bot",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.VIEWER,),
+        is_service_account=True,
+        creator="sa:bot" if delegated else "",
+    )
+    state = await repos_mod._repo_directory_state(token)
+    own = {(ORG, BRANCH): "writer"}
+    assert state.roles == (own if delegated else {**own, (ORG, MASTER): "viewer"})
+    assert state.standing == dict.fromkeys(state.roles, "member")
+    if delegated:
+        return
+
+    # The gate, handed the creator's role, admits the read without a grant read of its own.
+    async def _never(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("the gate read a grant")
+
+    async def _no(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(authz, "_lookup_grant", _never)
+    monkeypatch.setattr(authz, "may_be_restricted", _no)
+    monkeypatch.setattr(authz, "is_org_readable_code_namespace", _no)
+    known = repos_mod._known_grant_kw(state.roles, (ORG, MASTER), grants_read=True)
+    await authz.check_authorized(token, Role.VIEWER, org=ORG, namespace=MASTER, **known)
+
+
+@pytest.mark.asyncio
 async def test_directory_state_grants_read_failure_yields_none(monkeypatch) -> None:
     import server.code.domain.index.repos as repos
     import server.core.ch as ch_mod

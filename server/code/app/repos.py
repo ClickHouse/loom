@@ -20,7 +20,7 @@ from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
 from server.observability import degradations
-from server.operations.base import Role, grant_rank
+from server.operations.base import Role, grant_rank, rank_role
 from server.operations.read_projection import project_rows
 
 logger = logging.getLogger(__name__)
@@ -376,9 +376,10 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     """The `_DirectoryState` of every configured code namespace, from the directory rows
     still active (a deleted namespace's row reads as none). Up to four statements: the
     policies, the maintainers and, on a cache miss, the caller's aliases together, then the
-    caller's grants. A failed policies or maintainers read lists only what the caller
-    reads; a failed grants read leaves the gate its own read; the listing fails on none of
-    them."""
+    caller's grants; for a service account that inherits, its creator's account row and
+    grant map, each cached, after them. A failed policies or maintainers read lists only
+    what the caller reads; a failed grants or grant-map read leaves the gate its own read;
+    the listing fails on none of them."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
@@ -462,6 +463,7 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
                     standing.setdefault(key, "pending")
                 elif status == "active":
                     standing[key] = "member"
+            await _read_inherited(auth, org, subject, keys, restricted_rows, roles, standing)
         # Set only once the grants are read: a non-None `maintained` tells the
         # gate the listing read them, so a failed read must leave it None and
         # the gate reads each grant for itself.
@@ -469,6 +471,39 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     except Exception as err:  # noqa: BLE001 — the listing must not fail on the directory read
         degradations.partial("identity", "directory_state_unread", err)
     return _DirectoryState(policies, kinds, standing, roles, maintained, frozenset(restricted_rows))
+
+
+async def _read_inherited(
+    auth: Any,
+    org: str,
+    subject: str,
+    keys: list[tuple[str, str]],
+    restricted_rows: _KeySet,
+    roles: _Keyed,
+    standing: _Keyed,
+) -> None:
+    """Fill `roles` and `standing` for each entry where a service account that inherits its
+    creator's grants holds no grant of its own, from the creator's live one, as the gate's
+    grant read does (`authz._lookup_grant`). Not on a restricted entry, whose check reads
+    no inheritance (`authz._check_restricted`), as `_is_restricted` reads it. A delegated
+    token already reads as its creator, whose gate reads no further inheritance."""
+    from server.auth.service_accounts import inheriting_creator
+    from server.core import grant_cache
+    from server.identity.app.namespace_classification import is_restricted_cached
+
+    if not org or str(getattr(auth, "creator", "") or ""):
+        return
+    creator = await inheriting_creator(org, subject)
+    if creator is None:
+        return
+    held = await grant_cache.grant_map(org, creator)
+    for key in keys:
+        if key in roles or key[0] != org or key in restricted_rows or is_restricted_cached(*key):
+            continue
+        role = rank_role(held.rank(key[1]) or 0)
+        if role is not None:
+            roles[key] = role.name.lower()
+            standing[key] = "member"
 
 
 async def _maintained_entries(ch: Any, keys: list[tuple[str, str]]) -> _KeySet:
