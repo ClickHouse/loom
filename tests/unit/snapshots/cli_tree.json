@@ -12193,6 +12193,7 @@
         "roles",
         "platform_admin",
         "namespace_role",
+        "saves_to",
         "ttl_days",
         "save",
         "read_scope",
@@ -12318,6 +12319,21 @@
        "required": false,
        "help": "Scoped per-namespace role, repeatable; ARG ORDER = read priority (first = searched first). e.g. --namespace-role priv=admin --namespace-role pub=viewer. Emits an ns_roles claim (a scoped token: restricted to these namespaces, ordered, per-namespace roles).",
        "metavar": "NS=ROLE"
+      },
+      {
+       "option_strings": [
+        "--saves-to"
+       ],
+       "dest": "saves_to",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Where the token's calls that name no namespace save: a memory namespace the token names (through --namespaces or --namespace-role) and may write, signed into the token. Not with --namespaces '*': name the namespace before '*' instead. Omit to sign no such claim.",
+       "metavar": "NAMESPACE"
       },
       {
        "option_strings": [
@@ -20734,7 +20750,7 @@
     },
     {
      "dest": "history",
-     "help": "Read what a memory key held at another time, with what the answer covers (`loom history --help`).",
+     "help": "Read what a memory key or a namespace held at another time, with what the answer covers (`loom history --help`).",
      "metavar": "history"
     },
     {

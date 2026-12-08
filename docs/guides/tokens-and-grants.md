@@ -42,6 +42,7 @@ refuses to start with it (except the `make dev` stack).
 | `--namespaces`             | none         | Readable namespaces, space- or comma-separated; `*` reads every namespace of the org. Exclusive with `--namespace-role`.                                                        |
 | `--roles`                  | `writer`     | `viewer`, `writer` and/or `admin`, applied to every namespace the token names.                                                                                                  |
 | `--namespace-role NS=ROLE` | none         | Repeatable. Makes a **scoped** token: exactly these namespaces, in this order (the read priority), each with its own role (`ns_roles` claim).                                   |
+| `--saves-to NAMESPACE`     | none         | Where the token's calls that name no namespace save (`saves_to` claim): a memory namespace it names and may write. Not with `*` ([where it saves](#one-token-for-every-use)).   |
 | `--ttl-days N`             | none         | Lifetime. Without it the token has no `exp` and lives until revoked; use a TTL for anything that leaves your machine, and re-mint on a schedule.                                |
 | `--read-scope`             | none         | `namespace`, `own_user` or `own_session`: the widest read the token may make ([read scope](#read-scope)).                                                                       |
 | `--read-user-id USER_ID`   | none         | Pin every read to one end user; a request naming another user is refused.                                                                                                       |
@@ -360,11 +361,15 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
   write (never a collection), then, to read, in the recorded one or the first namespace of
   its list it may read, a collection only while it cannot write there; never in the
   person's dashboard pick. `saves_to` goes with a list only (`*` takes the namespace
-  before it), and `loom token create --saves-to` sends whichever form the token takes. A
-  token minted from a list token saves where its parent does when it may write there.
-  `service_accounts.create` answers with the namespace (`saves_to`); `admin/token.mint`
-  answers the namespace the token names for its saves while it may write there, ""
-  otherwise.
+  before it), and `loom token create --saves-to` sends whichever form the token takes.
+  `loom mint-token --saves-to` signs the same claim under the same rules, checked against
+  the namespaces and roles of that mint: it refuses, with the same message and without
+  signing, a namespace the token does not list, only reads or that takes no memory, and
+  one beside `*`. It reads the org's namespace directory for the kinds and refuses when
+  that read fails; omitted, it signs no claim. A token minted from a list token saves
+  where its parent does when it may write there. `service_accounts.create` answers with
+  the namespace (`saves_to`); `admin/token.mint` answers the namespace the token names for
+  its saves while it may write there, "" otherwise.
 
 On the dashboard, _Everything you belong to_ reads no collection: a `*` claim names none,
 and a delegated token reads a collection only when its claim lists it. _Only what you

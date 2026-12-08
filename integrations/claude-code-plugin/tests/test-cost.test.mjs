@@ -12,9 +12,11 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { removeSandbox } from "./hook-sandbox.mjs";
+import { memoryMode, QUIET, removeSandbox, unindexed } from "./hook-sandbox.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
+import { claim as flagsClaim, flagsKey, renderFlag } from "../lib/command-flags.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
+import { packPayload } from "../lib/prompt-pack.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { claim, costKey, noteCommand, parseClaim, renderCost, revised, settleRun } from "../lib/test-cost.mjs";
 import { fileRun } from "../lib/test-gate.mjs";
@@ -1226,10 +1228,10 @@ const BLOCK =
   "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n" +
   "- src/parser.py:10-14 combine";
 const LINE = renderCost({ path: FILE, tests: 8000, seconds: 140, filtered: 2 });
-// Reads as a bug report: the prompt hook asks for the pick, and for the cost line.
+// Reads as a bug report: the pointer hook asks for the pick, and the row hook reads the cost row.
 const BUG = "Nested record prefixes raise an error before validation when the parser is given an empty prefix.";
 
-// The two requests of the hooks and the reply the prompt hook reads, as a
+// The two requests of the hooks and the reply the row hook reads, as a
 // checkout of ORIGIN sends and gets them: tests/unit/test_plugin_memory_contract.py
 // holds them to the server's wire models.
 const WIRE = JSON.parse(fs.readFileSync(new URL("./fixtures/test-cost-wire.json", import.meta.url), "utf8"));
@@ -1240,9 +1242,9 @@ const row = (value = BOTH, agent = "claude-code") => ({ ...WIRE.responses["memor
 /** A stub Loom server. `get` is what memory.get answers, a function of the
  *  request's body that gives it, or a status for a failure; `getStall` holds
  *  that answer back; `search` is what code.search answers, after 300 ms,
- *  as one that embeds its query does. Each request is kept with what
- *  `mark()` says of the moment it came. */
-async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({}), search = SEARCH } = {}) {
+ *  as one that embeds its query does; `pack` is what context.pack answers.
+ *  Each request is kept with what `mark()` says of the moment it came. */
+async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({}), search = SEARCH, pack = {} } = {}) {
   const requests = [];
   const server = http.createServer((req, res) => {
     let raw = "";
@@ -1258,8 +1260,13 @@ async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({})
       requests.push({ op, body, headers: req.headers, ...mark() });
       const failed = op === "memory.get" && typeof get === "number";
       const row = typeof get === "function" ? get(body) : get;
-      const answer =
-        op === "code.search" ? search : op === "memory.get" ? row : op === "run.begin" ? { run_id: body.run_id } : {};
+      const answers = {
+        "code.search": search,
+        "memory.get": row,
+        "context.pack": pack,
+        "run.begin": { run_id: body.run_id },
+      };
+      const answer = answers[op] ?? {};
       res.writeHead(failed ? get : 200, { "content-type": "application/json" });
       const wait = op === "code.search" ? 300 : op === "memory.get" ? getStall : 0;
       // Unreferenced: an answer still held back when the test ends does not keep the run open.
@@ -1357,12 +1364,10 @@ function afterCommand(box, command, output, xml, extra) {
 const endSession = (box, extra) =>
   run("loom-record.mjs", "SessionEnd", box.env(extra), { cwd: box.cwd, reason: "exit" });
 
-/** The prompt hook on `prompt`: alone, or in the launcher as Claude Code runs it. */
-const ask = (box, { prompt = BUG, extra, launcher = false } = {}) =>
-  run(launcher ? "loom-record.mjs" : "loom-prompt-pack.mjs", "UserPromptSubmit", box.env(extra), {
-    cwd: box.cwd,
-    prompt,
-  });
+/** The prompt's scripts on `prompt`, in the launcher as Claude Code runs
+ *  them, or the one `script` started on its own. */
+const ask = (box, { prompt = BUG, extra, script = "loom-record" } = {}) =>
+  run(`${script}.mjs`, "UserPromptSubmit", box.env(extra), { cwd: box.cwd, prompt });
 const context = (r) => JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
 
 /** Wait until the server has `op`, and every detached job is done. */
@@ -1389,11 +1394,10 @@ test("a slow whole run and a filtered one are noted, and the session's end store
 }, async (t) => {
   const server = await loom(t);
   const box = sandbox(t, server);
-  const quiet = { code: 0, stdout: "", stderr: "" };
   // The session's bug report finds no row.
   assert.equal(context(await ask(box)), BLOCK);
-  assert.deepEqual(await afterCommand(box, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE), quiet);
-  assert.deepEqual(await afterCommand(box, FILTERED_COMMAND, FILTERED_OUTPUT, FILTERED), quiet);
+  assert.deepEqual(await afterCommand(box, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE), QUIET);
+  assert.deepEqual(await afterCommand(box, FILTERED_COMMAND, FILTERED_OUTPUT, FILTERED), QUIET);
   assert.deepEqual(readJsonFile(box.runs, null), {
     files: { [box.file]: { whole: { tests: 8000, seconds: 140 }, filtered: [[12, 2]] } },
   });
@@ -1402,7 +1406,7 @@ test("a slow whole run and a filtered one are noted, and the session's end store
   assert.deepEqual(server.sent("memory.set"), []);
   assert.equal(server.sent("memory.get").length, 1);
 
-  assert.deepEqual(await endSession(box), quiet);
+  assert.deepEqual(await endSession(box), QUIET);
   await arrived(server, box, "memory.set");
   const [stored] = server.sent("memory.set");
   assert.equal(server.sent("memory.set").length, 1);
@@ -1962,7 +1966,7 @@ test("a session without the test report, or with it switched off, reads no row",
   assert.equal(server.sent("memory.get").length, 1);
 });
 
-test("a read that fails or is slow leaves the pointer block as it is, and does not hold it back", {
+test("a read that fails, or has not answered within its bound, prints no line and leaves the pointer block as it is", {
   skip: WINDOWS,
 }, async (t) => {
   const failing = await loom(t, { get: 500 });
@@ -1973,16 +1977,209 @@ test("a read that fails or is slow leaves the pointer block as it is, and does n
   assert.equal(failing.sent("memory.get").length, 2);
   assert.equal(fs.existsSync(failed.row), false);
 
-  // The row's answer comes five seconds after the search's: the launcher
-  // prints the pointers when the search has answered.
-  const slow = await loom(t, { get: row(), getStall: 5000 });
+  // The row's answer comes ten seconds after it is asked for, inside a
+  // request bound of twenty: the read is given up at its own bound, 2,500 ms,
+  // which a higher request bound does not raise, and the pointers are printed
+  // without the line.
+  const slow = await loom(t, { get: row(), getStall: 10000, mark: () => ({ at: Date.now() }) });
   const box = sandbox(t, slow);
+  const extra = { LOOM_HOOK_TIMEOUT_MS: "20000" };
+  // The ms between the arrivals of the last two row reads, the test cost row's and the
+  // command conventions row's: one sent after the other's bound would come 2,500 ms later.
+  const apart = () => {
+    const [first, second] = slow.requests.filter((q) => q.op === "memory.get").slice(-2);
+    return second.at - first.at;
+  };
   const started = Date.now();
-  const r = await ask(box, { launcher: true });
+  const r = await ask(box, { extra });
   const took = Date.now() - started;
   assert.deepEqual({ code: r.code, stderr: r.stderr }, { code: 0, stderr: "" });
   assert.equal(context(r), BLOCK);
   assert.equal(slow.sent("memory.get").length, 1);
-  assert.ok(took < 4000, `the hook returned after ${took} ms`);
+  // The prompt waited for the read as long as its bound, and not for the answer.
+  assert.ok(took >= 2500 && took < 10000, `the hook returned after ${took} ms`);
+  // The two reads were sent together.
+  assert.equal(slow.requests.filter((q) => q.op === "memory.get").length, 2);
+  assert.ok(apart() < 2500, `the reads came ${apart()} ms apart`);
+  // Nothing is kept of a read that did not answer: the next bug report asks again.
+  assert.equal(fs.existsSync(box.row), false);
+  // The row hook started alone gives the read up at the same bound and prints nothing.
+  const from = Date.now();
+  assert.deepEqual(await ask(box, { script: "loom-prompt-rows", extra }), QUIET);
+  const alone = Date.now() - from;
+  assert.ok(alone >= 2500 && alone < 10000, `the row hook returned after ${alone} ms`);
+  assert.equal(slow.requests.filter((q) => q.op === "memory.get").length, 4);
+  assert.ok(apart() < 2500, `the reads came ${apart()} ms apart`);
+  assert.equal(fs.existsSync(box.row), false);
   await settled(box);
+});
+
+test("a row that answers after the search, inside its bound, prints its line; a lower request bound is the read's too", {
+  skip: WINDOWS,
+}, async (t) => {
+  // The search answers after 300 ms, the row a second later.
+  const server = await loom(t, { get: row(), getStall: 1300 });
+  const box = sandbox(t, server);
+  assert.equal(context(await ask(box, { extra: { LOOM_HOOK_TIMEOUT_MS: "600" } })), BLOCK);
+  assert.equal(fs.existsSync(box.row), false);
+  assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
+  assert.equal(server.sent("memory.get").length, 2);
+});
+
+test("a bug report carries the cost line with the code pointers off, in memory mode and in a checkout no index holds, and a question or a slash command carries none", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t, { get: row() });
+  // The pointers off: the line alone.
+  assert.equal(context(await ask(sandbox(t, server), { extra: { LOOM_PROMPT_PACK: "off" } })), LINE);
+  // Memory mode runs no code plane.
+  assert.equal(context(await ask(sandbox(t, server), { extra: memoryMode(server) })), LINE);
+  // A checkout with a remote that no index holds, at the default.
+  const box = sandbox(t, server);
+  unindexed(box, server);
+  assert.equal(context(await ask(box)), LINE);
+  // None of the three searched the prompt, and each read the row by its key.
+  assert.deepEqual(server.sent("code.search"), []);
+  assert.deepEqual(
+    server.sent("memory.get").map((r) => r.body.memory_key),
+    [KEY, KEY, KEY],
+  );
+  // A question is no bug report: nothing is printed, though the session keeps the row.
+  const question = await ask(box, { prompt: "How are nested record prefixes combined?" });
+  assert.deepEqual(question, QUIET);
+  // Nor is a question that names a definition, or a slash command, with the words of a
+  // failure in it.
+  for (const prompt of [
+    "Where is combine_prefixes defined? It raises an error",
+    "/review the crash in the record parser, it raises an error",
+  ]) {
+    assert.deepEqual(await ask(box, { prompt }), QUIET, prompt);
+  }
+});
+
+test("a session with the code pointers off, in memory mode or in a checkout no index holds stores the first row", {
+  skip: WINDOWS,
+}, async (t) => {
+  for (const [name, setup] of [
+    ["the pointers off", () => ({ LOOM_PROMPT_PACK: "off" })],
+    ["memory mode", (server) => memoryMode(server)],
+    ["a checkout no index holds", (server, box) => unindexed(box, server)],
+  ]) {
+    const server = await loom(t);
+    const box = sandbox(t, server);
+    const extra = setup(server, box);
+    // The session's bug report reads the row and finds none.
+    assert.deepEqual(await ask(box, { extra }), QUIET, name);
+    assert.deepEqual(
+      server.sent("memory.get").map((r) => r.body.memory_key),
+      [KEY],
+      name,
+    );
+    assert.deepEqual(await afterCommand(box, WHOLE_COMMAND, WHOLE_OUTPUT, WHOLE, extra), QUIET, name);
+    assert.deepEqual(await afterCommand(box, FILTERED_COMMAND, FILTERED_OUTPUT, FILTERED, extra), QUIET, name);
+    assert.deepEqual(await endSession(box, extra), QUIET, name);
+    await arrived(server, box, "memory.set");
+    assert.deepEqual(
+      server.sent("memory.set").map((r) => [r.body.memory_key, r.body.value, r.body.if_match_sha256]),
+      [[KEY, BOTH, "absent"]],
+      name,
+    );
+  }
+});
+
+test("the prompt's context off stops the cost line, with the code pointers on or off", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t, { get: row() });
+  const box = sandbox(t, server);
+  for (const extra of [
+    { LOOM_PROMPT_CONTEXT: "off" },
+    { LOOM_PROMPT_CONTEXT: "off", LOOM_PROMPT_PACK: "on" },
+    { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", LOOM_PROMPT_PACK: "off" },
+  ]) {
+    assert.deepEqual(await ask(box, { extra }), QUIET, JSON.stringify(extra));
+  }
+  // The row hook reads the switch itself, as a hook of its own does.
+  for (const extra of [{ LOOM_PROMPT_CONTEXT: "off" }, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }]) {
+    assert.deepEqual(await ask(box, { script: "loom-prompt-rows", extra }), QUIET, JSON.stringify(extra));
+  }
+  assert.deepEqual(server.sent("memory.get"), []);
+  assert.deepEqual(server.sent("code.search"), []);
+  // On again, the same prompt has the line.
+  assert.equal(context(await ask(box)), `${BLOCK}\n${LINE}`);
+});
+
+test("the row hook started alone reads no row in code mode: the rows are the memory plane's", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t, { get: row() });
+  const box = sandbox(t, server);
+  assert.deepEqual(await ask(box, { script: "loom-prompt-rows", extra: { LOOM_MODE: "code" } }), QUIET);
+  assert.deepEqual(server.sent("memory.get"), []);
+});
+
+test("a folder outside a checkout has no row to read, and a checkout with no remote has one only where LOOM_REPO_REMOTE names a remote", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t, { get: row() });
+  const box = sandbox(t, server);
+  execFileSync("git", ["remote", "remove", "origin"], { cwd: box.cwd, stdio: "ignore" });
+  assert.deepEqual(await ask(box, { extra: { LOOM_PROMPT_PACK: "off" } }), QUIET);
+  assert.deepEqual(await ask({ ...box, cwd: box.home }, { extra: { LOOM_PROMPT_PACK: "off" } }), QUIET);
+  assert.deepEqual(server.sent("memory.get"), []);
+  // With the remote named, the folder still reads nothing and the checkout reads that
+  // repository's row.
+  const named = { LOOM_PROMPT_PACK: "off", LOOM_REPO_REMOTE: ORIGIN };
+  assert.deepEqual(await ask({ ...box, cwd: box.home }, { extra: named }), QUIET);
+  assert.deepEqual(server.sent("memory.get"), []);
+  assert.equal(context(await ask(box, { extra: named })), LINE);
+});
+
+test("the pointer hook alone reads no row and prints no line, and the row hook alone prints the line and no pointers", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t, { get: row() });
+  const box = sandbox(t, server);
+  assert.equal(context(await ask(box, { script: "loom-prompt-pack" })), BLOCK);
+  assert.deepEqual(server.sent("memory.get"), []);
+  assert.equal(context(await ask(box, { script: "loom-prompt-rows" })), LINE);
+  assert.equal(server.sent("memory.get").length, 1);
+  assert.equal(server.sent("code.search").length, 1);
+});
+
+test("a bug report's context is the pointer block, then the cost line, then the command conventions lines, then the recall", {
+  skip: WINDOWS,
+}, async (t) => {
+  // What the memory recall answers the prompt with: one record.
+  const pack = {
+    section_meta: { memories: { abstain: false, retrieval_confidence: 0.8 } },
+    blocks: [
+      { section: "memories", label: "recall.memories", rendered: "- use the unit suite", citations: ["memory:n/k"] },
+    ],
+  };
+  const pairs = [
+    { program: "mypy", flag: "--no-incremental", converged: 4, first: 1, ran: 9 },
+    { program: "ruff", flag: "--preview", converged: 3, first: 0, ran: 5 },
+  ];
+  const conventions = { ...WIRE.responses["memory.get"], value: flagsClaim(REPO, pairs) };
+  const server = await loom(t, { get: (body) => (body.memory_key === KEY ? row() : conventions), pack });
+  const box = sandbox(t, server);
+  const lines = `${LINE}\n${pairs.map(renderFlag).join("\n")}`;
+  const r = await ask(box);
+  assert.deepEqual({ code: r.code, stderr: r.stderr }, { code: 0, stderr: "" });
+  // One answer, the bytes the pointer hook and the row hook each print, joined by a line end.
+  assert.equal(r.stdout, `${JSON.stringify(packPayload(`${BLOCK}\n${lines}`))}\n`);
+  // The two reads are sent together: either may arrive first.
+  assert.deepEqual(
+    server.requests
+      .filter((q) => q.op === "memory.get")
+      .map((q) => q.body.memory_key)
+      .sort(),
+    [KEY, flagsKey({ repo: { id: REPO } })].sort(),
+  );
+  // With the pointers off the same lines come alone, from the session's state.
+  assert.equal(context(await ask(box, { extra: { LOOM_PROMPT_PACK: "off" } })), lines);
+  assert.equal(server.requests.filter((q) => q.op === "memory.get").length, 2);
+  // The recall's block follows the lines.
+  const recalled = context(await ask(box, { extra: { LOOM_PROMPT_RECALL: "on" } }));
+  assert.ok(recalled.startsWith(`${BLOCK}\n${lines}\n`), recalled);
+  assert.match(recalled.slice(`${BLOCK}\n${lines}\n`.length), /use the unit suite/);
 });

@@ -8389,6 +8389,9 @@ export interface MemoryListInput {
   include_superseded?: boolean;
   include_proposed?: boolean;
   as_of?: string | null;
+  known_as_of?: string | null;
+  stated_dates_only?: boolean;
+  cursor?: string | null;
   tags?: string[];
   tags_every?: boolean;
   contains?: string | null;
@@ -8399,6 +8402,16 @@ export interface MemoryListInput {
 }
 
 export interface MemoryListEntry {
+  verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
+  recorded_at?: string | null;
+  valid_from?: string | null;
+  valid_basis?: "stated" | "anchor" | "first_write" | null;
+  since?: "current" | "changed" | "deleted" | null;
+  superseded_at?: string | null;
+  status_dated?: boolean | null;
+  redacted_at?: string | null;
+  redaction_reason?: string | null;
+  withheld?: "refused" | null;
   memory_key: string;
   memory_type: string;
   confidence: number;
@@ -8427,6 +8440,9 @@ export interface MemoryListEntry {
   content_sha256?: string;
   char_limit?: number | null;
   sensitivity?: string;
+  actor?: string;
+  source_class?: string;
+  valid_to?: string | null;
 }
 
 export interface MemoryListOutput {
@@ -8439,6 +8455,8 @@ export interface MemoryListOutput {
   unchanged?: boolean;
   hidden?: number;
   hidden_hint?: string;
+  coverage?: Coverage | null;
+  next_cursor?: string | null;
 }
 
 export interface MemoryLockInput {
@@ -14322,7 +14340,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.keys", group: "memory", method: "keys", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "memory.lineage", group: "memory", method: "lineage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "memory.link", group: "memory", method: "link", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 60, audit: true, readOnly: false },
-  { name: "memory.list", group: "memory", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
+  { name: "memory.list", group: "memory", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.lock", group: "memory", method: "lock", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
   { name: "memory.move", group: "memory", method: "move", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.outcome", group: "memory", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },

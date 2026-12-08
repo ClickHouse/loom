@@ -6291,6 +6291,13 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
         ),
         "coverage",
     ),
+    "memory.list": (
+        (
+            "known_as_of",
+            "as_of",
+        ),
+        "coverage",
+    ),
 }
 
 
@@ -18242,6 +18249,9 @@ class MemoryListInput(TypedDict, total=False):
     include_superseded: NotRequired[bool]
     include_proposed: NotRequired[bool]
     as_of: NotRequired[Optional[str]]
+    known_as_of: NotRequired[Optional[str]]
+    stated_dates_only: NotRequired[bool]
+    cursor: NotRequired[Optional[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
     contains: NotRequired[Optional[str]]
@@ -18274,6 +18284,9 @@ class MemoryListBody(TypedDict, total=False):
     include_superseded: NotRequired[bool]
     include_proposed: NotRequired[bool]
     as_of: NotRequired[Optional[str]]
+    known_as_of: NotRequired[Optional[str]]
+    stated_dates_only: NotRequired[bool]
+    cursor: NotRequired[Optional[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
     contains: NotRequired[Optional[str]]
@@ -18293,9 +18306,33 @@ class MemoryListOutput(TypedDict, total=False):
     unchanged: NotRequired[bool]
     hidden: NotRequired[int]
     hidden_hint: NotRequired[str]
+    coverage: NotRequired[Optional["Coverage"]]
+    next_cursor: NotRequired[Optional[str]]
 
 
 class MemoryListEntry(TypedDict, total=False):
+    verdict: NotRequired[
+        Optional[
+            Literal[
+                "value",
+                "no_recorded_assertion",
+                "not_retained",
+                "withdrawn",
+                "ended",
+                "redacted",
+                "pending",
+            ]
+        ]
+    ]
+    recorded_at: NotRequired[Optional[str]]
+    valid_from: NotRequired[Optional[str]]
+    valid_basis: NotRequired[Optional[Literal["stated", "anchor", "first_write"]]]
+    since: NotRequired[Optional[Literal["current", "changed", "deleted"]]]
+    superseded_at: NotRequired[Optional[str]]
+    status_dated: NotRequired[Optional[bool]]
+    redacted_at: NotRequired[Optional[str]]
+    redaction_reason: NotRequired[Optional[str]]
+    withheld: NotRequired[Optional[Literal["refused"]]]
     memory_key: Required[str]
     memory_type: Required[str]
     confidence: Required[float]
@@ -18324,6 +18361,9 @@ class MemoryListEntry(TypedDict, total=False):
     content_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     sensitivity: NotRequired[str]
+    actor: NotRequired[str]
+    source_class: NotRequired[str]
+    valid_to: NotRequired[Optional[str]]
 
 
 class MemoryLockInput(TypedDict, total=False):
