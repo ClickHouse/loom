@@ -255,9 +255,9 @@ An erasure that failed stays unfinished, so a list over such a run keeps this co
 the erasure completes.
 
 A list that lists few of the keys it judges reads the scope in pages of at most 1,000
-judged keys, and each page names the scope after its cursor twice. With `as_of` before
-the first write of every key, so that no key applies, each page is empty with a cursor
-until the last:
+judged keys, and each page names the scope after its cursor twice (once with
+`limit: 1000`). With `as_of` before the first write of every key, so that no key applies,
+each page is empty with a cursor until the last:
 
 | Keys    | Pages | First page: statements | Rows read | Statement time | Request | Page, median | The whole list |
 | ------- | ----- | ---------------------- | --------- | -------------- | ------- | ------------ | -------------- |

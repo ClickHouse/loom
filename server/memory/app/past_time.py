@@ -851,13 +851,17 @@ class PastPage:
     # The keys the page lists, in key order: `limit` of them while more follow, or
     # fewer when the page ended at the keys it may judge without listing.
     listed: tuple[KeyId, ...]
-    # A key the list would list follows the last one listed, or a key the page did not
-    # judge follows the last one it may judge without listing.
-    more: bool
     history: HistoryStart
     window: Window | None
-    # With `more`, the last key the page covers, which the next page continues after.
+    # The last key the page covers, which the next page continues after, when a key the
+    # list would list follows the last one listed, or a key the page did not judge
+    # follows the last one it may judge without listing. None when the list ended.
     position: KeyId | None
+
+    @property
+    def more(self) -> bool:
+        """Another page follows this one."""
+        return self.position is not None
 
     def coverage(self, instants: Instants, namespace: str) -> Coverage:
         """What the page covers: its counts are of the entries listed and of the keys
@@ -1063,7 +1067,7 @@ async def read_scope(
             held += 1
             if passed >= _UNLISTED_KEYS_MAX:
                 # A key the scope holds follows the last one the page may leave out.
-                return PastPage(covered | beyond, tuple(listed), True, history, first.window, last)
+                return PastPage(covered | beyond, tuple(listed), history, first.window, last)
             if not lists(answer):
                 passed, last = passed + 1, key
                 if answer.gaps or answer.decision.date_not_stated:
@@ -1072,7 +1076,7 @@ async def read_scope(
                     beyond[key] = replace(answer, decision=replace(answer.decision, row=None))
                 continue
             if len(listed) == limit:
-                return PastPage(covered, tuple(listed), True, history, first.window, listed[-1])
+                return PastPage(covered, tuple(listed), history, first.window, listed[-1])
             covered |= beyond
             beyond = {}
             covered[key] = answer
@@ -1093,7 +1097,7 @@ async def read_scope(
             max(room, fenced * _FURTHER_READ_GROWTH),
             _READ_KEYS_MAX,
         )
-    return PastPage(covered | beyond, tuple(listed), False, history, first.window, None)
+    return PastPage(covered | beyond, tuple(listed), history, first.window, None)
 
 
 @dataclass(frozen=True, slots=True)

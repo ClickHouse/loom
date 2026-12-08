@@ -1640,10 +1640,11 @@ async def test_a_page_walks_versions_without_text_and_reads_it_for_the_ones_it_s
 def _stub_scope(
     monkeypatch: pytest.MonkeyPatch, held: dict[Any, str], at: Instants = INSTANTS
 ) -> SimpleNamespace:
-    """A scope of `held` keys, each `live`, `dropped` (its head is gone, so the head
-    check drops it) or `behind` (its head is above its history, so it is left out and
-    counted as `pending`), written just before `at`. Returns what the page's statements
-    took: `named`, the keys each naming statement asked for; `fences`, the start and
+    """A scope of `held` keys, each `live`, `differs` (live, with rows of its head
+    version that differ in state, so it is counted as `below_precision`), `dropped` (its
+    head is gone, so the head check drops it) or `behind` (its head is above its
+    history, so it is left out and counted as `pending`), written just before `at`.
+    Returns what the page's statements took: `named`, the keys each naming statement asked for; `fences`, the start and
     margin each bound; `judged`, the keys whose heads each read took; and `walked`,
     the keys whose versions each read took."""
     _stub(monkeypatch, "none")
@@ -1654,7 +1655,10 @@ def _stub_scope(
         sent.named.append(limit)
         sent.fences.append((kw["since_s"], kw["margin_s"]))
         later = [key for key in sorted(held) if after is None or key > after]
-        return [past_time.store.ReducedKey(key, version, False) for key in later[:limit]]
+        return [
+            past_time.store.ReducedKey(key, version, held[key] == "differs")
+            for key in later[:limit]
+        ]
 
     async def _versions(_o: str, _n: str, ids: Any, *_a: Any, **_k: Any) -> Any:
         assert not [key for key in ids if held[key] == "dropped"], "a dropped key was walked"
@@ -1666,7 +1670,7 @@ def _stub_scope(
 
     async def _bounds_and_heads(_o: str, _n: str, ids: Any, *_a: Any, **_k: Any) -> Any:
         sent.judged.append(len(ids))
-        above = {"live": 0, "behind": 5}
+        above = {"live": 0, "differs": 0, "behind": 5}
         heads = {key: _head(version + above[held[key]]) for key in ids if held[key] != "dropped"}
         return {key: _bounds(version) for key in ids}, heads, None
 
@@ -1691,7 +1695,6 @@ async def _pages(limit: int) -> list[tuple[list[str], bool, list[tuple[str, int 
         gaps = [(g.reason, g.count) for g in page.coverage(INSTANTS, "ns").gaps]
         out.append(([key[3] for key in page.listed], page.more, gaps))
         if not page.more:
-            assert page.position is None
             return out
         after = page.position
     raise AssertionError("the list never ended")
@@ -1815,7 +1818,9 @@ async def test_a_dropped_key_does_not_move_where_a_bounded_page_ends(
     holds dropped keys are the pages of the same scope without them: a dropped key
     counts toward no bound, and one that follows the last key a page may judge leaves
     no cursor. The keys are dropped by the head check and, in a second scope, by the
-    fence after their versions are read."""
+    fence after their versions are read: there each key is under its own user, in the
+    order of the names, so a key of a user under erasure sits where the head check
+    dropped it."""
     monkeypatch.setattr(past_time, "_UNLISTED_KEYS_MAX", 1)
     live = {_key(name): "live" for name in ("abd", "abf", "abg", "abh")}
     live |= {_key("abda"): "behind", _key("abi"): "behind", _key("abj"): "behind"}
@@ -1826,10 +1831,14 @@ async def test_a_dropped_key_does_not_move_where_a_bounded_page_ends(
     assert [] in [keys for keys, _, _ in without]
     _stub_scope(monkeypatch, live | {_key(name): "dropped" for name in dropped})
     assert await _pages(limit) == without
-    _stub_scope(monkeypatch, live | {("a", "Bob", "-", name): "live" for name in dropped})
+    names = sorted([key[3] for key in live] + dropped)
+    user = {name: f"U{n:02d}" for n, name in enumerate(names)}
+    fenced = {("a", user[key[3]], "-", key[3]): state for key, state in live.items()}
+    _stub_scope(monkeypatch, fenced | {("a", user[name], "-", name): "live" for name in dropped})
 
     async def _ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
-        return [("user_id", "bob")], [[] for _ in probes]
+        # The erasure names each user in another case than the rows hold.
+        return [("user_id", user[name].lower()) for name in dropped], [[] for _ in probes]
 
     monkeypatch.setattr(past_time.store, "ledger_and_sizes", _ledger)
     assert await _pages(limit) == without
@@ -1866,9 +1875,12 @@ async def test_a_page_holds_no_row_of_a_key_it_does_not_list(
     its text is read. Over a scope of 900 found keys that the filter turns down, the
     page keeps none of their answers, and of a key it counts and does not list it keeps
     the answer with no row: a page that kept each would hold the text of every key it
-    judged until the response."""
+    judged until the response. A key whose head's rows differ is found with its text,
+    turned down by the filter and counted, so its answer is one that had a row."""
     held = {_key(f"a{n:04d}"): "live" for n in range(900)}
     held |= {_key(f"b{n:04d}"): "behind" for n in range(50)}
+    differing = [_key(f"b{n:04d}") for n in range(50, 53)]
+    held |= dict.fromkeys(differing, "differs")
     held |= {_key("c"): "live"}
     _stub_scope(monkeypatch, held)
 
@@ -1878,8 +1890,14 @@ async def test_a_page_holds_no_row_of_a_key_it_does_not_list(
     page = await _page(limit=1, lists=_named_c)
     assert (page.listed, page.more) == ((_key("c"),), False)
     unlisted = [answer for key, answer in page.answers.items() if key not in page.listed]
-    assert len(unlisted) == 50 and not [answer for answer in unlisted if answer.row is not None]
-    assert [(g.reason, g.count) for g in page.coverage(INSTANTS, "ns").gaps] == [("pending", 50)]
+    assert len(unlisted) == 53 and not [answer for answer in unlisted if answer.row is not None]
+    for key in differing:
+        answer = page.answers[key]
+        assert (answer.verdict, answer.row, answer.gaps) == ("value", None, {"below_precision"})
+    assert [(g.reason, g.count) for g in page.coverage(INSTANTS, "ns").gaps] == [
+        ("pending", 50),
+        ("below_precision", 3),
+    ]
 
 
 async def test_a_fence_over_the_namespace_ends_the_page_at_its_first_read(

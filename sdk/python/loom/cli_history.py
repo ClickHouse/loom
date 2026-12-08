@@ -27,11 +27,12 @@ version its times and its text. `--json` prints the operation's answer instead.
 `memory.list`: one line an entry (the key, when its version was recorded, what happened
 to the key since, the start of its text) and the coverage sentence last. The default
 lists the keys under no user and no session; `--user-id '*'` and `--session-id '*'`
-list every user's and every session's. A page holds `--limit` keys; when more follow,
-the line before the coverage sentence gives the `--cursor` of the next page, which is
-sent with the same times and filters. `--all` follows the cursor to the end: every
-page reads the record time of the first, and each is printed as it arrives, so a page
-the server refuses leaves those before it printed and the cursor to resume from.
+list every user's and every session's. A page holds up to `--limit` keys; while the
+list has not ended, the line before the coverage sentence gives the `--cursor` of the
+next page, which is sent with the same times and filters. `--all` follows the cursor to
+the end: every page reads the record time of the first, and each is printed as it
+arrives, so a page the server refuses leaves those before it printed and the cursor to
+resume from.
 `--json` prints each page's answer on one line.
 
 Exit 0 when the server answered for the time asked, whatever the verdict. Exit 1 when
