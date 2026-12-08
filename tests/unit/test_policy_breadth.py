@@ -205,7 +205,8 @@ def test_the_denominator_is_read_once_per_ttl_and_the_verdict_holds(clock):
     assert len(ch.counts) == 1 and len(ch.calls) == 3
     assert out[-1].value == {"distinct_keys": 120, "namespace_rows": 1500, "fraction": 0.08}
     sql, params = ch.counts[0]
-    assert "tombstoned_at IS NULL" in sql and params == {"org": "acme", "ns": "shop"}
+    assert "FINAL" in sql and "tombstoned_at IS NULL" in sql
+    assert params == {"org": "acme", "ns": "shop"}
     clock.advance(29)
     asyncio.run(pol._eval_leaf(_FRACTION, _ctx(), ch, out))
     assert len(ch.counts) == 1
