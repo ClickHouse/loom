@@ -1,11 +1,10 @@
 """MCP transport — caller identity / provenance resolution.
 
-Leaf module: client-name slugification, the session→agent cache, whether a call's
-org is filled with the caller's (`fills_caller_org`, read by the defaults fill, the
-pre-dispatch screen and the cell pre-check alike) and the org it then acts in
-(`acting_org`, read by the screen and the pre-check), and the caller's default
-workspace (its namespace from `server.identity.app.caller_home`, which the token mint
-also asks for its `saves_to`).
+Leaf module: client-name slugification, the session→agent cache, the org a call acts
+in (`acting_org`, read by the defaults fill, the pre-dispatch screen and the cell
+pre-check alike, and `fills_caller_org`, whether that org is filled in, which the fill
+also reads), and the caller's default workspace (its namespace from
+`server.identity.app.caller_home`, which the token mint also asks for its `saves_to`).
 No imports back into ``server.transport.mcp``; constants come from ``mcp_config``.
 """
 
@@ -115,16 +114,11 @@ _DEFAULT_NOTE: ContextVar[str] = ContextVar("loom_default_namespace_note", defau
 
 
 def fills_caller_org(op: Operation, auth: Any) -> bool:
-    """Whether a call of `op` naming no org gets the caller's (`mcp_call`'s defaults fill):
-    every op that takes an org but code.* and a tracker op whose org is optional, which
-    act in their plane's org (`gates.org_for_op`), as over HTTP. A tracker op gets the
-    caller's where its org is required (`tracker.source.*`, `tracker.contract`: MCP hides
-    `org` from the schema, `mcp_schemas._HIDDEN_IDENTITY_PROPS`, so the call cannot name
-    one), and a token's call where the deployment sets no tracker or code org
-    (`plane_org_for`): the gate would read only the token's own org, which an org-wide
-    token does not have. A call with no token (a single-user server) leaves an optional
-    org to the plane, as HTTP's `gates.with_single_user_identity` does, and its required
-    org is filled with the tracker plane's where one is set (`mcp_call`'s fill)."""
+    """Whether a call of `op` naming no org has one filled in (`acting_org`): every op that
+    takes an org but code.* and a tracker op whose org is optional, which act in their
+    plane's org, as over HTTP. A tracker op is filled where its org is required (MCP hides
+    `org`, so the call cannot name one) and on a token's call where no tracker or code org
+    is set (`plane_org_for`), as an org-wide token has no org of its own for the gate."""
     org = op.input_model.model_fields.get("org")
     if org is None or op.name.startswith("code."):
         return False
@@ -134,11 +128,13 @@ def fills_caller_org(op: Operation, auth: Any) -> bool:
 
 
 def acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
-    """The org a call acts in: the one it names, else the caller's where the defaults fill
-    it in (`fills_caller_org`), else the op gate's (a plane's own org, the token's own)."""
+    """The org a call acts in: the one it names; else, where `fills_caller_org`, the
+    caller's, or with no token the plane's where one is set (tracker sources live in the
+    tracker org); else the op gate's (a plane's own org, the token's own)."""
     named_org = present(arguments.get("org"))
-    if not named_org and fills_caller_org(op, auth) and (filled := caller_org(auth)):
-        return filled
+    if not named_org and fills_caller_org(op, auth):
+        if filled := (auth is None and plane_org_for(op.name)) or caller_org(auth):
+            return filled
     return gates.resolve_org(op, named_org, auth)
 
 

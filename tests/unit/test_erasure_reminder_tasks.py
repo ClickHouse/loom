@@ -182,8 +182,9 @@ def test_the_census_counts_what_the_step_deletes() -> None:
         "tasks.delete",
         "tasks.reminder_delete",
     )
-    # One step of the user saga, after the scrub of the assignments a reminder is written
-    # from; the namespace saga has none, since `tasks.delete` takes every task there.
+    # One step of the user saga, after the stewardship scrub, which reads the user's
+    # spellings too; the namespace saga has none, since `tasks.delete` takes every task
+    # there.
     user = [name for name, _ in saga_steps.USER_STEPS]
     assert user.count("tasks.reminder_delete") == 1
     assert user.index("tasks.reminder_delete") > user.index("stewardship.scrub")
