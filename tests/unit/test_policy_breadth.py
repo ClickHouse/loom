@@ -361,8 +361,9 @@ def test_a_recount_serves_the_count_in_hand_under_two_ttls(clock):
     class _Slow(_Counted):
         async def query_one(self, sql, params=None):
             self.counts.append((sql, params))
-            if len(self.counts) > 1:
+            if len(self.counts) == 2:
                 counting.set()
+                clock.advance(20)  # the recount takes 20 s
                 await released.wait()
             return {"n": self.total}
 
@@ -379,9 +380,13 @@ def test_a_recount_serves_the_count_in_hand_under_two_ttls(clock):
         released.set()
         await asyncio.wait(list(pol._count_tasks.values()))
         assert await pol._eval_leaf(_FRACTION, _ctx(), ch, out) is False  # 120 / 3000
+        clock.advance(15)  # 35 s after the recount started, 15 s after it ended
+        assert await pol._eval_leaf(_FRACTION, _ctx(), ch, out) is False
+        await asyncio.wait(list(pol._count_tasks.values()))
+        assert len(ch.counts) == 3  # the count is aged from its start
         clock.advance(60)  # two TTLs: the next call waits for its recount
         ch.total = 1500
         assert await pol._eval_leaf(_FRACTION, _ctx(), ch, out) is True
 
     asyncio.run(calls())
-    assert len(ch.counts) == 3
+    assert len(ch.counts) == 4

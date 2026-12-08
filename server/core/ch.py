@@ -100,12 +100,10 @@ def query_tag(tag: str) -> Iterator[None]:
         query_tag_var.reset(token)
 
 
-# The ClickHouse `quota_key` of the verified caller, `<org>:<subject>`, so a
-# server quota keyed by it gives each tenant its own bucket, or `<org>:` for a
-# read the org's callers share. Built only by `server.auth.context.quota_key_for`
-# (from the verified token; '' with auth off) and `org_quota_key` (from the org the
-# read is scoped to); every query of the request carries it, and so does the ledger
-# work the MCP transport detaches for it (`mcp_runs`).
+# The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified
+# caller (`server.auth.context.quota_key_for`, '' with auth off), `<org>:` for a read
+# the org's callers share (`org_quota_key`). Never taken from a request body; the
+# ledger work the MCP transport detaches (`mcp_runs`) keeps its request's key.
 quota_key_var: ContextVar[str] = ContextVar("ch_quota_key", default="")
 
 

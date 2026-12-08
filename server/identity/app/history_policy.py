@@ -264,7 +264,7 @@ def _count_done(key: tuple[str, str], started: float, task: asyncio.Task[int]) -
     _count_tasks.pop(key, None)
     if task.cancelled():  # only at shutdown
         return
-    e = task.exception()  # also retrieves a failure that every waiter left behind
+    e = task.exception()  # retrieved here even when no caller waited for it
     if e is not None:
         log.warning("policy live-row count of %s/%s failed: %s", key[0], key[1], e)
         return
