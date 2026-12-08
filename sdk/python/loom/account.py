@@ -68,7 +68,9 @@ class AccountClient:
         return await self._post("/v1/me/service_accounts.revoke", {"name": name})
 
     async def set_default_namespace(self, namespace: str) -> dict[str, Any]:
-        """The namespace MCP sessions use when a call names none."""
+        """Save the namespace your calls that name none use (MCP sessions, `loom login`,
+        a `*` token). It is stored as given and steers them only while a live claim of
+        the calling token or a live grant of yours names it."""
         return await self._post("/v1/me/set-default-namespace", {"namespace": namespace})
 
     async def sharing_summary(self) -> dict[str, Any]:

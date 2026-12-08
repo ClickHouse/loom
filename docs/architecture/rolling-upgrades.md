@@ -2294,15 +2294,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      mixed-version gate checks what each build answers to a list with `known_as_of`
      and with `as_of`.
 
-130. **A saved pick no live claim or grant names** (`loom.user_state`; no migration): N
-     passes over a person's saved pick, for a token with no creator, unless a live
-     claim of the token or a live grant of the person names it
-     (`caller_home._saved_pick`). N-1 takes any pick the gate admits, platform reach
-     included, so while both builds serve, a platform admin's call that names no
-     namespace lands in such a pick on an N-1 replica and where it would with no pick
-     saved on N. Nothing is written differently, so a rollback leaves nothing to repair,
-     and on N-1 the pick steers again. `tests/unit/test_mcp_default_namespace.py`
-     checks N's side; the mixed-version gate does not check this rule.
+130. **A default only the person's own claims and grants decide** (`loom.user_state`;
+     no migration): for a token with no creator, N passes over a saved pick that no
+     live claim of the token or live grant of the person names
+     (`caller_home._saved_pick`), and a claim whose grant was revoked; for one with
+     the platform admin role it asks each candidate the person's own authority too,
+     so platform reach decides no step (`caller_home._gate_view`). N-1 takes what the
+     gate admits. While both builds serve, the same call that names no namespace can
+     land in different namespaces on N-1 and N for:
+     - a platform admin's pick of a namespace they hold no grant on, or whose grant
+       was revoked, and a namespace where they hold only a viewer grant, which N-1
+       defaults their writes to and N only their reads;
+     - a member's non-delegated `*` token whose pick only the `*` reaches;
+     - a pick reached only through a collection shared with a group, with everyone,
+       or on a parent collection.
+
+     Nothing is written differently, so a rollback leaves nothing to repair, and on
+     N-1 these defaults come back. `tests/unit/test_mcp_default_namespace.py` and
+     `tests/unit/test_default_namespace_gate_property.py` check N's side; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

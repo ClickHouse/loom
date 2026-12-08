@@ -1261,7 +1261,9 @@ routes serve the dashboard; they are not an integration surface.
   saved. The saved default steers those calls only while a live claim of the token or an
   active grant of the person names it: a pick whose grant was revoked since, or one that
   only platform reach opens, is passed over, and the call lands where it would with no
-  pick saved.
+  pick saved. A claim of the token whose grant was revoked is passed over the same way.
+  Platform reach decides no step of a platform admin's default: their calls land where a
+  grant of theirs or a claim of the token lets them write, else where one lets them read.
 - A platform admin's pick of a namespace no live claim or active grant names is saved in
   this browser only. The server-side default, which steers the person's agent calls that
   name no namespace, keeps the last pick saved there. A fresh `namespace.list_mine`, read

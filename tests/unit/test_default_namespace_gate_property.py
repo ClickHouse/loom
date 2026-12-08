@@ -12,11 +12,19 @@ the default an unaddressed call lands in is the first candidate
 else "" when it may read none of them. The candidates, in order: a delegated
 token's claim named before `*` (where it was made to save), the saved pick and
 the claims (the home's own first), then the home's live grants ranked and the
-fallback (the personal namespace, or a delegated token's
-reach). The saved pick of a token with no creator is a candidate only while a
-live claim or a live grant names it, whatever else the gate admits it by. With
-no default, the readable list is exactly the named claims the gate lets it
-read. Both sides run against the same fakes."""
+fallback (the personal namespace, or a delegated token's reach).
+
+For a token with no creator, what is the person's own comes from the world, not
+from the gate: a claim is live unless its subject's grant row there has gone; a
+role of their own is the subject's live grant, else the live grant of the
+creator a service account reads through, or admin on the personal namespace
+being given to them. Its saved pick is a candidate only while a live claim or a
+role of their own names it, and only its live claims are candidates. With the
+platform admin role, the gate's yes counts only where that own reach covers the
+role too: a role of their own at it, or a claim with no grant row of its subject
+there that covers it, at a role the token holds itself. With no default, the
+readable list is exactly the named claims the gate lets it read. Both sides run
+against the same fakes."""
 
 from __future__ import annotations
 
@@ -287,13 +295,62 @@ def _claims(token: AuthInfo) -> list[str]:
     return list(dict.fromkeys(ns for ns in token.namespaces if ns != "*"))
 
 
+_RANK = {Role.VIEWER: 1, Role.WRITER: 2}
+
+
+def _person_role(token: AuthInfo, namespace: str) -> int:
+    """The rank of the role the person behind a token with no creator holds on
+    `namespace` of their own: the subject's live grant, else the live grant of the
+    creator it reads through; 0 for none. Platform reach is no role of theirs."""
+    own = _rank(token.subject, namespace) or 0
+    if not own and token.subject == BOT and WORLD.inherits:
+        own = _rank(PERSON, namespace) or 0
+    return own
+
+
+def _live_claims(token: AuthInfo) -> list[str]:
+    """The token's claims of ORG; for a token with no creator, those the person still
+    holds: no grant row of its subject there that has gone, or a role of their own
+    there (the creator's grant a service account reads through, the personal
+    namespace being given to them)."""
+    return [
+        ns
+        for ns in _claims(token)
+        if token.creator
+        or _rank(token.subject, ns) != 0
+        or _person_role(token, ns)
+        or ns == _provisioned(token)
+    ]
+
+
+def _own_reach(token: AuthInfo, namespace: str, role: Role) -> bool:
+    """For a token with the platform admin role and no creator, whether the person's
+    own authority reaches `namespace` at `role`: a role of their own there at `role`
+    or above, or a claim covering it (a write within its write set) with no grant
+    row of its subject there, at a role the token holds itself. True for any other
+    token, which nothing but its claims and grants admits."""
+    if token.creator or not token.has_role(Role.PLATFORM_ADMIN):
+        return True
+    if _person_role(token, namespace) >= _RANK[role]:
+        return True
+    covers = token.can_write if role >= Role.WRITER else token.can_access
+    if not covers(ORG, namespace):
+        return False
+    if namespace in _claims(token) and _rank(token.subject, namespace) is not None:
+        return False  # capped at a grant, which `_person_role` has judged
+    if token.ns_roles:
+        scoped = token.effective_role(ORG, namespace)
+        return scoped is not None and scoped >= role
+    return token.has_role(role)
+
+
 def _candidates(token: AuthInfo) -> tuple[list[str], list[str]]:
     """The names a default may come from, in order, as two passes: (the
     minted home, the saved pick and the claims, the ranked grants and the fallback)."""
     from server.identity.app.caller_home import is_memory_home
 
     home = token.creator or token.subject
-    named = _claims(token)
+    named = _live_claims(token)
     subjects = [home]
     if not token.creator and token.subject == BOT and WORLD.inherits:
         subjects.append(PERSON)
@@ -303,9 +360,10 @@ def _candidates(token: AuthInfo) -> tuple[list[str], list[str]]:
         fallback = named + (reach if "*" in token.namespaces else [])
     else:
         fallback = [_provisioned(token) or derive_personal_slug(token.subject)]
-    saved = WORLD.saved if home == PERSON else ""
-    if saved and not token.creator and not _own(token, subjects, saved):
-        saved = ""
+    # What is the person's own: live claims, a role of their own, the personal namespace
+    # being given to them (the gate counts it as an admin grant).
+    own = {*named, *(ns for ns in NAMESPACES if _person_role(token, ns)), _provisioned(token)}
+    saved = WORLD.saved if home == PERSON and (token.creator or WORLD.saved in own) else ""
     star_home = "*" in token.namespaces and token.namespaces[0] != "*"
     # The home a delegated `*` token was minted with is read off its claim as sent.
     minted = token.namespaces[0] if token.creator and star_home else ""
@@ -318,16 +376,9 @@ def _candidates(token: AuthInfo) -> tuple[list[str], list[str]]:
     return _memory(early), _memory(late)
 
 
-def _own(token: AuthInfo, subjects: list[str], namespace: str) -> bool:
-    """Whether a live claim of the token names `namespace` (no grant row of its subject
-    there has gone) or a live grant of `subjects` does."""
-    claimed = namespace in _claims(token) and _rank(token.subject, namespace) != 0
-    return claimed or any((_rank(s, namespace) or 0) > 0 for s in subjects)
-
-
 async def _first(token: AuthInfo, names: list[str], role: Role) -> str:
     for ns in names:
-        if await _admits(token, role, ns):
+        if _own_reach(token, ns, role) and await _admits(token, role, ns):
             return ns
     return ""
 

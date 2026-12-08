@@ -810,13 +810,17 @@ def test_the_primer_names_the_other_org_limit_only_to_a_caller_that_may_act_ther
     assert [note in line for line in lines] == [crosses] * 4
 
 
-def _grants(monkeypatch: pytest.MonkeyPatch, ranks: dict[str, int]) -> None:
-    """Every subject's grant map is `ranks` (0: a grant no longer live), and nobody is
-    given a personal namespace before the gate."""
+def _grants(
+    monkeypatch: pytest.MonkeyPatch,
+    ranks: dict[str, int],
+    others: dict[str, dict[str, int]] | None = None,
+) -> None:
+    """A subject's grant map is `others[subject]`, else `ranks` (0: a grant no longer
+    live), and nobody is given a personal namespace before the gate."""
     from server.core import grant_cache
 
     async def _read(org: str, subject: str) -> grant_cache.GrantMap:
-        return grant_cache.GrantMap(ranks=dict(ranks))
+        return grant_cache.GrantMap(ranks=dict((others or {}).get(subject, ranks)))
 
     async def _unprovisioned(*_a: Any, **_k: Any) -> str:
         return ""
@@ -839,6 +843,11 @@ def _member() -> AuthInfo:
         # The grant the pick was made under is revoked.
         ("platform_admin", ("alice",), {"team": 0}, "alice"),
         ("member", ("alice",), {"team": 0}, "alice"),
+        # A claim whose grant was revoked is no candidate either.
+        ("platform_admin", ("team", "alice"), {"team": 0}, "alice"),
+        # A viewer grant makes the pick theirs to read, not where they write.
+        ("platform_admin", ("alice",), {"team": 1}, "alice"),
+        ("member", ("alice",), {"team": 1}, "alice"),
         # A live grant or a live claim names it: the pick stands.
         ("member", ("alice",), {"team": 2}, "team"),
         ("platform_admin", ("alice",), {"team": 2}, "team"),
@@ -864,23 +873,113 @@ def test_a_saved_pick_is_the_default_only_while_a_live_claim_or_grant_names_it(
     assert asyncio.run(home.default_namespace(token, "o")) == default
 
 
-def test_a_default_the_registry_could_not_check_is_a_retry_never_another_namespace(
+def test_a_platform_admin_lands_where_a_member_with_the_same_claims_and_grants_does(
     _inputs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A platform admin's saved pick where they hold a viewer grant is checked at writer
-    against the repository registry, as only platform authority lets them write there.
-    With the registry unreadable the default is a 503 to retry, never the next candidate
-    (the claim's `alice`), where writes would land."""
-    from server.code.app.index import repo_registry
+    """No claim it may write (`secret` is restricted, with a viewer grant), a viewer
+    grant on `team` and an ungranted pick `x`: platform reach would let a platform admin
+    write `team` at the ranked-grants step, ahead of `secret`, which it may only read.
+    Its default is the one a member's token with the same claims and grants gets."""
+    import dataclasses
 
-    _grants(monkeypatch, {"team": 1})
+    import server.identity.app.namespace_classification as nc
+
+    async def _restricted(org: str) -> frozenset[str]:
+        return frozenset({"secret"})
+
+    monkeypatch.setattr(nc, "restricted_set", _restricted)
+    _grants(monkeypatch, {"secret": 1, "team": 1})
+    _inputs["kinds"].update(dict.fromkeys(("secret", "team", "x"), "memory"))
+    _inputs["saved"] = "x"
+    _inputs["rows"] = ["secret", "team"]
+    admin = dataclasses.replace(_platform_admin(), namespaces=("secret",))
+    member = dataclasses.replace(admin, roles=(Role.WRITER,))
+    defaults = [asyncio.run(home.default_namespace(t, "o")) for t in (admin, member)]
+    assert defaults == ["secret", "secret"]
+
+
+@pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])
+@pytest.mark.parametrize(("creator_rank", "default"), [(2, "team"), (0, "ci")])
+def test_a_service_account_keeps_a_pick_its_creator_holds_a_grant_on(
+    _inputs, monkeypatch: pytest.MonkeyPatch, role: Role, creator_rank: int, default: str
+) -> None:
+    """A service account that reads through its creator's grants keeps a pick the
+    creator holds a live grant on, and asks whose it is once (the gate's lookup)."""
+    import server.auth.service_accounts as service_accounts
+
+    asked: list[str] = []
+
+    async def _inheriting(org: str, subject: str, **_: Any) -> str | None:
+        asked.append(subject)
+        return "carol" if subject == "sa:ci" else None
+
+    monkeypatch.setattr(service_accounts, "inheriting_creator", _inheriting)
+    _grants(monkeypatch, {}, others={"carol": {"team": creator_rank}})
+    _inputs["kinds"].update({"team": "memory", "ci": "memory"})
+    _inputs["saved"] = "team"
+    token = AuthInfo(
+        subject="sa:ci", org="o", namespaces=("ci",), roles=(role,), is_service_account=True
+    )
+    assert asyncio.run(home.default_namespace(token, "o")) == default
+    assert asked == ["sa:ci"]
+
+
+def test_an_end_users_saved_personal_collection_stays_their_default(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An end user owns their personal collection by its name, with no grant row there."""
+    from server.core.principals import personal_name
+
+    mine = personal_name("o", "user:bob")
+    _grants(monkeypatch, {})
+    _inputs["saved"] = mine
+    token = AuthInfo(
+        subject="user:bob", org="o", namespaces=(), roles=(Role.WRITER,), is_service_account=False
+    )
+    assert asyncio.run(home.default_namespace(token, "o")) == mine
+
+
+def test_a_grant_map_that_cannot_be_read_is_a_retry_never_another_namespace(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing cached and the grants unreadable, whose the pick and the claims are
+    cannot be told: the default is a 503 to retry, never one of them or the next."""
+    from server.core import grant_cache
+
+    async def _down(org: str, subject: str) -> grant_cache.GrantMap:
+        raise OSError("connection reset")
+
+    async def _unprovisioned(*_a: Any, **_k: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(grant_cache, "_read", _down)
+    monkeypatch.setattr(home, "_provisioned", _unprovisioned)
     _inputs["kinds"].update({"team": "memory"})
     _inputs["saved"] = "team"
-    assert asyncio.run(home.default_namespace(_platform_admin(), "o")) == "team"
+    for token in (_platform_admin(), _member()):
+        with pytest.raises(BackendUnavailableError):
+            asyncio.run(home.default_namespace(token, "o"))
+
+
+@pytest.mark.parametrize(("ranks", "default"), [({"team": 2}, "team"), ({"team": 1}, "alice")])
+def test_a_platform_admins_default_never_waits_on_the_repository_registry(
+    _inputs, monkeypatch: pytest.MonkeyPatch, ranks: dict[str, int], default: str
+) -> None:
+    """Platform reach is the gate step that reads the repository registry at writer, and
+    the default never takes a namespace by it, so never asks it: with the registry
+    unreadable the default is what it is with the registry up, not a 503 and not
+    another namespace."""
+    from server.code.app.index import repo_registry
+    from server.core import grant_cache
+
+    _grants(monkeypatch, ranks)
+    _inputs["kinds"].update({"team": "memory"})
+    _inputs["saved"] = "team"
+    assert asyncio.run(home.default_namespace(_platform_admin(), "o")) == default
 
     async def _down(org: str, namespace: str) -> bool:
         raise OSError("connection reset")
 
+    grant_cache.clear()
     monkeypatch.setattr(repo_registry, "registered", _down)
-    with pytest.raises(BackendUnavailableError):
-        asyncio.run(home.default_namespace(_platform_admin(), "o"))
+    assert asyncio.run(home.default_namespace(_platform_admin(), "o")) == default

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth.context import delegated_reach, named_claims, readable_named_claims
 from server.auth.personal_namespace import derive_personal_slug
-from server.auth.sharing import is_collection
+from server.auth.sharing import is_collection, owns_personal
 from server.core.errors import BackendUnavailableError, WrongCellError
 from server.identity.app import caller_defaults
 from server.operations.base import Role
@@ -120,8 +120,9 @@ async def default_and_readable(auth: Any, org: str) -> tuple[str, list[str]]:
     first it lets it READ, else "" (its calls must name a namespace), looking
     at a list token's recorded `saves_to` and its list alone; for any other
     token at the namespace a delegated `*` token was made to save to, the home
-    subject's saved pick in the namespace picker while a live claim or grant names it,
-    then the token's claims, then the home's grants, ranked (`_pick_default`).
+    subject's saved pick in the namespace picker while it is the person's own, then
+    the token's live claims, then the home's grants, ranked (`_pick_default`); for a
+    platform admin, where the person's own authority reaches (`_gate_view`).
 
     Fails closed: a cached grant map ClickHouse cannot read reaches the
     transport as BackendUnavailableError (a retryable 503); any other failure
@@ -139,7 +140,7 @@ async def default_and_readable(auth: Any, org: str) -> tuple[str, list[str]]:
             gate = CachedGate(auth, org, provisioned=await _provisioned(auth, org))
         admits, extra = await _gate_view(auth, org, home, gate)
         named = [] if auth is None else named_claims(auth, org)
-        default = await _pick_default(auth, org, home, named, admits, extra)
+        default = await _pick_default(auth, org, home, named, admits, extra, gate)
         return default, [] if default else await readable_named_claims(auth, org, gate)
     except BackendUnavailableError:
         raise
@@ -153,21 +154,32 @@ async def default_and_readable(auth: Any, org: str) -> tuple[str, list[str]]:
 
 
 async def _pick_default(
-    auth: Any, org: str, home: str, claimed: list[str], admits: Admits, extra: list[str]
+    auth: Any,
+    org: str,
+    home: str,
+    claimed: list[str],
+    admits: Admits,
+    extra: list[str],
+    gate: CachedGate | None = None,
 ) -> str:
     """The first memory namespace `admits` lets the token WRITE, else the
     first it may READ, else "". A token minted with a `saves_to` claim asks
     only that namespace, then its own list in order: its owner's saved pick
     never moves it, and the gate admits it nowhere else. Any other token, in
     order: the namespace a delegated `*` token was made to save to
-    (`minted_home`), the home's saved pick in the namespace picker while a live claim or
-    grant names it (`_saved_pick`), the token's claims (the
-    home's own first), the home's grants ranked by role tier then recency (its
-    own first), then `extra`. Every step asks the same `admits`, so no step
-    can pick what another would refuse. A collection is shared reading: a
-    delegated token never saves there unasked, so it is no WRITER step's pick,
-    and at the READ step one counts only while the token may not write it (as
-    at mint, `token_saves_to`). A person's own sign-in may work in one."""
+    (`minted_home`), the home's saved pick in the namespace picker while it is
+    the person's own (`_saved_pick`), the token's claims (the home's own first;
+    for a token with no creator only those the person still holds, live
+    (`authz.live_claims`) or reached by a role of their own (`_own_role`), so a
+    claim whose grant went is none), the home's grants ranked by role
+    tier then recency (its own first), then `extra`. Every step asks the same
+    `admits`, so no step can pick what another would refuse. A collection is
+    shared reading: a delegated token never saves there unasked, so it is no
+    WRITER step's pick, and at the READ step one counts only while the token may
+    not write it (as at mint, `token_saves_to`). A person's own sign-in may work
+    in one. `gate`: the gate `admits` asks, whose grant reads the saved pick's
+    check shares; None with no token."""
+    from server.auth.authz import live_claims
     from server.core.ch import get_client
 
     kinds = await _kinds_or_empty(org)
@@ -196,7 +208,12 @@ async def _pick_default(
             own
         )
     ch = get_client()
-    saved = await _saved_pick(auth, org, home, claimed, ch)
+    if gate is not None and not delegated:
+        live = await live_claims(auth, org, claimed)
+        # A claim its subject's grant no longer caps still holds through a role of the
+        # person's own there, as the gate counts it: a service account's creator's grant.
+        claimed = [ns for ns in claimed if ns in live or await _own_role(gate, ns) is not None]
+    saved = await _saved_pick(gate, org, home, claimed, ch)
     early = memory([minted_home(auth), saved, *_owner_first(claimed, home)])
     pick = await _first_admitted(writable_homes(early), admits, Role.WRITER)
     if pick:
@@ -208,36 +225,51 @@ async def _pick_default(
     )
 
 
-async def _saved_pick(auth: Any, org: str, home: str, claimed: list[str], ch: Any) -> str:
-    """The home's saved pick in the namespace picker while it is the person's own: a live
-    claim of the token names it (`authz.live_claims`, as `namespace.list_mine` lists
-    one), or a live grant of the home, or of the creator a service account reads
-    through, does. Else "": the steps after it decide, as for a pick the gate refuses.
-    The pick is saved unchecked, and the gate also admits by platform reach, which
-    would put a platform admin's unaddressed calls in a team's namespace they hold no
-    grant on. A delegated token's gate view already admits only its claims and its
-    creator's live grants (`_gate_view`); with no token there is no gate."""
-    from server.auth.authz import live_claims
-
+async def _saved_pick(
+    gate: CachedGate | None, org: str, home: str, claimed: list[str], ch: Any
+) -> str:
+    """The home's saved pick in the namespace picker while it is the person's own: one
+    of the token's live claims (`claimed`), or a namespace the person holds a role on
+    (`_own_role`). Else "": the steps after it decide, as for a pick the gate
+    refuses. The pick is saved unchecked, and the gate also admits by platform reach,
+    which would put a platform admin's unaddressed calls in a team's namespace they
+    hold no grant on. A delegated token's gate view already admits only its claims
+    and its creator's live grants (`_gate_view`); with no token there is no gate."""
     saved = await caller_defaults.saved_default(org, home, ch=ch)
-    if not saved or auth is None or auth.creator:
+    if not saved or gate is None or gate.auth.creator or saved in claimed:
         return saved
-    if saved in claimed and await live_claims(auth, org, [saved]):
-        return saved
-    return saved if await _holds_live_grant(org, home, saved) else ""
+    return saved if await _own_role(gate, saved) is not None else ""
 
 
-async def _holds_live_grant(org: str, home: str, namespace: str) -> bool:
-    """Whether `home`, under any spelling, or the creator it reads through as a service
-    account (`_ranked_subjects`), holds a live grant on `namespace`, from the cached
-    grant maps the gate reads."""
-    from server.auth.service_accounts import inheriting_creator
-    from server.core.grant_cache import grant_map
+async def _own_role(gate: CachedGate, namespace: str) -> Role | None:
+    """The role the person holds on `namespace` of their own, as the gate counts it:
+    admin on the personal namespace being given to them or on their personal
+    collection, else the subject's live grant, else that of the creator a service
+    account reads through (`CachedGate`, whose grant maps and creator lookup this
+    shares). None for none: platform reach is no role of theirs."""
+    if namespace == gate.provisioned or owns_personal(gate.auth, gate.org, namespace):
+        return Role.ADMIN
+    return await gate._grant_role(namespace)
 
-    if (await grant_map(org, home)).rank(namespace):
+
+async def _by_own_authority(gate: CachedGate, namespace: str, role: Role) -> bool:
+    """Whether the person's own authority reaches `namespace` at `role`, platform
+    reach left out: a role of their own there (`_own_role`) at `role` or above, or a
+    claim of the token with no grant row to cap it (`authz.claim_cap`) that covers
+    `role` (a write within its write set) at a role of the token's own."""
+    from server.auth.authz import claim_cap
+
+    held = await _own_role(gate, namespace)
+    if held is not None and held >= role:
         return True
-    creator = await inheriting_creator(org, home)
-    return creator is not None and bool((await grant_map(org, creator)).rank(namespace))
+    auth, org = gate.auth, gate.org
+    covers = auth.can_write if role >= Role.WRITER else auth.can_access
+    if not covers(org, namespace) or await claim_cap(auth, org, namespace) is not None:
+        return False
+    if auth.has_ns_roles():
+        scoped = auth.effective_role(org, namespace)
+        return scoped is not None and scoped >= role
+    return auth.has_role(role)
 
 
 def minted_home(auth: Any) -> str:
@@ -287,7 +319,11 @@ async def _gate_view(
     """What the gate admits this token on, worked out once for the call
     (`gate`, which every step asks), and the namespaces to fall back to: a
     delegated token's readable reach (`delegated_reach`), else its personal
-    namespace. No token (auth off): the gate admits anything."""
+    namespace. For a token with the platform admin role, a namespace counts only
+    where the person's own authority reaches it too (`_by_own_authority`): the gate
+    also admits that role by platform reach, which is no reason to land a call that
+    names no namespace anywhere. Only that role reaches past a token's claims and
+    grants. No token (auth off): the gate admits anything."""
     if auth is None or gate is None:
 
         async def _anything(ns: str, role: Role) -> bool:
@@ -295,7 +331,16 @@ async def _gate_view(
 
         return _anything, [derive_personal_slug(home)]
     if not auth.creator:
-        return gate.admits, [gate.provisioned or derive_personal_slug(auth.subject)]
+        fallback = [gate.provisioned or derive_personal_slug(auth.subject)]
+        if not auth.has_role(Role.PLATFORM_ADMIN):
+            return gate.admits, fallback
+
+        async def _own(ns: str, role: Role) -> bool:
+            # Own authority first: the gate then never reads the repository registry
+            # for a namespace only platform reach would admit.
+            return await _by_own_authority(gate, ns, role) and await gate.admits(ns, role)
+
+        return _own, fallback
     writable, readable = await delegated_reach(auth, org, gate)
 
     async def _reached(ns: str, role: Role) -> bool:
