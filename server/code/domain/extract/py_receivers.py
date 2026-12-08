@@ -25,6 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.code.domain.extract.py_library_methods import PY_LIBRARY_METHODS
 from server.code.domain.extract.spans import first_span_at
 from server.code.domain.extract.treesitter import node_text
 
@@ -169,7 +170,7 @@ class _Scope:
     start: int  # 1-indexed, inclusive
     end: int
     bindings: dict[str, str] = field(default_factory=dict)  # receiver text -> type name
-    params: dict[str, str] = field(default_factory=dict)  # as annotated, before the body
+    params: dict[str, str] = field(default_factory=dict)  # parameter types, before the body binds
 
 
 def _param_bindings(params: Any, source: bytes, into: dict[str, str]) -> None:
@@ -496,6 +497,7 @@ class PyReceiverTyper:
                 # row is read (`fixture:<name>` waits like `call:<callee>`)
                 for param in self._fixture_params.get(child.start_point[0] + 1, ()):
                     scope.bindings.setdefault(param, _FIXTURE_PREFIX + param)
+                    scope.params.setdefault(param, scope.bindings[param])
                 body = child.child_by_field_name("body")
                 if body is not None:
                     _body_bindings(body, source, scope.bindings, fields=False)
@@ -542,8 +544,6 @@ class PyReceiverTyper:
         A call on the name itself (`options = options.copy()`), or a library-named
         call on a name that is itself untyped, does not type it. A parameter's
         annotation that the body rebinds (`ctx = ctx.copy()`) does."""
-        from server.code.domain.extract.py_library_methods import PY_LIBRARY_METHODS
-
         key = receiver.strip()
         if not all(_NAME_RE.match(part) for part in key.split(".")):
             return True  # a call or other expression: only a plain name is judged here

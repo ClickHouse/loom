@@ -421,3 +421,50 @@ def test_a_receiver_typed_by_another_files_return_keeps_a_library_named_chain(bo
         (cursor_line + 1, "lib.db::Cursor::execute", 0.9),
         (cursor_line + 2, "lib.db::Rows::first", 0.9),
     } <= calls
+
+
+@pytest.mark.parametrize(
+    ("body", "lines"),
+    [
+        (
+            b"def test_a(settings):\n    cloned = settings.copy()\n    return cloned.describe()\n",
+            (2, 3),
+        ),
+        (
+            b"def test_a(settings):\n    settings = settings.copy()\n    return settings.describe()\n",
+            (2, 3),
+        ),
+    ],
+    ids=["new-name", "rebound"],
+)
+def test_a_fixture_typed_receiver_keeps_its_library_named_method_return(body, lines):
+    calls, _ = _edges(
+        {
+            "lib/context.py": _CONTEXT,
+            "tests/conftest.py": (
+                b"import pytest\nfrom lib.context import Context\n"
+                b"@pytest.fixture\ndef settings() -> Context:\n    return Context()\n"
+            ),
+            "tests/test_a.py": body,
+        },
+        "tests/test_a.py",
+    )
+    copy_line, describe_line = lines
+    assert (copy_line, "lib.context::Context::copy", 0.9) in calls
+    assert (describe_line, "lib.context::Context::describe", 0.9) in calls
+
+
+def test_an_imported_receiver_keeps_its_library_named_method_return():
+    calls, _ = _edges(
+        {
+            "lib/context.py": _CONTEXT,
+            "lib/cfg.py": b"from lib.context import Context\nconf: Context = Context()\n",
+            "app/mount.py": (
+                b"from lib.cfg import conf\n"
+                b"def mount():\n    cloned = conf.copy()\n    return cloned.describe()\n"
+            ),
+        },
+        "app/mount.py",
+    )
+    assert (3, "lib.context::Context::copy", 0.9) in calls
+    assert (4, "lib.context::Context::describe", 0.9) in calls
