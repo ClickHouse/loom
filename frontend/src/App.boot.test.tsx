@@ -8,7 +8,7 @@
 //   - the view's chunk is preloaded for the URL before any answer,
 //   - the page's first data read leaves while list_mine is still pending,
 //   - the late list_mine answer does not replay the page's reads.
-import { pendingKey } from "./lib/waitingRequests";
+import { joinMembership, pendingKey, withdrawRequest } from "./lib/waitingRequests";
 import { act, cleanup, fireEvent, render, screen } from "./test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -220,8 +220,8 @@ describe("boot order", () => {
   });
 
   it("records pending requests under the org and the whoami subject's key", async () => {
-    // Browse writes the same key when a join goes pending; `waitingRequests.test.ts` pins the
-    // format, which lives in users' browsers.
+    // A join that waits writes the same key (`joinMembership`); `waitingRequests.test.ts` pins
+    // the format, which lives in users' browsers.
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
@@ -324,6 +324,48 @@ describe("boot order", () => {
     // there, nor is one with only the token's claim: a claim has no grant row, so no granter.
     expect(grantsRead(read, "gone")).toBe(false);
     expect(grantsRead(read, "tok")).toBe(false);
+  });
+
+  it("keeps a request withdrawn or filed while it reads a granter", async () => {
+    // lab was approved since the last visit; ops still waits.
+    localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(["lab::writer", "ops::writer"]));
+    const granter = deferred();
+    const read = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const path = url
+        .replace(/^https?:\/\/[^/]+/, "")
+        .split("?")[0]
+        .replace("/v1/", "");
+      if (path === "whoami")
+        return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+      if (path === "namespace.list_mine")
+        return json({
+          ...GENERIC,
+          rows: [...MINE, member("lab", "writer"), { ...member("ops", "viewer"), pending_role: "writer" }],
+        });
+      if (path === "grants.list") return granter.promise;
+      if (path === "namespace.cancel_request")
+        return json({ cancelled: true, namespace: "ops", cleared_role: null, cancelled_at: "" });
+      if (path === "namespace.join")
+        return json({ joined: false, namespace: "beta", role: "viewer", status: "pending", requested_role: "writer" });
+      return json(GENERIC);
+    });
+    vi.stubGlobal("fetch", read);
+    render(<App />);
+    await until(() => read.mock.calls.some(([u]) => String(u).includes("grants.list")));
+    // While lab's granter is read, the person withdraws ops and files a request on beta.
+    await act(async () => {
+      await withdrawRequest(ORG, "ops");
+      await joinMembership(ORG, "beta", { role: "writer" });
+    });
+    granter.resolve(
+      json({
+        ...GENERIC,
+        rows: [{ subject: "alice", role: "writer", status: "active", granted_by: "ann", granted_at: "" }],
+      }),
+    );
+    expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual(["beta::writer"]);
   });
 
   it("announces an approval on a session with no subject, whose granter it cannot read", async () => {

@@ -25,8 +25,9 @@ function editPending(org: string, edit: (entries: string[]) => string[]): void {
 const without = (entries: string[], ns: string) => entries.filter((e) => e.split("::")[0] !== ns);
 
 // The boot says how every recorded request was decided and writes back those still waiting, so
-// every call that files or ends one goes through here: a request not recorded is never
-// announced, and an entry left behind reads a grant made later as that request's approval.
+// every call that files or ends one goes through here: a request not recorded and decided
+// before the next visit is never announced, and an entry left behind reads a grant made later
+// as that request's approval.
 
 /** Joins `ns` (`namespace.join`), recording a request that waits for the role it asks. The
  *  server keeps one request per person and namespace, a second replacing the first, so the

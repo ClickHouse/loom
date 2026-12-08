@@ -536,6 +536,9 @@ export default function App() {
                 .filter((m) => m.pending_role || m.status === "pending")
                 .map((m) => `${m.namespace}::${m.pending_role || m.role}`),
             );
+            // Written before the granters are read: a join, withdraw or leave made meanwhile
+            // edits this list, and a later write would undo it.
+            localStorage.setItem(PENDING_KEY, JSON.stringify(Array.from(nowPending)));
             const me = w.subject || "";
             for (const key of priorPending) {
               if (nowPending.has(key)) continue;
@@ -564,7 +567,6 @@ export default function App() {
                 );
               }
             }
-            localStorage.setItem(PENDING_KEY, JSON.stringify(Array.from(nowPending)));
           } catch {
             /* notification check is best-effort */
           }

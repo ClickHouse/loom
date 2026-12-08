@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 // The boot says how every recorded request was decided: a join that skips lib/waitingRequests
-// files a request it never announces, and a withdraw or a leave that skips it leaves its entry,
-// so a grant made later reads as that request's approval.
+// files a request never announced if it is decided before the next visit, and a withdraw or a
+// leave that skips it leaves its entry, so a grant made later reads as that request's approval.
 
 const SOURCES = import.meta.glob<string>(["../**/*.{ts,tsx}", "!../**/*.test.{ts,tsx}"], {
   query: "?raw",
