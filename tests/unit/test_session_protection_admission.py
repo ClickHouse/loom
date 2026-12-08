@@ -20,6 +20,7 @@ from server.core.errors import (
 from server.knowledge.store import mirror_latch
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
+from tests.unit.clock_fake import ManualClock
 
 # What the gate answers for a proof that was not read, on every transport.
 UNREADABLE = {
@@ -257,14 +258,85 @@ async def test_an_ordinary_op_never_reads_or_repairs_privacy_state(monkeypatch):
     ensure.assert_not_awaited()
 
 
-async def test_an_offline_unknown_client_cannot_reuse_an_absent_decision(monkeypatch):
-    enabled = AsyncMock(side_effect=[False, True])
-    monkeypatch.setattr(mirror_latch, "enabled", enabled)
+async def test_admission_reads_the_latch_once_a_window(monkeypatch, mirror_latch_world):
+    """Fails when each session-content request runs a proof of its own, or when a state
+    read `STATE_SECONDS` before a request arrived still answers it. The window counts from
+    the arrival of the request whose proof read the state, not from the proof's end."""
+    clock = ManualClock(t=1000)
+    monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
+    world = mirror_latch_world
+    # Each proof takes one second from its slot to its statements.
+    monkeypatch.setattr(world, "entering", lambda part: part == "channel" and clock.advance(1))
+    op = OPERATIONS_BY_NAME["conversation.create"]
     with request_declaration({"headers": []}):
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        for _ in range(3):
+            await gates.session_content(op, None)
+        assert world.calls == ["head", "barrier", "ordered", "release", "tail"]
+        # Another process sets the latch: this one admits until the state it read is
+        # `STATE_SECONDS` old, and then reads it set.
+        world.enabled = True
+        clock.advance(mirror_latch.STATE_SECONDS - 1.001)
+        await gates.session_content(op, None)
+        clock.advance(0.001)
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
-    assert enabled.await_count == 2
+            await gates.session_content(op, None)
+        assert world.counts["head"] == 2
+        # The set latch answers from the state that proof read.
+        with pytest.raises(SessionProtectionRequiredError):
+            await gates.session_content(op, None)
+    assert world.counts["head"] == 2 and not world.leases
+
+
+async def test_a_refused_proof_is_never_kept(mirror_latch_world):
+    """Fails when a proof that refused answers a later request, or when a request with a
+    kept state skips the refusal of a caller that may run no proof."""
+    world = mirror_latch_world
+    op = OPERATIONS_BY_NAME["conversation.create"]
+    world.fault = "wrong_engine"
+    with request_declaration({"headers": []}):
+        with pytest.raises(SessionProtectionRequiredError):
+            await gates.session_content(op, None)
+        # The proof that distrusted the engines, and the one more the request was due.
+        assert world.calls == ["head", "head"]
+        world.fault = ""
+        await gates.session_content(op, None)
+        assert world.counts["barrier"] == 1
+        # An analyst identity or an open coordination session is refused as before.
+        world.coordination_refused = lambda: True
+        with pytest.raises(SessionProtectionRequiredError):
+            await gates.session_content(op, None)
+    assert world.counts["head"] == 3 and not world.leases
+
+
+async def test_a_switch_on_process_writes_the_latch_once_a_window_and_on_every_beat(
+    monkeypatch, mirror_latch_world
+):
+    """Fails when a declared request on a process with the switch on writes the latch
+    when this process confirmed it less than `STATE_SECONDS` ago, or when the instance
+    heartbeat skips its write because a request confirmed it."""
+    from server import boot
+    from server.settings import settings
+    from server.workers import leader
+
+    clock = ManualClock(t=1000)
+    monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(leader, "read_holder", AsyncMock())
+    world = mirror_latch_world
+    op = OPERATIONS_BY_NAME["conversation.create"]
+    with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
+        for _ in range(3):
+            await gates.session_content(op, None)
+        assert world.counts["set"] == 1
+        world.enabled = False
+        await boot.refresh_instance_state(world)
+        assert world.enabled and world.counts["set"] == 2
+        clock.advance(mirror_latch.STATE_SECONDS - 0.001)
+        await gates.session_content(op, None)
+        assert world.counts["set"] == 2
+        clock.advance(0.001)
+        await gates.session_content(op, None)
+    assert world.counts["set"] == 3 and not world.leases
 
 
 async def test_cancellation_during_durable_repair_is_not_an_admission(monkeypatch):
@@ -399,14 +471,18 @@ async def test_mcp_answers_an_unreadable_proof_as_a_retryable_json_rpc_error(
 
 
 async def test_unit_store_seam_runs_real_absence_proofs_and_observes_later_enablement(
-    mirror_latch_world,
+    monkeypatch, mirror_latch_world
 ):
+    clock = ManualClock(t=1000)
+    monkeypatch.setattr(mirror_latch, "monotonic", clock.monotonic)
     world = mirror_latch_world
     with request_declaration({"headers": []}):
         await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        clock.advance(mirror_latch.STATE_SECONDS)
         await gates.session_content(OPERATIONS_BY_NAME["run.begin"], None)
         assert world.counts["barrier"] == 2 and not world.leases
         world.enabled = True  # The existing backend view still reports absence.
+        clock.advance(mirror_latch.STATE_SECONDS)
         with pytest.raises(SessionProtectionRequiredError):
             await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         assert world.counts["barrier"] == 3 and not world.leases

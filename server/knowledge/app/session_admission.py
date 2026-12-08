@@ -21,14 +21,16 @@ async def reassert_local_switch(ch: CHClient) -> None:
 
 
 async def require(auth: AuthInfo | None) -> None:
-    """A protection promise or a fresh deployment absence admits session content."""
+    """A protection promise or a recent deployment absence admits session content. The
+    latch state a proof of this process read serves `STATE_SECONDS`; the instance
+    heartbeat writes the latch afresh."""
     declared = protected_for(auth)
     try:
         if settings.knowledge_mirrored_sources_enabled:
-            await mirror_latch.ensure()
+            await mirror_latch.ensure(recent=True)
             if declared:
                 return
-        elif declared or not await mirror_latch.enabled():
+        elif declared or not await mirror_latch.enabled(recent=True):
             return
     except mirror_latch.LatchUnreadable:
         # Refused like any failed proof, but as a 503: an operator's fix ends the 409, and

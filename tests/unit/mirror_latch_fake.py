@@ -31,6 +31,7 @@ class KeeperWorld:
         # What the real client keeps for the proofs its requests share, and its gate.
         self.proof_waiting = {}
         self.proof_tasks = set()
+        self.latch_seen = None
         self.slots = asyncio.Semaphore(slots)
         self.running = self.peak = 0
 

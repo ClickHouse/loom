@@ -449,8 +449,9 @@ first exchange, up to `--max-agents` ([bots and CI](../../operations/sso.md#bots
 ### Session protection
 
 A request to an op that reads session content, sent without the session-protection
-declaration, waits for one proof against ClickHouse before it is admitted, and
-requests that wait at the same time share that proof
+declaration, takes the latch state a proof of its process read in the last 5 seconds, or
+waits for one proof against ClickHouse, and requests that wait at the same time share
+that proof
 ([the session rule](../../architecture/document-sources.md#the-session-rule)). With
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request waits for no proof and
 records nothing. A process with it on runs `ensure` at startup, on its heartbeat and for

@@ -1531,10 +1531,10 @@ refuses that request too, before the body is read, with 503 `BACKEND_UNAVAILABLE
 code and class. The answers differ because their remedies do: a 409 resent unchanged
 cannot pass, while a busy store clears and the same request can then be admitted. The
 hint is the proof's own deadline, because a resend waits for a whole new proof. Neither
-answer admits the request or caches an absence. Worker setup and a live source read,
-which require the same protection inside their handlers, answer the 503 for the same
-condition. A proof's stages are timed, whatever it decides: the wait for a proof slot,
-the channel open and the statements are the `stage` of
+answer admits the request or is kept for a later one. Worker setup and a live source
+read, which require the same protection inside their handlers, answer the 503 for the
+same condition. A proof's stages are timed, whatever it decides: the wait for a proof
+slot, the channel open and the statements are the `stage` of
 `loom.knowledge.session_proof.duration`
 ([telemetry](../features/observability/telemetry.md#session-protection)), recorded after
 the decision, and a refusal's log line names the stage it ended in.
@@ -1543,13 +1543,24 @@ Requests that wait at the same time share one proof. A request joins the group w
 proof has not started, or starts one. A group's proof starts when it takes one of the
 process's four proof slots, and from then no request joins it: every statement of the
 proof that answers a request was sent after that request arrived, so a latch set and
-acknowledged before the request arrived is always read. A request that arrives after a
-proof started waits for the next one, and with no request waiting no proof runs. Each
-request keeps 5 seconds of its own from its arrival, which cover the wait for a slot
-and the proof; the proof has 5 seconds from its start. A latch read as set answers every
-request of the group with the 409 and is final. After a proof that reached no decision,
-or distrusted what it read, a request with time left waits for one more proof, which
-also starts after it arrived, and takes that proof's answer.
+acknowledged before the request arrived is always read by that proof. A request that
+arrives after a proof started waits for the next one, and with no request waiting no
+proof runs. Each request keeps 5 seconds of its own from its arrival, which cover the
+wait for a slot and the proof; the proof has 5 seconds from its start. A latch read as
+set answers every request of the group with the 409 and is final. After a proof that
+reached no decision, or distrusted what it read, a request with time left waits for one
+more proof, which also starts after it arrived, and takes that proof's answer.
+
+For 5 seconds from the arrival of the requests a proof answered, the process answers
+later requests from the state that proof read, absent or set, and runs no proof. A latch
+another process sets is therefore read by every request that arrives 5 seconds or more
+after the write was acknowledged, and a latch the mirror-erase command deletes refuses
+for up to 5 seconds more. A process with the switch on writes the latch for its requests
+at most once in 5 seconds, and on every heartbeat whatever it read. A refused proof is
+never kept. The window replaces a proof per request, five statements with two KeeperMap
+writes, and it is short against turning mirrored sources on: a process with the switch
+on writes the latch at startup, before it admits a client or starts the workers that
+copy mirrored content.
 
 The proof runs in a task of its own that carries no request's context: no request's
 traffic class, quota key or cancellation reaches it. A request that disconnects leaves
@@ -1607,9 +1618,9 @@ lease is disposable; a cleanup fault leaves an expiring row and never admits a r
 A positive repair computes its fixed row key in the INSERT from a check of the writing
 server's UUID against the validated backend. A differently routed write refuses; an
 acknowledged strict insert or duplicate is followed by a fresh validated positive read.
-No negative result is cached: what requests share is a proof that started after each of
-them arrived, and its answer goes to no later request. The named-session transport
-alone is not a Keeper proof.
+A request takes the answer of a proof that started after it arrived, or the state such
+a proof read for a request that arrived less than 5 seconds before it ([the session
+rule](#the-session-rule)). The named-session transport alone is not a Keeper proof.
 
 Mirrored sources are off for a deployment until an operator turns them on, after every
 Loom client and hook that sends session content honours the flag. Each pull request that

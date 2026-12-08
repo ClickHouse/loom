@@ -3,7 +3,9 @@
 Requests that wait at the same time share one proof. A request joins the group whose
 proof has not started, and a proof starts when it takes one of the client's proof slots:
 every statement of the proof that answers a request is sent after that request arrived.
-Nothing is kept: the answer goes to the requests that waited for it and to no later one.
+A request that asks for a `recent` state takes the latch state a proof of this process
+read, absent or set, while it is less than `STATE_SECONDS` old, counted from the arrival
+of the request that proof answered. A refusal is never kept.
 
 A proof that reads the latch absent sends five statements in one coordination session:
 the head (both engines, the Keeper client and the latch; it creates the session and names
@@ -70,6 +72,10 @@ _SET = (
     "'Session protection writer changed'), now64(3)"
 )
 
+
+# How long a `recent` request takes the latch state a proof of this process read. It is
+# how late a process that read the latch absent may see it set by another process.
+STATE_SECONDS = 5.0  # not a setting: it bounds a privacy window, not a load knob
 
 _PROOF_SECONDS_BOUNDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0)
 _PROOF_MEMBERS_BOUNDS = (0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000)
@@ -291,25 +297,34 @@ class _Group:
         self.task: asyncio.Task[None] | None = None
 
 
-async def enabled(*, ch: CHClient | None = None) -> bool:
-    """Never cache an absence; only a confirmed synchronous write orders that read."""
-    return await _member(ch or get_client(), "enabled") == "set"
+async def enabled(*, ch: CHClient | None = None, recent: bool = False) -> bool:
+    """Whether the latch is set, read by a proof that starts after this call, or with
+    `recent` from the state this process read less than `STATE_SECONDS` ago."""
+    return await _member(ch or get_client(), "enabled", recent=recent) == "set"
 
 
-async def ensure(*, ch: CHClient | None = None) -> None:
-    """Set the real positive state; a racing identical insert is confirmed afresh."""
-    await _member(ch or get_client(), "ensure")
+async def ensure(*, ch: CHClient | None = None, recent: bool = False) -> None:
+    """Set the real positive state; a racing identical insert is confirmed afresh. With
+    `recent`, a set state this process read less than `STATE_SECONDS` ago is enough."""
+    await _member(ch or get_client(), "ensure", recent=recent)
 
 
-async def _member(ch: CHClient, proof: str) -> str:
+async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
     """One request's answer, `absent` or `set`, from a proof that started after the
-    request arrived. A proof that reached no decision, or distrusted what it read, is
-    followed by one more for a request with time left; a set latch is final."""
+    request arrived, or with `recent` from the state a proof read. A proof that reached
+    no decision, or distrusted what it read, is followed by one more for a request with
+    time left; a set latch is final."""
     if ch.coordination_refused():
         # The proof's task carries none of this caller's context, so the caller answers
         # for it: an analyst identity or an open coordination session runs no proof.
         _log_unavailable(_ProofProgress(proof + ".join"), CoordinationSessionLost(), None)
         raise LatchUnavailable()
+    arrived = monotonic()
+    if recent and ch.latch_seen is not None:
+        seen, read_for = ch.latch_seen
+        # `ensure` needs the latch set: an absence it read sends the write.
+        if arrived - read_for < STATE_SECONDS and (seen == "set" or proof == "enabled"):
+            return seen
     # A proof logs its own refusal without a request id, and none when its task is lost:
     # a request refused while it waited logs once, in its own context.
     waited = _ProofProgress(proof + ".wait")
@@ -330,6 +345,10 @@ async def _member(ch: CHClient, proof: str) -> str:
         raise LatchUnreadable()
     if outcome == "unavailable":
         raise LatchUnavailable()
+    # The proof read the latch after this request arrived. A state read for a later
+    # request is the newer one and stays.
+    if ch.latch_seen is None or ch.latch_seen[1] <= arrived:
+        ch.latch_seen = (outcome, arrived)
     return outcome
 
 
