@@ -191,32 +191,50 @@ async def test_a_reinstated_stub_carries_its_memory_rows_version(
     assert stub["version"] == mem["version"]
 
 
-async def test_a_reinstated_stub_carries_its_versions_hash_and_reinforcement(
-    calls: dict[str, list[Any]],
-) -> None:
-    """The stub takes the reinstated version's content hash, which publication matches
-    against the head, and its reinforcement and mention times, which the worker carries
-    onto the vector."""
-    reinforced, mentioned = _NOW - timedelta(days=400), _NOW - timedelta(days=30)
-    calls["historical"][0] = _row(
+# The columns the standard mirror copies from a memory row onto its embedding row
+# (`sweeps._EMBEDDING_MIRROR_COLUMNS`), less the excerpt and creation time a stub sets
+# itself and `verified`, which it computes from the attestation.
+_MIRRORED = (
+    "org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type",
+    "run_id", "entities", "tags", "files", "concepts", "valid_at", "valid_to", "expires_at",
+    "temporal_anchor", "temporal_confidence", "reinforcement_count", "last_reinforced_at",
+    "mentioned_at", "source_resource_id", "status", "confidence", "source_class",
+    "invalid_at", "content_sha256",
+)  # fmt: skip
+
+
+async def test_a_reinstated_stub_mirrors_its_version(calls: dict[str, list[Any]]) -> None:
+    """The stub carries every column the standard mirror copies from the reinstated
+    version: publication matches its content hash against the head, and the worker
+    carries its ranking signals onto the vector."""
+    version = _row(
         "plain",
         10,
-        content_sha256=sha256_value("a value"),
+        run_id="run-7",
+        entities=["vault"],
+        tags=["audit"],
+        files=["vault.py"],
+        concepts=["rotation"],
+        valid_at=_NOW - timedelta(days=90),
+        valid_to=_NOW + timedelta(days=90),
+        expires_at=_NOW + timedelta(days=365),
+        temporal_anchor=_NOW - timedelta(days=60),
+        temporal_confidence=0.7,
         reinforcement_count=5,
-        last_reinforced_at=reinforced,
-        mentioned_at=mentioned,
+        last_reinforced_at=_NOW - timedelta(days=400),
+        mentioned_at=_NOW - timedelta(days=30),
+        source_resource_id="doc-1",
+        source_class="derived",
+        confidence=0.6,
+        content_sha256=sha256_value("a value"),
     )
+    calls["historical"][0] = version
     plan = RollbackPlan(reinstate=[_action("plain", "reinstate", 10)], remove=[])
     await rb.apply_rollback(
         "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
     )
     [stub] = calls["stubs"]
-    assert stub["content_sha256"] == sha256_value("a value")
-    assert (stub["reinforcement_count"], stub["last_reinforced_at"], stub["mentioned_at"]) == (
-        5,
-        reinforced,
-        mentioned,
-    )
+    assert {c: stub[c] for c in _MIRRORED} == {c: getattr(version, c) for c in _MIRRORED}
 
 
 @pytest.mark.parametrize("deleted", [False, True])
