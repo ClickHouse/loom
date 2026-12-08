@@ -496,4 +496,5 @@ __all__ = [
     "creator_best_grant",
     "delegable_role",
     "delegate",
+    "write_ceiling",
 ]

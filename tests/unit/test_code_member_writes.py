@@ -135,17 +135,30 @@ async def test_code_admin_ops_stay_refused_for_a_viewer() -> None:
     ]
     assert admin_ops, "the registry has code.* ops above viewer"
     for name in admin_ops:
-        assert not await cmw.is_member(_auth("bob"), name, ORG, "code-clickhouse")
         with pytest.raises(PermissionError):
             await _authorize("bob", name, "code-clickhouse")
 
 
 @pytest.mark.asyncio
-async def test_the_rule_never_widens_a_read() -> None:
-    # asked only after a refusal, and only for the three write ops
+async def test_the_rule_admits_its_three_writes_and_never_a_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """For a member whose own read passes and every op the ordinary gate refuses, a read
+    included, only the three writes are admitted."""
+
+    async def check_authorized(auth, required_role, org=None, namespace=None, **kw):
+        if "allow_repository_read" not in kw:  # the op's own check, not the member's read
+            raise PermissionError("the gate's own refusal")
+
+    monkeypatch.setattr(authz, "check_authorized", check_authorized)
     for name in OPERATIONS_BY_NAME:
-        if name not in cmw.CODE_MEMBER_WRITE_OPS:
-            assert not await cmw.is_member(_auth("bob"), name, ORG, "code-clickhouse")
+        if name in cmw.CODE_MEMBER_WRITE_OPS:
+            await _authorize("bob", name, "code-clickhouse")
+            assert cmw.admitted_as_code_member() is True
+        else:
+            with pytest.raises(PermissionError, match="the gate's own refusal"):
+                await _authorize("bob", name, "code-clickhouse")
+            assert cmw.admitted_as_code_member() is False
     assert cmw.CODE_MEMBER_WRITE_OPS == {"memory.set", "memory.update", "memory.delete"}
 
 
@@ -239,8 +252,8 @@ async def test_a_member_writes_only_where_the_tokens_claim_reaches(auth: AuthInf
 async def test_a_service_account_of_a_member_is_told_it_acts_for_one(
     monkeypatch: pytest.MonkeyPatch, own: Role | None
 ) -> None:
-    """Its creator's grant makes it a member there, and is the grant its token is checked
-    against, whatever the account holds itself."""
+    """Its creator's grant is the one its token is checked against, whatever grant the
+    account holds itself."""
     grants = dict(GRANTS)
     if own is not None:
         grants[("code-clickhouse", "sa:ci")] = own
@@ -557,7 +570,8 @@ async def test_a_refused_member_is_sent_to_the_decisions_author() -> None:
     (step,) = cmw.refusal_hint(row, op="memory.delete")["next"]
     assert step.startswith("ask alice (who can memory.delete 'decision:k') or a maintainer")
     assert "decision.record" in step and "memory.update" not in step
-    assert not await cmw.is_member(_auth("bob"), "decision.record", ORG, "code-clickhouse")
+    with pytest.raises(PermissionError):
+        await _authorize("bob", "decision.record", "code-clickhouse")
 
 
 @pytest.mark.asyncio

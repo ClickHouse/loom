@@ -43,21 +43,21 @@ def admitted_as_code_member() -> bool:
     return _member_write.get()
 
 
-async def is_member(auth: AuthInfo, op_name: str, org: str, namespace: str) -> bool:
-    """Whether `auth` is a MEMBER of the code namespace `(org, namespace)` and `op_name` is
-    one a member may call there.
+async def is_member(auth: AuthInfo, org: str, namespace: str) -> bool:
+    """Whether `auth` is a MEMBER of the code namespace `(org, namespace)`.
 
     Member = a live grant on the namespace (the subject's own, or a service account's
     creator's — a join writes one; an org-readable read alone is not membership) AND the
     ordinary read gate passes (a restricted namespace also needs a token that names it).
-    Any other namespace kind, op, or a missing identity is False. No widening for reads:
-    this is asked only after the ordinary gate refused a write, and a member writes only
-    where the token's own write ceiling (`delegation.write_ceiling`) reaches too."""
+    Any other namespace kind or a missing identity is False. No widening for reads:
+    `authorize_op` asks it only after the ordinary gate refused one of the member's
+    writes, and a member writes only where the token's own write ceiling
+    (`delegation.write_ceiling`) reaches too."""
     from server.auth.authz import _is_code_namespace, _lookup_grant, check_authorized
     from server.core.errors import IdentityIncompleteError
     from server.operations.base import Role
 
-    if op_name not in CODE_MEMBER_WRITE_OPS or not _is_code_namespace(org, namespace):
+    if not _is_code_namespace(org, namespace):
         return False
     if not auth.subject or await _lookup_grant(org, namespace, auth.subject) is None:
         return False
@@ -93,9 +93,9 @@ async def authorize_op(
         name = str(getattr(op, "name", ""))
         if await agents.owns(auth, name, org, namespace):
             return
-        if auth is None or not org or not namespace:
+        if auth is None or not org or not namespace or name not in CODE_MEMBER_WRITE_OPS:
             raise
-        if not await is_member(auth, name, org, namespace):
+        if not await is_member(auth, org, namespace):
             raise
         if write_ceiling(auth, org, namespace) is None:
             raise PermissionError(_claim_refusal(name, f"{org}/{namespace}")) from None
