@@ -1295,6 +1295,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A copy rule run's audit row is served either way; this picks whether the
         # counts of its source namespace are shown.
         ("server/memory/app/copy_rule_audit.py", "readable_sources", never),
+        # A copy rule is listed either way; this picks whether the reason of its last
+        # run is shown.
+        ("server/memory/app/copy_rules.py", "_reason_readers", never),
         # One namespace of a tracker source: marked when the source is refused.
         ("server/tracker/app/sources.py", "_admits", never),
         # An unread grant refuses with a 503 (BACKEND_UNAVAILABLE), which the request's
