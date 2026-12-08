@@ -510,11 +510,12 @@ read or write passes only when **all** hold:
 4. a live **direct** grant for the token's own subject reaches it (a service account does
    not inherit its creator's grant).
 
-An authenticated platform administrator using its own unscoped authority can read every
-registered repository, including restricted entries. This authority remains subject to
-deployment tenancy, token validity, classification availability and `LOOM_RESTRICTED_SERVE`.
-It does not extend to scoped or delegated tokens, impersonated subjects, a third-party
-client's session, writes or restricted namespaces that are not repositories
+A token that wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)) can
+read every registered repository, including restricted entries. This authority remains
+subject to deployment tenancy, token validity, classification availability and
+`LOOM_RESTRICTED_SERVE`. It does not extend to writes or restricted namespaces that are
+not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)).
 No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A refusal is
 the generic "cannot access" message, so it does not reveal whether the namespace exists.
@@ -551,9 +552,10 @@ If the classification cannot be read, access is denied.
 
 > **Warning:** `loom mint-token` signs locally and is not checked against grants. Whoever
 > holds the signing key can mint any token. Restricted access normally also requires a
-> live direct grant. An unscoped, undelegated, non-impersonating platform administrator
-> may view registered repositories without namespace claims or grants; direct grants do
-> not limit that repository-viewer authority. Protect the signing key.
+> live direct grant. A token that wields `platform_admin`
+> ([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)) may
+> view registered repositories without namespace claims or grants; direct grants do not
+> limit that repository-viewer authority. Protect the signing key.
 
 **To give an ordinary namespace reader access, do both:** a direct grant on the subject,
 and a token that names the namespace.

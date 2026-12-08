@@ -303,7 +303,10 @@ read `wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), th
 as `writer` and why. A trusted caller holding the role acts for subjects of its own org
 only, unless its token is org-wide (`*`). Such a token keeps its claim, at `writer`,
 and its subject's grants: through a third-party client a person reads and writes their
-own namespaces and administers what their grants let them administer. An admin reach
+own namespaces and administers the standard namespaces their grants let them administer.
+In a restricted namespace the own-role factor counts that `writer`, so an admin grant
+there admits no admin op through such a token, as through any sign-in that carries
+`writer`. An admin reach
 over every org would let a client the person approved for their own memory grant lasting
 access anywhere, adopt an orphaned namespace or erase another org's data.
 

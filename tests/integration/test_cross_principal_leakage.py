@@ -1678,24 +1678,22 @@ def test_a_platform_admin_of_another_org_reads_and_writes_its_standard_namespace
 
 
 def test_a_third_party_clients_session_holding_platform_admin_reaches_no_other_org(
-    control_plane_url, seed
+    control_plane_url, seed, mint_test_token
 ) -> None:
     """A third-party client's sign-in session (`first_party` false) counts `platform_admin`
     as writer (security.md, who wields platform_admin): it reads no namespace of another
     org, no org-wide rollup of it, and adopts no namespace there. The same person's
     first-party session reads both."""
-    from server.auth.jwt import mint_token
-
     claims: dict[str, Any] = {
         "subject": "leak-platform-person",
         "org": f"{seed.org}-ops",
         "namespaces": ["ops-home"],
         "roles": ["platform_admin"],
-        "ttl_seconds": 600,
         "is_service_account": False,
         "session_id": f"leak-family-{uuid.uuid4().hex[:8]}",
     }
-    third_party, first_party = mint_token(**claims), mint_token(**claims, first_party=True)
+    third_party = mint_test_token(**claims)
+    first_party = mint_test_token(**claims, first_party=True)
     # The org-wide rollup scopes by `context.resolve_org_scope`, which reads every
     # namespace of the org for a token that counts the role; the first-party session
     # shows the canary agent is there to see.

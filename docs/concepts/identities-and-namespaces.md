@@ -126,11 +126,11 @@ A **restricted** namespace (`classification=restricted` on its directory row, or
 entry in `LOOM_CODE_REPOS_JSON`) admits a call only when the token belongs to the
 namespace's org, names the namespace literally (not through `*`), holds a role there that
 reaches the operation's role, and the token's own subject holds a live direct grant.
-An authenticated platform administrator using its own unscoped authority can also read
-registered repositories, including restricted ones, subject to deployment tenancy and
-the restricted serving kill switch. This does not extend to scoped or delegated tokens,
-impersonation, a third-party client's session, writes or restricted namespaces that are
-not repositories
+A token that wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)) can
+also read registered repositories, including restricted ones, subject to deployment
+tenancy and the restricted serving kill switch. This does not extend to writes or
+restricted namespaces that are not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)). No
 org-readable rule, public visibility, wildcard, inherited service-account grant or
 `org_admin` bypasses restriction, and a refusal does not reveal whether the namespace exists. Fan-outs, context packs and rollups skip restricted namespaces the
@@ -160,13 +160,13 @@ carry away. Code namespaces have readers (`viewer`) and maintainers (`admin`) an
 
 A call on `(org, namespace)` is allowed when the namespace is not restricted (or passes
 the restricted checks) and either the token's own role for that namespace reaches the
-operation's role, or a live grant does. A platform administrator's own unscoped
-authority reaches every namespace of every org but a restricted one or a repository,
+operation's role, or a live grant does. A token that wields `platform_admin` reaches
+every namespace of every org but a restricted one or a repository,
 whatever its token names, though an `ns_write` claim still bounds its checks at writer
 or above ([the gate](../architecture/security.md#the-gate), step 8). Only Loom's own
 sign-in (the dashboard, `loom login`) and an operator's or a platform-admin bot's token
 wield the role. A third-party client's sign-in session, a scoped or delegated token and
-a subject a trusted caller acts for hold it as `writer` at every check: they keep their
+a subject a trusted caller acts for count it as `writer` at every check: they keep their
 claim and grants and nothing more
 ([who wields the role](../architecture/security.md#who-wields-platform_admin)).
 

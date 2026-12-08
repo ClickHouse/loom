@@ -119,9 +119,10 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repos" \
 | `searchable`    | `true`: enough chunks carry a vector; until then `code.search` answers lexically             |
 | `source`        | `config` for an entry of `LOOM_CODE_REPOS_JSON`, `registry` for one added with the dashboard |
 
-`code.index_status` on the namespace answers `org_readable: true`. A platform
-administrator's own unscoped token reads every registered repository, so it does not
-show whether members do.
+`code.index_status` on the namespace answers `org_readable: true`. A token that wields
+`platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin))
+reads every registered repository, so it does not show whether members do.
 
 ## Troubleshooting
 

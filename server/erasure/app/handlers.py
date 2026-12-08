@@ -273,7 +273,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                 raise AuthInsufficientError(
                     f"cannot export {input.org}: namespace classification unavailable"
                 )
-            if not auth.has_role(Role.PLATFORM_ADMIN):
+            if not _is_platform_admin(auth):
                 readable_collections = set(await sharing.readable(auth, input.org))
                 if input.scope_type == "user_id":
                     # The subject's own collection is theirs to have exported.
@@ -482,7 +482,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
         if not _is_platform_admin(auth):
             where += erasure_ledger.NOT_ONLY_RESERVED
         params: dict[str, object] = {}
-        if not (admin_view or auth.has_role(Role.PLATFORM_ADMIN)):
+        if not admin_view:
             # A collection's erasures show only to whom the collection shows, and
             # to an org admin, who may request them.
             where += (

@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -24,6 +25,7 @@ from server.code.domain.index import repos
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.grant_cache import GrantMap
 from server.erasure.app import handlers as erasure
+from server.identity.app import namespace_classification as classification
 from server.knowledge.app import sources
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import blacklist
@@ -33,7 +35,7 @@ from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import acting_as, principal
 
 HOME, OTHER = "home", "other"
-REPOSITORY = "code-private"
+CLOSED, RESTRICTED = "code-closed", "code-restricted"  # repositories no claim or grant opens
 
 
 def _person(**fields: Any) -> AuthInfo:
@@ -89,8 +91,10 @@ async def _ok(value: Any) -> Any:
 
 _ASSIGNED = SimpleNamespace(name="drive", registrant_subject="someone-else@example.com")
 
-# Each check that admits `platform_admin`, asked for another org where it names one.
-SITES: dict[str, Callable[[AuthInfo], Awaitable[bool]]] = {
+# Each check that admits `platform_admin`, asked for another org where it names one. The
+# gate's repository reads are asked in the token's own org, where no org check refuses
+# first; the restricted verdict, which checks no provisioning, in another org.
+SITES: dict[str, Callable[[AuthInfo], Awaitable[bool | None]]] = {
     "has_role platform_admin": lambda a: _ok(a.has_role(Role.PLATFORM_ADMIN)),
     "has_role org_admin": lambda a: _ok(a.has_role(Role.ORG_ADMIN)),
     "may_act_in_org": lambda a: _ok(authz.may_act_in_org(a, OTHER)),
@@ -100,8 +104,14 @@ SITES: dict[str, Callable[[AuthInfo], Awaitable[bool]]] = {
     "gate, org-admin op in its own org": lambda a: _passes(
         authz.check_authorized(a, Role.ORG_ADMIN, HOME, None)
     ),
-    "gate, repository read": lambda a: _passes(
-        authz.check_authorized(a, Role.VIEWER, OTHER, REPOSITORY)
+    "gate, closed repository read": lambda a: _passes(
+        authz.check_authorized(a, Role.VIEWER, HOME, CLOSED)
+    ),
+    "gate, restricted repository read": lambda a: _passes(
+        authz.check_authorized(a, Role.VIEWER, HOME, RESTRICTED)
+    ),
+    "restricted verdict, another org's repository": lambda a: authz.restricted_verdict(
+        a, Role.VIEWER, OTHER, RESTRICTED
     ),
     "org-wide rollup": lambda a: _ok(context.reads_every_namespace(a, OTHER)),
     "collection gate": lambda a: _passes(sharing.check(a, Role.ADMIN, OTHER, "col-team")),
@@ -121,11 +131,23 @@ SITES: dict[str, Callable[[AuthInfo], Awaitable[bool]]] = {
 
 @pytest.fixture
 def repository(monkeypatch: pytest.MonkeyPatch) -> None:
-    entry = repo_config(org=OTHER, namespace=REPOSITORY, repo="example/private", org_readable=False)
-    monkeypatch.setattr(
-        repos, "config_entry", lambda org, ns: entry if (org, ns) == (OTHER, REPOSITORY) else None
-    )
-    monkeypatch.setattr(repos, "configured_repos", lambda: [entry])
+    def entry(org: str, namespace: str, classification: str = "standard") -> Any:
+        return repo_config(
+            org=org,
+            namespace=namespace,
+            repo=f"example/{namespace}",
+            classification=classification,
+            org_readable=False,
+        )
+
+    entries = {
+        (HOME, CLOSED): entry(HOME, CLOSED),
+        (HOME, RESTRICTED): entry(HOME, RESTRICTED, "restricted"),
+        (OTHER, RESTRICTED): entry(OTHER, RESTRICTED, "restricted"),
+    }
+    monkeypatch.setattr(repos, "config_entry", lambda org, ns: entries.get((org, ns)))
+    monkeypatch.setattr(repos, "configured_repos", lambda: list(entries.values()))
+    monkeypatch.setattr(classification, "restricted_set", AsyncMock(return_value=frozenset()))
 
 
 @pytest.mark.parametrize("site", list(SITES))

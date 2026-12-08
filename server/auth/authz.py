@@ -80,9 +80,9 @@ UNWIELDED_NOTE = (
 
 
 def with_unwielded_note(message: str, auth: AuthorizationClaims) -> str:
-    """A refusal's `message`, and for a token whose `platform_admin`, which `/v1/whoami`
-    lists as minted, counts as writer (`AuthorizationClaims.wielded_roles`), why it does
-    not count; `message` itself for any other token."""
+    """`message`, ending with `UNWIELDED_NOTE` when the token holds a `platform_admin` it
+    does not wield (`AuthorizationClaims.wielded_roles`), which `/v1/whoami` lists as
+    minted."""
     if auth.wielded_roles == auth.roles:
         return message
     return f"{message.rstrip('.')}. {UNWIELDED_NOTE}"
@@ -119,6 +119,9 @@ async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None)
     if auth is None:
         return
     scope_org = auth.org if org is None else org
+    # Every gate runs this before a grant read: grants are keyed on (org, namespace,
+    # subject) and a subject name is not unique across orgs (an org's admin mints any
+    # subject), so one held in another org by the same name admits no other token.
     if not may_act_in_org(auth, scope_org):
         raise PermissionError(with_unwielded_note("token is for another org", auth))
     try:
@@ -374,19 +377,6 @@ async def _check_authorized_claims(
         if org is not None and namespace is not None
         else (False, False)
     )
-
-    # A token acts in its own org unless it is org-wide or a platform admin. This runs
-    # before the grant lookup: grants are keyed on (org, namespace, subject), and a
-    # subject string is not unique across orgs (an org's admin mints any subject), so a
-    # grant held in another org by the same name admits no other token. For an org-wide
-    # token or a platform admin, the grants held in `org` under its subject name count,
-    # as the fan-out counts them. MCP refuses the rest up front (ORG_MISMATCH).
-    if org is not None and not may_act_in_org(auth, org):
-        raise PermissionError(
-            with_unwielded_note(
-                f"principal {auth.subject!r} (org {auth.org!r}) cannot act in org {org!r}", auth
-            )
-        )
 
     if auth.has_role(required_role) and (covered or namespace is None):
         return
@@ -801,8 +791,9 @@ async def _check_restricted(
     4. a live DIRECT grant for the token's subject reaches `required_role`
        (no service-account → creator inheritance).
 
-    A platform administrator's own unscoped authority also admits repository
-    viewer reads after the kill switch and classification check, within held orgs.
+    A token that wields platform_admin (`AuthorizationClaims.wielded_roles`) also admits
+    repository viewer reads after the kill switch and classification check, within held
+    orgs.
     The refusal text is the generic "cannot access" line so a caller learns
     nothing about whether the namespace exists or why it was refused.
     `LOOM_RESTRICTED_SERVE=false` refuses everyone (kill switch: the plane
