@@ -160,7 +160,8 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
         interval=0.5,
         description="an undeclared search admitted in under a second",
     )
-    # The warm-up proof can finish in the same second as the first measured request.
+    # In microseconds: from a whole second, the load would also count the proofs that
+    # finished earlier in that second, such as the warm-up's and the previous test's.
     since_us = ch_client.query("SELECT toUnixTimestamp64Micro(now64(6))").first_row[0]
     began = time.monotonic()
     answers = await _searches(control_plane_url, token, org, 10, SECONDS)
