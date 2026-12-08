@@ -664,6 +664,15 @@ An erasure a build without stewardship runs leaves the namespace's rows in
 erasure has no step for the table. Run again each erasure that completed while it
 served, once the newer build serves alone
 ([stewardship](../architecture/stewardship.md#rolling-upgrades), rule 87).
+An erasure a build without schema checks runs leaves the namespace's rows in
+`loom.knowledge_schema_checks`, or the user as actor on them: that build's erasure has
+no step for the table. Run again each erasure that completed while it served, once the
+newer build serves alone
+([schema checks](../architecture/schema-checks.md#rolling-upgrades), rule 135).
+A build without the `query_log` column drafts from every stored query-history
+registration, a source registered for schema checks only included. Before a rollback to
+it, remove those registrations with `knowledge.query_history.remove`; `.list` names
+them with `query_log` false (rule 136).
 After a rollback to a build without copy rules, the stored rules stay and nothing reads
 them. A namespace erasure the previous build runs leaves the rules stored in that
 namespace or reading from it: namespace names, conditions and the owner's subject, no
