@@ -3645,9 +3645,9 @@ def _held_then(
     """Hold `row` where a read of another time looks for it, and return a record time
     after it. With ClickHouse alone the row goes straight into `loom.memory`, stamped
     hours ago, and the time is an hour ago. Under the Postgres authority a key's
-    history is served only while the authority holds its head, and a row written
-    past it holds none: there a service account sets the value, and the time is the
-    moment after the write answered. `granted(subject)` holds the grant that account
+    history is served only while the authority holds its head, and a row inserted
+    straight into ClickHouse has none: there a service account sets the value, and the
+    time is the moment after the write answered. `granted(subject)` holds the grant that account
     needs for the length of the write, where the namespace's role is not enough."""
     from server.auth.jwt import mint_token
 
@@ -3716,6 +3716,23 @@ def test_past_time_get_other_user_and_session(control_plane_url, ch_client, scop
     bulk = read(*other, "", memory_keys=["note"], known_as_of=asked)
     assert bulk.status_code == 200 and nonce not in bulk.text, bulk.text
     assert bulk.json()["missing"] == ["note"]
+    if scope != "own_user":
+        return
+
+    # A read by id names no user or session: the token's scope alone decides.
+    def by_id(user: str, memory_id: str, field: str) -> httpx.Response:
+        body = {"org": org, "memory_id": memory_id, field: asked}
+        return _post(control_plane_url, token(user), "memory.get_by_id", body)
+
+    held = own.json()["memory_id"]
+    mine = by_id("u-1", held, "known_as_of")
+    assert mine.status_code == 200 and nonce in mine.text, mine.text
+    for field in ("known_as_of", "as_of"):
+        theirs = by_id("u-2", held, field)
+        absent = by_id("u-2", str(uuid.uuid4()), field)
+        assert theirs.status_code == absent.status_code == 200, theirs.text
+        assert nonce not in theirs.text
+        assert _answer(theirs) == _answer(absent), field
 
 
 def _shared_memory_canary(shared: _Shared, ch_client, user: str) -> tuple[str, str, str]:
@@ -3789,17 +3806,16 @@ def test_past_time_get_revoked_token(control_plane_url, shared, ch_client, mint_
     assert held.status_code == 200 and nonce in held.text, held.text
     admin = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
     subject = f"{shared.org}/user:{user}"
-    revoked = httpx.post(
-        f"{control_plane_url}/v1/admin/revoke_subject",
-        json={"org": shared.org, "subject": subject, "reason": "past-time leakage test"},
-        headers={"Authorization": f"Bearer {admin}"},
-        timeout=30.0,
-    )
-    assert revoked.status_code == 200, revoked.text
-    # Each server process holds its own copy of the revocation list and adopts a
-    # revocation at its own refresh. One connection is served by one process, so the
-    # reads after the wait reach the process the wait saw refuse the token.
+    # A process applies a revocation it wrote at once; the others adopt it at their own
+    # refresh. One connection is served by one process, so the reads reach the process
+    # that wrote it.
     with httpx.Client(base_url=control_plane_url, timeout=30.0) as connection:
+        revoked = connection.post(
+            "/v1/admin/revoke_subject",
+            json={"org": shared.org, "subject": subject, "reason": "past-time leakage test"},
+            headers={"Authorization": f"Bearer {admin}"},
+        )
+        assert revoked.status_code == 200, revoked.text
         wait_until(
             lambda: read(key, "known_as_of", connection).status_code == 401,
             max_wait=30,

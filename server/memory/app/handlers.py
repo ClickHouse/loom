@@ -1686,11 +1686,12 @@ async def _memory_get_by_id_at(
     except ValueError:
         return missing()
     namespace = await namespace_for_id(input.org, memory_id, strong=False)
+    live = namespace is not None
     if namespace is None:
         namespace = await _history_namespace_of_id(input.org, memory_id)
     if namespace is None:
         return missing()
-    key = await past_time.key_of_id(input.org, namespace, memory_id)
+    key = await past_time.key_of_id(input.org, namespace, memory_id, live=live)
     if key is None:
         return missing()
     read = await past_time.read_keys(

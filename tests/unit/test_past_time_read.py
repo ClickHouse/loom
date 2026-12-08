@@ -571,6 +571,56 @@ async def test_a_read_by_id_resolves_its_key_behind_the_delivery_barrier(
     assert delivered == [("o", ["ns"], pg_memory.MEMORY_ROW)]
 
 
+@pytest.mark.parametrize("live", [True, False])
+async def test_a_read_by_id_outside_the_callers_scope_waits_at_no_barrier(
+    monkeypatch: pytest.MonkeyPatch, live: bool
+) -> None:
+    """A token narrowed to one user's rows asks for another user's id, in a namespace it
+    holds a role on that has a revision ClickHouse does not hold yet. The id answers at
+    once as one never written: the scope decides before the barrier, by the head of an
+    id that has a live one and by the history of an id that has none. Fails when the
+    barrier is waited at first: the read answers 503 PROJECTION_BEHIND, which an id
+    never written does not."""
+    import server.memory.store as memory_repo
+    from server.identity.domain.read_scope import ReadFilters, read_filters_bound
+    from server.memory.api.models_crud import MemoryGetByIdInput
+    from server.memory.app import handlers, id_namespace
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+
+    own_user = ReadFilters(scope="own_user", user_id="u-1", session_id=None)
+    scopes: list[tuple[str, Any]] = []
+
+    async def _behind(*_a: Any, **_k: Any) -> bool:
+        raise ProjectionBehindError("the namespace has an undelivered revision")
+
+    async def _no_head(*_a: Any, **kw: Any) -> Any:
+        scopes.append(("head", kw["scope"]))
+        return None
+
+    async def _no_key(*_a: Any, **kw: Any) -> Any:
+        scopes.append(("history", kw["scope"]))
+        return None
+
+    async def _namespace(*_a: Any, **_k: Any) -> str | None:
+        return "ns" if live else None
+
+    async def _history_namespace(*_a: Any, **_k: Any) -> str:
+        return "ns"
+
+    monkeypatch.setattr(pg_validation, "admit", _behind)
+    monkeypatch.setattr(memory_repo, "get_by_id", _no_head)
+    monkeypatch.setattr(past_time.store, "key_of_id", _no_key)
+    monkeypatch.setattr(id_namespace, "namespace_for_id", _namespace)
+    monkeypatch.setattr(handlers, "_history_namespace_of_id", _history_namespace)
+    asked = MemoryGetByIdInput(org="o", memory_id=_MEMORY_ID, as_of=_ASKED)
+    with read_filters_bound(None, own_user):
+        out = await handlers._memory_get_by_id_at(asked, INSTANTS)
+    never_written = past_time.unresolved(INSTANTS).coverage
+    assert (out.found, out.verdict, out.coverage) == (False, "no_recorded_assertion", never_written)
+    assert scopes == [("head" if live else "history", own_user)]
+
+
 # ------------------------------------------------------------------ a field whitelist
 
 

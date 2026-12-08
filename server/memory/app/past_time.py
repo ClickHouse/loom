@@ -559,16 +559,39 @@ async def _admit(org: str, namespace: str) -> None:
     await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW)
 
 
-async def key_of_id(org: str, namespace: str, memory_id: str) -> KeyId | None:
+async def key_of_id(org: str, namespace: str, memory_id: str, *, live: bool) -> KeyId | None:
     """The key of `namespace` whose history holds `memory_id` inside the caller's scope,
     or None. It is read as `read_keys` reads the key's versions, behind the Postgres
     authority's delivery barrier and with sequential consistency: an id whose write
     answered a moment ago resolves, where a history that is behind would answer it as
     an id never written. The `read_keys` that follows in the same request passes
-    `admitted=True`."""
+    `admitted=True`.
+
+    A narrowed scope decides before the barrier, so an id outside it answers None at
+    once, as an id never written does, whatever the namespace has yet to deliver.
+    `live`: the id has a live head in `namespace`, which holds its user and session
+    before the history does; an id with none is in the history already."""
+    import server.memory.store as memory_repo
+
+    scope = request_scope()
+    if scope.narrowed:
+        if live:
+            inside: object = await memory_repo.get_by_id(
+                memory_id,
+                org=org,
+                namespace=namespace,
+                scope=scope,
+                fresh=True,
+                # A head deleted since its namespace was found is still in the scope.
+                include_tombstoned=True,
+            )
+        else:
+            inside = await store.key_of_id(org, namespace, memory_id, scope=scope)
+        if inside is None:
+            return None
     await _admit(org, namespace)
     with sequential_reads():
-        return await store.key_of_id(org, namespace, memory_id, scope=request_scope())
+        return await store.key_of_id(org, namespace, memory_id, scope=scope)
 
 
 @dataclass(frozen=True, slots=True)
