@@ -418,8 +418,8 @@ def _outdated(payload: dict[str, Any]) -> bool:
     """Whether a stored brief is built again on read: one of an older payload version, or a
     merged one of this version (no `overlay`) stored by a build that predates a rule it
     needs: drifted without `rb.DRIFT_PLACED`, or without `rb.HISTORY_RANKED` with history
-    verdict `regressions` or a `not_read` cause, where a hub may have taken a changed
-    function's slot."""
+    verdict `regressions`, to rank its rows, or a `not_read` cause, where a hub may have
+    taken a changed function's slot."""
     version = int(payload.get("v") or 0)
     if version < rb.PAYLOAD_VERSION:
         return True

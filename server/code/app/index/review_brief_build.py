@@ -774,7 +774,8 @@ async def _decorate_callers(
             degradations.partial("code_index", "fan_in_unread", e)
             logger.info("review_brief: fan-in stats failed for PR %s: %s", inp.pr_number, e)
     for r in rows:
-        sid = (ids.get((r["path"], r["qualified_name"])) or [""])[0]
+        key = (r["path"], r["qualified_name"])
+        sid = (ids.get(key) or [""])[0]
         c = counts.get(sid) or {}
         r["callers_hop1"] = int(c.get("call_sites") or 0)
         # How many of those sites are registration functions; the key rides only when
@@ -788,7 +789,6 @@ async def _decorate_callers(
         r["fan_in_nontest"] = int(st.get("fan_in_nontest") or 0)
         # The name's busiest definition, read off any id of the key (an uncalled overload
         # has no stats row), only when larger than the row's own count.
-        key = (r["path"], r["qualified_name"])
         by_name = max(
             (int((stats.get(t) or {}).get("fan_in_name") or 0) for t in key_ids.get(key, [])),
             default=0,

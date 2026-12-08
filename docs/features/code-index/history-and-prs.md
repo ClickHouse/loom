@@ -238,16 +238,17 @@ deletes or replaces in the row's file carries `lines_blamed`, the lines the `bla
 blames on it in that file summed over its ranges, and comes first in its row, and a row with
 one comes first. That count is a floor: it covers only the candidates the `blame` section
 keeps for its largest replaced ranges (`code.blame_range`, above), and never an added line.
-It is file-level: a blamed line in another function of the file counts too. A function is a
-`hub` when its name's busiest definition is called from at least
-`LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites outside tests. That count is the weekly fan-in
-statistics' `fan_in_name`, which a symbols row carries when it exceeds the row's
-`fan_in_nontest`; the definition may be in another file, but one under the row's file and
-name must have a call site, and with the statistics off no row is a hub. A hub's record
-holds fixes made for its callers, so its history is read after the other functions': a hub
-past the section's cap of touched functions is not read, its issues included, and is counted
-in `not_read`. A hub row that traces no issue and shares no blamed line comes last. The
-other rows keep their order by the counts that make `regressions`.
+It is file-level: a blamed line in another function of the file counts too. A renamed file's
+lines are blamed under its old path and match nothing. A function is a `hub` when its name's
+busiest definition is called from at least `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites outside
+tests. That count is the weekly fan-in statistics' `fan_in_name`, which a symbols row
+carries when it exceeds the row's `fan_in_nontest`; the definition may be in another file,
+but one under the row's file and name must have a call site, and with the statistics off no
+row is a hub. A hub's record holds fixes made for its callers, so its history is read after
+the other functions': a hub past the section's cap of touched functions is not read, its
+issues included, and is counted in `not_read`. A hub row that traces no issue and shares no
+blamed line comes last. The other rows keep their order by the counts that make
+`regressions`.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
 holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict
