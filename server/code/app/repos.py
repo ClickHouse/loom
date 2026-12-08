@@ -314,7 +314,8 @@ def _is_restricted(state: _DirectoryState, cfg: Any) -> bool:
 
 async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | None:
     """How `code.repos` lists one entry to this caller: True readable, False
-    request-only, None hidden. The grants were read once for the whole listing
+    request-only (name, branch, rule, own standing; no counts, no freshness), None
+    hidden. The grants were read once for the whole listing
     (`_repo_directory_state`); the gate takes that answer instead of one grants
     read per repository. A failed grants read leaves the gate to its own."""
     from server.auth.authz import check_authorized
@@ -336,12 +337,9 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
             # a refusal is the answer; a check that could not run (a failed grant or
             # SCIM read) lists the entry request-only without knowing
             degradations.partial("identity", "listing_gate_unchecked", exc)
-        # A refused entry is listed request-only (name, branch, rule, own standing; no
-        # counts, no freshness) to a caller of its org: its members and requesters on any
-        # rule, anyone else only where they may ask to join it, and a flat admin a standard
-        # closed one.
-        # An unread rule lists nothing: with no directory row the join takes nothing
-        # there, and after a failed read the rule is unknown.
+        # A caller of another org sees nothing, nor does anyone where the rule is unread:
+        # with no directory row the join takes nothing there, and after a failed read the
+        # rule is unknown.
         policy = state.policies.get(key)
         if policy is None or getattr(auth, "org", None) not in ("*", cfg.org):
             return None
