@@ -2773,6 +2773,25 @@ impl crate::Client {
         self.call("knowledge.corrections.close", &request, options)
             .await
     }
+    /// Call `knowledge.corrections.apply`.
+    pub async fn knowledge_corrections_apply(
+        &self,
+        request: crate::KnowledgeCorrectionsApplyInput,
+    ) -> Result<crate::KnowledgeCorrectionsApplyOutput, crate::Error> {
+        self.knowledge_corrections_apply_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.corrections.apply` with per-request options and metadata.
+    pub async fn knowledge_corrections_apply_with_options(
+        &self,
+        request: crate::KnowledgeCorrectionsApplyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCorrectionsApplyOutput>, crate::CallFailure> {
+        self.call("knowledge.corrections.apply", &request, options)
+            .await
+    }
     /// Call `knowledge.citations.check`.
     pub async fn knowledge_citations_check(
         &self,

@@ -860,6 +860,9 @@ type CorrectionLimits = wire.CorrectionLimits
 // CorrectionListItem is a model used by Loom operations.
 type CorrectionListItem = wire.CorrectionListItem
 
+// CorrectionOutcome is a model used by Loom operations.
+type CorrectionOutcome = wire.CorrectionOutcome
+
 // CorrectionPlanAffected is a model used by Loom operations.
 type CorrectionPlanAffected = wire.CorrectionPlanAffected
 
@@ -1408,6 +1411,12 @@ type KnowledgeCitationsCheckInput = wire.KnowledgeCitationsCheckInput
 
 // KnowledgeCitationsCheckOutput is the response from knowledge.citations.check.
 type KnowledgeCitationsCheckOutput = wire.KnowledgeCitationsCheckOutput
+
+// KnowledgeCorrectionsApplyInput is the request to knowledge.corrections.apply.
+type KnowledgeCorrectionsApplyInput = wire.KnowledgeCorrectionsApplyInput
+
+// KnowledgeCorrectionsApplyOutput is the response from knowledge.corrections.apply.
+type KnowledgeCorrectionsApplyOutput = wire.KnowledgeCorrectionsApplyOutput
 
 // KnowledgeCorrectionsCancelInput is the request to knowledge.corrections.cancel.
 type KnowledgeCorrectionsCancelInput = wire.KnowledgeCorrectionsCancelInput
@@ -6217,6 +6226,17 @@ func (s KnowledgeService) CitationsCheck(ctx context.Context, in KnowledgeCitati
 	return callOperation[KnowledgeCitationsCheckOutput](s.client, ctx, "knowledge.citations.check", in)
 }
 
+// CorrectionsApply calls knowledge.corrections.apply.
+func (s KnowledgeService) CorrectionsApply(ctx context.Context, in KnowledgeCorrectionsApplyInput) (*KnowledgeCorrectionsApplyOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCorrectionsApplyOutput](s.client, ctx, "knowledge.corrections.apply", in)
+}
+
 // CorrectionsCancel calls knowledge.corrections.cancel.
 func (s KnowledgeService) CorrectionsCancel(ctx context.Context, in KnowledgeCorrectionsCancelInput) (*KnowledgeCorrectionsCancelOutput, error) {
 	if in.Namespace == "" {
@@ -10436,6 +10456,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.bulk_add":                 {idempotent: true, readOnly: false},
 	"knowledge.bulk_delete":              {idempotent: true, readOnly: false},
 	"knowledge.citations.check":          {idempotent: true, readOnly: true},
+	"knowledge.corrections.apply":        {idempotent: true, readOnly: false},
 	"knowledge.corrections.cancel":       {idempotent: true, readOnly: false},
 	"knowledge.corrections.checkpoint":   {idempotent: true, readOnly: false},
 	"knowledge.corrections.close":        {idempotent: true, readOnly: false},

@@ -6829,6 +6829,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.corrections.cancel": 300,
     "knowledge.corrections.checkpoint": 400,
     "knowledge.corrections.close": 400,
+    # server/knowledge/app/corrections_apply.py: an accept holds the correction's claim for
+    # a strong head read of each of up to ten items, one quote check of at most 50
+    # citations, and for each item one memory write and one synchronous insert of the
+    # correction's next version. The bound is under the work share of the claim's
+    # lifetime, past which the accept is cut off. Not measured.
+    "knowledge.corrections.apply": 45000,
     # A publish takes the claim on the namespace's suites, reads every suite's current
     # selection and this suite's cases, and inserts one row; a read is one aggregate over
     # the namespace's rows, and a get also checks its cases' origin runs in one read.
@@ -7340,6 +7346,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # repeated checkpoint of one. A close that submits a plan makes that one check too,
     # and adds a read of each supporting and conflicting reference (at most 200) and a
     # dry run of each item's write (at most 10). Not measured.
+    # An accept always answers the correction with its plan: the accept's own quote check
+    # serves it, and the answer adds a read of each item's target row.
+    "knowledge.corrections.apply": {"plan": 45800},
     "knowledge.corrections.cancel": {"plan": 800},
     "knowledge.corrections.checkpoint": {"plan": 800},
     "knowledge.corrections.close": {"plan": 800},

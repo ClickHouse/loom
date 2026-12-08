@@ -252,10 +252,14 @@ export function rowIdentity(id: Identity, row: MemoryDetail): Identity & { user_
   };
 }
 
+/** The `source_trace` prefixes the server writes itself and refuses from a caller
+ *  (`server.memory.domain.delete_marks.caller_trace`). */
+const RESERVED_TRACES = ["memory.delete_version:", "copy_rule:", "correction:"];
+
 /** The fields of a row read with `getMemory` that a write of a new version of it sends
  *  back. memory.set and memory.pin build the whole version from their input, so a field
  *  the body leaves out is reset on the new row; leaving ttl_seconds out keeps the row's
- *  expiry. */
+ *  expiry. A `source_trace` the server reserves stays out: the write would be refused. */
 export function rowFields(row: MemoryDetail): Record<string, unknown> {
   const body: Record<string, unknown> = {
     memory_type: row.memory_type,
@@ -264,7 +268,8 @@ export function rowFields(row: MemoryDetail): Record<string, unknown> {
   };
   if (row.confidence != null) body.confidence = row.confidence;
   if (row.sensitivity) body.sensitivity = row.sensitivity;
-  if (row.source_trace) body.source_trace = row.source_trace;
+  const trace = row.source_trace;
+  if (trace && !RESERVED_TRACES.some((reserved) => trace.startsWith(reserved))) body.source_trace = trace;
   if (row.source_resource_id) body.source_resource_id = row.source_resource_id;
   if (row.source_class && DECLARABLE_SOURCE_CLASSES.has(row.source_class)) {
     body.source_class = row.source_class;

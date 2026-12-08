@@ -10,12 +10,13 @@ the correction with a result through `knowledge.corrections.close`. A correction
 found something wrong ends with a [change plan](#change-plans): the rows to change, what
 each would say and the evidence for it.
 `knowledge.corrections.list` lists a namespace's corrections with the stopped ones
-marked, and `knowledge.corrections.cancel` ends an open one, or rejects a plan, with a
-reason.
+marked, `knowledge.corrections.cancel` ends an open one, or rejects a plan, with a
+reason, and `knowledge.corrections.apply` accepts a plan.
 
-A correction changes no memory and no document, and neither does its plan. It is the
-record a later write names as its reason; the fix itself is an ordinary memory or
-document write. It is not a
+A correction changes no memory and no document, and neither does its plan. A plan is
+published when an independent admin [accepts it](#accepting-a-plan): each item is then an
+ordinary memory write of that reviewer, which names the correction as its reason. It is
+not a
 [knowledge report](knowledge-reports.md) either: a report is one person's statement that
 something is wrong, and a correction is the work that looks into reports, facts and
 documents.
@@ -323,14 +324,14 @@ in their order as JSON with sorted keys and no spaces. It is what a reviewer app
 
 ### What a reader is served
 
-`knowledge.corrections.get` serves `plan`, `plan_sha256`, `plan_state`, `plan_items` and
-`applied_items`. Everything below is computed under the reader's token on each read and
-never stored.
+`knowledge.corrections.get` serves `plan`, `plan_sha256`, `plan_state`, `plan_items`,
+`applied_items` and the [`outcomes`](#outcomes) of an accept. Everything below is
+computed under the reader's token on each read and never stored.
 
 | Field                             | Holds                                                                                                                                             |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `item`, `action`, `target`        | as stored; `target.version_text` is the version as a decimal string                                                                               |
-| `proposed`                        | the item's value                                                                                                                                  |
+| `proposed`, `redacted`            | the item's value; `null` with `redacted: true` once the version it published was [redacted](#redacting-a-published-version)                       |
 | `existing`                        | the row's `value`, `version`, `version_text` and `content_sha256` now; `null` for an `add` and for a reader who cannot read the row               |
 | `target_changed`                  | `revise`: whether the row is no longer at the item's version and hash; `add`: whether the key now holds a row; `null` when the row cannot be read |
 | `citations`                       | one entry per kept token, then one per missed quote                                                                                               |
@@ -363,6 +364,150 @@ hash.
 A correction opened on a report about a document ends with a plan that resolves nothing,
 or with `no_correction_needed` and the document named as a gap in a stage: a plan
 changes memory rows, and a report is resolved only by a `revise` of the row it is about.
+
+## Accepting a plan
+
+`knowledge.corrections.apply` publishes a plan. It takes `correction_id` and
+`approved_sha256`, the `plan_sha256` the reviewer read, so a reviewer approves exactly
+that text. Each item becomes a memory write of the reviewer's own; the correction itself
+writes no memory. The op is not served over MCP: a session that read a plan does not
+publish it. It is called over HTTP, through an SDK, or with `loom corrections accept`.
+
+### Who accepts
+
+The rule of a [memory proposal](../features/memory/writing.md#proposals) applies, in
+this order. A caller who fails it gets 403 `AUTH_INSUFFICIENT` with `reason`:
+
+| `reason`          | The caller                                                       |
+| ----------------- | ---------------------------------------------------------------- |
+| `signed_out`      | carries no token that names a principal                          |
+| `service_account` | is a service account, not a person                               |
+| `role`            | does not administer the namespace                                |
+| `actor`           | prepared the plan                                                |
+| `filer`           | filed a report that an item with no kept citation token rests on |
+
+`knowledge.corrections.get` serves the same answer before the call: `actions` names
+`apply` only for a caller who passes the rule while the plan is `awaiting_review` or
+`partly_applied`. Otherwise `action_reasons.apply` is the reason above, or `state` for a
+plan that takes no decision.
+
+### The order of an accept
+
+1. **The fleet and the reviewer.** The fleet gate of every correction write, then the
+   rule above.
+2. **The plan.** The correction is read in the request's namespace; one that is not
+   there answers 404 `RESOURCE_NOT_FOUND`. A plan that is `rejected`, `stale` or
+   `applied`, and a correction with no plan, answer 409 `PRECONDITION_FAILED` with
+   `reason: "state"`, `state`, `plan_state` and the stored `outcomes`, and write nothing.
+   A hash that is not the plan's answers 409 with `reason: "plan_sha256"` and
+   `current_sha256`.
+3. **The claim.** Everything below runs under the correction's claim, held for at most
+   120 seconds after a wait of at most 5. A claim that stays held answers 503
+   `OVERLOADED`; send the same call again. The correction is read again under the claim
+   and step 2 repeats.
+4. **The resume read.** For every item without an `applied` outcome, the head at the
+   item's key is read with sequential consistency. A served head under exactly the
+   item's `agent`, `user_id` and `session_id` that carries the item's trace and the hash
+   of the item's value is this plan's own write: the item is recorded `applied` with
+   that head's `memory_id`, `version` and `content_sha256`.
+5. **The recheck**, all of it before any write. A `revise` needs its row at the item's
+   `version` and `content_sha256`; an `add` needs its key free under the item's
+   identity. One quote check covers the plan's stored tokens under the reviewer's
+   token, and each token of an item still to publish must read `found`.
+6. **The writes**, one item at a time in plan order, each stored with its outcome
+   before the next begins.
+
+| The recheck finds                                                                              | The call                                                                                           |
+| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| a citation the reviewer's check could not read                                                 | answers 403 `AUTH_INSUFFICIENT`, `reason: "citation_unreadable"` and `item`; the plan is unchanged |
+| a check that ran out of budget (`over_budget`)                                                 | answers 503 `OVERLOADED`; the plan is unchanged                                                    |
+| a moved target, or a citation that reads `superseded`, `missing`, `too_large` or was not found | stores the plan `stale` and answers 409 `PRECONDITION_FAILED`, `reason: "stale"`                   |
+
+The 403 names the item and never the document, so a reviewer who can read the document
+accepts the plan. The 409 carries `plan_state: "stale"` and `items`, each
+`{item, reason}` with `target_changed`, `key_holds_row` or the check's reason
+(`not_in_cited_revision` for a quote that is no longer in the cited revision).
+
+A stale plan is final: each item's text was written against a revision that is no
+longer the one served, so the host opens the next attempt. The accept stays available
+while a target or a source has changed, and is what stores `stale`, so every surface
+gives the same state for the same call.
+
+### The published row
+
+An item is published through the ordinary `memory.set`, with every check of that write:
+
+| On the row              | Holds                                                                                               |
+| ----------------------- | --------------------------------------------------------------------------------------------------- |
+| identity, key and type  | the target row's, or the ones an `add` names                                                        |
+| `actor`                 | the reviewer, stamped by the server                                                                 |
+| `source_class`          | `derived`: the reviewer did not write the text                                                      |
+| `source_trace`          | `correction:<correction_id>:<item>`, a prefix no caller may write                                   |
+| `source_resource_id`    | the address of the item's first cited document; empty with none                                     |
+| `grounding`, `evidence` | `cited` and the item's stored references, when it has any: no quoted text                           |
+| a `revise`, also        | the row's own tags, entities, confidence, `char_limit`, pin and validity, on the item's target hash |
+
+A `revise` writes only while the row holds the item's target hash, and an `add` only
+while the key holds no row.
+
+### Outcomes
+
+`outcomes` holds one entry per item an accept reached:
+`{item, state, memory_id, version, version_text, content_sha256, code, reason}`.
+
+| `state`   | Means                                                                                              |
+| --------- | -------------------------------------------------------------------------------------------------- |
+| `applied` | the item is published as `memory_id` at `version`                                                  |
+| `refused` | the write was refused with `code` (and `reason` when the write gives one); a repeat tries it again |
+| `stale`   | why the plan is stale, in `reason`                                                                 |
+
+A refusal of the write path (the blacklist, a lock, a pinned row, a precondition, a
+sensitivity rule) is recorded and the next item goes on. A blacklist refusal is
+recorded with its `code` alone: its reason is the pattern author's text. A write the store answers as
+already stated under another key published no row with the trace: it is `refused` with
+`PRECONDITION_FAILED` and `reason: "already_stated"`. An error that is no refusal, such
+as a store failure, ends the call with that error; the outcomes stored so far stay.
+
+| After the call        | `plan_state`                                            |
+| --------------------- | ------------------------------------------------------- |
+| every item is applied | `applied`                                               |
+| some are              | `partly_applied`; the same call tries the refused items |
+| none is               | `awaiting_review`, with the refusals in `outcomes`      |
+
+`applied_items` is the count, and `decided_by` is the person behind the accept that
+stored the latest outcome, as a cancel stores its person. The answer is the correction and
+its `outcomes`. The call is audited.
+
+### Retries
+
+Nothing is published twice. A reply lost after an item's write, a process that stopped
+between a write and its outcome, and a second accept all reach the resume read, which
+finds the item's row by its trace and content hash. A `memory.update` that keeps the
+published text keeps the trace. A `memory.set` or `memory.pin` of the row stores the
+trace its caller sends, which is never this one, and a revision that holds another text,
+a copy of the row and a restored row carry no correction trace, so only the plan's own
+write matches. An accept whose work passes the claim's share of its lifetime is cut off
+and answers 503 `OVERLOADED`; the stored outcomes stay and the same call goes on from
+the resume read. An erasure that reaches a person the correction names, or the reviewer,
+refuses the accept before it publishes an item and refuses each outcome write, as it
+refuses every correction write; the rows already published are ordinary memory rows.
+
+### Redacting a published version
+
+`memory.redact` of a version whose trace names a correction also removes that text from
+the correction, and so does a redaction that scrubs such a version as a later copy of
+the version it names. When the plan item's value has the redacted version's hash, one version
+of the correction stores the item with no value and `redacted: true`, and empties every
+stage's `reason`, the closing `reason` and `decision_reason`, since each may quote the
+text. `plan_sha256` keeps naming what was approved. That version keeps the `actor` and
+`source_class` of the version before it: a redaction adds no name to the correction, so
+an erasure finds everyone a version names in `people` or `decided_by`.
+`knowledge.corrections.get` then
+serves `proposed: null` and `redacted: true` for the item. A redaction that cannot take
+the correction's claim answers 503 `OVERLOADED`; send it again. While a live head of the
+row still serves the same text, the redaction of an older version leaves the plan, as it
+leaves a private draft of that text; a redaction made once the head holds another text,
+or the key is deleted, removes it.
 
 ## Listing
 
@@ -404,7 +549,8 @@ that long. Opening the same inputs again resumes it.
 by its op's last word, and `action_reasons` gives one reason code for each review call
 that is not offered. `cancel` is offered while the correction is `open`, and on a closed
 one while its plan is `awaiting_review` or `partly_applied`; on any other closed or
-cancelled one `action_reasons.cancel` is `state`. The host's own steps are never listed.
+cancelled one `action_reasons.cancel` is `state`. `apply` is offered on such a plan to a
+caller who [may accept it](#who-accepts). The host's own steps are never listed.
 
 ## Cancelling
 
@@ -477,7 +623,8 @@ live memory; the [storage layout](storage-layout.md#the-clickhouse-tables) names
 store it is planned for.
 
 Each version carries the identity tuple, `opened_by`, and the `actor` and `source_class`
-the server stamped on the write. `people` holds the persons the row rests on: the person
+the server stamped on the write; the version a redaction stores keeps those of the
+version before it. `people` holds the persons the row rests on: the person
 behind the opener's token and the filer of each report among the inputs, each folded onto
 one spelling, and, as stored, the user of each memory row or reflection among the inputs
 that is stored for one user and the row's own `user_id`. The version that stores a
@@ -499,7 +646,9 @@ record its references name and the `user_id` of each target, and adds those repo
 One writer at a time opens an opener's input set: the open holds a claim on the id base
 for the read of the newest attempt and the insert. A checkpoint, a close and a cancel hold the
 same claim for their read of the correction and their insert, so two cancels at once
-write one version and two stages at once are both kept. A plan's checks run before the
+write one version and two stages at once are both kept. An accept holds it for all of
+its items, so two accepts at once publish each item once and an accept and a cancel at
+once leave one final state. A plan's checks run before the
 claim is taken; the correction is read again under the claim, so a plan checked while a
 cancel landed is refused as a close of a cancelled correction is, and a close and a
 cancel at once leave one final state. A claim that stays held answers
@@ -535,8 +684,9 @@ counts the table in both scopes.
 A build one release behind has no op, no reader and no erasure step for the table. While
 any live replica of any deployment sharing the database has a schema version below the
 table's migration, or no heartbeat has been read, `knowledge.corrections.open`,
-`knowledge.corrections.checkpoint`, `knowledge.corrections.close` and
-`knowledge.corrections.cancel` answer 503 `OVERLOADED` with `retry_after_s: 30`. Before a
+`knowledge.corrections.checkpoint`, `knowledge.corrections.close`,
+`knowledge.corrections.cancel` and `knowledge.corrections.apply` answer 503 `OVERLOADED`
+with `retry_after_s: 30`. Before a
 rollback, delete the table's rows, and
 delete again after the first older replica serves, or accept no erasure request until
 this build serves again: an erasure the older build completes leaves the table
@@ -548,13 +698,21 @@ only through a build that knows them. It serves a correction that holds a plan w
 the plan, and its open of the same inputs returns that correction while the plan awaits
 review.
 
+A build that does not know the accept has no `knowledge.corrections.apply`, so a plan is
+accepted only through a build that has it. It serves a published row as any row: the
+grade `cited` and the trace are a grade and a trace to it. It does not refuse the
+`correction:` prefix on a caller's write. Such a row carries its own writer as `actor`,
+and the resume read counts a head only inside an accept by an independent admin who
+named the plan's hash, so a forged trace publishes nothing a direct write would not.
+
 ## Without the dashboard
 
-No dashboard page shows corrections. The generated SDKs carry the six ops
+No dashboard page shows corrections. The generated SDKs carry the seven ops
 (`agent.client.knowledge.corrections_open(...)`, `.corrections_checkpoint(...)`,
-`.corrections_close(...)`, `.corrections_get(...)`, `.corrections_list(...)` and
-`.corrections_cancel(...)` in Python). `loom corrections` lists, reads and cancels, and
-`loom call` sends a host's own steps, each with a JSON body:
+`.corrections_close(...)`, `.corrections_get(...)`, `.corrections_list(...)`,
+`.corrections_cancel(...)` and `.corrections_apply(...)` in Python). `loom corrections`
+lists, reads, cancels and accepts, and `loom call` sends a host's own steps, each with a
+JSON body:
 
 ```console
 $ loom call knowledge.corrections.open --namespace <ns> --data @open.json
@@ -563,6 +721,7 @@ $ loom call knowledge.corrections.close --namespace <ns> --data @close.json
 $ loom corrections list --namespace <ns> --state open --interrupted
 $ loom corrections show <correction_id> --namespace <ns>
 $ loom corrections cancel <correction_id> --namespace <ns> --reason "The host stopped." --apply
+$ loom corrections accept <correction_id> --namespace <ns> --sha256 <plan_sha256> --apply
 ```
 
 `list` prints one line per correction: its id, its state (`open, interrupted` for a
@@ -580,6 +739,12 @@ the plan's state and `Plan hash:`. A passage is printed only with `--json`. A st
 read and how many are gaps, how many external sources it names, its cost with who
 measured it (`$0.42 reported`) and its reason. `cancel`
 is a dry run that sends nothing unless it is given `--apply`, and prints `rejected` when
-it rejected a plan. A plan is submitted as the `plan` of the close's JSON body. Each command takes `--json`
+it rejected a plan. `accept` takes the `Plan hash:` that `show` printed as `--sha256`.
+Without `--apply` it reads the correction and prints each item it would publish (name,
+action and target key), says when `--sha256` is not the plan's hash, and prints the
+reason when the caller may not accept; it sends nothing. With `--apply` it prints one
+line an item, `applied` with the key and the version or `refused` with the write's code,
+then the plan's state, and exits 0 only when the plan reads `applied`. A plan is
+submitted as the `plan` of the close's JSON body. Each command takes `--json`
 for the operation's answer and exits 1 when the server refuses the call or no correction
 the caller can read has the id.

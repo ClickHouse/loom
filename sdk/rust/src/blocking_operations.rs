@@ -2575,6 +2575,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeCorrectionsCloseOutput>, crate::CallFailure> {
         self.call("knowledge.corrections.close", &request, options)
     }
+    /// Call `knowledge.corrections.apply`.
+    pub fn knowledge_corrections_apply(
+        &self,
+        request: crate::KnowledgeCorrectionsApplyInput,
+    ) -> Result<crate::KnowledgeCorrectionsApplyOutput, crate::Error> {
+        self.knowledge_corrections_apply_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.corrections.apply` with per-request options and metadata.
+    pub fn knowledge_corrections_apply_with_options(
+        &self,
+        request: crate::KnowledgeCorrectionsApplyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCorrectionsApplyOutput>, crate::CallFailure> {
+        self.call("knowledge.corrections.apply", &request, options)
+    }
     /// Call `knowledge.citations.check`.
     pub fn knowledge_citations_check(
         &self,

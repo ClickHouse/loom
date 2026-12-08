@@ -579,6 +579,24 @@ The counts inform the reviewer and change nothing else: not `advice`, not the or
 the listing, and no decision. `found` says the words are in the cited text, not that
 they support the proposal. An accepted proposal keeps its grade and its references.
 
+### A correction plan beside proposals
+
+A proposal adds a fact under a key that holds none. A change to a fact that is already
+served goes through a [correction](../../architecture/corrections.md): a host
+investigates the doubtful fact and submits a change plan, each item a `revise` of one
+row at the version it read or an `add` under a free key, with the citations and reports
+it rests on. Nothing in a plan is served. An admin who did not prepare the plan
+[accepts it by its hash](../../architecture/corrections.md#accepting-a-plan), under the
+reviewer rule of a proposal, and each item is then published as that reviewer's own
+`memory.set`.
+
+The published row keeps the target row's identity and key. Its `actor` is the reviewer,
+its `source_class` is `derived`, its `source_trace` is
+`correction:<correction_id>:<item>`, its `source_resource_id` is the first cited
+document, and its grade is `cited` with the item's references as evidence. A `revise`
+keeps the row's tags, entities, confidence, pin and validity. A plan whose target or
+cited document changed since it was written is refused as stale and publishes nothing.
+
 ### Deciding proposals from a script
 
 A decision is three calls: list the proposals, read each chosen text whole, decide with
