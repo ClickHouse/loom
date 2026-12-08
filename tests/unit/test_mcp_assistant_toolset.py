@@ -27,6 +27,7 @@ from server.operations.toolsets import (
 )
 from server.settings import settings
 from server.transport import mcp_call, mcp_op, mcp_primer
+from server.transport.mcp_schemas import PLUGIN_SCHEMA_PROFILE
 from tests.unit._mcp_request import handle_request
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -986,7 +987,7 @@ def test_an_unread_tenancy_row_of_the_tokens_own_org_is_a_503(
 
 @pytest.mark.parametrize(
     ("toolset", "schema_profile"),
-    [*((t, None) for t in MCP_TOOLSETS), ("coding", "plugin")],
+    [*((t, None) for t in MCP_TOOLSETS), ("coding", PLUGIN_SCHEMA_PROFILE)],
 )
 def test_every_toolset_tells_a_token_whose_own_org_is_elsewhere_to_name_the_org(
     monkeypatch: pytest.MonkeyPatch,
@@ -997,13 +998,11 @@ def test_every_toolset_tells_a_token_whose_own_org_is_elsewhere_to_name_the_org(
     # It reads no namespace of its own org here, and may read one in an org this cell
     # holds: never that it can read no namespace at all.
     from server.transport import mcp_identity
-    from server.transport.mcp_schemas import PLUGIN_SCHEMA_PROFILE
 
     monkeypatch.setattr(mcp_primer, "_caller_default_context", mcp_identity._caller_default_context)
-    profile = PLUGIN_SCHEMA_PROFILE if schema_profile else None
     text = asyncio.run(
         mcp_primer._initialize_instructions(
-            admin_of_org_elsewhere, toolset=toolset, schema_profile=profile
+            admin_of_org_elsewhere, toolset=toolset, schema_profile=schema_profile
         )
     )
     assert "can read no namespace of its own org `o` here" in text, text

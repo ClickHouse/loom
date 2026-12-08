@@ -1027,14 +1027,14 @@ read-only scope, lists any tenancy row the directory does not place.
   itself, and a middleware checks the verified bearer's own org on those that act in it
   (the routes the census marks `token`; for an org-wide or org-less token on the
   caller's routes that fall back to it, the sign-up org, checked with no principal, so
-  it is recorded or refused, never placed). A principal that may not act in the org (a token of another org) is refused
-  first, with the gate's 403, so it records, places and learns nothing: not whether the
-  cell holds the org, nor where it is placed. An op whose org field is named otherwise
-  (`from_org`) reaches the same check through `check_authorized`, and a census test
-  lists every such field. A refusal written before the check (malformed JSON, an unknown
-  argument, a validation failure) names no org the cell does not hold in its telemetry
-  or code trace. A unit test lists every route of the app and fails unless it is marked
-  tenancy-checked or org-free.
+  it is recorded or refused, never placed). A principal that may not act in the org (a
+  token of another org) is refused first, with the gate's 403, so it records, places and
+  learns nothing: not whether the cell holds the org, nor where it is placed. An op
+  whose org field is named otherwise (`from_org`) reaches the same check through
+  `check_authorized`, and a census test lists every such field. A refusal written before
+  the check (malformed JSON, an unknown argument, a validation failure) names no org the
+  cell does not hold in its telemetry or code trace. A unit test lists every route of
+  the app and fails unless it is marked tenancy-checked or org-free.
 - **The CLI declares its orgs.** Every CLI command that connects goes through
   `run_connected`, `connect_checked` or `connect_declared` (`server/cli/_ch.py`), which take
   the orgs the command writes, or why it writes for none. A command that declares an org

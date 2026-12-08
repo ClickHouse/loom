@@ -738,7 +738,7 @@ async def _another_cells_org(
         await tenancy.ensure_held(org, auth)
     except PermissionError as e:
         emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
-        return _ok(req_id, _forbidden_result(op, e, auth, org, None))
+        return _ok(req_id, _forbidden_result(op, e, auth, org, present(arguments.get("namespace"))))
     except (WrongCellError, LoomValidationError) as e:
         # The caller's to fix. The identity is not bound yet: the row names the org, which
         # the ledger blanks with the rest of the tuple (`events.for_this_cell`).
@@ -862,8 +862,8 @@ def _fill_identity_defaults(
         if k == "namespace":
             missing = takes_default_ns
         elif k == "org":
-            # The org the cell pre-check checks (`_acting_org`).
-            missing = _fills_caller_org(op) and not present(arguments.get(k))
+            # The org the cell pre-check checks (`_acting_org`, `_fills_caller_org`).
+            missing = not present(arguments.get(k))
         else:
             missing = not arguments.get(k)
         if v and k in field_names and missing:
