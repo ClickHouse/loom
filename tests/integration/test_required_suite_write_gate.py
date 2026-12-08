@@ -674,7 +674,7 @@ async def test_writers_race_a_requirement_published_midway(
     # The added median: the same writes with a reader that reads nothing, interleaved.
     wired = suite_gate._reader
 
-    async def _none(org_: str, ns: str, pairs: Any) -> SuiteAnswer:
+    async def _none(org_: str, ns: str, pairs: Any, _ch: Any) -> SuiteAnswer:
         return SuiteAnswer(frozenset((org_, ns, k, sha) for k, sha in pairs))
 
     timed: dict[bool, list[float]] = {True: [], False: []}

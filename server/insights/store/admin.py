@@ -6,6 +6,7 @@ dicts; the handler builds the wire Pydantic shape on top.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from server.core.ch_names import SCHEMA, database, logical, telemetry_database
@@ -13,6 +14,17 @@ from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.store.event_reads import MASKED_EVENTS
+
+# A read kept to the orgs its caller may read (`orgs`); a read given None reads every org.
+_IN_ORGS = "org IN {orgs:Array(String)}"
+
+
+def _orgs_filter(orgs: Sequence[str] | None) -> tuple[str, dict[str, Any]]:
+    """The `AND` term and parameters that keep a read to `orgs`; nothing for None."""
+    if orgs is None:
+        return "", {}
+    return f" AND {_IN_ORGS}", {"orgs": list(orgs)}
+
 
 # ----------------------------------------------------------------------
 # Schema.status — diff migrations against system.tables
@@ -47,7 +59,8 @@ async def audit_summary(
     namespace: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Aggregate audit_log by event_type over a window."""
+    """Aggregate audit_log by org and event_type over a window; the caller sums each
+    event type over the orgs it may read."""
     ch = ch or _default_client()
     where = [
         "ts >= toDateTime64(now() - INTERVAL {since:UInt32} SECOND, 3, 'UTC')",
@@ -62,14 +75,14 @@ async def audit_summary(
         params["p_ns"] = namespace
     return await ch.query_all(
         f"""
-        SELECT event_type,
+        SELECT org,
+               event_type,
                count() AS cnt,
                min(ts) AS first_ts,
                max(ts) AS last_ts
         FROM loom.audit_log
         WHERE {" AND ".join(where)}
-        GROUP BY event_type
-        ORDER BY cnt DESC
+        GROUP BY org, event_type
         """,
         params=params,
     )
@@ -98,13 +111,14 @@ async def events_tail(
     since_seconds: int,
     limit: int,
     *,
+    orgs: Sequence[str] | None = None,
     filters: dict[str, str | bool] | None = None,
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Recent rows from loom.agent_events for live debugging.
+    """Recent rows from loom.agent_events for live debugging, of `orgs` (None: every org).
 
-    `filters` keys: org, namespace, agent, operation (str), success (bool).
+    `filters` keys: namespace, agent, operation (str), success (bool).
     Unknown keys are ignored — caller validates.
     """
     ch = ch or _default_client()
@@ -113,8 +127,11 @@ async def events_tail(
         not_reserved_sql(),
     ]
     params: dict[str, Any] = {"since": int(since_seconds), "lim": int(limit)}
+    if orgs is not None:
+        where.append(_IN_ORGS)
+        params["orgs"] = list(orgs)
     filters = filters or {}
-    for key in ("org", "namespace", "agent", "operation"):
+    for key in ("namespace", "agent", "operation"):
         val = filters.get(key)
         if val:
             where.append(f"{key} = {{p_{key}:String}}")
@@ -144,15 +161,13 @@ async def budget_violations(
     since_seconds: int,
     limit: int,
     *,
-    org: str | None = None,
+    orgs: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
+    """The violations of `orgs` (None: every org)."""
     ch = ch or _default_client()
-    extra_where = ""
-    params: dict[str, Any] = {"since": int(since_seconds), "lim": int(limit)}
-    if org:
-        extra_where += " AND org = {org:String}"
-        params["org"] = org
+    extra_where, params = _orgs_filter(orgs)
+    params.update(since=int(since_seconds), lim=int(limit))
     return await ch.query_all(budget_violations_sql(extra_where), params=params)
 
 
@@ -190,7 +205,7 @@ async def consumers(
     since_seconds: int,
     limit: int,
     *,
-    org: str | None = None,
+    orgs: Sequence[str] | None = None,
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -203,11 +218,8 @@ async def consumers(
     (`args['consumer_source'] = 'claimed'`); the rest were the request's own
     word or the subject class."""
     ch = ch or _default_client()
-    extra_where = ""
-    params: dict[str, Any] = {"since": int(since_seconds), "lim": int(limit)}
-    if org:
-        extra_where += " AND org = {org:String}"
-        params["org"] = org
+    extra_where, params = _orgs_filter(orgs)
+    params.update(since=int(since_seconds), lim=int(limit))
     consumer_key = _CONSUMER_KEY
     return await ch.query_all(
         f"""
@@ -249,7 +261,7 @@ async def consumer_tagging(
     since_seconds: int,
     limit: int,
     *,
-    org: str | None = None,
+    orgs: Sequence[str] | None = None,
     operator: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -258,11 +270,8 @@ async def consumer_tagging(
     and how many fell back to the subject class, so a client that tags only
     some of its calls reads as one row with a ratio, not two consumers."""
     ch = ch or _default_client()
-    extra_where = ""
-    params: dict[str, Any] = {"since": int(since_seconds), "lim": int(limit)}
-    if org:
-        extra_where += " AND org = {org:String}"
-        params["org"] = org
+    extra_where, params = _orgs_filter(orgs)
+    params.update(since=int(since_seconds), lim=int(limit))
     consumer_key = _CONSUMER_KEY
     return await ch.query_all(
         f"""
@@ -295,18 +304,15 @@ async def consumer_outcomes(
     since_seconds: int,
     limit: int,
     *,
-    org: str | None = None,
+    orgs: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Outcome feedback per client over a window: the `source` a code.outcome
     row names is the consumer tag by convention (plugin_hook, the shunt, an
     external client's name), so the two sides join by name."""
     ch = ch or _default_client()
-    extra_where = ""
-    params: dict[str, Any] = {"since": int(since_seconds), "lim": int(limit)}
-    if org:
-        extra_where += " AND org = {org:String}"
-        params["org"] = org
+    extra_where, params = _orgs_filter(orgs)
+    params.update(since=int(since_seconds), lim=int(limit))
     return await ch.query_all(
         f"""
         SELECT source                                              AS consumer_key,
@@ -324,6 +330,67 @@ async def consumer_outcomes(
         LIMIT {{lim:UInt32}}
         """,
         params=params,
+    )
+
+
+# ----------------------------------------------------------------------
+# The orgs a platform-admin read naming no org would read: each is checked for
+# the caller first, and the read keeps to the ones that pass
+# (`admin_routes.admitted_orgs`).
+# ----------------------------------------------------------------------
+
+
+async def _orgs(sql: str, since_seconds: int, ch: _CHClient | None) -> list[str]:
+    ch = ch or _default_client()
+    rows = await ch.query_all(sql, params={"since": int(since_seconds)})
+    return [str(r["org"]) for r in rows]
+
+
+async def event_orgs(since_seconds: int, *, ch: _CHClient | None = None) -> list[str]:
+    """The orgs `events_tail` reads over the window."""
+    return await _orgs(
+        f"""
+        SELECT DISTINCT org FROM {ALL_EVENTS}
+        WHERE ts >= toDateTime64(now() - INTERVAL {{since:UInt32}} SECOND, 3, 'UTC')
+          AND {not_reserved_sql()}
+        """,
+        since_seconds,
+        ch,
+    )
+
+
+async def budget_violation_orgs(since_seconds: int, *, ch: _CHClient | None = None) -> list[str]:
+    """The orgs `budget_violations` reads over the window."""
+    return await _orgs(
+        f"""
+        SELECT DISTINCT org FROM loom.events
+        WHERE kind = 'budget_violation'
+          AND ts >= toDateTime64(now() - INTERVAL {{since:UInt32}} SECOND, 3, 'UTC')
+          AND {not_reserved_sql()}
+        """,
+        since_seconds,
+        ch,
+    )
+
+
+async def consumer_orgs(since_seconds: int, *, ch: _CHClient | None = None) -> list[str]:
+    """The orgs `consumers`, `consumer_tagging` and `consumer_outcomes` read over the
+    window."""
+    return await _orgs(
+        f"""
+        SELECT DISTINCT org FROM (
+            SELECT org FROM {ALL_EVENTS}
+            WHERE kind = 'request'
+              AND ts >= toDateTime64(now() - INTERVAL {{since:UInt32}} SECOND, 3, 'UTC')
+              AND {not_reserved_sql()}
+            UNION ALL
+            SELECT org FROM loom.code_search_outcome
+            WHERE ts >= toDateTime(now() - INTERVAL {{since:UInt32}} SECOND, 'UTC')
+              AND {not_reserved_sql()}
+        )
+        """,
+        since_seconds,
+        ch,
     )
 
 
