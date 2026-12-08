@@ -742,6 +742,7 @@ ORG_FIELDS = {
     "memory.copy_to.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "memory.cross_promote.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "procedure.fork.from_org": "the source row's scope through check_authorized (row_in_scope)",
+    "instance.export.orgs": "a platform admin's; handle_export refuses an org is_held denies",
 }
 
 
