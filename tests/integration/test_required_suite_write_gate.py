@@ -181,15 +181,31 @@ def test_a_restore_of_unchecked_text_is_refused(queue: _Queue) -> None:
     _serves(queue, TEXT)
 
 
+@pytest.mark.parametrize(
+    "value",
+    [TEXT, {"window": "Tue and Thu", "owner": None}],
+    ids=["text", "object_with_a_null_field"],
+)
 def test_a_refused_restore_of_a_high_row_names_the_read_that_serves_its_hash(
-    queue: _Queue,
+    queue: _Queue, value: Any
 ) -> None:
     """Fails when the refusal of a restore of a retired `high` row serves the hash to a
     request that carried no value, or names a read that has no hash for the key: it holds
     no live row, so its history alone serves the version the restore brings back. The
-    writer follows the refusal to the end."""
-    assert _set(queue, KEY, TEXT, sensitivity="high").status_code == 200
-    memory_id = _serves(queue, TEXT)["memory_id"]
+    writer follows the refusal to the end. An object with a null field can be served
+    without the field, and the hash its key serves is then not the hash of the value
+    sent: the history must answer the served one, or the results recorded under it
+    admit nothing."""
+    assert _set(queue, KEY, value, sensitivity="high").status_code == 200
+
+    def _found() -> dict[str, Any] | None:
+        got = _served(queue)
+        return got if got["found"] else None
+
+    # What the key serves, which for the object need not be the value sent.
+    before = wait_until(_found, max_wait=15, description="the written row to be served")
+    if isinstance(value, str):
+        assert before["content_sha256"] == sha256_value(value)
     asyncio.run(_retire(queue.org, KEY))
     wait_until(lambda: not _served(queue)["found"], description="the retirement to be read")
     queue.publish(required=True)
@@ -197,20 +213,22 @@ def test_a_refused_restore_of_a_high_row_names_the_read_that_serves_its_hash(
     restore = {"agent": AGENT, "memory_key": KEY}
     detail = _held(queue.post("memory.restore", restore, "writer"))
     assert detail["held"][0]["content_sha256"] == ""
-    assert sha256_value(TEXT) not in detail["message"]
+    assert before["content_sha256"] not in detail["message"]
+    assert sha256_value(value) not in detail["message"]
     assert (
         "read the key's newest version with memory.history for its content hash"
         in detail["message"]
     )
     # The read by id has nothing for a key with no live row.
-    assert queue.call("memory.get_by_id", {"memory_id": memory_id}, "writer")["found"] is False
+    by_id = {"memory_id": before["memory_id"]}
+    assert queue.call("memory.get_by_id", by_id, "writer")["found"] is False
     newest = queue.call("memory.history", restore, "writer")["rows"][0]
     assert newest["tombstoned_at"] is not None, newest
-    assert newest["content_sha256"] == sha256_value(TEXT)
+    assert newest["content_sha256"] == before["content_sha256"]
 
     queue.record(newest["content_sha256"])
     assert queue.call("memory.restore", restore, "writer")["restored"] is True
-    _serves(queue, TEXT)
+    assert _serves(queue, before["value"])["content_sha256"] == before["content_sha256"]
 
 
 def test_a_copy_and_a_move_onto_a_covered_key_are_refused_and_change_nothing(

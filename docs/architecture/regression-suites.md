@@ -352,10 +352,12 @@ permit's 403.
   publish. A batch with no row that would be served makes no read. A requirement
   published while a write is between its read and its commit holds the next write.
   The cost is one statement on a write of an uncovered key and two on a covered one.
-  Against the same writes with a reader that reads nothing, on a machine that ran other
-  work, the median write took 13 ms more under the ClickHouse authority and 29 ms more
-  under the Postgres memory authority, which is above the 20 ms the stress test allows
-  before it applies the latency budget multiplier.
+  Against the same writes of an uncovered key with a reader that reads nothing
+  (`pytest tests/integration/test_required_suite_write_gate.py -m slow`), on a machine
+  that ran other work, the median write took 13 ms more under the ClickHouse authority
+  and 29 ms more under the Postgres memory authority, which is above the 20 ms the
+  stress test allows before it applies the latency budget multiplier. The write of a
+  covered key, with its second statement, is not timed.
 - **Total.** An answer names every pair it was asked about. A candidate the answer does
   not name refuses with 503 `BACKEND_UNAVAILABLE`: a read that failed, a process that
   wired no reader and a commit path that made no read all refuse new served content and
