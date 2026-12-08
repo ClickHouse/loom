@@ -135,9 +135,9 @@ process can still be copying what it removes into ClickHouse
 ([publication](../architecture/storage-authority.md#publication)); the preview runs its
 selection proof inline, up to 242 s ([source
 registration](../architecture/mcp-source-worker-boundary.md#source-registration)); and an
-export runs one read per section of the subject in turn. A client-wide `timeoutMs` applies to every op, these included; a per-call `timeoutMs`
-changes one call alone. On Node, an attempt longer than 300 s needs a `fetch` whose
-dispatcher waits as long for headers.
+export runs its seven section reads one after another. A client-wide `timeoutMs` applies
+to every op, these included; a per-call `timeoutMs` changes one call alone. On Node, an
+attempt longer than 300 s needs a `fetch` whose dispatcher waits as long for headers.
 
 ## Typed operations
 

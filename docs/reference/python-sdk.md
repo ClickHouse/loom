@@ -200,12 +200,13 @@ process.
 ### Typed shapes
 
 `loom.ops` is generated from the server's registry: `OPS` (per op: idempotency,
-role, maturity, latency budget, audit, read-only, client timeout), `OpName` (a `Literal` of every op) and a
-`TypedDict` per input, body and output model (`MemorySearchInput`,
-`MemorySearchBody`, `MemorySearchOutput`, …) with `Required[...]` on the fields
-the server requires. A `…Body` type is the input with the identity keys
-optional, which is what you write when `call` stamps the identity. The SDK
-stays dict-in, dict-out; the types are for editors and type checkers:
+role, maturity, latency budget, audit, read-only, client timeout), `OpName` (a
+`Literal` of every op) and a `TypedDict` per input, body and output model
+(`MemorySearchInput`, `MemorySearchBody`, `MemorySearchOutput`, …) with
+`Required[...]` on the fields the server requires. A `…Body` type is the input
+with the identity keys optional, which is what you write when `call` stamps the
+identity. The SDK stays dict-in, dict-out; the types are for editors and type
+checkers:
 
 ```python
 from loom.ops import OPS, MemorySearchBody
