@@ -783,15 +783,15 @@ days, ending today (30 by default, 90 at most), newest first:
 loom call namespace.findings_history namespace=<ns> days:=30
 ```
 
-| Field            | Holds                                                                                                                                                                             |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate` or `worklist`), its severity, its rule version and what the code means.    |
-| `days[].counts`  | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                    |
-| `days[].not_run` | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`. |
-| `days[].rose`    | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version.                                                           |
-| `rule_changed`   | Per day, the keys whose rule version differs from the previous stored day's: the two counts do not compare, and the key is never in `rose`.                                       |
-| `not_shown`      | The worklist kinds whose listing role is above the caller's role, by key. Their counts are in no other field, and a day that skipped only such kinds is `complete`.               |
-| `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                         |
+| Field            | Holds                                                                                                                                                                                                            |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate` or `worklist`), its severity, its rule version and what the code means.                                   |
+| `days[].counts`  | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                                                   |
+| `days[].not_run` | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`.                                |
+| `days[].rose`    | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only with a row stored on the day before the window. |
+| `rule_changed`   | Per day, the keys whose rule version differs from the previous stored day's: the two counts do not compare, and the key is never in `rose`.                                                                      |
+| `not_shown`      | The worklist kinds whose listing role is above the caller's role, by key. Their counts are in no other field, and a day that skipped only such kinds is `complete`.                                              |
+| `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                        |
 
 A day with no stored row is absent from `days`: a gap, never a zero. Each count was
 computed at its report's default inputs, so it equals what the report answers a caller

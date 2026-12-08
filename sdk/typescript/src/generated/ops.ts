@@ -10409,7 +10409,7 @@ export interface StoredFindingDay {
   not_run: string[];
   /** The rules the pass skipped, as stored: a key, or the bare source name of a report that did not answer. */
   rules_skipped: string[];
-  /** The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. */
+  /** The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only */
   rose: string[];
   /** The keys counted on this day and the previous stored day under different rule versions: the two counts do not compare, and the key is never in `rose`. */
   rule_changed: string[];

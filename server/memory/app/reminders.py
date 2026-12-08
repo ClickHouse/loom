@@ -2,10 +2,11 @@
 week while something waits for its people, and an open reminder is cancelled once
 nothing does.
 
-Naming the inbox is the opt-in, so the pass reads neither the curator's switch nor a
-namespace's curator mode, and it calls no model. It holds, reading nothing, until every
-live replica has the migration that adds the setting and this process holds the
-revocation list. The namespaces are read in key order from the cursor the worker
+Naming the inbox is the opt-in, so the pass runs whatever the curator's switch and a
+namespace's curator mode are: it reads the two only to tell whether the namespace's
+finding counts are meant to be stored. It calls no model. It holds, reading nothing,
+until every live replica has the migration that adds the setting and this process holds
+the revocation list. The namespaces are read in key order from the cursor the worker
 supervisor stores, so a pass that was cut continues where it stopped and no replica
 keeps state. One namespace's turn runs under its lease: the two reads of the worker's own
 reminder tasks come first, and the namespace's content is read only when one of them

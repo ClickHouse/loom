@@ -88,7 +88,8 @@ class StoredFindingDay(BaseModel):
     rose: list[str] = Field(
         description=(
             "The keys counted higher than on the previous stored day, whatever the gap "
-            "between the two, under the same rule version."
+            "between the two, under the same rule version. The oldest answered day is "
+            "compared only with a row stored on the day before the window."
         )
     )
     rule_changed: list[str] = Field(

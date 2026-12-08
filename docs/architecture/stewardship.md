@@ -251,13 +251,14 @@ terminal, `loom curator reminders --namespace <ns> --inbox <name>` prints the ro
 would send, and sends it with `--apply`; `--off` clears the inbox.
 
 **The pass.** The worker `namespace_reminder` runs once an hour on every deployment:
-naming the inbox is the opt-in, so the pass reads neither the curator's switch nor a
-namespace's curator mode, and it calls no model. It reads the namespaces that named an
-inbox 200 at a time in key order, each under its own lease, starts no namespace later
-than 600 seconds into the pass, and continues after the cursor the worker supervisor
-stores; no replica keeps state. A namespace whose items cannot be read, whose lease
-another replica holds or whose post finds the task writer busy is left for a later
-pass, and the other namespaces go on.
+naming the inbox is the opt-in, so the pass runs whatever the curator's switch and a
+namespace's curator mode are, and it calls no model. It reads the two only to tell
+whether the namespace's finding counts are meant to be stored. It reads the namespaces
+that named an inbox 200 at a time in key order, each under its own lease, starts no
+namespace later than 600 seconds into the pass, and continues after the cursor the
+worker supervisor stores; no replica keeps state. A namespace whose items cannot be
+read, whose lease another replica holds or whose post finds the task writer busy is left
+for a later pass, and the other namespaces go on.
 
 **What waits.** Something waits when an item under stewardship has a state other than
 `current`, or has a state and nobody to act on it: no steward that can, and no fallback
