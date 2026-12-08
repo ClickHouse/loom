@@ -1,7 +1,7 @@
 """Every member of a repository's code namespace may add team
 file rules there, and revise or delete the rules they wrote — nothing more.
 
-The rule is one function (`member_writes.code_member_may_write`), asked
+The rule is `member_writes.member_grant` beside `claim_reaches`, asked
 by the transports' gate (`authorize_op`) only after the ordinary gate refused;
 the handlers' second check (`assert_own_row`) refuses another principal's row
 with a hint naming its author, key and what a member can do instead.
@@ -134,7 +134,7 @@ async def test_code_admin_ops_stay_refused_for_a_viewer() -> None:
     ]
     assert admin_ops, "the registry has code.* ops above viewer"
     for name in admin_ops:
-        assert not await cmw.code_member_may_write(_auth("bob"), name, ORG, "code-clickhouse")
+        assert await cmw.member_grant(_auth("bob"), name, ORG, "code-clickhouse") is None
         with pytest.raises(PermissionError):
             await _authorize("bob", name, "code-clickhouse")
 
@@ -144,8 +144,15 @@ async def test_the_rule_never_widens_a_read() -> None:
     # asked only after a refusal, and only for the three write ops
     for name in OPERATIONS_BY_NAME:
         if name not in cmw.CODE_MEMBER_WRITE_OPS:
-            assert not await cmw.code_member_may_write(_auth("bob"), name, ORG, "code-clickhouse")
+            assert await cmw.member_grant(_auth("bob"), name, ORG, "code-clickhouse") is None
     assert cmw.CODE_MEMBER_WRITE_OPS == {"memory.set", "memory.update", "memory.delete"}
+
+
+_MEMBER_REFUSAL = (
+    r"acts for a member of this repository, but its claim does not reach it\. A member "
+    r"writes their own team rows there with a token whose namespaces name it \(and whose "
+    r"write claim, if it has one, holds it\); viewer there is enough\.$"
+)
 
 
 def _token(**claims: Any) -> AuthInfo:
@@ -217,10 +224,55 @@ def _token(**claims: Any) -> AuthInfo:
 async def test_a_member_writes_only_where_the_tokens_claim_reaches(auth: AuthInfo) -> None:
     """The refusal names the token a member writes with, not a writer token or a join."""
     set_current_auth(auth)
-    claims = "namespaces and write claim" if auth.write_namespaces else "namespaces"
-    with pytest.raises(PermissionError, match=f"a member of this repository.*whose {claims} name"):
+    with pytest.raises(PermissionError, match=_MEMBER_REFUSAL):
         await cmw.authorize_op(
             auth, OPERATIONS_BY_NAME["memory.set"], org=ORG, namespace="code-clickhouse"
+        )
+    assert cmw.admitted_as_code_member() is False
+
+
+@pytest.mark.asyncio
+async def test_a_service_account_of_a_member_is_told_it_acts_for_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its subject holds no grant of its own; its creator's makes it a member there."""
+    creators = {"sa:ci": "bob"}
+
+    async def check_authorized(auth, required_role, org=None, namespace=None, **_kw):
+        role = GRANTS.get((namespace, creators.get(auth.subject, auth.subject)))
+        if role is None or role.value < required_role.value:
+            raise PermissionError(f"{required_role.name} required on {org}/{namespace}")
+
+    async def lookup_grant(org, namespace, subject):
+        return GRANTS.get((namespace, creators.get(subject, subject)))
+
+    monkeypatch.setattr(authz, "check_authorized", check_authorized)
+    monkeypatch.setattr(authz, "_lookup_grant", lookup_grant)
+    auth = _token(subject="sa:ci", namespaces=("team-notes",), roles=(Role.WRITER,), creator="bob")
+    set_current_auth(auth)
+    with pytest.raises(PermissionError, match=_MEMBER_REFUSAL):
+        await cmw.authorize_op(
+            auth, OPERATIONS_BY_NAME["memory.set"], org=ORG, namespace="code-clickhouse"
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_maintainer_whose_token_misses_the_repository_keeps_the_gates_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Their grant allows the op, so a token minted for the repository writes there: the
+    gate's refusal says so, and the member's remedy is not theirs."""
+
+    async def check_authorized(auth, required_role, org=None, namespace=None, **_kw):
+        if required_role.value > Role.VIEWER.value:
+            raise PermissionError("the gate's own refusal")
+
+    monkeypatch.setattr(authz, "check_authorized", check_authorized)
+    auth = _token(subject="maint", namespaces=("team-notes",), ns_roles=(("team-notes", "writer"),))
+    set_current_auth(auth)
+    with pytest.raises(PermissionError, match="^the gate's own refusal$"):
+        await cmw.authorize_op(
+            auth, OPERATIONS_BY_NAME["memory.delete"], org=ORG, namespace="code-clickhouse"
         )
     assert cmw.admitted_as_code_member() is False
 
@@ -493,9 +545,7 @@ async def test_a_refused_member_is_sent_to_the_decisions_author() -> None:
     (step,) = cmw.refusal_hint(row, op="memory.delete")["next"]
     assert step.startswith("ask alice (who can memory.delete 'decision:k') or a maintainer")
     assert "decision.record" in step and "memory.update" not in step
-    assert not await cmw.code_member_may_write(
-        _auth("bob"), "decision.record", ORG, "code-clickhouse"
-    )
+    assert await cmw.member_grant(_auth("bob"), "decision.record", ORG, "code-clickhouse") is None
 
 
 @pytest.mark.asyncio
