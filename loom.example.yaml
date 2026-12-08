@@ -2508,8 +2508,8 @@ settings:
   # Seconds the git diff behind code.conventions may run. [live]
   # code_conventions_diff_timeout_s: 25.0
 
-  # Definitions a `diff` code.edit_context reads per call; it also caps the files the
-  # call places and the runs outside any definition it answers, and the rest go to
+  # Definitions a `diff` code.edit_context reads per call; it also caps the files it
+  # reads and the runs outside any definition it answers; the rest go to
   # `names_not_read`. 8 to 64: `diff_batch` prices 64. [live]
   # code_edit_context_diff_reads: 64
 
