@@ -468,6 +468,7 @@ def test_a_refused_window_is_a_422(team: _Team) -> None:
             {"since": "0001-01-01T00:00:00Z", "until": "0001-02-01T00:00:00Z"},
             "since and until must be dates between 1970 and 9999",
         ),
+        ({"until": "0001-01-05T00:00:00Z"}, "since and until must be dates between 1970 and 9999"),
     ):
         refused = team.post("run.revision_runs", key=KEY, **window)
         assert refused.status_code == 422, refused.text[:300]

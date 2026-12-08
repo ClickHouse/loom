@@ -112,11 +112,9 @@ def window_of(
     out_of_range = "since and until must be dates between 1970 and 9999"
     try:
         end = min(to_naive_utc(until) or now, now)
-        start = to_naive_utc(since)
-    except OverflowError:  # an offset that takes year 1 or 9999 out of range
+        start = to_naive_utc(since) or end - timedelta(days=DEFAULT_WINDOW_DAYS)
+    except OverflowError:  # an offset or the default span takes a bound out of the calendar
         return out_of_range
-    if start is None:
-        start = end - timedelta(days=DEFAULT_WINDOW_DAYS)
     if start < EPOCH:
         return out_of_range
     if start >= end:

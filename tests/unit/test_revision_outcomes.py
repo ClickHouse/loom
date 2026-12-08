@@ -344,6 +344,9 @@ def test_the_window_defaults_rounds_and_refuses() -> None:
     before = datetime(1969, 12, 31, 23, 59, 59)
     assert ro.window_of(before, datetime(1970, 1, 2), NOW) == out_of_range
     assert isinstance(ro.window_of(datetime(1970, 1, 1), datetime(1970, 1, 2), NOW), tuple)
+    # So is an `until` whose default start falls before 1970, or out of the calendar.
+    assert ro.window_of(None, datetime(1970, 1, 10), NOW) == out_of_range
+    assert ro.window_of(None, datetime(1, 1, 5), NOW) == out_of_range
 
 
 def test_the_longest_window_is_the_records_retention() -> None:
