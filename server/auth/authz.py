@@ -699,11 +699,11 @@ async def _platform_covers(
     the read check of a member write (`member_writes`) stays the grant's. At writer or
     above (a write, or a read's admin check), a check outside the token's `ns_write` claim
     is not covered, and the registry row is read at the call (inside
-    `directory.repositories_read_once`, the org's repositories at its first check there);
-    when that registry read fails it raises `ClassificationUnavailable`, which the gate
-    answers with a 503 unless a grant admits the call. A blank, `-` or `*` org is no
-    tenant. A third-party client's sign-in session gets none of it: an admin reach over
-    every org would let it grant lasting access anywhere."""
+    `directory.repositories_read_once`, read for the whole org at the scope's first check
+    in it); when that registry read fails it raises `ClassificationUnavailable`, which
+    the gate answers with a 503 unless a grant admits the call. A blank, `-` or `*` org
+    is no tenant. A third-party client's sign-in session gets none of it: an admin reach
+    over every org would let it grant lasting access anywhere."""
     if org in ORG_FREE or not is_own_platform_admin(auth):
         return False
     if auth.session_id and not auth.first_party:

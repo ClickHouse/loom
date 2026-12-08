@@ -242,14 +242,13 @@ def _reads(registry: RecordingCH) -> list[str]:
 @pytest.mark.parametrize(
     ("call", "reads"),
     [
-        # One writer check: its key read, as on a check made alone.
+        # One namespace: each check's key read, as on `main`.
         ("skill.get", ["point"]),
         ("skill.usage", ["point"]),
-        # A writer check and an admin check: one org read answers both.
-        ("skill.usage by_subject", ["org"]),
+        ("skill.usage by_subject", ["point", "point"]),  # a writer and an admin check
     ],
 )
-async def test_a_skill_read_of_one_namespace_reads_the_org_only_for_two_checks(
+async def test_a_skill_read_of_one_namespace_keeps_its_point_reads(
     registry: RecordingCH, call: str, reads: list[str]
 ) -> None:
     from server.identity.api.models_skills import SkillGetInput, SkillUsageInput
@@ -316,3 +315,15 @@ async def test_the_org_read_agrees_with_the_point_read_on_clickhouse() -> None:
         assert await store.is_registered_repository(ORG, ns) is (ns in found)
     for ns in ("team", "repo-elsewhere"):
         assert await store.is_registered_repository(ORG, ns) is False and ns not in found
+
+
+async def test_the_read_is_kept_per_org(registry: RecordingCH) -> None:
+    """Inside one scope, a check in another org reads that org, not the first one's set."""
+    from server.auth.directory import directory, repositories_read_once
+
+    with repositories_read_once(2):
+        assert await directory().is_repository(ORG, "repo-page")
+        assert not await directory().is_repository("other", "repo-page")
+        assert not await directory().is_repository(ORG, "team-a")
+    assert _reads(registry) == ["org", "org"]
+    assert [s.params["org"] for s in registry.statements(REGISTRY_READS)] == [ORG, "other"]

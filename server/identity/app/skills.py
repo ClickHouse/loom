@@ -330,7 +330,7 @@ async def reach(
     does not ask. A published revision is its namespace's readers' to read; a draft, its
     count and its existence are a writer's. One gate answers every role of a request.
     For a platform admin's checks at writer or above that no claim or grant covers, it
-    reads the org's repository registry once when it can make two or more of them
+    reads the org's repository registry once when it asks about two or more namespaces
     (`repositories_read_once`). With sign-in off every namespace is the one user's."""
     # Lazy: server.auth.context pulls in authz, which imports the op modules.
     from server.auth.authz import CachedGate
@@ -342,8 +342,7 @@ async def reach(
         found = [] if settings.auth_actually_required() else list(namespaces)
         return found, set(found), set(found) if admin else set()
     gate = CachedGate(auth, org)
-    # A writer check of each namespace, and an admin check of each when `admin` asks.
-    with repositories_read_once(len(namespaces) * (2 if admin else 1)):
+    with repositories_read_once(len(namespaces)):
         readable = [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
         writable = {ns for ns in readable if await gate.admits(ns, Role.WRITER)}
         administered = {ns for ns in namespaces if admin and await gate.admits(ns, Role.ADMIN)}
