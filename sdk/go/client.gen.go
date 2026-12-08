@@ -1043,6 +1043,9 @@ type DefinitionClaim = wire.DefinitionClaim
 // DefinitionDispute is a model used by Loom operations.
 type DefinitionDispute = wire.DefinitionDispute
 
+// DefinitionDisputeDetail is a model used by Loom operations.
+type DefinitionDisputeDetail = wire.DefinitionDisputeDetail
+
 // DefinitionEntry is a model used by Loom operations.
 type DefinitionEntry = wire.DefinitionEntry
 
@@ -2986,6 +2989,9 @@ type OrgSetModelCallsInput = wire.OrgSetModelCallsInput
 
 // OrgSetModelCallsOutput is the response from org.set_model_calls.
 type OrgSetModelCallsOutput = wire.OrgSetModelCallsOutput
+
+// OtherClaim is a model used by Loom operations.
+type OtherClaim = wire.OtherClaim
 
 // OutlineCommunity is a model used by Loom operations.
 type OutlineCommunity = wire.OutlineCommunity

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from server.auth import machines
 from server.auth.grant_claims import account_change, bot_change
 from server.core.ch import get_client
+from server.core.errors import GrantBusyError
 from server.observability import metrics
 
 if TYPE_CHECKING:
@@ -256,7 +257,8 @@ async def _trust_held(m: machines.Machine) -> AsyncIterator[machines.Machine]:
     """The trust `m` names, read again under its claim and held while its agent's
     namespace is written: a disable, a replace or a move saved since the caller read `m`
     is the row that counts. Refused for a trust no longer active or telling agents apart;
-    GrantBusyError (retry) for one moved to another org, whose namespace this is not."""
+    GrantBusyError (retry) for one moved to another org, whose namespace this is not, or
+    one that changed what it takes a token by, which the caller checked on `m`."""
     async with bot_change(m["name"]):
         trust = await machines.get(m["name"])
         if trust is None or not trust["agent_claim"]:
@@ -265,7 +267,21 @@ async def _trust_held(m: machines.Machine) -> AsyncIterator[machines.Machine]:
             )
         if trust["org"] != m["org"]:
             raise machines.moved(m["name"])
+        if _token_checks(trust) != _token_checks(m):
+            raise GrantBusyError(f"trust {m['name']!r} changed since it was read; send this again")
         yield trust
+
+
+def _token_checks(m: machines.Machine) -> tuple[Any, ...]:
+    """What the exchange checked the caller's token against on the trust it read."""
+    return (
+        m["issuer"],
+        m["audience"],
+        m["jwks_uri"],
+        m["claims"],
+        m["max_token_s"],
+        m["agent_claim"],
+    )
 
 
 async def _granted(org: str, ns: str, who: str) -> bool:
