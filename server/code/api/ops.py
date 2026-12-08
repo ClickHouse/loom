@@ -198,7 +198,7 @@ from server.code.app.symbol import (
     handle_code_verify,
 )
 from server.code.app.symbol_history import handle_code_symbol_history
-from server.operations.base import Operation, Role
+from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
 OPERATIONS: list[Operation] = [
     Operation(
@@ -592,6 +592,8 @@ OPERATIONS: list[Operation] = [
         required_role=Role.ADMIN,
         audit=True,
         audit_subject=repo_remove_all_audit_subject,
+        # One retirement per branch: past the SDKs' 60 s default.
+        client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,
     ),
     Operation(
         name="code.repo.set_access",

@@ -1,7 +1,7 @@
 // The API client is split by plane behind the `api.ts` barrel, so a view's client rides
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
-import { post } from "../api";
+import { LONG_CALL_MS, post } from "../api";
 import type { CodeId, RequestOpts } from "../api";
 import type { TierHealth } from "../lib/tierHealth";
 
@@ -184,7 +184,12 @@ export async function removeCodeRepoAll(
   namespace: string,
   repo: string,
 ): Promise<CodeRepoRemoveAllResult> {
-  return post<CodeRepoRemoveAllResult>("/v1/code.repo.remove_all", { org, namespace, confirm: repo });
+  // One retirement per branch, each starting an erasure: past the 60 s default.
+  return post<CodeRepoRemoveAllResult>(
+    "/v1/code.repo.remove_all",
+    { org, namespace, confirm: repo },
+    AbortSignal.timeout(LONG_CALL_MS),
+  );
 }
 
 /** A maintainer sets a repository's access — classification and join policy. Opening a

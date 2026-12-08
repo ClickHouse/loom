@@ -3745,7 +3745,8 @@ export function AccessTab({
                   try {
                     const out = await removeCodeRepoAll(id.org, id.namespace, repoRow.repo);
                     toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
-                    onRetired?.();
+                    // The page leaves only an index that is gone.
+                    if (out.removed.some((r) => r.namespace === id.namespace)) onRetired?.();
                   } catch (err) {
                     toastError(`Couldn't remove ${repoRow.repo}`, err);
                   } finally {

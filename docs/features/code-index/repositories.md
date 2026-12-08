@@ -163,12 +163,11 @@ Rules:
   retires it the same way. The retirement is a removed page row for the namespace in
   `loom.code_repos`, so every replica stops listing, indexing and serving the entry
   while the configuration still lists it, and logs once that it skips the entry. An
-  operator then removes the entry from the configuration. Only a namespace Loom
-  registered as a code namespace is retired: an entry listed under a namespace that
-  already held other rows is refused with `REPO_NAMESPACE_SHARED`, so a retirement
-  never erases what the index merely shares. The check reads the directory row: rows
-  written under the name before the code plane registered it, with no directory row of
-  their own, are not told apart. Retiring the entry of
+  operator then removes the entry from the configuration. An entry whose namespace's
+  directory row is missing or not `kind = code` is refused with
+  `REPO_NAMESPACE_SHARED`. The code plane writes a `code` row only for a name with no
+  directory row, so a namespace registered for something else first is refused. Rows
+  written under a name that had no directory row of its own are not told apart. Retiring the entry of
   `LOOM_CODE_NAMESPACE` also ends that default: a code call that names no namespace is
   refused with `DEFAULT_NAMESPACE_REFUSED`.
 - `code.repo.remove_all` retires a repository with every branch of it the caller

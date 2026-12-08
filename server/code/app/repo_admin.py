@@ -543,9 +543,7 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     cfg = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
-    refusal = await _retire_refusal(cfg)
-    if refusal is not None:
-        raise refusal
+    await _require_retirable(cfg)
     return await _retire_branch(cfg)
 
 
@@ -581,9 +579,7 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
     out = CodeRepoRemoveAllOutput(org=input.org, repo=cfg.repo)
     for branch in mine:
         try:
-            refusal = await _retire_refusal(branch)
-            if refusal is not None:
-                raise refusal
+            await _require_retirable(branch)
             out.removed.append(await _retire_branch(branch))
         except Exception as e:  # noqa: BLE001 — one branch's failure must not hide the rest
             logger.warning("code.repo.remove_all: %s not retired: %s", branch.label, e)
@@ -599,32 +595,31 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
     return out
 
 
-async def _retire_refusal(cfg: Any) -> ValidationError | None:
-    """Why `cfg` cannot be retired, or None. A retirement erases its whole namespace. A
+async def _require_retirable(cfg: Any) -> None:
+    """Refuse `cfg` when it cannot be retired. A retirement erases its whole namespace. A
     page entry's namespace is the one its add registered; an operator entry's is the one
-    the configuration names, which is retired only when Loom registered it as a code
-    namespace, so memories and documents of a namespace the index merely shares are never
-    erased with it. An operator entry's retirement is a registry row
-    (`reg.retire_operator_entry`): with self-service off no registry is read, so nothing
-    would keep it retired."""
+    the configuration names, refused unless its directory row is a code namespace: the
+    code plane writes that row only for a name with none, so a namespace that had another
+    directory row first keeps it and is refused. An operator entry's retirement is a
+    registry row (`reg.retire_operator_entry`): with self-service off no registry is read,
+    so nothing would keep it retired."""
     from server.core.ch import get_client
 
     if cfg.source == "registry":
-        return None
+        return
     if not settings.code_self_service_enabled:
-        return ValidationError(
+        raise ValidationError(
             f"{cfg.namespace} comes from the deployment's configuration and self-service "
             "is off, so no retirement would hold; remove the entry from the configuration",
             code="REPO_FROM_CONFIG",
         )
     row = await _directory_row(get_client(), cfg.org, cfg.namespace)
     if row is None or row.get("kind") != "code":
-        return ValidationError(
+        raise ValidationError(
             f"{cfg.namespace} is not a namespace of its own for the index: retiring it would "
             "erase what else it holds; remove the entry from the configuration",
             code="REPO_NAMESPACE_SHARED",
         )
-    return None
 
 
 async def _retire_branch(cfg: Any) -> CodeRepoRemoveOutput:
