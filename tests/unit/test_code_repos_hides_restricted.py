@@ -1,9 +1,10 @@
 """code.repos: an entry the gate refused is
 listed to a same-org caller as a request-only row (readable=False) whenever
 its join rule lets that caller ask — open or approval — including a
-restricted repository whose rule is approval. Closed entries and callers from
-another org see nothing (flat ADMIN still sees a standard closed entry
-flagged unreadable, the adopt path)."""
+restricted repository whose rule is approval; a restricted one with any other
+rule is hidden, as the join answers a stranger there. Closed entries and
+callers from another org see nothing (flat ADMIN still sees a standard closed
+entry flagged unreadable, the adopt path)."""
 
 from __future__ import annotations
 
@@ -220,6 +221,29 @@ async def test_directory_restricted_entry_with_approval_rule_is_listed_for_reque
     )
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
     assert [r.namespace for r in out.repos] == ["code-clickhouse", "code-example-private"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("by", "roles"),
+    [("entry", (Role.VIEWER,)), ("row", (Role.ADMIN,))],
+    ids=["by-its-entry-to-a-viewer", "by-its-row-to-an-admin"],
+)
+async def test_an_open_restricted_entry_is_hidden_as_the_join_answers(plane, by, roles) -> None:
+    """A restricted repository whose rule is open takes no stranger's join, so it is not
+    listed to one either."""
+    from server.code.api.models_repos import CodeReposInput
+
+    entries, policies = plane
+    policies[("clickhouse", "code-example-private")] = "open"
+    if by == "row":
+        entries[1] = _cfg("code-example-private")
+        nc._cache[ORG] = (1e12, frozenset({"code-example-private"}))
+    set_current_auth(
+        AuthInfo(subject="v@x", org=ORG, namespaces=("*",), roles=roles, is_service_account=False)
+    )
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
+    assert _repos(out) == [("code-clickhouse", False, "open")]
 
 
 def test_code_repos_is_authorized_at_org_level_not_on_the_default_code_namespace() -> None:

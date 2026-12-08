@@ -41,13 +41,14 @@ async def handle_namespace_join(
     """Self-grant a role on a namespace, or ask its admins for it.
 
     Under the namespace's resolved rule (`join_policy.join_gate`), `viewer` on an open
-    namespace whose directory row is not restricted is active at once and a join for more
+    namespace that is not restricted is active at once and a join for more
     than the caller holds waits for an admin: a caller with no live grant has no access
     meanwhile, and a member keeps the role they hold. A request for more stays on file when
     `viewer` is granted at once beside it. A closed namespace refuses the join, and to a
-    caller with no grant or request there it answers as an absent name does. One whose row
-    is restricted also answers a caller with no grant or request there as an absent name
-    does, unless it is a repository whose rule resolves to `approval`. A collection and a
+    caller with no grant or request there it answers as an absent name does. One restricted
+    by its directory row, or a repository by its entry, also answers a caller with no grant
+    or request there as an absent name does, unless it is a repository whose rule resolves
+    to `approval`. A collection and a
     repository `writer` join are refused. A new request emails the namespace's admins
     (`invites.tell_admins`).
 
@@ -108,8 +109,12 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
     # A restricted row is kept out of the directory (its existence is part of what is kept),
     # except a restricted repository whose rule resolves to approval, which a person may find
     # and ask for; to a caller with no grant or request there, any other one answers as an
-    # absent name does.
-    restricted = str(row.get("classification") or "") == RESTRICTED
+    # absent name does. A repository's entry can say restricted before an ingest pass writes
+    # it to the row, so either one makes it so.
+    restricted = (
+        str(row.get("classification") or "") == RESTRICTED
+        or config_classification(input.org, input.namespace) == RESTRICTED
+    )
     hidden = restricted and not _jp.listed_when_restricted(kind, policy)
     if (decision == "closed" or hidden) and existing is None:
         # A closed namespace is joined by an admin's grant only; to a caller with no grant or
@@ -126,8 +131,7 @@ async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOu
             f"namespace {input.namespace!r} is closed to self-join; ask an admin for a grant",
             join_policy=policy,
         )
-    # A namespace whose directory row is restricted grants nothing by itself, whatever its
-    # rule says.
+    # A restricted namespace grants nothing by itself, whatever its rule says.
     gated = decision == "pending" or restricted
     now = datetime.now(UTC).replace(tzinfo=None)
 
