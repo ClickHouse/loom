@@ -1174,8 +1174,7 @@ def _hubs(rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
     return {
         (str(r["qualified_name"]), str(r["path"]))
         for r in rows
-        if threshold
-        and max(int(r.get("fan_in_nontest") or 0), int(r.get("fan_in_name") or 0)) >= threshold
+        if threshold and int(r.get("fan_in_name") or r.get("fan_in_nontest") or 0) >= threshold
     }
 
 
