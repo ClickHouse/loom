@@ -200,7 +200,8 @@ class _CH:
             dead = sum(k not in live for k in keys)
             return [{"n": len(keys), "keys": len(set(keys)), "dead": dead}]
         if sql in (repo.SAMPLE, repo.SAMPLE_ONE):
-            keys = sorted(set(self.index.get(scope, [])))[: p.get("n", 1)]
+            # A row per index row, as the statement returns: a key held twice, twice.
+            keys = sorted(self.index.get(scope, []))[: p.get("n", 1)]
             return [{"source_uri": u, "chunk_idx": i, "doc_version": v} for u, i, v in keys]
         if sql in (repo.CANDIDATES_OF_STORED, repo.NEAREST_KEYS):
             assert p["idx"] == [p["ns"]]
@@ -768,6 +769,31 @@ async def test_a_kept_key_the_index_no_longer_holds_starts_the_check_over(
     assert "recall" not in state.detail
     assert _searched(ch)[2:] == [key[:2] for key in _doc(1)]
     assert len([c for c in ch.calls if c[1] == repo.SAMPLE]) == 2
+
+
+async def test_a_cut_check_goes_on_with_a_sample_that_holds_a_key_twice(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row that landed after the walk counted its range gives the index a key twice,
+    and the sample both rows. The index holds every kept key, so a check cut before
+    that key goes on with the keys it kept: it draws no second sample, and ends."""
+    ch.add(1, 2, 3)
+    ch.method(vi.HNSW)
+    ch.settling()
+    ch.index[SCOPE].append(_doc(3)[0])
+    _cut_after_two_vectors(ch, monkeypatch)
+    sampled = sorted(ch.index[SCOPE])
+    assert sampled[4] == sampled[5] == _doc(3)[0]
+
+    await build.run_once()
+    assert ch.state().detail["recall"]["left"] == [list(key) for key in sampled[2:]]
+    await build.run_once()
+    assert ch.state().detail["recall"]["left"] == [list(key) for key in sampled[4:]]
+    await _until(ch, vi.READY)
+
+    assert ch.state().detail["checked_recall"] == 1.0
+    assert _searched(ch) == [key[:2] for key in sampled]
+    assert len([c for c in ch.calls if c[1] == repo.SAMPLE]) == 1
 
 
 def test_a_pass_and_the_wait_after_it_end_inside_a_stamps_freshness() -> None:
@@ -1339,6 +1365,10 @@ def test_the_nearest_keys_are_the_live_candidates_each_once_without_the_own_chun
     kept = [("doc://a", 0, 1), ("doc://c", 0, 1), ("doc://c", 0, 2), ("doc://other", 0, 1)]
     held = ch.run(repo.HELD_KEYS, org="o", ns="docs", model="m", keys=kept + [("doc://gone", 0, 1)])
     assert int(held[0]["n"]) == 2
+    # The sample is a row per index row: the key in two rows comes twice, side by side.
+    drawn = [r["source_uri"] for r in ch.run(repo.SAMPLE, org="o", ns="docs", model="m", n=30)]
+    assert len(drawn) == 7 and drawn.count("doc://a") == 2
+    assert drawn[drawn.index("doc://a") + 1] == "doc://a"
 
 
 @needs_clickhouse

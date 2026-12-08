@@ -389,7 +389,9 @@ async def _sample(turn: _Turn) -> tuple[list[vi.Key], int, int]:
     env = turn.env
     org, namespace = turn.scope
     left, hits, wanted = vi.kept_sample(turn.detail.pop(_RECALL, None))
-    if left and await repo.held_keys(org, namespace, model=env.model, keys=left) == len(left):
+    # The sample is a row per index row and the read counts a key once: a key the
+    # index holds twice is twice among the kept keys.
+    if left and await repo.held_keys(org, namespace, model=env.model, keys=left) == len(set(left)):
         return left, hits, wanted
     sampled = await repo.sample(org, namespace, model=env.model, vectors=vi.RECALL_SAMPLE_VECTORS)
     return sampled, 0, 0

@@ -8,8 +8,9 @@ slot has one kind of writer, so no writer overwrites another's fact:
   holds the reason.
 - `build`: what the index build did: `building`, `ready`, `failed` or `off`. Its
   `detail` names the reset, the model and the width the build is of, holds the walk's
-  cursor and the counts of its last checks, and `fill_started_at`, when its last fill
-  statement started, by ClickHouse's clock. The row is written again each time the
+  cursor, the counts of its last checks and the sampled keys a cut recall check has
+  still to search, and `fill_started_at`, when its last fill statement started, by
+  ClickHouse's clock. The row is written again each time the
   build is verified, so its `written_at` says when the index was last known whole.
 
 `written_at` is the row's version: the newest row of a slot wins. A reset takes the
