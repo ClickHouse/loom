@@ -35,7 +35,7 @@ import { CuratorPanel } from "./Curator";
 import { DefinitionsPanel } from "./Definitions";
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
-import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
+import { STEWARDSHIP_ITEM_KEYS, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { Panel } from "../../components/ui/Panel";
 import { LoadingSkeleton, PageHeader, SectionHeading, TabTrigger, Unavailable } from "../../components/ui";
 import { Skeleton, TableSkeleton } from "../../components/Skeleton";
@@ -362,6 +362,8 @@ export function ReviewQueue() {
           // the Reports tab.
           if (t !== "proposals" && t !== "reports") setViewParam("key", null);
           if (t !== "reports") setViewParam("report", null);
+          // The item a link marked on the Stewardship tab: a later return marks nothing.
+          if (t !== "stewardship") for (const key of STEWARDSHIP_ITEM_KEYS) setViewParam(key, null);
         }}
       >
         <Tabs.TriggersList className="mb-5" aria-label="Review queue">

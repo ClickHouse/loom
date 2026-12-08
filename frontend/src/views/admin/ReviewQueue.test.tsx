@@ -612,6 +612,25 @@ describe("ReviewQueue", () => {
     expect(address()).toBe(`${QUEUE}?tab=duplicates`);
   });
 
+  // Fails when the item a link marked on the Stewardship tab stays in the address of
+  // another tab, so a later return to the tab marks it again.
+  it("drops the item the Stewardship tab marks when the tab is left", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listStewardship).mockClear();
+    const item = "target_kind=memory&target_key=refund_window&target_agent=docs";
+    window.history.replaceState(null, "", `${QUEUE}?tab=stewardship&${item}`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(1), WAIT);
+    selected(/Stewardship/);
+    // The keys are the page's: the address keeps them while the tab is open.
+    expect(address()).toBe(`${QUEUE}?tab=stewardship&${item}`);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+    await userEvent.click(screen.getByRole("tab", { name: /Stewardship/ }));
+    expect(address()).toBe(`${QUEUE}?tab=stewardship`);
+  });
+
   it("shows Definitions to every role, its list read for an admin and its differing names for a reader", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
     vi.mocked(listDefinitions).mockClear();

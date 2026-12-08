@@ -15,11 +15,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import LoomServerError
 from server.identity.domain.read_scope import ReadFilters
+from server.memory.api.models_stewardship import StewardshipItem
+from server.memory.app import stewardship
+from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
     KINDS,
     Caller,
@@ -43,9 +46,53 @@ log = logging.getLogger(__name__)
 # order. A `limit` of 0 counts only.
 Lister = Callable[[str, str, int, Caller], Awaitable[tuple[int, bool, list[Entry]]]]
 
+
+def _waits_since(item: StewardshipItem, now: datetime) -> datetime:
+    """Since when an item's review waits: the time its confirmed review ran out when it
+    is overdue, the assignment when no review is recorded or the item is unavailable,
+    else the last review."""
+    if item.state == "overdue":
+        since = item.next_review_at
+    elif item.state in ("missing", "never_reviewed") or item.last_review is None:
+        since = item.assigned_at
+    else:
+        since = item.last_review.reviewed_at
+    return to_naive_utc(since) or now
+
+
+async def _reviews(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The namespace's items under stewardship whose review waits for a person, in the
+    order `stewardship.list` keeps. Every item is derived, so the count is exact; a read
+    the list would fail (a head that moved, a namespace past the read's cap) fails here
+    and leaves the kind unavailable."""
+    now = naive_utc_now()
+    derived = await stewardship.listed_attention(org, namespace, now)
+    waits = sorted(
+        (i for i in derived.items if i.state in WAITING_STATES), key=stewardship.listing_key
+    )
+    entries = [
+        Entry(
+            kind="review",
+            target_kind=i.target_kind,
+            target_key=i.target_key,
+            agent=i.agent,
+            # The target is the address `stewardship.review` takes.
+            ref="",
+            revision=None,
+            state=str(i.state),
+            label=i.target_key,
+            waiting_since=_waits_since(i, now),
+        )
+        for i in waits[:limit]
+    ]
+    return len(waits), False, entries
+
+
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
-LISTERS: dict[str, Lister] = {}
+LISTERS: dict[str, Lister] = {"review": _reviews}
 
 
 async def _rows(

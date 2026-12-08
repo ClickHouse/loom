@@ -129,9 +129,20 @@ function lineOf(op: CardOp, data: unknown): string {
     case "namespace.tune":
       return `Improvements: ${plural((data as NamespaceTune).proposals.length, "draft")}.`;
     case "namespace.worklist": {
-      // Every waiting row, listed or not; a row under two kinds counts in both, as it shows.
-      const waiting = (data as NamespaceWorklist).kinds.reduce((n, k) => n + k.total, 0);
-      return waiting === 0 ? "Worklist: nothing waiting." : `Worklist: ${waiting} waiting.`;
+      const worklist = data as NamespaceWorklist;
+      // Everything that waits in the kinds read for the caller, listed or not; a row under
+      // two kinds counts in both, as it shows. A kind that was not read adds no zero: the
+      // line says that some kinds are missing, and why.
+      const waiting = worklist.kinds.reduce((n, k) => n + k.total, 0);
+      const causes = new Set((Array.isArray(worklist.not_listed) ? worklist.not_listed : []).map((k) => k.cause));
+      const floor = worklist.kinds.some((k) => k.capped) ? "at least " : "";
+      const said =
+        waiting > 0
+          ? `Worklist: ${floor}${waiting} waiting`
+          : `Worklist: nothing waiting${causes.size > 0 ? " in the kinds you can list" : ""}`;
+      const role = causes.has("role") ? "; some kinds are not shown to your role" : "";
+      const unread = causes.has("unavailable") ? "; some kinds could not be read" : "";
+      return `${said}${role}${unread}.`;
     }
     case "graph":
       return "Relationships: open the graph from the card.";
