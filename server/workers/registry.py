@@ -294,6 +294,9 @@ _WORKERS: tuple[_Worker, ...] = (
     ),
     # A tick every 300 s; a namespace's pass is due once a `curator_cadence_seconds`.
     _Worker("curator", "server.memory.workers.curator", "curator_enabled", 300),
+    # Always on: naming a namespace's reminder inbox is the opt-in, and a pass with none
+    # named is one statement. It reads neither the curator's switch nor a curator mode.
+    _Worker("namespace_reminder", "server.memory.workers.namespace_reminder", None, 3600),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
