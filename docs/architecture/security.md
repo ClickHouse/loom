@@ -340,11 +340,10 @@ which a token wielding the role reads on its own authority whether or not the cl
 names the repository, and on the own-role factor when the direct grant reaches the role;
 any other restricted namespace the claim does not name refuses without it, and an update
 of a restricted namespace reads the gate's answer (`authz.restricted_refusal`). The
-gate's message is a missing name's for a token whose claim does not name the namespace,
-and the generic line for one whose claim names it, so its note is the one thing that
-tells a token holding the role whether a restricted namespace it cannot read is a
-repository. A
-delegated token refused on its creator's grant gets none, and a namespace-scoped token
+gate's message is a missing name's for a token whose claim does not cover the
+namespace, and the generic line for one whose claim covers it (by name or `*`), so its
+note is the one thing that tells a token holding the role whether a restricted
+namespace it cannot read is a repository. A delegated token refused on its creator's grant gets none, and a namespace-scoped token
 (one with `ns_roles`) refused on its role for a namespace gets none: no scoped token
 wields the role, and the refusal names the token to mint. Neither transport adds it to a
 refused subject (`ActedForRefused`), and the error envelope adds it to no 403: one the
@@ -622,13 +621,16 @@ exist:
   answers it as a missing name.
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near name
-  resolves past it (`namespace_resolve.kept_from`), as `code.repos` decides: unless its
-  directory row is active and its rule resolves to approval or the caller holds a grant
-  or a request there. The screen reads the directory row and the caller's rows only for a
-  configured name the gate refused and the classification restricts. A read that fails
-  keeps the namespace from the caller, and the refusal is counted as the server's.
-- A refusal suggests a restricted namespace only to a token whose claim names it, and the
-  checkout's code scope (the client's `X-Loom-Code-Scope` header) only when it is a
+  resolves past it (`namespace_resolve.kept_from`), as a `<repository>@<branch>`
+  spelling does on either transport (`namespace_resolve.resolve_branch`). It is kept as
+  `code.repos` keeps it: unless its directory row is active and its rule resolves to
+  approval or the caller holds a grant or a request there. The screen reads the
+  directory row and the caller's rows only for a configured name the gate refused and
+  the classification restricts. A read that fails keeps the namespace from the caller,
+  and the refusal is counted as the server's.
+- A refusal suggests a restricted namespace only to a token whose claim names it, a
+  tracker namespace being restricted by its source's flag or by its directory row, and
+  the checkout's code scope (the client's `X-Loom-Code-Scope` header) only when it is a
   namespace the refusal may suggest.
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name

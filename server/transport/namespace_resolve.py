@@ -23,7 +23,8 @@ elsewhere, so:
 
 The resolvers read the process's configured repositories and tracker namespaces (no
 ClickHouse read); `kept_from` reads a refused restricted namespace's directory row and
-the caller's grant there.
+the caller's live rows there (grants and pending requests) under each of their
+spellings.
 """
 
 from __future__ import annotations
@@ -119,7 +120,10 @@ _REVISION = re.compile(r"^(code-.+)-([0-9a-f]{7,40})$")
 
 
 async def resolve_branch(
-    org: str, name: str, may_read: Callable[[str], Awaitable[tuple[bool, bool]]]
+    org: str,
+    name: str,
+    may_read: Callable[[str], Awaitable[tuple[bool, bool]]],
+    hidden: Callable[[str], Awaitable[tuple[bool, bool]]] | None = None,
 ) -> str | None:
     """The namespace `<repository or namespace>@<branch>` names, for a code call on
     any transport. None when `name` is not that form, names no configured repository,
@@ -136,7 +140,11 @@ async def resolve_branch(
     the branch unknown, so it is never answered as one that is not there: the gate's
     PermissionError, marked `unverified`, and the request is the server's failure
     (`server.auth.fail_closed`). The gate still authorizes the namespace this
-    returns."""
+    returns.
+
+    `hidden(namespace)` is `kept_from` for the caller, `(hidden, unverified)`: a
+    repository the caller reads no branch of and is kept from on every entry takes no
+    part, and the name is matched again without it, as if it were not configured."""
     from server.code.domain.index.repos import RegistryUnread, repo_for_namespace
     from server.core.errors import UnknownBranchError
 
@@ -144,23 +152,41 @@ async def resolve_branch(
     repository, branch = repository.strip(), branch.strip()
     if not (sep and repository and branch):
         return None
+    from server.auth.fail_closed import note_answered_unverified
+
+    passed_unverified = False  # a repository was passed over where a read failed
     try:
         known = known_namespaces(org)
         if name in known:  # an operator entry is not checked against the name rule
             return None
-        via = match(repository, known, default_branch=default_branches(org))
-        cfg = repo_for_namespace(org, via) if via else None
-        if cfg is None:
-            return None
-        members = _members(org, cfg.repo)
+        branches = default_branches(org)
+        while True:
+            via = match(repository, known, default_branch=branches)
+            cfg = repo_for_namespace(org, via) if via else None
+            if cfg is None:
+                if passed_unverified:
+                    note_answered_unverified()  # the refusal that follows is the server's
+                return None
+            members = _members(org, cfg.repo)
+            checks = [(m, await may_read(m.namespace)) for m in members if m.git_branch]
+            readable = [m for m, (allowed, _) in checks if allowed]
+            kept = (
+                [] if readable or hidden is None else [await hidden(m.namespace) for m in members]
+            )
+            if not (kept and all(h for h, _ in kept)):
+                break
+            passed_unverified = passed_unverified or any(
+                u for _, u in [*kept, *(c for _, c in checks)]
+            )
+            for m in members:
+                known.pop(m.namespace, None)
+            known.pop(via, None)  # so the loop ends whatever the entries say
     except RegistryUnread:
         return None
-    checks = [(m, await may_read(m.namespace)) for m in members if m.git_branch]
-    readable = [m for m, (allowed, _) in checks if allowed]
     hit = next((m for m in readable if m.git_branch == branch), None)
+    if hit is None and passed_unverified:
+        note_answered_unverified()  # the refusal that follows is the server's
     if hit is None and any(unverified for _, (_, unverified) in checks):
-        from server.auth.fail_closed import note_answered_unverified
-
         note_answered_unverified()
         refused = PermissionError(f"the branches {name!r} names could not be checked")
         setattr(refused, "unverified", True)  # noqa: B010 — PermissionError declares no field
@@ -234,7 +260,8 @@ def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
     for ns, t in configured_namespaces().items():
         if org and t.org != org:
             continue
-        if names(org, ns) or not t.restricted:
+        # `restricted` is the source's credential flag; the row's classification outlives it.
+        if names(org, ns) or not (t.restricted or is_restricted_cached(t.org, ns)):
             out.append(ns)
     scope = current_code_scope()
     if scope and (not org or scope[0] == org) and scope[1] in out:

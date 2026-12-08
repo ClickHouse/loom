@@ -565,8 +565,11 @@ async def _branch_namespace(
     async def readable(ns: str) -> tuple[bool, bool]:
         return await _may_read(auth, org, ns)
 
+    async def hidden(ns: str) -> tuple[bool, bool]:
+        return await nr.kept_from(auth, org, ns)
+
     try:
-        to = await nr.resolve_branch(org, req_ns.strip(), readable)
+        to = await nr.resolve_branch(org, req_ns.strip(), readable, hidden)
     except UnknownBranchError as e:
         from server.transport.mcp_refusals import refusal_result
 

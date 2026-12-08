@@ -71,6 +71,7 @@ class _World:
         self.rows: dict[str, dict[str, Any]] = {}
         self.grants: dict[tuple[str, str], Role] = {}
         self.requests: set[tuple[str, str]] = set()  # pending rows
+        self.trackers: dict[str, Any] = {}
         self.row_reads: list[str] = []
 
     def without_the_repository(self) -> None:
@@ -105,7 +106,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(repos, "configured_repos", lambda: list(w.entries.values()))
     monkeypatch.setattr(repos, "config_entry", lambda org, ns: w.entries.get(ns))
-    monkeypatch.setattr(tracker_ns, "configured_namespaces", dict)
+    monkeypatch.setattr(tracker_ns, "configured_namespaces", lambda: dict(w.trackers))
     monkeypatch.setattr(
         namespace_classification, "restricted_set", AsyncMock(return_value=frozenset())
     )
@@ -133,10 +134,11 @@ def _org_wide() -> AuthInfo:
     return replace(_member(), namespaces=("*",))
 
 
-def _screen(
+def _dispatch(
     name: str, auth: AuthInfo, tool: str = READ_TOOL, *, code_scope: str = ""
-) -> dict[str, Any] | None:
-    """The screen's answer, with the client's `X-Loom-Code-Scope` header when given."""
+) -> tuple[dict[str, Any] | None, dict[str, Any], dict[str, str] | None]:
+    """The screen's answer, the arguments it dispatches with and the resolution it noted
+    (`RESOLVED`), with the client's `X-Loom-Code-Scope` header when given."""
     from server.code.domain.scope import reset_code_scope, set_code_scope
 
     args = {"org": ORG, "namespace": name, "query": "q"}
@@ -146,11 +148,36 @@ def _screen(
         "method": "tools/call",
         "params": {"name": tool, "arguments": args},
     }
+
+    async def screen() -> tuple[dict[str, Any] | None, dict[str, str] | None]:
+        return await _screen_tool_call(req, auth), nr.RESOLVED.get()
+
     scope = set_code_scope(code_scope or None)
     try:
-        return asyncio.run(_screen_tool_call(req, auth))
+        answer, resolved = asyncio.run(screen())
     finally:
         reset_code_scope(scope)
+    return answer, args, resolved
+
+
+def _screen(
+    name: str, auth: AuthInfo, tool: str = READ_TOOL, *, code_scope: str = ""
+) -> dict[str, Any] | None:
+    return _dispatch(name, auth, tool, code_scope=code_scope)[0]
+
+
+def _over_http(name: str, auth: AuthInfo) -> tuple[dict[str, Any], dict[str, str] | None]:
+    """The arguments HTTP authorizes a code call with once a branch name is read
+    (`gates.with_branch_name`), and the resolution it noted."""
+    from server.transport import gates
+    from server.transport.mcp_op import TOOLS_BY_NAME
+
+    async def read() -> tuple[dict[str, Any], dict[str, str] | None]:
+        op = TOOLS_BY_NAME[READ_TOOL]
+        args = await gates.with_branch_name(op, {"org": ORG, "namespace": name}, auth)
+        return args, nr.RESOLVED.get()
+
+    return asyncio.run(read())
 
 
 def _body(answer: dict[str, Any] | None) -> dict[str, Any]:
@@ -239,11 +266,14 @@ def test_a_code_scope_header_naming_a_hidden_repository_answers_as_a_missing_nam
     assert _body(hidden)["did_you_mean"] == [SHOWN]
 
 
-def test_a_code_scope_header_naming_a_repository_the_caller_is_told_of_leads(
+def test_a_code_scope_header_naming_a_repository_the_caller_is_told_of_leads_the_fallback(
     world: _World,
 ) -> None:
-    world.entries["code-zeta"] = _entry("code-zeta", "acme/zeta")
-    body = _body(_screen("code-nothere", _member(), code_scope=f"{ORG}/code-zeta"))
+    """Where no name is near the one given, the checkout's own repository is the first
+    suggestion, ahead of the configured ones listed before it."""
+    for ns in ("code-aa", "code-bb", "code-zeta"):
+        world.entries[ns] = _entry(ns, f"acme/{ns}")
+    body = _body(_screen("xyz-qqq", _member(), code_scope=f"{ORG}/code-zeta"))
     assert body["did_you_mean"][0] == "code-zeta"
 
 
@@ -254,8 +284,89 @@ def test_a_near_name_resolves_past_a_hidden_repository_to_one_the_caller_reads(
     world.rows[HIDDEN] = _row("open")
     world.entries["code-app-secret"] = _entry("code-app-secret", "acme/secret-app")
     world.entries[HIDDEN] = replace(world.entries[HIDDEN], repo="acme/secret-app")
-    answer = _screen("secret-app", _member("code-app-secret"))
+    answer, args, resolved = _dispatch("secret-app", _member("code-app-secret"))
     assert answer is None, "the call runs on the one repository of that name the caller reads"
+    assert args["namespace"] == "code-app-secret"
+    assert resolved == {"from": "secret-app", "to": "code-app-secret"}
+
+
+def _two_owners(world: _World) -> None:
+    """`secret-app` names a hidden repository and, longer, a readable one of another
+    owner: `match` tries the shorter first."""
+    world.entries["code-secret-app"] = _entry("code-secret-app", "acme/secret-app", "restricted")
+    world.entries["code-other-secret-app"] = _entry("code-other-secret-app", "other/secret-app")
+    world.rows["code-secret-app"] = _row("open")
+
+
+def _without_the_hidden_owner(world: _World) -> None:
+    world.entries.pop("code-secret-app")
+    world.rows.clear()
+
+
+READER = "code-other-secret-app"
+
+
+def test_a_branch_name_resolves_past_a_hidden_repository_over_mcp(world: _World) -> None:
+    _two_owners(world)
+    hidden = _dispatch("secret-app@main", _member(READER))
+    _without_the_hidden_owner(world)
+    assert hidden == _dispatch("secret-app@main", _member(READER))
+    answer, args, resolved = hidden
+    assert answer is None and args["namespace"] == READER
+    assert resolved == {"from": "secret-app@main", "to": READER}
+
+
+def test_a_branch_name_resolves_past_a_hidden_repository_over_http(world: _World) -> None:
+    _two_owners(world)
+    hidden = _over_http("secret-app@main", _member(READER))
+    _without_the_hidden_owner(world)
+    assert hidden == _over_http("secret-app@main", _member(READER))
+    assert hidden == (
+        {"org": ORG, "namespace": READER},
+        {"from": "secret-app@main", "to": READER},
+    )
+
+
+TRACKER = "tracker-secret"
+
+
+def _restricted_tracker(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tracker namespace whose directory row is restricted while its source does not
+    flag it: the row keeps the classification after the flag leaves the configuration."""
+    from server.identity.app import namespace_classification
+    from server.tracker.domain.namespaces import TrackerNamespace
+
+    world.trackers[TRACKER] = TrackerNamespace(org=ORG, namespace=TRACKER, restricted=False)
+    world.rows[TRACKER] = _row("open", kind="tracker") | {"namespace": TRACKER}
+    snapshot = frozenset({TRACKER})
+    monkeypatch.setattr(
+        namespace_classification, "restricted_set", AsyncMock(return_value=snapshot)
+    )
+    monkeypatch.setitem(namespace_classification._cache, ORG, (float("inf"), snapshot))
+
+
+def _without_the_tracker(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.identity.app import namespace_classification
+
+    world.trackers.clear()
+    world.rows.pop(TRACKER)
+    monkeypatch.setattr(
+        namespace_classification, "restricted_set", AsyncMock(return_value=frozenset())
+    )
+    monkeypatch.setitem(namespace_classification._cache, ORG, (float("inf"), frozenset()))
+
+
+@pytest.mark.parametrize("name", [TRACKER, "tracker-secrt"], ids=["given", "near miss"])
+def test_a_tracker_namespace_restricted_by_its_row_answers_as_a_missing_name(
+    world: _World, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Given, it is kept from the caller; near it, it is not suggested."""
+    _restricted_tracker(world, monkeypatch)
+    hidden = _screen(name, _member(), "loom_tracker_item")
+    _without_the_tracker(world, monkeypatch)
+    assert hidden == _screen(name, _member(), "loom_tracker_item")
+    body = _body(hidden)
+    assert body["code"] == nr.UNKNOWN_NAMESPACE and TRACKER not in body["did_you_mean"]
 
 
 @pytest.mark.parametrize(
