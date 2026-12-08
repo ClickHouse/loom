@@ -69,7 +69,7 @@ MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
 # (`pg.wait_out`): 110 s for one wait with the server's defaults, 220 s for an
 # erasure's two. The worker setup preview's selection proof, up to 242 s inline, takes it
 # too. 300 s is also how long Node's built-in `fetch` waits for headers.
-# not a setting: the generated TypeScript op table carries it, out of a setting's reach
+# not a setting: the generated TypeScript and Python op tables carry it, out of a setting's reach
 PUBLISHER_WAIT_TIMEOUT_S = 300
 
 
@@ -152,8 +152,8 @@ class Operation:
     # frame, so MCP also refuses it inside a multi-entry batch and drops it unrun as a
     # notification: a payload-free op that needs neither rule must not set this.
     retains_no_payload: bool = False
-    # The per-attempt timeout, in seconds, the TypeScript SDK gives this op while its caller
-    # set none; 0 leaves the SDK's own default (60 s). Set for an op whose handler can
+    # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
+    # its caller set none; 0 leaves the SDK's own default (60 s). Set for an op whose handler can
     # outlast that default (`PUBLISHER_WAIT_TIMEOUT_S`).
     client_timeout_s: int = 0
 

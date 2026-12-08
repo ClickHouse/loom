@@ -37,6 +37,9 @@ class OpSpec:
     budget_p99_ms: int
     audit: bool
     read_only: bool
+    # The attempt timeout, in seconds, while the caller set none
+    # (`Operation.client_timeout_s`); 0 keeps the transport's default.
+    client_timeout_s: int = 0
 
 
 OpName = Literal[
@@ -1711,6 +1714,7 @@ OPS: dict[str, OpSpec] = {
         2000,
         True,
         False,
+        client_timeout_s=300,
     ),
     "collection.list": OpSpec(
         "collection.list",
@@ -2191,6 +2195,7 @@ OPS: dict[str, OpSpec] = {
         2000,
         True,
         False,
+        client_timeout_s=300,
     ),
     "erasure.status": OpSpec(
         "erasure.status",
@@ -2839,6 +2844,7 @@ OPS: dict[str, OpSpec] = {
         8000,
         True,
         False,
+        client_timeout_s=300,
     ),
     "knowledge.outline": OpSpec(
         "knowledge.outline",
@@ -2983,6 +2989,7 @@ OPS: dict[str, OpSpec] = {
         200,
         True,
         False,
+        client_timeout_s=300,
     ),
     "knowledge.search": OpSpec(
         "knowledge.search",
@@ -3271,6 +3278,7 @@ OPS: dict[str, OpSpec] = {
         60000,
         False,
         False,
+        client_timeout_s=300,
     ),
     "knowledge.source.worker_profiles": OpSpec(
         "knowledge.source.worker_profiles",
@@ -4243,6 +4251,7 @@ OPS: dict[str, OpSpec] = {
         500,
         True,
         False,
+        client_timeout_s=300,
     ),
     "memory.reindex": OpSpec(
         "memory.reindex",
