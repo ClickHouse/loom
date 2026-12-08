@@ -134,10 +134,12 @@ _READS_ON = re.compile(r"(?:(?<=&&)|(?<=\|))[ \t]*\n\s*")
 # parts of the command. The shell may be named by its path, one that starts at the home
 # folder or a variable too (`/bin/sh -c '...'`, `~/bin/sh`, `$HOME/bin/sh`,
 # `${HOME}/bin/sh`): the path goes with the call, so nothing of it hides the script's first
-# word.
+# word. Quoted text whose closing quote does not end its word is not the whole script
+# (`bash -c 'cd '\''my repo'\'' && ./run'`, where the shell joins what follows), and such
+# a call stays a part of its own.
 _HANDED = re.compile(
     r"(?<![\w./~${}-])(?:[\w./~${}-]*/)?(?:ba|z|da)?sh\s+-l?c\s+"
-    r"(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")"
+    r"(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")(?=[\s;&|()<>`]|$)"
 )
 _ESCAPED = re.compile(r"\\(.)")  # an escaped character of a double-quoted script
 # A part that opens a loop, whose body runs once for each of its items, with the group it
@@ -168,9 +170,10 @@ _CUT = re.compile(r"…\[(?:truncated|\d+ chars elided)\]")
 # a runner or a stash it names is none, and the mark stays with what follows it, which
 # may be the kept end of the command.
 _COMMENT = re.compile(rf"(?<!\\\n)^[ \t]*#(?:.*?(?={_CUT.pattern})|.*\n?)", re.M)
-# A comment after a command on its line (`cd repo  # git stash was dropped`): its words
-# are no stash command and no runner.
-_TRAILING = re.compile(r"(?<=\s)#.*")
+# A comment after a command on its line (`cd repo  # git stash was dropped`), with the
+# quoted text it is not in, which is kept: a `#` in quoted text opens no comment. To the
+# stash reader its words are no stash command and no runner.
+_TRAILING = re.compile(rf"({_QUOTED.pattern})|(?<=\s)#.*")
 _FAILED = re.compile(
     r"\b[1-9]\d* (?:failed|failing|failures?|errors?|exceptions?)\b"
     r"|^\s*(?:FAILED|FAIL|not ok|--- FAIL)\b"
@@ -343,8 +346,8 @@ def _stashed(command: str) -> bool | None:
     command on its line (`_TRAILING`) are neither a stash nor a runner. A run with the
     change put away says how the tree was without it."""
     handed = _run_script(command)
-    script = _TRAILING.sub("", _QUOTED.sub("''", handed))
-    script = script if _TEST_RUNNER.search(script) else _TRAILING.sub("", handed)
+    script = _TRAILING.sub(r"\1", _QUOTED.sub("''", handed))
+    script = script if _TEST_RUNNER.search(script) else _TRAILING.sub(r"\1", handed)
     moves = [
         (m.start(), m[1] not in _STASH_BACK)
         for m in _STASH.finditer(script)

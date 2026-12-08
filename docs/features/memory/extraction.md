@@ -279,10 +279,11 @@ starts with `pgrep`, `ps`, `kill -0`, `test`, `[`, `true`, `:` or `break`. The w
 loop or a condition may stand before a part that shows text or waits: `until`, `while`,
 `do`, `if`, `then`, `else`, `elif` and `!`. So may a time limit (`timeout 60`). A script
 handed to a shell is read as the command's own parts, the shell named by its path or not
-(`bash -c '...'`, `/bin/sh -c '...'`). A part that starts with `for ... in`, `done` or
-`fi` runs nothing, whatever follows on it. Nor does a `do`, `then`, `else` or `{` that
-ends its line. `until grep -q ok t.log; do sleep 5; done` and
-`while kill -0 $PID; do sleep 5; done` run no test.
+(`bash -c '...'`, `/bin/sh -c '...'`). Quoted text whose closing quote does not end its
+word is not read as the script (`bash -c 'cd '\''my repo'\'' && ./run'`). A part that
+starts with `for ... in`, `done` or `fi` runs nothing, whatever follows on it. Nor does a
+`do`, `then`, `else` or `{` that ends its line. `until grep -q ok t.log; do sleep 5; done`
+and `while kill -0 $PID; do sleep 5; done` run no test.
 
 A comment after `do`, `then` or `else` on its line (`do # poll`) and an option of
 `timeout` (`timeout -k 5 110`) are not read: a loop written with one is read as a run. So

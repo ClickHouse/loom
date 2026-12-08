@@ -343,6 +343,8 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 (_PASS, "bin/test core; git stash"),
                 # the stash command stands only in quoted text
                 (_PASS, 'echo "git stash"; bin/test core'),
+                # a `#` in quoted text opens no comment, so the stash after it is read
+                (_PASS, 'echo "run #1"; git stash; bin/test core; git stash pop'),
                 # the runner stands only in a here-document, between the stash and its pop
                 (
                     _PASS,
@@ -1505,6 +1507,13 @@ def test_a_long_output_that_keeps_its_end_shows_the_verdict() -> None:
             'grep -c "<<EOF" run.sh\n./run_tests.sh',
             'grep -c "<<EOF" run.sh',
         ),
+        # Quoted text whose closing quote does not end its word is not the whole script
+        # a shell is handed: the call is a part that does more than show text.
+        (
+            "Ran 3 tests in 0.093s\n\nOK",
+            "bash -c 'cd '\\''/work/my repo'\\'' && ./run_tests.sh'",
+            None,
+        ),
     ],
 )
 def test_a_command_that_names_no_runner_is_a_test_run_by_its_closing_summary(
@@ -1523,6 +1532,8 @@ def test_a_command_that_names_no_runner_is_a_test_run_by_its_closing_summary(
         _run("5 tests, 1 failure", "mix check"),
         # The run stands on a line after a `<<` that no line ends.
         _run(_UNITTEST_BROKEN, 'grep -c "<<EOF" run.sh\n./run_tests.sh'),
+        # The run stands in quoted text whose closing quote does not end its word.
+        _run(_UNITTEST_BROKEN, "bash -c 'cd '\\''/work/my repo'\\'' && ./run_tests.sh'"),
         # The call itself failed, and its error text closes with the summary.
         {
             "kind": "error",
