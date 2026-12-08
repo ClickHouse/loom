@@ -120,7 +120,8 @@ async def handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     widest read a token can make. Under Postgres it reads once ClickHouse holds every memory
     row the namespace committed (503 PROJECTION_BEHIND past the wait): a write answers at
     its commit, and the caller's own write is listed. With a time field the list is read
-    from the version history (`past_time_list`), behind the same wait."""
+    from the version history (`past_time_list`), which waits there as every read of
+    another time does (`past_time.read_scope`)."""
     from server.core.ch import own_write_reads
     from server.memory.app import past_time_list
     from server.memory.app.search import pg_validation
@@ -128,10 +129,10 @@ async def handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
 
     input = _cap_viewer_list_limit(input)
     at = past_time_list.asked(input)
-    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
     if at is not None:
         out = await past_time_list.list_at(input, *at)
     else:
+        await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
         with own_write_reads():
             out = await _handle_memory_list(input)
     _record_read_exposure("memory.list", input, [e.memory_key for e in out.entries])

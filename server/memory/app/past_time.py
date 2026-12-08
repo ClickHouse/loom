@@ -1077,9 +1077,12 @@ async def read_scope(
     leaves out. A page is never cut short for the time it took: a request past its
     deadline fails.
 
-    The statements run under the ceilings of a caller-shaped read: a scope that passes
-    one is refused, never read in part. A store that fails fails the request."""
+    Under the Postgres authority the page first waits at the barrier a read by key waits
+    at (`_admit`), so a key whose write answered a moment ago is named. The statements
+    run under the ceilings of a caller-shaped read: a scope that passes one is refused,
+    never read in part. A store that fails fails the request."""
     page = _PageRead(query, instants, stated_dates_only, rule, int(time.time()), utc_now())
+    await _admit(query.org, query.namespace)
     covered: dict[KeyId, KeyAnswer] = {}
     listed: list[KeyId] = []
     # The keys read after the last one listed: the page covers them when the scope ends

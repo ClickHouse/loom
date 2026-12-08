@@ -177,9 +177,10 @@ async def test_the_list_waits_for_the_namespaces_memory_rows(
     """Under Postgres a write answers at its commit: memory.list reads ClickHouse once it
     holds the memory rows the namespace committed, so the caller's own write is listed;
     a list at another time too, since the history it reads holds a write only once
-    flushed."""
+    flushed. The page of another time waits where every read of another time does,
+    before the statement that names its keys, and the request waits once."""
     from server.memory.api.models_crud import MemoryListInput
-    from server.memory.app import past_time_list
+    from server.memory.app import past_time
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
@@ -195,13 +196,14 @@ async def test_the_list_waits_for_the_namespaces_memory_rows(
         read.append("today")
         return mq.MemoryListOutput(entries=[], truncated=False)
 
-    async def _listed_at(input: Any, instants: Any, after: Any) -> Any:
+    async def _named(*_a: Any, **_k: Any) -> list[Any]:
         read.append("history")
-        return mq.MemoryListOutput(entries=[], truncated=False)
+        return []
 
     monkeypatch.setattr(pg_validation, "admit", _admit)
     monkeypatch.setattr(mq, "_handle_memory_list", _listed)
-    monkeypatch.setattr(past_time_list, "list_at", _listed_at)
+    _empty_history(monkeypatch)
+    monkeypatch.setattr(past_time.store, "keys_at", _named)
     monkeypatch.setattr(mq, "_record_read_exposure", lambda *a: None)
     await mq.handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a", as_of=as_of))
     assert admitted == [("o", ["n"], pg_memory.MEMORY_ROW)]
@@ -213,7 +215,7 @@ async def test_list_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> No
     unmet answers 503 PROJECTION_BEHIND: no statement of the page is sent and no
     exposure is recorded, so no page read from a history that lags is returned."""
     from server.memory.api.models_crud import MemoryListInput
-    from server.memory.app import past_time_list
+    from server.memory.app import past_time
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
 
@@ -224,7 +226,8 @@ async def test_list_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> No
         raise AssertionError("the list read before the wait was met")
 
     monkeypatch.setattr(pg_validation, "admit", _behind)
-    monkeypatch.setattr(past_time_list, "list_at", _read)
+    # The statement that names the page's keys is the first one a page sends.
+    monkeypatch.setattr(past_time.store, "keys_at", _read)
     monkeypatch.setattr(mq, "_record_read_exposure", _read)
     asked = MemoryListInput(
         org="o", namespace="n", agent="a", known_as_of=datetime(2020, 1, 1, tzinfo=UTC)

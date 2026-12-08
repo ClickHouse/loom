@@ -3897,8 +3897,7 @@ def test_past_time_list_other_user_and_session(control_plane_url, ch_client, sco
     org, ns = unique_org("leak-past-list"), "past"
     nonce = _canary()
     row = _past_row(org, ns, "note", f"{nonce} private note", "u-1", "s-1")
-    ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
-    asked = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    asked = _held_then(control_plane_url, ch_client, row)
 
     def listed(user: str, named: tuple[str, str], **extra: Any) -> httpx.Response:
         """A list by a token of `user` that names the user and session `named`."""
@@ -4021,21 +4020,17 @@ def test_past_time_list_revoked_token(
     held = listed({"known_as_of": asked})
     assert held.status_code == 200 and nonce in held.text, held.text
     admin = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
-    revoked = httpx.post(
-        f"{control_plane_url}/v1/admin/revoke_subject",
-        json={
-            "org": shared.org,
-            "subject": f"{shared.org}/user:{user}",
-            "reason": "past-time list leakage test",
-        },
-        headers={"Authorization": f"Bearer {admin}"},
-        timeout=30.0,
-    )
-    assert revoked.status_code == 200, revoked.text
-    # Each server process holds its own copy of the revocation list and adopts a
-    # revocation at its own refresh. One connection is served by one process, so the
-    # lists after the wait reach the process the wait saw refuse the token.
+    subject = f"{shared.org}/user:{user}"
+    # A process applies a revocation it wrote at once; the others adopt it at their own
+    # refresh. One connection is served by one process, so the lists reach the process
+    # that wrote it.
     with httpx.Client(base_url=control_plane_url, timeout=30.0) as connection:
+        revoked = connection.post(
+            "/v1/admin/revoke_subject",
+            json={"org": shared.org, "subject": subject, "reason": "past-time list leakage test"},
+            headers={"Authorization": f"Bearer {admin}"},
+        )
+        assert revoked.status_code == 200, revoked.text
         wait_until(
             lambda: listed({"known_as_of": asked}, connection).status_code == 401,
             max_wait=30,

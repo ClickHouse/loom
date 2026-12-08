@@ -1467,16 +1467,49 @@ async def test_list_fence_read_failure_refuses(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.parametrize(
-    "failing", ["keys_at", "versions_at", "version_rows", "bounds_and_heads", "refusals"]
+    "failing", ["admit", "keys_at", "versions_at", "version_rows", "bounds_and_heads", "refusals"]
 )
 async def test_list_store_failure_mid_page_is_503_no_partial(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    """Each statement of a page failing in turn fails the list: a page built from the
-    statements that succeeded would be a partial answer."""
+    """The barrier and each statement of a page failing in turn fail the list: a page
+    built from the statements that succeeded would be a partial answer."""
     _stub_page(monkeypatch, failing)
     with pytest.raises(_Down, match=failing):
         await _page()
+
+
+async def test_a_page_names_its_keys_behind_the_delivery_barrier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a write answers at its commit, before ClickHouse's
+    history holds its version. A page waits at the barrier a read by key and a read by
+    id wait at, once, then names its keys with sequential consistency. Fails when the
+    keys are named before the barrier: the history holds no version of the key yet,
+    and the page lists a scope that was written a moment ago as empty."""
+    from server.core.ch import sequential_reads_active
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    _stub_page(monkeypatch, "none")
+    version = INSTANTS.record_ns - 1
+    delivered: list[tuple[str, list[str], int]] = []
+
+    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+        delivered.append((org, namespaces, owed))
+        return True
+
+    async def _keys(*_a: Any, **_k: Any) -> Any:
+        # ClickHouse holds the version once the barrier's wait has ended.
+        if not (delivered and sequential_reads_active()):
+            return []
+        return [past_time.store.ReducedKey(KEY, version, False)]
+
+    monkeypatch.setattr(pg_validation, "admit", _admit)
+    monkeypatch.setattr(past_time.store, "keys_at", _keys)
+    page = await _page()
+    assert page.listed == (KEY,)
+    assert delivered == [("o", ["ns"], pg_memory.MEMORY_ROW)]
 
 
 async def test_a_list_page_judges_each_key_as_a_read_of_it(
@@ -1765,7 +1798,8 @@ def _stub_scope(
     version that differ in state, so it is counted as `below_precision`), `dropped` (its
     head is gone, so the head check drops it) or `behind` (its head is above its
     history, so it is left out and counted as `pending`), written just before `at`.
-    Returns what the page's statements took: `named`, the keys each naming statement asked for; `fences`, the start and
+    Returns what the page's statements
+    took: `named`, the keys each naming statement asked for; `fences`, the start and
     margin each bound; `judged`, the keys whose heads each read took; and `walked`,
     the keys whose versions each read took."""
     _stub(monkeypatch, "none")
