@@ -74,9 +74,9 @@ carries no `use_guidance`.
 
 The comparison reads the names of every definition saved for the whole namespace, up to
 `memory_shared_definitions_max` of them, then the definitions that share a name with the
-hit. Searches of one namespace that run at once on one server share the first read. On a
-server too busy to finish the comparison in its 0.2 seconds the hit reads `unknown`,
-never `none`.
+hit. Searches of one namespace that run at once in one server process share the first
+read. On a server too busy to finish the comparison in its 0.2 seconds the hit reads
+`unknown`, never `none`.
 
 The object travels with the search's hit. `memory.ask` returns the hits in `results`,
 `search.query` returns them in its memory section, and `context.pack` lists the guidance

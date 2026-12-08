@@ -14,11 +14,13 @@ from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as memory_repo
 from server.memory.api.models_brief import MemoryBriefInput, MemoryBriefOutput
+from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import definition_disputes as disputes
 from server.memory.app import read_receipts, search_pages
+from server.memory.app.context_pack import _PackState, _render_checked_pack
 from server.memory.app.search import dispute_mark, guidance
-from server.memory.domain.read_receipts import MEMORY, Notes
+from server.memory.domain.read_receipts import MEMORY, Item, Notes
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.use_guidance import guidance_for_row, with_dispute
 from server.memory.store import MemoryRow
@@ -549,6 +551,62 @@ async def test_the_other_claims_of_a_mark_are_noted_as_served(namespace: dict[st
     items = read_receipts._hit_items(hits, answer.namespace)
     assert [(i.kind, i.namespace, i.key, i.version) for i in items][1:] == [(MEMORY, "n", B, 3)]
     assert len(items) == 2
+
+
+def _pack_of(hit: _MemorySearchHit, citation: str, budget: int) -> ContextPackOutput:
+    """A pack whose `memories` section printed an unmarked line and then `hit` under
+    `citation`, rendered inside `budget` tokens."""
+    state = _PackState(
+        ContextPackInput(org="o", namespace="n", agent="bot", token_budget=budget),
+        {"memories": 2000},
+    )
+    state.put(
+        "memories",
+        f"- [memory:n/on-call] the shift starts on Monday\n- [{citation}] thirty days",
+        citations=["memory:n/on-call", citation],
+        rows=[("n", "on-call"), ("n", A)],
+        receipts=[Item(MEMORY, "n", "on-call", 5), read_receipts.hit_item(hit, "n")],
+        guidance=[guidance_for_row({"status": "active"}), hit.use_guidance],
+    )
+    return _render_checked_pack(state, None, None)
+
+
+async def test_a_pack_has_the_other_claims_of_the_guidance_it_lists_as_items(
+    namespace: dict[str, Any],
+) -> None:
+    """`context.pack` lists the guidance of each line it printed, and a mark in it holds
+    the other definitions' text: each is an item of the pack, in the line's namespace
+    and at the version the mark names."""
+    _put(namespace, (A, THIRTY))
+    _put(namespace, (B, NINETY), version=3)
+    [hit] = await _attach(_hit(A))
+    out = _pack_of(hit, f"memory:n/{A}", 2000)
+    [_, listed] = out.use_guidance
+    assert listed.use_guidance.definition_dispute is not None
+    assert [o.body for o in listed.use_guidance.definition_dispute.others] == [NINETY["body"]]
+    asked = ContextPackInput(org="o", namespace="n", agent="bot")
+    items = read_receipts.pack_items(asked, out)
+    assert [(i.kind, i.namespace, i.key, i.version) for i in items] == [
+        (MEMORY, "n", "on-call", 5),
+        (MEMORY, "n", A, 1),
+        (MEMORY, "n", B, 3),
+    ]
+
+
+async def test_a_pack_line_cut_inside_its_citation_adds_no_other_claim(
+    namespace: dict[str, Any],
+) -> None:
+    """The budget cut the marked line before its citation closed, so the pack lists no
+    guidance for it and serves no other definition's text: the row stays an item, the
+    other claim is none."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    [hit] = await _attach(_hit(A))
+    assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
+    out = _pack_of(hit, f"memory:n/{A}-" + "x" * 1200, 256)
+    assert out.truncated and [g.citation for g in out.use_guidance] == ["memory:n/on-call"]
+    asked = ContextPackInput(org="o", namespace="n", agent="bot")
+    items = read_receipts.pack_items(asked, out)
+    assert [(i.key, i.version) for i in items] == [("on-call", 5), (A, 1)]
 
 
 async def test_a_brief_has_the_hit_as_its_item_and_no_other_claim(

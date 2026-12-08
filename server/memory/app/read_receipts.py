@@ -429,14 +429,13 @@ def hit_item(hit: Any, namespace: str) -> Item | None:
     return Item(MEMORY, *hit_row(hit, namespace), version or None)
 
 
-def _other_claims(hit: Any, namespace: str) -> list[Item]:
-    """The other definitions a hit's dispute mark carries, each at the version the mark
-    names: the answer serves their text beside the hit's."""
-    guidance = _field(hit)("use_guidance")
+def other_claims(guidance: Any, place: str) -> list[Item]:
+    """The other definitions the dispute mark in a hit's `guidance` carries, as rows of
+    `place` (the hit's namespace), each at the version the mark names: an answer that
+    serves the guidance serves their text."""
     detail = _field(guidance)("definition_dispute") if guidance else None
     if not detail:
         return []
-    place = hit_row(hit, namespace)[0]
     others = [_field(other) for other in _field(detail)("others") or []]
     return [Item(MEMORY, place, str(get("memory_key")), int(get("version") or 0)) for get in others]
 
@@ -446,7 +445,7 @@ def _hit_items(hits: Iterable[Any], namespace: str) -> list[Item]:
     for hit in hits:
         if (item := hit_item(hit, namespace)) is not None:
             items.append(item)
-        items.extend(_other_claims(hit, namespace))
+        items.extend(other_claims(_field(hit)("use_guidance"), hit_row(hit, namespace)[0]))
     return items
 
 
@@ -492,7 +491,8 @@ def search_query_items(input: Any, out: Any) -> list[Item]:
 
 def pack_items(input: Any, out: Any) -> list[Item]:
     """context.pack: the rows its `rendered` answer prints (`_served_items`): one a search
-    hit was printed from at that hit's version, any other by its key."""
+    hit was printed from at that hit's version, any other by its key. With them, the
+    other definitions carried by the guidance the pack lists for those rows."""
     return list(out._served_items)
 
 
