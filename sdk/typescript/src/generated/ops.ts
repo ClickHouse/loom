@@ -8567,6 +8567,8 @@ export interface MemorySetInput {
   sensitivity?: "" | "low" | "medium" | "high";
   dry_run?: boolean;
   proposed?: boolean;
+  /** With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. */
+  citations?: Citation[];
 }
 
 export interface MemorySetOutput {
@@ -8628,6 +8630,25 @@ export interface MemoryProposalDecision {
   reason?: string;
   code?: string;
   memory_id?: string;
+  citation_check?: ProposalCitationCheck | null;
+}
+
+export interface ProposalCitationCheck {
+  checked: boolean;
+  reason?: string;
+  verdict_counts?: Record<string, number>;
+  reason_counts?: Record<string, number>;
+  note?: string;
+  documents?: CitedDocument[];
+}
+
+export interface CitedDocument {
+  namespace: string;
+  key: string;
+  revision: number;
+  verdict: "found" | "not_in_cited_revision" | "unchecked";
+  reason?: string;
+  missed?: number;
 }
 
 export interface MemoryProposalDecideOutput {
@@ -8670,6 +8691,7 @@ export interface MemoryProposal {
   checks?: ProposalChecks | null;
   copied_from?: string;
   copy_rule?: string;
+  citation_check?: ProposalCitationCheck | null;
 }
 
 export interface ProposalAdviceReason {

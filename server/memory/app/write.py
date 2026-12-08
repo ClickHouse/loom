@@ -614,7 +614,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "sensitivity": effective_sensitivity,
     }
     if input._grounding:
-        # The review that accepts a curator's draft names what the fact rests on.
+        # What the row rests on: the document an accepted curator's draft cites, or the
+        # checked references of a proposal's citations.
         memory_row["grounding"] = input._grounding
         memory_row["evidence"] = input._evidence
     if existing is not None:
@@ -641,6 +642,11 @@ async def _handle_memory_set(
     to their insert, as a resolver write does, so a retirement never lands between them."""
     if input.if_match_sha256 == "absent" and input.agent == "*":
         raise ValidationError("if_match_sha256='absent' requires a concrete agent")
+    if input.citations:
+        # Once, before any lock and any retry: the checked references ride the input.
+        from server.memory.app import proposal_citations
+
+        await proposal_citations.attach(input)
     if not (input.if_match_sha256 or input.pinned):
         return await _memory_set_phases(input)
     # A pin rewrites the row from its read: a retirement landing between the two would be

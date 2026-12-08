@@ -200,13 +200,84 @@
           },
           "proposed": {
             "type": "boolean"
+          },
+          "citations": {
+            "description": "With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none.",
+            "items": {
+              "$ref": "#/$defs/Citation"
+            },
+            "maxItems": 10,
+            "type": "array"
           }
         },
         "required": [
           "memory_key",
           "value"
         ],
-        "type": "object"
+        "type": "object",
+        "$defs": {
+          "Citation": {
+            "description": "One citation to check: a reference and either the quoted words or a token.",
+            "properties": {
+              "ref": {
+                "$ref": "#/$defs/CitationRef",
+                "description": "The document revision the citation names."
+              },
+              "quote": {
+                "description": "The quoted words, at least 12 characters, matched exactly and on whole words at their edges",
+                "maxLength": 2000,
+                "type": "string"
+              },
+              "recheck": {
+                "description": "The `recheck` value an earlier `found` answer returned, sent back unchanged to check the same passage again without the…",
+                "type": "string"
+              }
+            },
+            "required": [
+              "ref"
+            ],
+            "type": "object"
+          },
+          "CitationRef": {
+            "description": "What a citation points at: one revision of one document.",
+            "properties": {
+              "kind": {
+                "default": "document",
+                "description": "What the citation points at; only `document` is checked, any other kind answers `unchecked`.",
+                "maxLength": 32,
+                "type": "string"
+              },
+              "namespace": {
+                "description": "The namespace that holds the document: a knowledge hit's `namespace`; empty means the request's",
+                "maxLength": 128,
+                "type": "string"
+              },
+              "key": {
+                "description": "The document's address: a knowledge hit's `source_uri`.",
+                "maxLength": 100000,
+                "minLength": 1,
+                "type": "string"
+              },
+              "version": {
+                "default": 0,
+                "description": "The revision the quote was read from: a knowledge hit's `revision`; 0 means not recorded.",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "string"
+                ]
+              },
+              "sha256": {
+                "description": "The `text_sha256` an earlier `found` answer returned for this document",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key"
+            ],
+            "type": "object"
+          }
+        }
       }
     },
     {

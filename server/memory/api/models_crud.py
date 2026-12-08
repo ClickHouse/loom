@@ -22,6 +22,7 @@ from pydantic import (
 
 from server.core.naming import present
 from server.core.past_time import Coverage
+from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
     AS_OF_HELP,
     KNOWN_AS_OF_HELP,
@@ -365,6 +366,9 @@ _FactObject = Annotated[
 ]
 Fact = tuple[_FactSubject, _FactRelation, _FactObject]
 
+# The quotes one proposal may rest on.
+MAX_PROPOSAL_CITATIONS = 10  # not a setting: the wire contract's bound
+
 
 class MemorySetInput(_Identity):
     # The key to write; a write to a key that already holds a row adds a new version.
@@ -459,10 +463,21 @@ class MemorySetInput(_Identity):
     # conflict-flags an established fact; a key that already holds one is
     # refused (409 KEY_HOLDS_FACT) — propose under a new key.
     proposed: bool = False
+    # The quotes a proposal rests on, checked as `knowledge.citations.check` checks them;
+    # the row keeps a reference to each cited document revision and no quoted text.
+    citations: list[Citation] = Field(
+        default_factory=list,
+        max_length=MAX_PROPOSAL_CITATIONS,
+        description=(
+            f"With `proposed`, up to {MAX_PROPOSAL_CITATIONS} quotes the proposal rests "
+            "on, each a document reference and the quoted words; default none."
+        ),
+    )
     # Not on the wire: the row's `grounding` and `evidence` columns, which the review
-    # that accepts a curator's draft (`learnings.review`) sets and no `memory.set` body
-    # can. A private attribute is no field, so validation never reads either from a
-    # transport. A `memory.bulk_set` entry sets both columns, so neither proves a review.
+    # that accepts a curator's draft (`learnings.review`) and a proposal's checked
+    # `citations` set and no `memory.set` body can. A private attribute is no field, so
+    # validation never reads either from a transport. A `memory.bulk_set` entry sets
+    # both columns, so neither proves a review.
     _grounding: str = PrivateAttr(default="")
     _evidence: str = PrivateAttr(default="")
 

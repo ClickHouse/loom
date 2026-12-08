@@ -488,6 +488,80 @@ serves it. A person who administers the namespace accepts it with `learnings.rev
 and `approved_sha256`, the `content_sha256` `learnings.list` served for it, and it
 becomes a fact with that reviewer as its `actor`.
 
+### Citing a document on a proposal
+
+`memory.set(proposed=true, citations=[...])` ties a proposal to the documents it rests
+on. A citation is what [`knowledge.citations.check`](../knowledge.md#checking-a-quote)
+takes: a reference to one revision of a document (`ref`) and the quoted words (`quote`).
+A proposal takes at most 10. The write checks them once, under the writer's token, and
+the proposal's row keeps:
+
+- the grade `cited` in its `grounding` column, which the server sets and no request
+  declares;
+- in its `evidence` column, one reference for each cited document revision: the
+  namespace, the address and the revision, the hash of the text the quotes were compared
+  with, the content hash of the document row, one `recheck` token for each quote that was
+  found, and the number of quotes that were not.
+
+The row keeps no quoted text: a token names a place in the document and a hash, and a
+quote that was not found leaves only its count. The references of one row take at most
+16 KiB. `memory.proposals` and `memory.proposal_decide` serve counts, never the
+references. `namespace.snapshot` returns the `evidence` column as stored to the
+namespace's administrators, so a snapshot of a personal proposal that cites another
+namespace holds the cited address, revision and hashes.
+
+A citation the writer cannot read, one whose document is absent and one whose words are
+not in the cited revision are not refused: each is counted as not found. These are
+refused, each with 422 `VALIDATION_FAILED` and a `reason`, and nothing is stored:
+
+| `reason`                  | The write                                                                                                                                            |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `citations_need_proposed` | carries `citations` without `proposed: true`, on `memory.set` or `memory.pin`                                                                        |
+| `citations_too_large`     | cites addresses, or would keep references, of more than 16 KiB                                                                                       |
+| `citation_not_shared`     | is for the whole namespace (no `user_id`, no `session_id`) and cites a document of another namespace, or one that belongs to one user; names `index` |
+| `citation_namespace`      | names a reserved namespace in `ref.namespace`, or `@me` from a caller with no personal namespace; names `index`                                      |
+
+A proposal for the whole namespace is read by every reader of the namespace, so it cites
+only documents every one of them can read. With `dry_run` the citations are checked and
+refused the same way, and nothing is stored. A later write to the key keeps only the
+citations of that write. `memory.bulk_set` refuses an entry that declares the grade
+`cited`. A copy is written for the whole namespace it lands in, so a copy of a `cited`
+row is written without the grade and without the references, unless the row is itself
+for the whole namespace and the copy stays in that namespace.
+
+`memory.proposals` answers a `citation_check` on each proposal that keeps references,
+and `memory.proposal_decide` answers one on each proposal it accepts, checked after the
+decision is written:
+
+| Field            | Holds                                                                                                                                                          |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checked`        | whether a check ran for this proposal                                                                                                                          |
+| `reason`         | `over_budget` or `unavailable` when it did not                                                                                                                 |
+| `verdict_counts` | the citations by `found`, `not_in_cited_revision` and `unchecked`                                                                                              |
+| `reason_counts`  | the citations by each reason that occurred                                                                                                                     |
+| `note`           | what the verdicts mean, the fixed text of the quote check                                                                                                      |
+| `documents`      | one entry for each cited document the caller's check read: `namespace`, `key`, `revision`, `verdict`, `reason` and `missed`, the quotes not found at the write |
+
+The counts are not stored. Each call checks the kept tokens again under the caller's own
+token, so two readers of one proposal can be answered differently. A reviewer who cannot
+read a cited namespace is answered `unchecked` with `unreadable`, whether the document
+is there or not, and `documents` names no document that reviewer cannot read. A quote
+that was not found at the write counts as `not_in_cited_revision` on every read: Loom
+kept nothing to check it with again. A document replaced since the write reads
+`unchecked` with `superseded`.
+
+One call makes one check of at most 50 kept tokens. Proposals are taken in the order of
+the answer while their tokens fit; the first that does not fit and every citing proposal
+after it answer `checked: false` with `over_budget`. Name such a proposal in
+`memory_keys` to read its counts. A check that fails answers `checked: false` with
+`unavailable`, the listing's `degraded` names `citations_unread`, and neither the
+listing nor a decision fails. A `high` proposal carries no check in the listing, and a
+proposal that cites nothing, a rejection and a key left undecided carry `null`.
+
+The counts inform the reviewer and change nothing else: not `advice`, not the order of
+the listing, and no decision. `found` says the words are in the cited text, not that
+they support the proposal. An accepted proposal keeps its grade and its references.
+
 ### Deciding proposals from a script
 
 A decision is three calls: list the proposals, read each chosen text whole, decide with
