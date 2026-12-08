@@ -40,7 +40,7 @@ from server.tasks.api.models_task import (
     TaskPayload,
 )
 from server.tasks.app import wakeups as task_wakeups
-from server.tasks.domain.reminders import REMINDER_SUBJECT, is_reminder
+from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT, is_reminder
 from server.tasks.store import repo as repo
 from server.tasks.store.rows import InboxRow, PolicyRow, TaskEventRow, TaskRow
 
@@ -502,6 +502,12 @@ def _hidden_reminder(task: TaskRow) -> bool:
     """A reminder's brief names the accounts that should act: a request whose read scope
     is one user or one session reads none, from a read or from the answer of a write."""
     return is_reminder(task) and request_narrowed()
+
+
+def _hidden_kinds() -> list[str] | None:
+    """The kinds an inbox list or pull leaves out: the reminder, for a request
+    `_hidden_reminder` hides it from, so it is neither listed nor leased."""
+    return [REMINDER_KIND] if request_narrowed() else None
 
 
 async def _load_task(org: str, task_id: str) -> TaskRow:

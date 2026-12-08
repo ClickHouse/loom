@@ -16,7 +16,6 @@ from typing import Any, cast
 from server.core import leases, readiness
 from server.core.datetimes import utc_now as _now
 from server.core.errors import PreconditionFailedError
-from server.identity.app.request_scope import request_narrowed
 from server.tasks.api.models_task import (
     TaskAcceptInput,
     TaskBlockInput,
@@ -48,6 +47,7 @@ from server.tasks.app.common import (
     _conflict,
     _drop_lease,
     _err,
+    _hidden_kinds,
     _invalid,
     _is_poster,
     _load_inbox,
@@ -375,9 +375,7 @@ async def _pull(
     started = time.monotonic()
     deadline = started + input.wait_seconds
     key = task_wakeups.inbox_key(input.org, input.inbox)
-    # A request narrowed to one user or session is neither listed nor leased a reminder:
-    # its brief names other accounts.
-    hidden_kinds = [REMINDER_KIND] if request_narrowed() else None
+    hidden_kinds = _hidden_kinds()
     while True:
         if input.status == "triage":
             rows = await repo.list_tasks(

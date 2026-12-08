@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import time
 
-from server.identity.app.request_scope import request_narrowed
 from server.tasks.api.models_task import (
     InboxCount,
     TaskCountsInput,
@@ -22,6 +21,7 @@ from server.tasks.app import wakeups as task_wakeups
 from server.tasks.app.common import (
     _caller_subject,
     _event_payload,
+    _hidden_kinds,
     _invalid,
     _load_readable_inbox,
     _loads,
@@ -67,9 +67,7 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
             inbox=input.inbox,
             statuses=list(input.statuses) or None,
             kinds=input.kinds or None,
-            # A request narrowed to one user or session reads no reminder: its brief
-            # names other accounts.
-            exclude_kinds=[REMINDER_KIND] if request_narrowed() else None,
+            exclude_kinds=_hidden_kinds(),
             posted_by=input.posted_by,
             owner=input.owner,
             limit=input.limit + 1,
