@@ -85,7 +85,7 @@ KEPT_SECONDS = 5.0  # not a setting: it bounds a privacy window, not a load knob
 
 # A stalled or slow kept proof delays the requests of its window by this much plus one
 # proof of theirs.
-KEPT_WAIT_SECONDS = 1.0  # not a setting: it only sets when a request's own proof starts
+KEPT_WAIT_SECONDS = 1.0  # not a setting: it only decides when a request starts its own proof
 
 _PROOF_SECONDS_BOUNDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0)
 _PROOF_MEMBERS_BOUNDS = (0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000)

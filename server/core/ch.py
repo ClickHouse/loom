@@ -1200,9 +1200,7 @@ class CHClient:
         self._ensure_state()
         self._disconnecting = True
         idle, self._coordination_idle = self._coordination_idle, []
-        # A client connected again after this, as tests and the CLI do, may reach another
-        # server or database: no proof from before answers for it. `_reconnect` replaces
-        # a failed connection to the same one and keeps the proof.
+        # A later connect() may reach another server or database; _reconnect keeps it.
         self.latch_proof = None
         proofs = list(self.proof_tasks)
         for proof in proofs:
@@ -1222,12 +1220,12 @@ class CHClient:
                 await self._client.close()
                 self._client = None
         finally:
-            for kept, transport in enumerate(idle):
+            for closed, transport in enumerate(idle):
                 try:
                     await transport.channel.close()
                 except BaseException:
-                    # A close that was cut short leaves no kept transport open.
-                    for unclosed in idle[kept:]:
+                    # A close that was cut short leaves no idle transport open.
+                    for unclosed in idle[closed:]:
                         unclosed.channel._force_close()
                     raise
 

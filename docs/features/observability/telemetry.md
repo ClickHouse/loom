@@ -465,7 +465,7 @@ same 5-second terms; otherwise the request runs `ensure`.
 | `loom.knowledge.session_proof.kept`     | counter   | requests that took the answer of the proof their process began last, or stopped waiting for it, by `outcome` and `proof` |
 
 - `stage`: `gate_wait` (the wait for one of the process's four proof slots, which only
-  proofs hold), `channel_open` (taking the coordination session's connection: a kept
+  proofs hold), `channel_open` (taking the coordination session's connection: an idle
   one, or a new one, on which the driver sends its start-up statements and the proof
   none) and `statements` (everything after, from the statement that creates the session
   to a refused proof's cleanup of its own key).
