@@ -71,8 +71,8 @@ Code
   it.
 ```
 
-`code.repos` lists the repositories the token can read or ask to join, one row per
-indexed branch:
+`code.repos` lists the repositories the token can read, can ask to join or already holds
+a grant or request on, one row per indexed branch:
 
 ```bash
 curl -s -X POST https://loom.example.com/v1/code.repos \

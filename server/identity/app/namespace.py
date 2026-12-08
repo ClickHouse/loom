@@ -817,17 +817,16 @@ async def handle_namespace_browse(
     kept), except a restricted repository (a `code` directory row) whose rule resolves to
     approval, which a person may find and ask for. Each row carries the resolved join policy
     and the caller's standing on it, so a client can render Join / Request / Pending without
-    a second call.
-    Member counts come from a LEFT JOIN against `namespace_grants FINAL`, so an empty
-    namespace shows `0` rather than omitting the row.
+    a second call. Member counts come from a LEFT JOIN against `namespace_grants FINAL`, so an
+    empty namespace shows `0` rather than omitting the row.
     """
     where = [
         "n.org = {org:String}",
         "n.active = true",
         "(toString(n.visibility) = 'public' OR (ifNull(n.kind, 'memory') = 'code'))",
         # A restricted namespace stays out of the directory, as the join answers a stranger
-        # there, except a restricted *repository* whose rule resolves to approval
-        # (`join_policy.listed_when_restricted`), so a person can find it and ask; its
+        # there, except a restricted *repository* (a `code` directory row) whose rule resolves
+        # to approval (`join_policy.listed_when_restricted`), so a person can find it and ask; its
         # contents stay behind the grant. A repository's entry can say restricted before an
         # ingest pass writes it to the row. Decided before the LIMIT, so whether a page fills
         # does not spell out a row the caller may not see.

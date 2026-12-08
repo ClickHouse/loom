@@ -316,9 +316,9 @@ def _is_restricted(state: _DirectoryState, cfg: Any) -> bool:
 async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | None:
     """How `code.repos` lists one entry to this caller: True readable, False
     request-only (name, branch, rule, own standing; no counts, no freshness), None
-    hidden. The grants were read once for the whole listing
-    (`_repo_directory_state`); the gate takes that answer instead of one grants
-    read per repository. A failed grants read leaves the gate to its own."""
+    hidden. The grants were read once for the whole listing (`_repo_directory_state`);
+    the gate takes that answer instead of one grants read per repository. A failed
+    grants read leaves the gate to its own."""
     from server.auth.authz import check_authorized
 
     if auth is None:

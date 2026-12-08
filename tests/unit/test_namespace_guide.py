@@ -320,6 +320,29 @@ def _hidden(monkeypatch: pytest.MonkeyPatch, names: set[str] | None) -> None:
     monkeypatch.setattr("server.identity.app.namespace._restricted_names", _names)
 
 
+def test_a_repository_its_entry_restricts_hides_its_guide_as_its_row_would(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Browse hides the guide of every namespace its row restricts and of every repository
+    its entry restricts, and none while the directory cannot be read."""
+    import server.auth.directory as directory_mod
+    from server.identity.app.namespace import _restricted_names
+
+    class _Directory:
+        async def restricted_set(self, org: str) -> frozenset[str]:
+            return frozenset({"row-restricted"})
+
+    class _Unread:
+        async def restricted_set(self, org: str) -> frozenset[str]:
+            raise directory_mod.ClassificationUnavailable(org)
+
+    monkeypatch.setattr(directory_mod, "directory", _Directory)
+    hidden = asyncio.run(_restricted_names("o", {"entry-restricted"}))
+    assert hidden == {"row-restricted", "entry-restricted"}
+    monkeypatch.setattr(directory_mod, "directory", _Unread)
+    assert asyncio.run(_restricted_names("o", {"entry-restricted"})) is None
+
+
 def test_browse_shows_no_guide_on_a_restricted_row(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.identity.api.models import NamespaceBrowseInput
     from server.identity.app.namespace import handle_namespace_browse
