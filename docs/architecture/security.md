@@ -462,13 +462,13 @@ foreign row and a missing row look the same.
 
 The leakage suite keeps a core list of reads it must exercise with a well-formed body: a
 core read whose body it cannot build, or that answers 422, fails the suite. Among them are
-five reads the assistant and its cards rely on: `namespace.inventory`, `namespace.audit`,
-`mentor.brief`, `curator.status` and `facts.path`. Each of the five has a positive
-control: an administrator of the seeded namespace reads the writing agent, the sampled
-key, the fact reported as harmful and the middle entity of a path, through the body the
-suite sends as another tenant, so an empty answer never passes. `curator.` is a covered
-group: `curator.status` needs the admin role, so it is not a read-only op, and the group
-is what brings it into the walk.
+four reads on the assistant's roster, `namespace.inventory`, `namespace.audit`,
+`mentor.brief` and `facts.path`, and `curator.status`, which the Review queue's Curator
+tab reads. Each of the five has a positive control: an administrator of the seeded
+namespace reads the writing agent, the sampled key, the fact reported as harmful and the
+middle entity of a path, through the body the suite sends as another tenant, so an empty
+answer never passes. `curator.` is a covered group: `curator.status` needs the admin role,
+so it is not a read-only op, and the group is what brings it into the walk.
 
 ### Restricted namespaces
 
