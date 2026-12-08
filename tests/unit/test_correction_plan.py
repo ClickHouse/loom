@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pydantic
@@ -293,6 +294,24 @@ def test_a_procedure_target_names_a_digest() -> None:
     assert (revised["revision"], revised["under_test"], revised["memory_id"]) == (3, True, "")
     promoted = rules.outcome("d", rules.ITEM_APPLIED, promoted=True, promotion_event="e1")
     assert (promoted["promoted"], promoted["promotion_event"]) == (True, "e1")
+
+
+def test_the_proposed_steps_are_the_steps_the_revision_serves() -> None:
+    """Fails when a step the proposed graph flags `dead_end` is left out of the item's
+    `proposed_steps` or of the dry run's `steps`: a revision clears the flag and serves
+    the step."""
+    graph = _graph("Check", "Skip the check", "Refund")
+    graph["nodes"][1]["dead_end"] = True
+    steps = ["Check", "Skip the check", "Refund"]
+    stored = rules.stored_item(_procedure("a", value=graph), _procedure("a")["target"], [])
+    assert plans._proposed_steps(stored) == steps
+    assert plans._proposed_steps({**stored, "value": None}) == []
+    held = {"name": "refund", "steps": ["Check", "Refund"], "graph": _graph("Check", "Refund")}
+    row = SimpleNamespace(value=held, agent="cli", user_id="-", session_id="-", content_sha256=SHA)
+    write = plans._revision_write({"org": "o", "namespace": "kb"}, stored, row)  # type: ignore[arg-type]
+    assert write.value["steps"] == steps  # type: ignore[index]
+    # The graph is judged as the author wrote it: the flag is cleared only by the write.
+    assert write.value["graph"]["nodes"][1]["dead_end"] is True  # type: ignore[index]
 
 
 def test_a_report_is_resolved_only_by_a_revise_of_its_row() -> None:

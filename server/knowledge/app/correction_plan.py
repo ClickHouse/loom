@@ -48,6 +48,7 @@ from server.memory.domain.procedure_graph import (
     graph_digest,
     live_steps,
     normalize_graph,
+    reset_evidence,
 )
 from server.memory.domain.proposal_review import pending_review
 from server.memory.domain.sensitivity import HIGH, detector_text, reads_high
@@ -488,11 +489,13 @@ def _revision_write(
     correction: Mapping[str, Any], item: Mapping[str, Any], row: MemoryGetOutput
 ) -> MemorySetInput:
     """The write a revision of the procedure `row` to the item's graph makes, as a dry
-    run: the procedure's value with the proposed graph and its live steps, under the
-    row's hash, so the blacklist and the sensitivity gate judge the graph's texts."""
+    run: the procedure's value with the proposed graph and the steps the revision
+    serves, under the row's hash, so the blacklist and the sensitivity gate judge the
+    graph's texts."""
     graph = proposed_graph(item)
     held: dict[str, Any] = dict(row.value)  # type: ignore[arg-type]
-    value = {**held, "graph": graph.model_dump(), "steps": live_steps(graph) or held["steps"]}
+    steps = live_steps(reset_evidence(graph)) or held["steps"]
+    value = {**held, "graph": graph.model_dump(), "steps": steps}
     return MemorySetInput(
         org=correction["org"],
         namespace=correction["namespace"],
@@ -680,11 +683,12 @@ def _affects(item: Mapping[str, Any], current: Mapping[str, Any] | None) -> list
 
 
 def _proposed_steps(item: Mapping[str, Any]) -> list[str]:
-    """The live steps of the graph a stored `procedure` item proposes; none for any
-    other item and for a redacted one."""
+    """The steps a revision to the graph a stored `procedure` item proposes serves: a
+    revision clears every node's flags, so a step the item flags `dead_end` is one of
+    them. None for any other item and for a redacted one."""
     if item["action"] != rules.PROCEDURE or item["value"] is None:
         return []
-    return live_steps(ProcedureGraph.model_validate(item["value"]))
+    return live_steps(reset_evidence(ProcedureGraph.model_validate(item["value"])))
 
 
 def _reference(ref: str, now: Mapping[str, int | None]) -> dict[str, Any]:

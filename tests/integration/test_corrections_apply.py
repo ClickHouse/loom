@@ -1551,6 +1551,57 @@ async def test_a_definition_item_killed_before_its_promotion_is_promoted_by_the_
 
 
 @pytest.mark.usefixtures("rolled_out")
+async def test_a_written_definition_is_promoted_when_another_item_is_stale_at_the_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the retry of an accept stopped between a definition's write and its
+    promotion goes `stale` on another item and leaves the written definition out of the
+    shared layer, or without its `applied` outcome."""
+    org = unique_org("corrz")
+    _as(monkeypatch, org, "alice", Role.WRITER)
+    memory, report = await _fact_and_report(org)
+    cid = (await _open(org, [f"memory:{memory.memory_id}"])).correction.correction_id
+    supports = [f"report:{report}"]
+    body = _plan_body(org, cid, memory, supports=supports)
+    closed = await corrections_app.handle_knowledge_corrections_close(
+        KnowledgeCorrectionsCloseInput(
+            **body.model_dump(exclude={"plan"}),
+            plan=[_definition(supports=supports), *(i.model_dump() for i in body.plan or [])],
+        )
+    )
+    sha = closed.correction.plan_sha256
+    _as(monkeypatch, org, "bob", Role.ADMIN)
+    made = _counted_promotions(monkeypatch, dies=True)
+    with pytest.raises(ConnectionError):
+        await _apply(org, cid, sha)
+    assert await _shared(org, NS, "definition/arr") == []
+    # The fact the other item revises is edited before the retry.
+    key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": "pricing/plan"}
+    await memory_write.handle_memory_set(MemorySetInput(**key, value="The plan is $11 a month."))
+    with pytest.raises(PreconditionFailedError) as stale:
+        await _apply(org, cid, sha)
+    assert (stale.value.status_code, stale.value.to_detail()["reason"]) == (409, "stale")
+    head = (await _heads(org, NS))[cid]
+    term, price = json.loads(head["outcomes"])
+    assert head["plan_state"] == "stale"
+    assert (price["item"], price["state"], price["reason"]) == ("price", "stale", "target_changed")
+    assert (term["item"], term["state"], term["promoted"]) == ("term", "applied", True)
+    (written,) = await _history(org, "definition/arr")
+    assert (written["version"], written["content_sha256"]) == (
+        term["version"],
+        term["content_sha256"],
+    )
+    (shared,) = await _shared(org, NS, "definition/arr")
+    assert (json.loads(shared["value"]), shared["promotion_event"]) == (
+        ARR,
+        term["promotion_event"],
+    )
+    assert made == [term["content_sha256"]] * 2
+    # The fact keeps the other writer's text: the stale item wrote nothing.
+    assert await _history(org, "pricing/plan") == []
+
+
+@pytest.mark.usefixtures("rolled_out")
 async def test_a_definition_item_killed_after_its_promotion_is_not_promoted_twice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

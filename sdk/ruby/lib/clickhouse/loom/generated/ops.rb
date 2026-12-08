@@ -1468,7 +1468,7 @@ module ClickHouse
         end
 
         # `knowledge.corrections.apply` (admin, writes, Idempotency-Key, experimental).
-        # Accept a change plan by its hash: each item is published as your own memory write,
+        # Accept a change plan by its hash: each item is published as your own write, under
         # Required: org, namespace, correction_id, approved_sha256.
         def corrections_apply(body = nil, request_options: nil, **fields)
           call_op("knowledge.corrections.apply", body, fields, request_options)

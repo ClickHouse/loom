@@ -428,28 +428,34 @@ async def _write(row: dict[str, Any], item: dict[str, Any], head: MemoryGetOutpu
 async def _accept(
     row: dict[str, Any], caller: corrections.Caller, started_s: int
 ) -> tuple[dict[str, Any], list[list[citation_passage.Passage]]]:
-    """Under the claim: the resume read, the recheck, then each write with its outcome.
-    Answers the row as last stored and the quote check made, per item of the plan."""
+    """Under the claim: the resume read, which makes the promotion a written definition
+    lacks; the recheck; then each write with its outcome. Answers the row as last stored
+    and the quote check made, per item of the plan."""
     org, namespace = row["org"], row["namespace"]
     items = plan_rules.stored_items(row["plan"])
     done = plan_rules.applied_names(json.loads(row["outcomes"]))
     todo = [item for item in items if item["item"] not in done]
     heads = await plans.each([partial(plans.exact_row, row, item["target"]) for item in todo])
-    # In plan order: the item, its head, and whether only its promotion is left.
+    people = {*row["people"], caller.person or ""}
+    # In plan order: the items this plan has not published, each with its head.
     pending = []
     for item, head in zip(todo, heads, strict=True):
         applied, written = await _found_again(row, item, head)
+        if written:
+            # The row this plan wrote is not judged again: its promotion is made here,
+            # before a stale item of the plan can end the accept. An erasure reaching
+            # the record refuses the outcome write, so it refuses the promotion too.
+            await record_writes.refuse_erased(org, namespace, started_s, people)
+            applied = await _promote(row, item, head)
         if applied is not None:
             row = await _store(row, caller, started_s, [applied])
         else:
-            pending.append((item, head, written))
-    # A row this plan wrote is not judged again: only its promotion is left.
-    remaining = [(item, head) for item, head, written in pending if not written]
+            pending.append((item, head))
     held = [plan_rules.references(item, namespace) for item in items]
     made = iter(await citation_passage.passages(org, namespace, [r for refs in held for r in refs]))
     checks = [[next(made) for r in refs for _ in r["recheck"]] for refs in held]
     by_item = {item["item"]: own for item, own in zip(items, checks, strict=True)}
-    stale = _judged(remaining, by_item)
+    stale = _judged(pending, by_item)
     if stale:
         row = await _store(row, caller, started_s, stale)
         raise PreconditionFailedError(
@@ -462,11 +468,9 @@ async def _accept(
     # An erasure reaching the record refuses each outcome write: it refuses here too,
     # before the first item is published.
     if pending:
-        people = {*row["people"], caller.person or ""}
         await record_writes.refuse_erased(org, namespace, started_s, people)
-    for item, head, written in pending:
-        outcome = await (_promote(row, item, head) if written else _publish(row, item, head))
-        row = await _store(row, caller, started_s, [outcome])
+    for item, head in pending:
+        row = await _store(row, caller, started_s, [await _publish(row, item, head)])
     return row, checks
 
 

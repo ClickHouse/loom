@@ -4177,7 +4177,7 @@ export interface CorrectionPlanItemServed {
   proposed?: Record<string, unknown> | unknown[] | string | number | boolean | null;
   /** True when the version this item published was redacted: the plan no longer holds its value. */
   redacted?: boolean;
-  /** procedure: the live steps of the proposed graph, in order. */
+  /** procedure: the steps a revision to the proposed graph serves, in order. */
   proposed_steps?: string[];
   /** The row a revise changes or the procedure a procedure item revises, as it is now; null for an add and when you cannot read it. */
   existing?: CorrectionPlanExisting | null;
@@ -4284,7 +4284,7 @@ export interface CorrectionOutcome {
   revision?: number;
   /** applied, a procedure: the graph's digest. */
   digest?: string;
-  /** applied, a procedure: true while the procedure's own evaluation has not yet accepted the revision or restored the graph before it. */
+  /** applied, a procedure: whether the revision was under test when this outcome was stored: true for a revision the accept opened, false when the item withdrew the  */
   under_test?: boolean;
 }
 
@@ -4445,7 +4445,7 @@ export interface CorrectionPlanTarget {
   agent?: string;
   user_id?: string;
   session_id?: string;
-  /** procedure: the digest of the graph the procedure serves, as procedure.revise answered it. */
+  /** procedure: the digest of the graph the procedure serves: `digest` of procedure.revise, or `current_digest` of this op's 409 target_changed. */
   graph_digest?: string;
 }
 

@@ -12449,7 +12449,7 @@ class CitationAnswer(TypedDict, total=False):
 
 
 class KnowledgeCorrectionsApplyInput(TypedDict, total=False):
-    "Accept a change plan by its hash: each item is published as your own memory write,"
+    "Accept a change plan by its hash: each item is published as your own write, under"
 
     org: Required[str]
     namespace: Required[str]
@@ -12458,7 +12458,7 @@ class KnowledgeCorrectionsApplyInput(TypedDict, total=False):
 
 
 class KnowledgeCorrectionsApplyBody(TypedDict, total=False):
-    "Accept a change plan by its hash: each item is published as your own memory write,"
+    "Accept a change plan by its hash: each item is published as your own write, under"
 
     org: NotRequired[str]
     namespace: NotRequired[str]

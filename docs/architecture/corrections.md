@@ -270,9 +270,11 @@ published through that record's own path and held to its rules:
   under `definition/`, is 422 `VALIDATION_FAILED` with `reason: "definition_scope"`: an
   agent's own definition row is not what the namespace is served.
 - **A procedure item** has `action: "procedure"`. `graph_digest` is the digest of the
-  graph the procedure serves, the 16 hex characters `procedure.revise` answers as
-  `digest`: the item was written against that graph. A row of type `procedural` named
-  by a `revise` or an `add` is 422 `type_not_supported`.
+  graph the procedure serves, 16 hex characters: the item was written against that
+  graph. `procedure.revise` answers it as `digest`; for a procedure that was never
+  revised, a submission with another digest is refused 409 `target_changed` and names
+  it as `current_digest`. A row of type `procedural` named by a `revise` or an `add` is
+  422 `type_not_supported`.
 
 ### Checks at submission
 
@@ -363,7 +365,7 @@ computed under the reader's token on each read and never stored.
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `item`, `action`, `target`        | as stored; `target.version_text` is the version as a decimal string                                                                               |
 | `proposed`, `redacted`            | the item's value; `null` with `redacted: true` once the version it published was [redacted](#redacting-a-published-version)                       |
-| `proposed_steps`                  | `procedure`: the live steps of the proposed graph, in order; empty for any other item                                                             |
+| `proposed_steps`                  | `procedure`: the steps a revision to the proposed graph serves, in order; empty for any other item                                                |
 | `existing`                        | the row's `value`, `version`, `version_text` and `content_sha256` now; `null` for an `add` and for a reader who cannot read the row               |
 |                                   | `procedure`: the `graph` the procedure serves now, its `revision`, its `digest` and its `steps`                                                   |
 | `target_changed`                  | `revise`: whether the row is no longer at the item's version and hash; `add`: whether the key now holds a row; `null` when the row cannot be read |
@@ -522,20 +524,23 @@ next accept finds the moved target and stores the plan `stale`.
 A revision serves at once and stays under test until the procedure's own evaluation
 accepts it or restores the graph before it. The outcome says so with `under_test: true`,
 and the correction does not wait for that verdict: the plan is `applied` when the
-revision serves. `under_test` is `false` when the item proposed the accepted graph of a
-revision under test, which withdraws that revision and leaves none.
+revision serves. The outcome is not updated when that verdict lands. `under_test` is
+`false` when the item proposed the accepted graph of a revision under test, which
+withdraws that revision and leaves none.
 
 **After a stop.** A definition item is found again by its trace and content hash, as
 any item's row is. The accept then reads the key's shared row with sequential
 consistency. When a live shared row holds that content the item is `applied`; its
 `promotion_event` is empty, since the call that made the promotion stopped before it
 stored the outcome. When none does, the promotion is made, with no recheck and no second
-version of the row. A procedure item is found again by the digest of the graph the
-procedure serves: when it is the digest of the item's graph, whoever revised to it, the
-item is `applied` with the procedure's current `revision`, the row's `version`, the
-`digest` and whether the row holds a revision under test. So an accept stopped between
-a write and a promotion, between a promotion and its outcome, or between a revision and
-its outcome ends with one row version, one served definition and one revision.
+version of the row, before the plan's other items are judged: a stale item does not
+leave a written definition unpromoted. A procedure item is found again by the digest of
+the graph the procedure serves: when it is the digest of the item's graph, whoever
+revised to it, the item is `applied` with the procedure's current `revision`, the row's
+`version`, the `digest` and whether the row holds a revision under test. So an accept
+stopped between a write and a promotion, between a promotion and its outcome, or
+between a revision and its outcome ends with one row version, one served definition and
+one revision.
 
 ### Outcomes
 

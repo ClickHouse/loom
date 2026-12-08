@@ -195,8 +195,8 @@ class CorrectionPlanTarget(BaseModel):
     graph_digest: str = Field(
         default="",
         max_length=16,
-        description="procedure: the digest of the graph the procedure serves, as"
-        " procedure.revise answered it.",
+        description="procedure: the digest of the graph the procedure serves: `digest` of"
+        " procedure.revise, or `current_digest` of this op's 409 target_changed.",
     )
 
     @field_validator("version")
@@ -366,7 +366,7 @@ class CorrectionPlanItemServed(BaseModel):
     )
     proposed_steps: list[str] = Field(
         default_factory=list,
-        description="procedure: the live steps of the proposed graph, in order.",
+        description="procedure: the steps a revision to the proposed graph serves, in order.",
     )
     existing: CorrectionPlanExisting | None = Field(
         default=None,
@@ -432,8 +432,10 @@ class CorrectionOutcome(BaseModel):
     digest: str = Field(default="", description="applied, a procedure: the graph's digest.")
     under_test: bool = Field(
         default=False,
-        description="applied, a procedure: true while the procedure's own evaluation has"
-        " not yet accepted the revision or restored the graph before it.",
+        description="applied, a procedure: whether the revision was under test when this"
+        " outcome was stored: true for a revision the accept opened, false when the item"
+        " withdrew the revision under test. It is not updated when the procedure's"
+        " evaluation later accepts the revision or restores the graph before it.",
     )
 
     @model_validator(mode="after")
@@ -712,13 +714,15 @@ class KnowledgeCorrectionsCloseOutput(BaseModel):
 
 
 class KnowledgeCorrectionsApplyInput(BaseModel):
-    """Accept a change plan by its hash: each item is published as your own memory write,
-    under the target row's identity, with the correction as its trace. You administer the
-    namespace, sign in under your own name, did not prepare the plan and did not file a
-    report an item rests on alone. The plan awaits review or is applied in part, and
-    `approved_sha256` is its `plan_sha256`. A plan whose target or cited document changed
-    since it was written is stored `stale` and refused; an item the write refuses is
-    recorded and the rest are published. A repeat publishes nothing twice."""
+    """Accept a change plan by its hash: each item is published as your own write, under
+    the target row's identity, with the correction as its trace: a memory row through
+    `memory.set`, a definition then through its promotion to the namespace's shared
+    layer, a procedure through `procedure.revise`. You administer the namespace, sign in
+    under your own name, did not prepare the plan and did not file a report an item rests
+    on alone. The plan awaits review or is applied in part, and `approved_sha256` is its
+    `plan_sha256`. A plan whose target or cited document changed since it was written is
+    stored `stale` and refused; an item the write refuses is recorded and the rest are
+    published. A repeat publishes nothing twice."""
 
     org: str
     namespace: str
