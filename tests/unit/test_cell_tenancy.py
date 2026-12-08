@@ -580,26 +580,37 @@ def test_an_sso_unlink_naming_no_org_checks_each_org_it_unlinks_in(
         assert [a["org"] for a in out["unlinked"]] == ["acme", "beta"]
 
 
+@pytest.mark.parametrize("orgs", [["beta"], ["acme", "beta"]])
 @pytest.mark.parametrize("refused", [True, False])
 def test_an_sso_password_link_naming_no_org_checks_the_org_it_links(
-    monkeypatch: pytest.MonkeyPatch, refused: bool
+    monkeypatch: pytest.MonkeyPatch, refused: bool, orgs: list[str]
 ) -> None:
+    """Each org of the email's accounts is admitted before the code is made, and before
+    the refusal of accounts in several orgs names them."""
+    from fastapi import HTTPException
+
     from server.identity.app import admin_account_routes as routes
     from server.identity.app import password_link as links
 
     asked = _acted_for_refused_in(monkeypatch, "beta" if refused else "")
-    accounts = [{"org": "beta", "namespace": "lee-b"}]
+    accounts = [{"org": org, "namespace": f"lee-{org}"} for org in orgs]
     monkeypatch.setattr(links, "sso_accounts", AsyncMock(return_value=accounts))
     made = AsyncMock(return_value="the-code")
     monkeypatch.setattr(links, "make_link", made)
     monkeypatch.setattr(routes.oauth.settings, "oauth_issuer", "https://loom.example")
     admin = _auth("ops", Role.PLATFORM_ADMIN)
-    body = routes.EmailInput(email="lee@acme.io")
-    out = _refused_or_run(routes.sso_password_link(body, admin, None), refused)  # type: ignore[arg-type]
-    assert asked == [None, "beta"]
-    assert made.await_count == (0 if refused else 1)
-    if not refused:
-        assert out["namespaces"] == ["lee-b"]
+    call = routes.sso_password_link(routes.EmailInput(email="lee@acme.io"), admin, None)  # type: ignore[arg-type]
+    if refused or len(orgs) == 1:
+        out = _refused_or_run(call, refused)
+    else:
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(call)
+        assert e.value.status_code == 422 and "name the org" in e.value.detail["message"]
+        out = None
+    assert asked == [None, *orgs]
+    assert made.await_count == (1 if out else 0)
+    if out:
+        assert out["namespaces"] == ["lee-beta"]
 
 
 @pytest.mark.parametrize("apply", [True, False])

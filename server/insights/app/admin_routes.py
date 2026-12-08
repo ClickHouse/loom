@@ -1014,7 +1014,7 @@ async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
     org it acts in admits it here before anything else. As at the op gate, the subject
     the token acts for is checked in that org first (`tenancy.acted_for_and_held`), so one
     the gate refuses there learns nothing of where the org is placed, nor records it. A
-    route whose body naming no org acts in every org (`sso.adopt`, `sso.unlink`,
+    route that acts in every org when its body names none (`sso.adopt`, `sso.unlink`,
     `sso.password_link`) admits each org it finds accounts in too, before it writes."""
     from server.auth import tenancy
     from server.core.naming import named

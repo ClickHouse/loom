@@ -380,17 +380,19 @@ async def password_link(
 ) -> tuple[str, list[str]]:
     """A one-time code that sets the password of `email`'s SSO accounts, and
     their names. Raises ValueError when there is nothing, or more than one org.
-    `admit` is awaited for the accounts' org before the code is made."""
+    `admit` is awaited for each org of the accounts first, so a caller refused in one
+    learns nothing of them."""
     from server.identity.app import password_link as links
 
     accounts = await links.sso_accounts(email, org)
     if not accounts:
         raise ValueError(f"{email} has no SSO account (one without a password)")
     orgs = sorted({a["org"] for a in accounts})
+    if admit:
+        for account_org in orgs:
+            await admit(account_org)
     if len(orgs) > 1:
         raise ValueError(f"{email} has accounts in {orgs}; name the org")
-    if admit:
-        await admit(orgs[0])
     return await links.make_link(email, accounts, by=by), [a["namespace"] for a in accounts]
 
 
