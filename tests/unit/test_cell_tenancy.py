@@ -800,6 +800,55 @@ def test_a_bot_route_checks_the_org_of_the_bot_it_changes(
         ]
 
 
+@pytest.mark.parametrize("active", [True, False])
+@pytest.mark.parametrize("refused", [True, False])
+def test_a_bot_create_checks_the_org_it_moves_the_bot_out_of(
+    monkeypatch: pytest.MonkeyPatch, refused: bool, active: bool
+) -> None:
+    """`bots.create` names the org it saves the bot in. The bot saved under the name in
+    another org, active or disabled, leaves that org and has its tokens cut off, so that
+    org is checked too, before anything is saved: a generated key is not handed out for a
+    refused one."""
+    from fastapi import HTTPException
+
+    from server.auth import machines, revocation
+    from server.identity.app import account_admin
+    from server.identity.app import admin_account_routes as routes
+    from server.identity.store import namespaces
+
+    asked = _acted_for_refused_in(monkeypatch, "beta" if refused else "")
+    there = {"name": "triage", "org": "beta", "ns_roles": [("triage", "writer")]}
+
+    async def get(name: str, *, active_only: bool = True) -> Any:
+        return dict(there) if active or not active_only else None
+
+    saved = AsyncMock()
+    ended = AsyncMock()
+    monkeypatch.setattr(machines, "get", get)
+    monkeypatch.setattr(machines, "save", saved)
+    monkeypatch.setattr(namespaces, "is_active", AsyncMock(return_value=True))
+    monkeypatch.setattr(revocation, "revoked_outright", AsyncMock(return_value=False))
+    monkeypatch.setattr(account_admin, "end_tokens", ended)
+    monkeypatch.setattr(revocation, "wait_out", AsyncMock())
+    monkeypatch.setattr(account_admin.audit, "emit", AsyncMock(return_value=""))
+    body = routes.BotInput(
+        name="triage",
+        org="acme",
+        namespace_roles=["triage=writer"],
+        generate_key=True,
+        replace=True,
+    )
+    call = routes.bots_create(body, _auth("ops", Role.PLATFORM_ADMIN))
+    if refused:
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(call)
+        assert e.value.status_code == 403 and "org 'beta'" in e.value.detail["message"]
+    else:
+        assert "PRIVATE KEY" in asyncio.run(call)["private_key_pem"]
+    assert asked == ["acme", "beta"]
+    assert saved.await_count == ended.await_count == (0 if refused else 1)
+
+
 # The platform-admin reads that read every org when their body names none (`fleet.cost`
 # names none ever): each one's input model, and the orgs its answer shows rows of (each
 # org's rows are named after it).
@@ -1038,6 +1087,32 @@ def test_an_unreadable_check_ends_the_other_checks_of_the_read(
     asyncio.run(_read())
 
 
+def test_the_org_checks_of_one_read_share_one_scim_read_of_the_subject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a cell that does not require provisioning, each org's check reads whether SCIM
+    deactivated the subject's email, a read that names no org: the checks a read runs side
+    by side on a cold memo join the one read in flight rather than each sending it."""
+    from dataclasses import replace
+
+    from server.insights.app import admin_routes
+    from tests.unit.ch_fake import RecordingCH
+
+    class _Waiting(RecordingCH):  # a real read waits on the server, so the checks overlap
+        async def query_one(
+            self, sql: str, params: dict[str, Any] | None = None, **_: Any
+        ) -> dict[str, Any] | None:
+            await asyncio.sleep(0)
+            return await super().query_one(sql, params)
+
+    monkeypatch.setattr(scim, "deactivated", _SCIM_DEACTIVATED)
+    ch = _Waiting().on("FROM loom.scim_users", []).install(monkeypatch, "server.auth.scim")
+    admin = replace(_auth("ops", Role.PLATFORM_ADMIN), subject="alice@example.com")
+    orgs = [f"org-{i}" for i in range(admin_routes._ORG_CHECKS_AT_ONCE)]
+    assert asyncio.run(admin_routes.admitted_orgs(admin, orgs)) == orgs
+    assert len(ch.statements("FROM loom.scim_users")) == 1
+
+
 @pytest.mark.parametrize("org", ["placed-elsewhere", "held"])
 def test_a_task_watch_for_a_subject_the_gate_refuses_is_refused_before_the_cells_check(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, org: str
@@ -1140,7 +1215,9 @@ async def test_the_middleware_checks_a_raw_routes_token_org(
 #            principal (`_NO_PRINCIPAL`), with the cell check alone (ensure_held with
 #            none, or a fail-closed is_held);
 #   "every org": it names no org and reads the rows of every org, keeping to the orgs
-#            in which `admitted_orgs` passes the subject the token acts for;
+#            in which `admitted_orgs` passes the subject the token acts for, as a
+#            "named" route `_ORG_OPTIONAL` lists as "every org" does when its body
+#            leaves the org out;
 #   anything else: why it acts in no org.
 _ORG_FREE_MODULES = {
     "server.identity.app.dashboard_routes": "the dashboard's pages and assets: no data",
@@ -1254,6 +1331,25 @@ _NO_PRINCIPAL = {
     "/v1/auth/self-signup POST": "a sign-up: the account does not exist yet",
     "/v1/connect/{kind}/callback GET": "the provider's redirect, bound by its state and cookie",
 }
+# Each "named" route whose body may leave the org out, and what it does then: "every org"
+# (it reads every org, as an "every org" route does), or why it reads no org's rows.
+_ACTION_ON_EACH_ORG = (
+    "an action, not a read: each org it finds rows in passes admit_org before anything is "
+    "written, or the whole action is refused"
+)
+_SIGN_UP = "a sign-up, which lands in `self_signup_org`"
+_ORG_OPTIONAL = {
+    "/v1/admin/audit.summary POST": "every org",
+    "/v1/admin/budget.violations POST": "every org",
+    "/v1/admin/consumers POST": "every org",
+    "/v1/admin/events.tail POST": "every org",
+    "/v1/admin/ratelimit.set POST": "it then sets a namespace's limit, reading no rows",
+    "/v1/admin/sso.adopt POST": _ACTION_ON_EACH_ORG,
+    "/v1/admin/sso.password_link POST": _ACTION_ON_EACH_ORG,
+    "/v1/admin/sso.unlink POST": _ACTION_ON_EACH_ORG,
+    "/v1/auth/agent-signup POST": _SIGN_UP,
+    "/v1/auth/self-signup POST": _SIGN_UP,
+}
 
 
 def _routes(routes: list[Any], prefix: str = "") -> list[tuple[str, str]]:
@@ -1320,6 +1416,23 @@ def _checks(endpoint: Any, checks: set[str]) -> bool:
     return False
 
 
+def _org_optional(endpoint: Any) -> bool:
+    """Whether a route's body model has an `org` field the body may leave out."""
+    import typing
+
+    from pydantic import BaseModel
+
+    hints = typing.get_type_hints(endpoint)
+    hints.pop("return", None)
+    return any(
+        isinstance(model, type)
+        and issubclass(model, BaseModel)
+        and "org" in model.model_fields
+        and not model.model_fields["org"].is_required()
+        for model in hints.values()
+    )
+
+
 def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     from server.main import app
     from server.operations.registry import ALL_OPERATIONS
@@ -1351,9 +1464,20 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
         f"these routes name an org but call none of {sorted(_GATE_CHECKS)} (with no "
         f"principal, {sorted(_CELL_CHECKS)}): {missing}"
     )
-    every = sorted(key for key, how in ROUTES.items() if how == "every org")
+    optional = {key for key in named if _org_optional(endpoints[key])}
+    assert optional == set(_ORG_OPTIONAL), (
+        f"list in _ORG_OPTIONAL exactly the named routes whose body may leave the org out: "
+        f"{sorted(optional ^ set(_ORG_OPTIONAL))}"
+    )
+    every = sorted(
+        [key for key, how in ROUTES.items() if how == "every org"]
+        + [key for key, how in _ORG_OPTIONAL.items() if how == "every org"]
+    )
     unchecked = [key for key in every if not _checks(endpoints[key], {"admitted_orgs"})]
     assert not unchecked, f"these routes read every org but keep to none: {unchecked}"
+    # The tests that read every org with an org refusing the admin drive each such route.
+    undriven = {endpoints[key].__name__ for key in every} - set(_EVERY_ORG_READS)
+    assert not undriven, f"add these routes to _EVERY_ORG_READS: {sorted(undriven)}"
     # The cell check, called beside a gate check, could run before the subject check.
     bare = [key for key in gated if _checks(endpoints[key], _CELL_CHECKS)]
     assert not bare, (
@@ -2072,8 +2196,9 @@ def test_the_mcp_pre_check_checks_an_org_wide_tokens_sign_up_org(
 ) -> None:
     """An org-wide token's call naming no org acts in the sign-up org its defaults fill in,
     so on a cell that does not hold that org it answers WRONG_CELL before the defaults are
-    read, on every toolset, as the middleware answers on the routes that fall back to it.
-    So does one naming the sign-up org; a call naming another org is the gate's."""
+    read, on every toolset, as the middleware answers on the routes that fall back to it
+    (both check that org with no principal). So does one naming the sign-up org; a call
+    naming another org is the gate's."""
     rows = _pre_check_rows(monkeypatch)
     for args in ({"memory_key": "k"}, {"memory_key": "k", "org": "placed-elsewhere"}):
         answer = _pre_check(_auth("*"), args)
@@ -2085,30 +2210,47 @@ def test_the_mcp_pre_check_checks_an_org_wide_tokens_sign_up_org(
     assert len(rows) == 2
 
 
+def test_the_mcp_pre_check_of_a_sign_up_org_configured_here_is_a_503(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sign-up org is checked with no principal, as the middleware checks it: one this
+    cell is configured for and has not placed yet answers the retryable 503, counted
+    against the server, not WRONG_CELL."""
+    rows = _pre_check_rows(monkeypatch)
+    monkeypatch.setattr(settings, "self_signup_org", "sign-up")
+    monkeypatch.setattr(cell, "mine", lambda: {"configured_orgs": ["sign-up"]})
+    with pytest.raises(errors.BackendUnavailableError) as raised:
+        _pre_check(_auth("*"), {"memory_key": "k"})
+    assert "not placed yet" in str(raised.value)
+    assert rows == [(raised.value.code, "sign-up", True)]
+
+
 @pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])
 def test_the_mcp_pre_check_checks_the_org_a_tracker_call_acts_in(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, token_org: str
 ) -> None:
-    """A tracker call naming no org acts in the caller's org, which its defaults fill in
-    (`_fill_identity_defaults`), not the tracker plane's: that is the org checked."""
+    """A tracker call naming no org acts in the tracker org, as over HTTP
+    (`gates.org_for_op`): no default fills in the caller's, so the caller's org, placed in
+    another cell, is not checked for it. A call naming the caller's org is."""
     monkeypatch.setattr(settings, "tracker_org", "held")
     rows = _pre_check_rows(monkeypatch)
     args = {"namespace": "tracker-held", "numbers": [1]}
-    answer = _pre_check(_auth(token_org), args, "tracker.item")
+    assert _pre_check(_auth(token_org), args, "tracker.item") is None
+    assert rows == []
+    answer = _pre_check(_auth(token_org), {**args, "org": "placed-elsewhere"}, "tracker.item")
     assert answer is not None
     assert answer["result"]["structuredContent"]["code"] == "WRONG_CELL"
     assert "us-1" in str(answer)
     assert rows == [("WRONG_CELL", "placed-elsewhere", False)]
-    assert _pre_check(_auth(token_org), {**args, "org": "held"}, "tracker.item") is None
-    assert len(rows) == 1
 
 
-@pytest.mark.parametrize("args", [{}, {"org": "acme"}])
+@pytest.mark.parametrize("args", [{}, {"org": "o"}])
 def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     monkeypatch: pytest.MonkeyPatch, args: dict[str, Any]
 ) -> None:
     """Over `_call_tool`, the org the pre-check resolves (and checks when it is the
-    caller's own) is the one the handler runs in."""
+    caller's own) is the one the handler runs in: the tracker org for a call naming
+    none."""
     import dataclasses
 
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -2122,13 +2264,13 @@ def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     monkeypatch.setattr(tenancy, "_held", {"o", "acme"})
     RecordingCH(strict=False).install(monkeypatch)
     checked: list[str | None] = []
-    acting_org = mcp_call._acting_org
+    acting_org = mcp_call.acting_org
 
     def _acting(*a: Any) -> str | None:
         checked.append(acting_org(*a))
         return checked[-1]
 
-    monkeypatch.setattr(mcp_call, "_acting_org", _acting)
+    monkeypatch.setattr(mcp_call, "acting_org", _acting)
     op = OPERATIONS_BY_NAME["tracker.item"]
     ran: list[str] = []
 
@@ -2144,7 +2286,7 @@ def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     params = {"name": op.mcp_tool_name, "arguments": arguments}
     result = asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "tracker"))["result"]
     assert result["isError"] is False, result
-    assert ran == checked == [args.get("org", "o")]
+    assert ran == checked == [args.get("org", "acme")]
 
 
 @pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])

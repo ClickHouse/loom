@@ -492,3 +492,96 @@ def test_versions_diff_command(
         f"version {newer}  recorded 2029-12-30T10:00:00Z  by human:ana  (redacted)"
     )
     assert "@@" not in out and "ship on Monday" not in out
+
+
+class _Coverage:
+    """A server that answers namespace.history_coverage with its next reply and keeps
+    what it was sent."""
+
+    def __init__(self, *replies: Any) -> None:
+        self.replies = list(replies)
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/namespace.history_coverage"
+        self.calls.append(json.loads(request.content))
+        return httpx.Response(200, json=self.replies.pop(0))
+
+
+KINDS: list[dict[str, Any]] = [
+    {"kind": "memory", "level": "exact", "retained_from": "2029-11-02T08:30:00Z", "reason": None},
+    {
+        "kind": "graph",
+        "level": "today_only",
+        "retained_from": None,
+        "reason": "the graph is read as projected today",
+    },
+    {
+        "kind": "documents",
+        "level": "none",
+        "retained_from": None,
+        "reason": "this kind is not read at a past time",
+    },
+]
+
+
+def test_history_coverage_command_prints_kinds_and_exits_3(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One line a kind, what each end of a period leaves out, the five counts, and the
+    two sentences last, the end's after the start's. `--fail-incomplete` exits 3 when
+    either block is incomplete, and an answer without `coverage` exits 1. Fails when a
+    period's start is not judged, or when a text of the answer is printed out of order."""
+    end = {**COVERAGE, "kinds": KINDS}
+    gap = {"kind": "memory", "reason": "before_retained_history", "count": None}
+    start = {**end, "complete": False, "gaps": [gap], "summary": "The start: incomplete."}
+    period = {"coverage": end, "coverage_start": start, "changes": COUNTS}
+    instant = {"coverage": end, "coverage_start": None, "changes": None}
+    wire = _wired(
+        monkeypatch, tmp_path, _Coverage(period, period, instant, {"changes": None}, period)
+    )
+    bounds = ("--since", "2029-12-01", "--until", "2030-01-01T09:00:00Z")
+    code, out, err = _run_history(capsys, "coverage", *bounds)
+    assert (code, err) == (0, "")
+    assert wire.calls[0] == {
+        "org": "acme",
+        "namespace": "team",
+        "since": "2029-12-01",
+        "until": "2030-01-01T09:00:00Z",
+    }
+    assert out.splitlines() == [
+        "memory  exact  2029-11-02T08:30:00Z  -",
+        "graph  today_only  -  the graph is read as projected today",
+        "documents  none  -  this kind is not read at a past time",
+        "  not covered at the start: before_retained_history",
+        "added: 1  revised: 1  retired: 0  deleted: 0  restored: 0",
+        "The start: incomplete.",
+        COVERAGE["summary"],
+    ]
+    # The end is complete and the start is not: the period is not.
+    code, _, _ = _run_history(capsys, "coverage", *bounds, "--fail-incomplete")
+    assert code == 3
+    code, out, _ = _run_history(
+        capsys, "coverage", "--known-as-of", "2030-01-01T09:00:00Z", "--fail-incomplete"
+    )
+    assert code == 0 and out.splitlines()[-1] == COVERAGE["summary"]
+    assert wire.calls[-1]["known_as_of"] == "2030-01-01T09:00:00Z"
+    code, out, err = _run_history(capsys, "coverage", *bounds, "--fail-incomplete")
+    assert (code, out) == (1, "") and "carries no coverage" in err
+    code, out, _ = _run_history(capsys, "coverage", *bounds, "--json")
+    assert code == 0 and json.loads(out) == period
+
+
+def test_history_coverage_without_a_time_field_means_now(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No time field is a question about now: the command sends no time field and exits
+    0, where `get`, `list` and `changes` exit 2 without one."""
+    now = {**COVERAGE, "record_defaulted": True, "kinds": KINDS[:1]}
+    wire = _wired(
+        monkeypatch, tmp_path, _Coverage({"coverage": now, "coverage_start": None, "changes": None})
+    )
+    code, out, err = _run_history(capsys, "coverage")
+    assert (code, err) == (0, "")
+    assert wire.calls == [{"org": "acme", "namespace": "team"}]
+    assert out.splitlines() == ["memory  exact  2029-11-02T08:30:00Z  -", COVERAGE["summary"]]

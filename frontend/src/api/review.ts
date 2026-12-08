@@ -15,6 +15,9 @@ export interface AllowlistRow {
   allowed_at: string;
   allowed_by: string;
   reason: string;
+  /** True when the exception applies only to the two texts it was allowed for. Absent
+   *  from a server that keeps every exception by key, which applies to any text. */
+  bound?: boolean;
 }
 
 export async function listAllowlist(
@@ -165,6 +168,8 @@ export async function consolidateMemories(
   clusters_found: number;
   clusters_failed: number;
   clusters_refused_lossy: number;
+  /** Clusters left alone because a required regression suite covers one of their keys. */
+  clusters_checks_required?: number;
 }> {
   // One model call per cluster runs inside the call: the long bound, so a slow merge is
   // not reported as failed while it goes on.

@@ -17,9 +17,12 @@ _NAMES_THE_TABLE = {
     "erasure/store/steps_ledgers.py",
 }
 # The modules that import a stewardship module: the group's own, the registry that
-# lists its ops, the reminder, which counts the items that wait and writes a task, and
-# `curator.status`, which reports the same counts to a namespace admin.
+# lists its ops, the reminder, which counts the items that wait and writes a task,
+# `curator.status`, which reports the same counts to a namespace admin, and the
+# schema-check handler, which reads a target's head through the head readers and
+# never a state.
 _IMPORTS_STEWARDSHIP = {
+    "knowledge/app/schema_checks.py",
     "memory/api/models_stewardship.py",
     "memory/api/ops_stewardship.py",
     "memory/app/curator_status.py",

@@ -62,6 +62,7 @@ Each helper is narrow, typed and has its own test. A helper builds the input or 
 | `tests/unit/git_repo.py`             | `git(repo, ...)`: git in a repository the test made, no signing, no hooks                                                                          |
 | `tests/unit/markdown_links.py`       | the links and GitHub heading anchors of a Markdown page                                                                                            |
 | `tests/unit/code_edit_fakes.py`      | `EditRepo` and `run_edit_context(...)`: `code.edit_context` over made-up index rows                                                                |
+| `tests/unit/join_fake.py`            | `wire_join(...)` and `directory_row(...)`: `namespace.join` over a fake directory row, admin list and grant lookup, with the rows it writes        |
 | `tests/knowledge_factory_example.py` | `comparable(...)`: an example result without the values that differ between runs                                                                   |
 
 A new shared helper earns its place when several independent files need the same stable boundary. Don't create a catch-all utils module.

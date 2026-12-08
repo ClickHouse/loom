@@ -617,21 +617,29 @@ def _no_deleted_value_read(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
     """Every memory commit reads the required regression suites for the rows it would
     serve (`suite_gate.read`). A unit test's client holds no suite, so the read answers
-    every pair as covered by none unless a test is marked `suite_gate`. No `monkeypatch`:
-    requesting it would set it up ahead of the settings guard."""
+    every pair as covered by none unless a test is marked `suite_gate`. The cover a
+    consolidation reads before it asks the model (`suite_holds.required_cover`) is
+    empty under the same rule. No `monkeypatch`: requesting it would set it up ahead of
+    the settings guard."""
     if request.node.get_closest_marker("suite_gate"):
         yield
         return
+    from server.memory.app import suite_holds
     from server.memory.domain.suite_gate import SuiteAnswer
     from server.memory.store import suite_gate
 
     async def _none_covered(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
         return SuiteAnswer(answered=frozenset((org, namespace, k, sha) for k, sha in pairs))
 
-    before = suite_gate._reader
+    async def _no_cover(_org: str, _namespace: str, *, ch: Any) -> suite_holds.Cover:
+        return suite_holds.Cover()
+
+    before, cover = suite_gate._reader, suite_holds.required_cover
     suite_gate.use_reader(_none_covered)
+    suite_holds.required_cover = _no_cover  # type: ignore[assignment]
     yield
     suite_gate.use_reader(before)
+    suite_holds.required_cover = cover  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -828,9 +836,11 @@ def _nobody_deactivated_over_scim() -> Iterator[None]:
     before = scim.deactivated
     scim.deactivated = not_deactivated  # type: ignore[assignment]
     authz._ENDED.clear()  # the acted-for check's memo of the same read
+    authz._READING.clear()  # and its reads in flight, which a closed loop may leave
     yield
     scim.deactivated = before
     authz._ENDED.clear()
+    authz._READING.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -1449,7 +1459,8 @@ def _no_revocations_left_behind() -> Iterator[None]:
 def no_directory_ties(monkeypatch: pytest.MonkeyPatch) -> None:
     """A revoke reads the spellings the directory ties to its subject (none here),
     whether a verified account holds it (when another spelling is tied), and the
-    rows stored under them (each as given, and none revoked)."""
+    rows stored under them (each as given, and none revoked). A tie an earlier test
+    left in the alias cache is not read."""
 
     async def _alone(org: str, subject: str, ch: Any) -> list[str]:
         return [subject]
@@ -1468,6 +1479,7 @@ def no_directory_ties(monkeypatch: pytest.MonkeyPatch) -> None:
         spellings = await aliases.read_aliases(org, subject, None)
         return spellings, len(spellings) > 1
 
+    monkeypatch.setattr("server.auth.aliases._CACHE", {})
     monkeypatch.setattr("server.auth.aliases.read_aliases", _alone)
     monkeypatch.setattr("server.auth.aliases.verified_tie", _tie)
     monkeypatch.setattr("server.identity.store.grants.stored_spellings", _as_given)

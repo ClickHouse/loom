@@ -1768,6 +1768,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.restore", body, **options),
         )
 
+    async def schema_checks_set(
+        self, body: _ops.KnowledgeSchemaChecksSetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSchemaChecksSetOutput:
+        """`knowledge.schema_checks.set`."""
+        return cast(
+            "_ops.KnowledgeSchemaChecksSetOutput",
+            await self._agent.call("knowledge.schema_checks.set", body, **options),
+        )
+
     async def search(
         self, body: _ops.KnowledgeSearchBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSearchOutput:
@@ -3008,6 +3017,15 @@ class NamespaceOps:
         return cast(
             "_ops.NamespaceGuideSetOutput",
             await self._agent.call("namespace.guide_set", body, **options),
+        )
+
+    async def history_coverage(
+        self, body: _ops.NamespaceHistoryCoverageBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceHistoryCoverageOutput:
+        """`namespace.history_coverage`."""
+        return cast(
+            "_ops.NamespaceHistoryCoverageOutput",
+            await self._agent.call("namespace.history_coverage", body, **options),
         )
 
     async def inventory(

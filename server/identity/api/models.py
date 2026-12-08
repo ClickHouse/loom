@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from server.core.past_time import Coverage
 from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
@@ -810,6 +811,40 @@ class NamespaceRollbackOutput(BaseModel):
     sample: list[dict[str, Any]] = Field(default_factory=list)
     # When the rollback was written; None on a dry run or when no key differed.
     applied_at: datetime | None = None
+
+
+# ------------------------------------------------------------------
+# namespace.history_coverage — what a read of the past can answer for.
+# ------------------------------------------------------------------
+
+
+class NamespaceHistoryCoverageInput(BaseModel):
+    """State what a read of a namespace at another time can answer for, without reading
+    any content: from when memory history is retained, the retention window in force,
+    whether the time is settled, and the level each kind of content is answered at.
+    Send one instant (`known_as_of`, `as_of`, both, or neither for now) or one period
+    (`since`, with `until`)."""
+
+    org: str
+    namespace: str
+    # Record time of the instant, now when unset: what the namespace held by then.
+    known_as_of: datetime | None = None
+    # World time of the instant: what held at that time, as recorded by `known_as_of`.
+    as_of: datetime | None = None
+    # Record time a period starts at, exclusive; not with `known_as_of` or `as_of`.
+    since: datetime | None = None
+    # Record time the period ends at, inclusive, now when unset; needs `since`.
+    until: datetime | None = None
+
+
+class NamespaceHistoryCoverageOutput(BaseModel):
+    # What a read at the instant, or at the end of the period, covers.
+    coverage: Coverage
+    # What a read at the start of the period covers; null for an instant.
+    coverage_start: Coverage | None = None
+    # For a period, how many keys changed in it by kind (`added`, `revised`, `retired`,
+    # `deleted`, `restored`), as `counts` of memory.changes; null for an instant.
+    changes: dict[str, int] | None = None
 
 
 # ------------------------------------------------------------------

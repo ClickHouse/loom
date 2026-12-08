@@ -20,6 +20,7 @@ repository, with no grant capping it (`_platform_covers`).
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 import time
@@ -163,7 +164,7 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
     if any(revocation.revoked_outright_any_case(s) for s in spellings):
         raise ActedForRefused(_ACTED_FOR_REVOKED)
     for email in {s.lower() for s in spellings if "@" in s}:
-        if await _remembered(("scim", email), _scim_deactivated):
+        if await _scim_deactivated(email):
             raise ActedForRefused(_ACTED_FOR_REVOKED)
     if bot and await _remembered(("bot", bot), _bot_ended):
         raise ActedForRefused(_ACTED_FOR_NO_BOT)
@@ -175,6 +176,10 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
 _ENDED: dict[tuple[Hashable, ...], tuple[float, bool]] = {}
 _forgets = 0  # forgets so far: a read that one overtook is not kept
 _ENDED_MAX = 10_000  # not a setting: a memory bound on a memo the TTL already ages
+# key -> (the read in flight, the forgets when it began), which a check of the key joins
+# until a forget: checks side by side send one read. A key has one read function, so a
+# check that joins gets the answer or the error its own read would.
+_READING: dict[tuple[Hashable, ...], tuple[asyncio.Task[bool], int | None]] = {}
 
 
 def forget_ended(kind: str, key: str) -> None:
@@ -199,13 +204,23 @@ def identity_write() -> Iterator[None]:
 
 
 async def _remembered(key: tuple[Hashable, ...], read: Callable[[str], Awaitable[bool]]) -> bool:
+    from server.core.grant_cache import shared_load
     from server.settings import settings
 
-    now = time.monotonic()
     hit = _ENDED.get(key)
-    if hit is not None and now - hit[0] < settings.grant_cache_ttl_seconds:
+    if hit is not None and time.monotonic() - hit[0] < settings.grant_cache_ttl_seconds:
         return hit[1]
     forgets = _forgets
+    ended: bool = await shared_load(
+        _READING, key, forgets, lambda: _read_and_keep(key, read, forgets)
+    )
+    return ended
+
+
+async def _read_and_keep(
+    key: tuple[Hashable, ...], read: Callable[[str], Awaitable[bool]], forgets: int
+) -> bool:
+    now = time.monotonic()
     ended = await read(str(key[-1]))
     if _forgets != forgets:
         return ended  # a write here overtook the read: the next check reads afresh
@@ -216,11 +231,13 @@ async def _remembered(key: tuple[Hashable, ...], read: Callable[[str], Awaitable
 
 
 async def _scim_deactivated(email: str) -> bool:
+    """Whether SCIM deactivated `email`, kept under the memo key and read that
+    `refuses_subject` uses, so the two join one read."""
     from server.auth import login, scim
     from server.core.errors import BackendUnavailableError, LoomServerError
 
     try:
-        return await scim.deactivated(email)
+        return await _remembered(("scim", email), scim.deactivated)
     except login.SignInUnavailable as e:
         if isinstance(e.__cause__, LoomServerError):
             raise e.__cause__ from None  # its own code and Retry-After, as _bot_ended does
@@ -688,6 +705,14 @@ def _grant_admits(cap: int | None, known_grant: Role | None | _Unknown, role: Ro
     return cap is None and isinstance(known_grant, Role) and known_grant >= role
 
 
+def platform_reach(auth: AuthorizationClaims, org: str) -> bool:
+    """Whether own platform authority can admit `auth` in `org` where its claim does not
+    (`_platform_covers`): a token that wields platform_admin
+    (`AuthorizationClaims.wielded_roles`), in a tenant org (not blank, `-` or `*`). At
+    writer or above, the token's `ns_write` claim still bounds that authority."""
+    return org not in ORG_FREE and auth.has_role(Role.PLATFORM_ADMIN)
+
+
 async def _platform_covers(
     auth: AuthorizationClaims, required_role: Role, org: str, namespace: str
 ) -> bool:
@@ -704,8 +729,8 @@ async def _platform_covers(
     in it); when that registry read fails it raises `ClassificationUnavailable`, which
     the gate answers with a 503 unless a grant admits the call. A blank, `-` or `*` org
     is no tenant. Only a token that wields the role holds this authority
-    (`AuthorizationClaims.wielded_roles`)."""
-    if org in ORG_FREE or not auth.has_role(Role.PLATFORM_ADMIN):
+    (`platform_reach`)."""
+    if not platform_reach(auth, org):
         return False
     if required_role.value < Role.WRITER.value:
         return not _is_code_namespace(org, namespace)
@@ -1121,6 +1146,7 @@ __all__ = [
     "live_claims",
     "may_be_restricted",
     "names_namespace",
+    "platform_reach",
     "restricted_allows",
     "restricted_verdict",
     "row_in_scope",

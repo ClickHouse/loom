@@ -93,13 +93,14 @@ def test_loom_op_runs_the_target_through_the_listed_tool_path(
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
     r = _client(monkeypatch, authed=False).post(
-        "/mcp", json=_call("tracker.flaky", {"test_name": "02346_text_index"})
+        "/mcp",
+        json=_call("tracker.flaky", {"test_name": "02346_text_index", "namespace": "tracker-n"}),
     )
     body = r.json()["result"]
     assert not body.get("isError"), body
     assert body["structuredContent"]["verdict"] == "no_flaky_signal"
-    # identity defaults were filled exactly as for a listed call
-    assert seen and seen[0].test_name == "02346_text_index" and seen[0].namespace == "n"
+    # the target runs on the arguments the call gave, as a listed call does
+    assert seen and seen[0].test_name == "02346_text_index" and seen[0].namespace == "tracker-n"
 
 
 def test_a_handler_over_mcp_names_mentor_ops_for_the_listing(
@@ -124,7 +125,8 @@ def test_a_handler_over_mcp_names_mentor_ops_for_the_listing(
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
     r = _client(monkeypatch, authed=False).post(
-        "/mcp", json=_call("tracker.flaky", {"test_name": "02346_text_index"})
+        "/mcp",
+        json=_call("tracker.flaky", {"test_name": "02346_text_index", "namespace": "tracker-n"}),
     )
     assert r.json()["result"]["structuredContent"]["test_name"] == "loom_search"
 
@@ -148,7 +150,7 @@ def test_a_handler_failure_names_the_op_routed_through_loom_op(
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
     monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
     response = _client(monkeypatch, authed=False).post(
-        "/mcp", json=_call(op.name, {"test_name": "probe"})
+        "/mcp", json=_call(op.name, {"test_name": "probe", "namespace": "tracker-n"})
     )
     assert response.status_code == 200
     error = response.json()["error"]
