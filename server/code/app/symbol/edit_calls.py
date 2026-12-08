@@ -38,8 +38,8 @@ logger = logging.getLogger(__name__)
 # as many callees as the callers block lists sites
 CALLEES_TOP_N = symbol_uses.TOP_N
 # Rows the callee read takes. Edges to library calls and the parser twin of a compiler edge
-# are dropped after the read, so it keeps headroom over the cap; a read that fills it
-# marks the list truncated.
+# are dropped after the read, so it keeps headroom over the cap; a full read marks the
+# list truncated only when its last row is an own callee.
 CALLEE_READ_CAP = 8 * CALLEES_TOP_N
 # A parser edge below this is a repository-wide guess by bare name: a signature served
 # beside a wrong guess would read as the callee's contract.
@@ -119,10 +119,11 @@ async def _callee_read(
         degradations.partial("code_index", "edit_callees_dropped", e)
         logger.debug("code.edit_context callees read failed: %s", e)
         return None
-    # a full read cut own rows only when its last row is one: `own_first` reads a tier's
-    # own callees before its library ones, and a parser copy of a site the compiler
-    # bound is not one
-    cut = len(rows) >= CALLEE_READ_CAP and any(r is rows[-1] for r in kept)
+    # `own_first` reads a tier's own callees before its library ones, so a full read cut
+    # own rows when its last row is one (a parser copy of a site the compiler bound is
+    # not). A compiler tier that fills the read alone hides parser-only callees, which
+    # this cannot see: the flag counts the own callees of the rows read.
+    cut = len(rows) >= CALLEE_READ_CAP and bool(kept) and kept[-1] is rows[-1]
     return _CalleeRead(picked, definitions, len(first) > len(picked) or cut)
 
 

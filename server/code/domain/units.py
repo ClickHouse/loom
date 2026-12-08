@@ -187,8 +187,8 @@ class CodeUnit(BaseModel):
     # `line` the call site. code.edit_context, for a name that resolved to one
     # declaration: at most eight, in call order, each with the callee's `signature` too.
     callees: list[dict[str, Any]] = Field(default_factory=list)
-    # code.edit_context: True when the definition calls more of the repository's own
-    # functions than `callees` lists.
+    # code.edit_context: True when the callee read stopped among the definition's own
+    # callees, so it calls more of the repository's functions than `callees` lists.
     callees_truncated: bool = False
     # code.edit_context, for a name that resolved to one declaration: the production call
     # sites into it, test paths left out, as code.symbol's `uses_brief` block {count,

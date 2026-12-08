@@ -248,15 +248,16 @@ skipped: "hub", epistemic}` instead, its floor counting the production sites
 read; `code.callers` lists them. `callees` lists at most eight functions the
 repository defines that the body calls, in call order, each with its `name`,
 `signature` and the call site's `path` and `line`; `callees_truncated` says the
-body calls more. A recursive call is listed in `callers`, as a call site into
-the definition, and left out of `callees`. A type carries neither: the lines
-that name it are a grep of the whole index, which `code.symbol` lists for one
-type. An overload, a name with several definitions and several members a file
-clue matched carry neither. Both are read beside the body within one
-`LOOM_CODE_ENRICH_TIMEOUT_S` bound and counted in `tokens_returned`; a block
-whose read fails or runs past the bound is left out and named in `degraded`, and
-a callee whose signature could not be read in time has `signature: ""`, also
-named in `degraded`.
+read stopped among the body's own callees; a body whose compiler-resolved calls
+fill the read lists the own callees among them. A recursive call is listed in
+`callers`, as a call site into the definition, and left out of `callees`. A type
+carries neither: the lines that name it are a grep of the whole index, which
+`code.symbol` lists for one type. An overload, a name with several definitions
+and several members a file clue matched carry neither. Both are read beside the
+body within one `LOOM_CODE_ENRICH_TIMEOUT_S` bound and counted in
+`tokens_returned`; a block whose read fails or runs past the bound is left out
+and named in `degraded`, and a callee whose signature could not be read in time
+has `signature: ""`, also named in `degraded`.
 
 `at_commit` reads the `path:line` and `path:symbol` names of `code.edit_context`
 at an older commit, such as a merged PR's merge commit, and answers them at the
