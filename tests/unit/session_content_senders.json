@@ -416,7 +416,7 @@
     "integrations/claude-code-plugin/lib/command-flags.mjs": "99555aded9cdf2e9d7892b5b3acde420934f8698edd89989b2aa8c252eeb7152",
     "integrations/claude-code-plugin/lib/first-session.mjs": "ea5c41ac14f173aa81c8fefc894d72a6661be66e242d0b614f502a0de98b8646",
     "integrations/claude-code-plugin/lib/flush-job.mjs": "e6c4ae5e42a54cba0e171b727688be621a81245023bf85a8ac093d334bc9bfd5",
-    "integrations/claude-code-plugin/lib/loom-client.mjs": "fa7b8964278ccc39828b033ad72d57191ce46705cec66cd5a84d36d5d59fbe9c",
+    "integrations/claude-code-plugin/lib/loom-client.mjs": "b627b0490463add290423f7403dec71d29db39670096541ca38bea3150996ab4",
     "integrations/claude-code-plugin/lib/namespace-health.mjs": "c8a9aab01f1e996c97643aee7b8f367bf6447f7a6c74dec01a70dc50a0caa182",
     "integrations/claude-code-plugin/lib/prompt-pack.mjs": "cb5a69d5baa078d7dbfb7873140809dc13b5145f5fe7eae1d6a621ba7ea0c19a",
     "integrations/claude-code-plugin/lib/repo-row.mjs": "c1dfe40587c2306362060e3c2f308b0a016bad01ae95fd801c79c88fae079fed",
@@ -434,7 +434,7 @@
     "integrations/codex-plugin/lib/command-flags.mjs": "99555aded9cdf2e9d7892b5b3acde420934f8698edd89989b2aa8c252eeb7152",
     "integrations/codex-plugin/lib/first-session.mjs": "ea5c41ac14f173aa81c8fefc894d72a6661be66e242d0b614f502a0de98b8646",
     "integrations/codex-plugin/lib/flush-job.mjs": "e6c4ae5e42a54cba0e171b727688be621a81245023bf85a8ac093d334bc9bfd5",
-    "integrations/codex-plugin/lib/loom-client.mjs": "fa7b8964278ccc39828b033ad72d57191ce46705cec66cd5a84d36d5d59fbe9c",
+    "integrations/codex-plugin/lib/loom-client.mjs": "b627b0490463add290423f7403dec71d29db39670096541ca38bea3150996ab4",
     "integrations/codex-plugin/lib/namespace-health.mjs": "c8a9aab01f1e996c97643aee7b8f367bf6447f7a6c74dec01a70dc50a0caa182",
     "integrations/codex-plugin/lib/prompt-pack.mjs": "cb5a69d5baa078d7dbfb7873140809dc13b5145f5fe7eae1d6a621ba7ea0c19a",
     "integrations/codex-plugin/lib/repo-row.mjs": "c1dfe40587c2306362060e3c2f308b0a016bad01ae95fd801c79c88fae079fed",
@@ -462,7 +462,7 @@
     "sdk/typescript/src/integrations/mastra-memory.ts": "a0c21387e645579117bd00c4961efd1c65938c0a7128eb31c88256d49522710a",
     "sdk/typescript/src/integrations/openai-agents.ts": "f185d90da6512833c590c4729aaf2bfb140ff469e4864fad6d761e29a66c1b0a",
     "sdk/typescript/src/session.ts": "49c162dd55f578d508a9c537891a991d7e46866ee3dbaf5f9b9e4d67242b5e05",
-    "integrations/claude-code-plugin/hooks/loom-review-notice.mjs": "a7300e5d3628a02f12b502a8a2619688f0d4a82713d89dda534ea05479a5ed46",
-    "integrations/codex-plugin/hooks/loom-review-notice.mjs": "a7300e5d3628a02f12b502a8a2619688f0d4a82713d89dda534ea05479a5ed46"
+    "integrations/claude-code-plugin/hooks/loom-review-notice.mjs": "284b05cfb087892da0da4be6ba750784204b3be791d03cd7841d4525f88835b3",
+    "integrations/codex-plugin/hooks/loom-review-notice.mjs": "284b05cfb087892da0da4be6ba750784204b3be791d03cd7841d4525f88835b3"
   }
 }

@@ -111,8 +111,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   tasks: ["inbox", "task"],
   // Settings carries its open tab (`?tab=memory|system`).
   setup: ["tab"],
-  // The Review queue carries its open tab and the pending proposal open in it.
-  "admin:review_queue": ["tab", "key"],
+  // The Review queue carries its open tab, the item's key (the pending proposal open on
+  // Proposals, the item whose reports the Reports tab lists) and the report open on Reports.
+  "admin:review_queue": ["tab", "key", "report"],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread and the run in
@@ -280,7 +281,18 @@ export function setViewParam(key: string, value: string | null, state: Record<st
 
 // The URL keys that name an object of one namespace: a switch drops them. The Runs page's
 // agent filter goes with them: another namespace's list starts on every agent.
-export const SWITCH_CLEARS = ["memory", "thread", "doc", "task", "key", "run", "suite", "agent", ...HANDOFF_QUERY_KEYS];
+export const SWITCH_CLEARS = [
+  "memory",
+  "thread",
+  "doc",
+  "task",
+  "key",
+  "report",
+  "run",
+  "suite",
+  "agent",
+  ...HANDOFF_QUERY_KEYS,
+];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
 // and only the person's own switch of namespace leaves it.
 const PICK_CLEARS = [...SWITCH_CLEARS, "collection"];

@@ -16,7 +16,7 @@ import hashlib
 import json
 import time
 from contextlib import AbstractAsyncContextManager
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth import machines
 from server.core import ch, lease_writes, leases
@@ -50,6 +50,9 @@ from server.knowledge.domain import reports as rules
 from server.knowledge.store import reports as reports_store
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import source_class_for
+
+if TYPE_CHECKING:
+    from server.memory.app.handlers import ReadableRow
 
 # The migration that adds loom.knowledge_reports; an older replica's erasure saga has no
 # step for it, so no report is written while one serves in any deployment kind.
@@ -87,7 +90,9 @@ def _stamped(row: dict[str, Any], writer: str) -> dict[str, Any]:
 
 
 def _refusal(e: rules.ReportRefused) -> ValidationError:
-    return ValidationError(str(e))
+    """The 422 of a broken report rule; a refused resolution's code is the detail's
+    `reason`, and a refusal about anything else has no such key."""
+    return ValidationError(str(e), reason=e.reason) if e.reason else ValidationError(str(e))
 
 
 def _cited(evidence: list[str], run_id: str) -> list[str]:
@@ -134,15 +139,31 @@ async def _maintainer(org: str, namespace: str) -> bool:
     return await row_in_scope(org, namespace, Role.ADMIN)
 
 
+async def _administers(org: str, namespace: str) -> bool:
+    """Whether the caller administers the namespace now, for the queue, where the answer
+    decides whose reports are listed. A role that could not be verified fails the call:
+    read as admin it would list other people's reports, and read as less it would answer a
+    maintainer a short queue. `_maintainer` hides instead, for a read addressed by an id."""
+    from server.auth.authz import row_reach
+    from server.operations.base import Role
+
+    verdict = await row_reach(org, namespace, Role.ADMIN)
+    if verdict is None:
+        raise BackendUnavailableError("the caller's role could not be verified; retry")
+    return verdict
+
+
 class _Target(NamedTuple):
     """A target as the caller reads it: its version or revision and `content_sha256`, a
-    memory target's row identity, and a document's copy (`document_copy`) and doc_id."""
+    memory target's row identity, a document's copy (`document_copy`) and doc_id, and
+    the memory row as `readable_version` found it."""
 
     version: int
     sha256: str
     identity: tuple[str, str, str] | None = None
     copy: str = ""
     doc_id: str = ""
+    row: ReadableRow | None = None
 
 
 async def _target_now(
@@ -177,7 +198,10 @@ async def _target_now(
         if found is None or found.user_id != row["user_id"]:
             return None
         return _Target(
-            found.version, found.content_sha256, (found.agent, found.user_id, found.session_id)
+            found.version,
+            found.content_sha256,
+            (found.agent, found.user_id, found.session_id),
+            row=found,
         )
     from server.knowledge.app.document_reads import document_copy
 
@@ -400,6 +424,30 @@ def _busy() -> OverloadedError:
     return OverloadedError("another change to this report is running; retry", retry_after_s=1)
 
 
+async def _resolve_columns(
+    row: dict[str, Any], input: KnowledgeReportsUpdateInput
+) -> dict[str, Any]:
+    """The columns a resolve writes, once the resolution passed its checks. A report about
+    a target names the revision readers are served now, newer than the reported one; a
+    memory's is also served as accepted (`accepted_revision.refusal`). A target the caller
+    cannot read is refused as a deleted one is, before anything is said about its head."""
+    revision = input.resolution_revision.strip()
+    if row["target_kind"]:
+        served = await _target_now(row)
+        rules.check_resolution(
+            revision, int(row["target_version"]), None if served is None else served.version
+        )
+        if served is not None and served.row is not None:
+            from server.memory.app import accepted_revision
+
+            rules.check_accepted(
+                await accepted_revision.refusal(
+                    row["org"], row["namespace"], served.row, row["target_key"]
+                )
+            )
+    return {"resolution_revision": revision}
+
+
 async def handle_knowledge_reports_submit(
     input: KnowledgeReportsSubmitInput,
 ) -> KnowledgeReportsSubmitOutput:
@@ -478,6 +526,8 @@ async def handle_knowledge_reports_get(
         return KnowledgeReportsGetOutput(found=False)
     target = await _target_now(row, publish=True)
     readable = target is not None
+    # The memory row's identity as this read found it, never the stored one unread.
+    agent, user_id, session_id = (target.identity if target else None) or ("", "", "")
     changed = _changed(row, target)
     # A mirrored copy's access list can change with each revision: reading it now proves
     # access to the reported revision only while the copy still holds that revision.
@@ -508,15 +558,53 @@ async def handle_knowledge_reports_get(
         reason=row["reason"] if quotable else "",
         resolution_revision=row["resolution_revision"] if known else "",
         target_readable=readable,
+        filed_by_me=mine,
+        target_agent=agent,
+        target_user_id=user_id,
+        target_session_id=session_id,
     )
     return KnowledgeReportsGetOutput(found=True, report=detail)
+
+
+async def _listed_people(input: KnowledgeReportsListInput) -> tuple[str, str] | None:
+    """The (reporter, assignee) the queue filters on for this caller, None when no report
+    is theirs to list. A caller below admin lists only the reports they filed, so naming
+    another reporter answers nothing, as for a person who filed none. The person is
+    resolved only where the answer depends on it: a directory outage does not close the
+    queue to an admin who sent no person filter. With auth off the person is empty and
+    filters nothing."""
+    admin = await _administers(input.org, input.namespace)
+    reporter, assignee = input.reporter, input.assignee
+    if admin and not (input.assigned_to_me or input.filed_by_me):
+        return reporter, assignee
+    person = await _person(input.org)
+    if not admin:
+        # The store reads an empty reporter as no filter.
+        if not person:
+            raise AuthInsufficientError(
+                "the token names no person; only an admin lists every report"
+            )
+        if reporter and reporter != person:
+            return None
+        reporter = person
+    elif input.filed_by_me:
+        reporter = person
+    if input.assigned_to_me:
+        assignee = person
+    return reporter, assignee
 
 
 async def handle_knowledge_reports_list(
     input: KnowledgeReportsListInput,
 ) -> KnowledgeReportsListOutput:
-    """The namespace's queue, newest change first, without anyone's words. A row about a
-    document the caller may not know of carries no address."""
+    """The namespace's queue for an admin and the caller's own reports for anyone else,
+    newest change first, without anyone's words. A row about a document the caller may not
+    know of carries no address, also when the caller filed it. Every refusal is decided
+    before a report is read, so none says whether one exists."""
+    people = await _listed_people(input)
+    if people is None:
+        return KnowledgeReportsListOutput()
+    reporter, assignee = people
     copies: list[str] | None = None
     if input.target_key and input.target_kind != "memory":
         # The address's copies the caller may know of, applied before the limit: a report on
@@ -530,18 +618,22 @@ async def handle_knowledge_reports_list(
         kinds=list(input.kinds),
         target_kind=input.target_kind,
         target_key=input.target_key,
-        assignee=input.assignee,
-        reporter=input.reporter,
-        limit=input.limit,
+        assignee=assignee,
+        reporter=reporter,
+        limit=input.limit + 1,
         copies=copies,
     )
+    # One row more than the page says whether more match. It leaves before the copies are
+    # checked, so it keeps no proof with the response.
+    truncated = len(rows) > input.limit
+    rows = rows[: input.limit]
     # Checked again for the page's own copies, with proofs: a copy the page leaves out never
     # holds the response, and a filtered page drops a copy the caller stopped knowing.
     known = await _known_documents(input.org, input.namespace, rows)
     if copies is not None:
         rows = [r for r in rows if _addressed(r, known)]
     return KnowledgeReportsListOutput(
-        reports=[_summary(r, known=_addressed(r, known)) for r in rows]
+        reports=[_summary(r, known=_addressed(r, known)) for r in rows], truncated=truncated
     )
 
 
@@ -582,22 +674,17 @@ async def handle_knowledge_reports_update(
         if input.action is not None:
             try:
                 next_row["state"] = rules.next_state(row["state"], input.action)
-                if input.action == "resolve" and row["target_kind"]:
-                    served = await _target_now(row)
-                    rules.check_resolution(
-                        input.resolution_revision.strip(),
-                        int(row["target_version"]),
-                        None if served is None else served.version,
-                    )
+                if input.action == "resolve":
+                    next_row.update(await _resolve_columns(row, input))
             except rules.ReportRefused as e:
                 raise _refusal(e) from e
             if input.action == "take":
                 next_row["assignee"] = maintainer
             elif input.action in ("release", "reopen"):
                 next_row["assignee"] = ""
-            reason, resolution = input.reason.strip(), input.resolution_revision.strip()
-            if input.action in ("resolve", "reopen"):  # reopen clears the resolution
-                next_row["resolution_revision"] = resolution
+            reason = input.reason.strip()
+            if input.action == "reopen":  # reopen clears the resolution
+                next_row["resolution_revision"] = ""
             # A reason, and a resolution with no target, are words `reason_by` wrote: an action
             # with words replaces them, one without carries them forward. Erasure clears both.
             if reason or (input.action == "resolve" and not row["target_kind"]):

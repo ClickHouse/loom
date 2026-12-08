@@ -622,6 +622,30 @@ async def test_a_confident_update_under_newest_wins_retires_and_stamps(row_env: 
     assert row_env.audit_model == "gpt-6.1-sol-2026-09-01"
 
 
+@pytest.mark.parametrize(
+    ("winner", "peer", "policy", "expected"),
+    [
+        ("", "", "resolver_update", []),
+        ("codex", "", "resolver_update", []),
+        ("codex", "claude-code", "manual_review", []),
+        ("codex", "claude-code", "resolver_update", [(cr.RETIRE, "m1", "m2")]),
+    ],
+)
+async def test_below_general_floor_only_eligible_captured_heads_change(
+    row_env: NS, winner: str, peer: str, policy: str, expected: list
+) -> None:
+    row_env.answer = _answer(_entry("p1", "update", 0.8))
+    row_env.mem.capture_origin = winner
+    row_env.heads["m2"].capture_origin = peer
+    row_env.captured_settings = {
+        "captured_conflict_policy": policy,
+        "captured_conflict_confidence": 0.75,
+    }
+    await _resolve(captured_policy="resolver_update", captured_confidence=0.75)
+    assert row_env.acted == expected
+    assert bool(row_env.audits) == bool(expected)
+
+
 async def test_setting_changed_during_judge_is_rechecked_before_retirement(
     row_env: NS, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1542,11 +1566,11 @@ async def test_the_order_reads_valid_time_in_utc_caps_it_at_the_assertion_and_fa
 
 async def test_a_row_with_a_newer_flagged_peer_is_judged_as_itself(row_env: NS) -> None:
     # The flagged peer is the newer statement: the row is NEW all the same, and only its
-    # own mark is stamped (the peer comes to its own turn from its own mark).
+    # own mark is consumed. The peer's conditional stamp preserves any owed turn.
     row_env.mem.conflict_with = ["m2"]
     row_env.asserted = {"m1": _PEER_AT, "m2": _ROW_AT}
     await _resolve()
-    assert row_env.notes[0].memory_id == "m2" and row_env.stamped == ["office_city"]
+    assert row_env.notes[0].memory_id == "m2" and row_env.stamped == ["office_city", "office_city"]
     assert row_env.acted == [(cr.FLAG, "m1", "m2")], "an update not stated later flags"
 
 

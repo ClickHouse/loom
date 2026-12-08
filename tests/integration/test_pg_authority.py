@@ -4953,6 +4953,18 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     from server.settings import settings
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
+    policy = {"namespace": ns, "owner_email": "w@example.com"}
+    registered = await call(
+        "namespace.register", {**policy, "default_conflict_policy": "manual_review"}
+    )
+    assert registered.status_code == 200, registered.text
+
+    async def assert_policy_protected() -> None:
+        result = await call(
+            "namespace.register", {**policy, "default_conflict_policy": "auto_reinforce"}
+        )
+        assert result.status_code == 422 and "manual_review" in result.text, result.text
+
     memories = [
         _SnapshotMemoryRow(
             memory_id=str(uuid.uuid4()),
@@ -4962,6 +4974,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
             run_id="-",
             memory_key=f"k{i}",
             memory_type="semantic",
+            capture_origin="codex",
             value=f'"fact {i}"',
             confidence=1.0,
             source_trace="",
@@ -4982,6 +4995,15 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     async def _refused_once(rows: Any, **kwargs: Any) -> int:
         # The first batch's publication: its flush's insert into loom.memory.
         if kwargs.get("published") and not failed:
+            # The publisher owns this batch's delivery lease. Its committed heads
+            # must already protect a target without a capture credential.
+            assert not ch_client.query(
+                "SELECT memory_id FROM loom.memory FINAL WHERE org = {o:String} "
+                "AND namespace = {n:String} LIMIT 1",
+                settings=_SEQUENTIAL,
+                parameters={"o": org, "n": ns},
+            ).result_rows
+            await assert_policy_protected()
             failed.append(1)
             raise TimeoutError("ClickHouse did not answer")
         return await real(rows, **kwargs)
@@ -4992,6 +5014,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     await ch.connect()
     try:
         assert await snapshot_rows.insert_version_rows(rows, ch=ch) is True
+        assert failed == [1]
         monkeypatch.setattr(inserts, "insert_memory_versions", real)
         # Only the refused batch may still hold its writer's lease; the rest are due at once.
         leased = await pg_conn.fetchval(
@@ -5027,6 +5050,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
         parameters={"o": org, "n": ns},
     ).result_rows
     assert landed[0][0] == 5
+    await assert_policy_protected()
 
 
 @pytest.mark.parametrize(

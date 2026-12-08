@@ -115,16 +115,6 @@ async def discover(
     return await recheck(plan, dict(zip(legs, pools, strict=True)))
 
 
-def _chunk_key(row: dict[str, Any]) -> tuple[str, str, int, int, int]:
-    return (
-        row["namespace"],
-        row["source_uri"],
-        int(row["chunk_idx"]),
-        int(row["doc_version"]),
-        int(row["revision"]),
-    )
-
-
 async def hydrate(
     plan: ReadPlan,
     pools: dict[store.Leg, list[Admitted]],
@@ -141,7 +131,7 @@ async def hydrate(
             checked = await recheck(plan, pools)
             keys = list(
                 dict.fromkeys(
-                    _chunk_key(item.candidate) for pool in checked.values() for item in pool
+                    store.chunk_key(item.candidate) for pool in checked.values() for item in pool
                 )
             )
             rows = {}
@@ -149,7 +139,7 @@ async def hydrate(
                 batch = keys[start : start + 64]
                 wanted = set(batch)
                 for row in await store.chunks(plan.org, model, batch, embedded_only=embedded_only):
-                    key = _chunk_key(row)
+                    key = store.chunk_key(row)
                     # MergeTree retries can leave physical duplicates. Ambiguous
                     # hydration discards the leg rather than picking one payload.
                     if key not in wanted or key in rows:
@@ -158,9 +148,9 @@ async def hydrate(
             checked = await recheck(plan, checked)
             return {
                 leg: [
-                    Hydrated(item, rows[_chunk_key(item.candidate)])
+                    Hydrated(item, rows[store.chunk_key(item.candidate)])
                     for item in pool
-                    if _chunk_key(item.candidate) in rows
+                    if store.chunk_key(item.candidate) in rows
                 ]
                 for leg, pool in checked.items()
             }
@@ -175,13 +165,13 @@ async def recheck(
     """Re-read retained permissions before content use, keeping each leg's own scores."""
     set_query_tag("knowledge.mirror.recheck")
     unique = {
-        _chunk_key(item.candidate): item.candidate for pool in pools.values() for item in pool
+        store.chunk_key(item.candidate): item.candidate for pool in pools.values() for item in pool
     }
     candidates = list(unique.values())
     admitted = {}
     for start in range(0, len(candidates), 64):
         checked = await plan.check(candidates[start : start + 64], chunks=True)
-        admitted.update({_chunk_key(item.candidate): item for item in checked})
+        admitted.update({store.chunk_key(item.candidate): item for item in checked})
     if plan.failed or plan.unread:
         return {}
     # A listing or group snapshot may expire while another batch is rechecked.
@@ -189,12 +179,12 @@ async def recheck(
     return {
         leg: [
             replace(
-                admitted[_chunk_key(item.candidate)],
+                admitted[store.chunk_key(item.candidate)],
                 namespace=item.namespace,
                 candidate=item.candidate,
             )
             for item in pool
-            if _chunk_key(item.candidate) in admitted
+            if store.chunk_key(item.candidate) in admitted
         ]
         for leg, pool in pools.items()
     }

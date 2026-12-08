@@ -122,7 +122,7 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
     sha_a, sha_b = "a" * 64, "b" * 64
     record = _audit_record("winner", "loser", sha_a, sha_b)
     loser_record = _audit_record("other", "peer", "d" * 64, "e" * 64)
-    changed_record = _audit_record("changed-winner", "changed-loser", "d" * 64, "e" * 64)
+    changed_record = _audit_record("changed-winner", "changed-loser", "f" * 64, "e" * 64)
     records = {
         ("winner", "loser"): record,
         ("other", "peer"): loser_record,
@@ -212,6 +212,11 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
 
     @asynccontextmanager
     async def no_lease(*_key: str) -> AsyncIterator[None]:
+        if _key[-1] == "k3":
+            # A later reverse verdict lands before acceptance obtains the first lock.
+            records[("changed-winner", "changed-loser")] = _audit_record(
+                "changed-loser", "changed-winner", "e" * 64, "f" * 64
+            )
         yield
 
     monkeypatch.setattr(key_write_lock.key_write_locks, "hold", no_lease)
@@ -238,7 +243,7 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
             items=[
                 _item(record, "winner", "loser", sha_a, sha_b),
                 _item(loser_record, "other", "peer", "d" * 64, "e" * 64),
-                _item(changed_record, "changed-winner", "changed-loser", "d" * 64, "e" * 64),
+                _item(changed_record, "changed-winner", "changed-loser", "f" * 64, "e" * 64),
             ],
         )
     )
@@ -246,6 +251,7 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
     assert [r.status for r in out.results] == ["resolved", "stale", "stale"]
     assert (out.requested, out.resolved, out.stale, out.failed) == (3, 1, 2, 0)
     assert len(called) == 1
+    assert out.results[2].reason == "Resolver suggestion changed"
     assert called[0][0].decision == "revise" and called[0][0].peer_id == "loser"
     assert called[0][1] == {"winner": sha_a, "loser": sha_b}
 

@@ -2871,7 +2871,7 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeReportsListBody",
         "KnowledgeReportsListOutput",
         False,
-        "admin",
+        "viewer",
         "experimental",
         200,
         False,
@@ -13217,10 +13217,14 @@ class KnowledgeReportDetail(TypedDict, total=False):
     reason: NotRequired[str]
     resolution_revision: NotRequired[str]
     target_readable: NotRequired[bool]
+    filed_by_me: NotRequired[bool]
+    target_agent: NotRequired[str]
+    target_user_id: NotRequired[str]
+    target_session_id: NotRequired[str]
 
 
 class KnowledgeReportsListInput(TypedDict, total=False):
-    "The namespace's report queue for maintainers, newest change first. Rows carry no"
+    "The namespace's report queue, newest change first: every report for an admin, the"
 
     org: Required[str]
     namespace: Required[str]
@@ -13230,11 +13234,13 @@ class KnowledgeReportsListInput(TypedDict, total=False):
     target_key: NotRequired[str]
     assignee: NotRequired[str]
     reporter: NotRequired[str]
+    assigned_to_me: NotRequired[bool]
+    filed_by_me: NotRequired[bool]
     limit: NotRequired[int]
 
 
 class KnowledgeReportsListBody(TypedDict, total=False):
-    "The namespace's report queue for maintainers, newest change first. Rows carry no"
+    "The namespace's report queue, newest change first: every report for an admin, the"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -13244,11 +13250,14 @@ class KnowledgeReportsListBody(TypedDict, total=False):
     target_key: NotRequired[str]
     assignee: NotRequired[str]
     reporter: NotRequired[str]
+    assigned_to_me: NotRequired[bool]
+    filed_by_me: NotRequired[bool]
     limit: NotRequired[int]
 
 
 class KnowledgeReportsListOutput(TypedDict, total=False):
     reports: NotRequired[list["KnowledgeReport"]]
+    truncated: NotRequired[bool]
 
 
 class KnowledgeReport(TypedDict, total=False):
@@ -13392,6 +13401,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     namespaces: NotRequired[list[str]]
     search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
+    order: NotRequired[Literal["relevance", "recent"]]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
     collapse_sections: NotRequired[bool]
@@ -13401,6 +13411,14 @@ class KnowledgeSearchInput(TypedDict, total=False):
     formats: NotRequired[list[str]]
     block_types: NotRequired[list[str]]
     rerank: NotRequired[str]
+    live_sources: NotRequired[list["LiveSourceRef"]]
+
+
+class LiveSourceRef(TypedDict, total=False):
+    "One connected source, by the namespace that holds it and its name."
+
+    namespace: Required[str]
+    name: Required[str]
 
 
 class KnowledgeSearchBody(TypedDict, total=False):
@@ -13416,6 +13434,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     namespaces: NotRequired[list[str]]
     search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
+    order: NotRequired[Literal["relevance", "recent"]]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
     collapse_sections: NotRequired[bool]
@@ -13425,6 +13444,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     formats: NotRequired[list[str]]
     block_types: NotRequired[list[str]]
     rerank: NotRequired[str]
+    live_sources: NotRequired[list["LiveSourceRef"]]
 
 
 class KnowledgeSearchOutput(TypedDict, total=False):
@@ -13433,6 +13453,7 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     embedding_model: Required[str]
     namespaces_skipped: NotRequired[list[str]]
     stale_dropped: NotRequired[int]
+    live: NotRequired[Optional["KnowledgeLiveResults"]]
 
 
 class SearchHit(TypedDict, total=False):
@@ -13477,6 +13498,35 @@ class SyncedFrom(TypedDict, total=False):
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]
+
+
+class KnowledgeLiveResults(TypedDict, total=False):
+    "The answer to a request's `live_sources`: the hits and one outcome per source."
+
+    results: NotRequired[list["KnowledgeLiveHit"]]
+    sources: NotRequired[list["LiveSourceOutcome"]]
+    reason: NotRequired[Literal["", "not_declared", "not_served"]]
+
+
+class KnowledgeLiveHit(TypedDict, total=False):
+    "One result a named source returned for this request; Loom stores none of it."
+
+    id: Required[str]
+    title: Required[str]
+    url: Required[str]
+    provider: Required[Literal["gdrive", "notion", "linear"]]
+    content: NotRequired[str]
+    source: Required["LiveSourceRef"]
+
+
+class LiveSourceOutcome(TypedDict, total=False):
+    "What happened to one named source, with the names as the request wrote them."
+
+    namespace: Required[str]
+    name: Required[str]
+    status: Required[Literal["searched", "skipped", "unavailable", "cut_off", "not_found"]]
+    hits: NotRequired[int]
+    reason: NotRequired[Literal["", "kind", "owner", "inactive", "limit", "hits", "time"]]
 
 
 class KnowledgeSourceAddInput(TypedDict, total=False):
@@ -20290,8 +20340,8 @@ class NamespaceRegisterInput(TypedDict, total=False):
     default_conflict_policy: NotRequired[
         Optional[Literal["auto_reinforce", "manual_review", "newest_wins", "append_only"]]
     ]
-    captured_conflict_policy: NotRequired[Optional[Literal["manual_review", "resolver_update"]]]
-    captured_conflict_confidence: NotRequired[Optional[float]]
+    captured_conflict_policy: NotRequired[Literal["manual_review", "resolver_update"]]
+    captured_conflict_confidence: NotRequired[float]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
@@ -20368,8 +20418,8 @@ class NamespaceRegisterBody(TypedDict, total=False):
     default_conflict_policy: NotRequired[
         Optional[Literal["auto_reinforce", "manual_review", "newest_wins", "append_only"]]
     ]
-    captured_conflict_policy: NotRequired[Optional[Literal["manual_review", "resolver_update"]]]
-    captured_conflict_confidence: NotRequired[Optional[float]]
+    captured_conflict_policy: NotRequired[Literal["manual_review", "resolver_update"]]
+    captured_conflict_confidence: NotRequired[float]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]

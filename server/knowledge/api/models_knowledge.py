@@ -15,11 +15,14 @@ from pydantic import (
     BaseModel,
     Field,
     PrivateAttr,
+    SerializerFunctionWrapHandler,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
     KnowledgeQueryOutput,
@@ -176,10 +179,13 @@ class _SearchHit(BaseModel):
     section: str = ""
     # Raw BM25 over the query tokens (0 when the lexical leg did not fire)
     # and the ranking score: fused reciprocal rank in hybrid mode,
-    # similarity in semantic mode, BM25 in lexical mode.
+    # similarity in semantic mode, BM25 in lexical mode. A search ordered by date
+    # (`order: "recent"`) scores nothing: both are 0, `similarity` is 0 and `distance` 1.
     lexical_score: float = 0.0
     score: float = 0.0
-    # Plane marker (search-quality telemetry keys cosine metrics on it).
+    # Plane marker (search-quality telemetry keys cosine metrics on it): `knowledge`,
+    # or `knowledge_recent` on a hit of a search ordered by date, whose `distance` is
+    # no cosine.
     source: str = "knowledge"
     # narrow_spans=True: the sentence window of this chunk nearest the query,
     # its character offsets in `content`, and its own similarity.
@@ -226,6 +232,8 @@ class _SearchHit(BaseModel):
     _context: str = PrivateAttr(default="")
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
     _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
+    # The document's date a search ordered by date sorted this hit by; not served.
+    _dated_at: datetime | None = PrivateAttr(default=None)
 
 
 class KnowledgeSearchInput(BaseModel):
@@ -264,6 +272,10 @@ class KnowledgeSearchInput(BaseModel):
     # semantic: vector only;
     # lexical: BM25 only.
     search_mode: Literal["hybrid", "semantic", "lexical"] = "hybrid"
+    # recent: the documents that hold a word of the query, newest first by the date
+    # `since` compares, one unscored hit per document; it needs `search_mode: "lexical"`
+    # and takes no `rerank` or `narrow_spans`. Default relevance: hits best first.
+    order: Literal["relevance", "recent"] = "relevance"
     # Weight of the lexical leg in reciprocal-rank fusion (hybrid mode).
     # 1.0 = equal weight; lower it for queries whose tokens are ubiquitous
     # in the corpus (paths, boilerplate) where the lexical leg cannot
@@ -308,6 +320,23 @@ class KnowledgeSearchInput(BaseModel):
     # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
     # "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL).
     rerank: RerankName = ""
+    live_sources: list[LiveSourceRef] = Field(
+        default_factory=list,
+        max_length=3,
+        description=(
+            "Live connected sources to search now, in this order (at most 3, each "
+            "`{namespace, name}`); the answer's `live` section reports one outcome for "
+            "each. Empty runs no live search."
+        ),
+    )
+
+    @field_validator("live_sources")
+    @classmethod
+    def _named_once(cls, v: list[LiveSourceRef]) -> list[LiveSourceRef]:
+        named = [(ref.namespace, ref.name) for ref in v]
+        if len(set(named)) != len(named):
+            raise ValueError("live_sources names a source more than once")
+        return v
 
     @field_validator("source_classes")
     @classmethod
@@ -338,7 +367,8 @@ class KnowledgeSearchOutput(BaseModel):
     # Hits best first (empty when nothing matched): when `reranked_by` is set, the
     # reranked head in the reranker's order, then the rest by `score`; else by `score`
     # (then similarity). With `knowledge_noise_filter` on, noise sections then move
-    # below the hits close to the query.
+    # below the hits close to the query. With `order: "recent"`: one hit per document,
+    # newest first by the document's date, then namespace and `source_uri` descending.
     results: list[_SearchHit]
     # The reranker that ordered `results`; empty when no reranker ran, it failed, it ran
     # past its time limit, or it kept the fused order.
@@ -352,6 +382,16 @@ class KnowledgeSearchOutput(BaseModel):
     # current version does not serve them (an older version still being retired, a
     # deleted document, a write not committed); 0 otherwise.
     stale_dropped: int = 0
+    # What the request's `live_sources` returned and one outcome per source; absent
+    # when the request named none.
+    live: KnowledgeLiveResults | None = None
+
+    @model_serializer(mode="wrap")
+    def _drop_absent_live(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("live") is None:
+            data.pop("live", None)
+        return data
 
 
 class _KnowledgeBulkEntry(BaseModel):

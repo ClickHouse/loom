@@ -188,11 +188,23 @@ substitute a query vector when a document batch is malformed or unavailable.
 the call and writes nothing. Writers that store a memory without its vector
 (`memory.promote` on an embed failure, `namespace.rollback`, `memory.copy_to`,
 `memory.cross_promote`, a copy rule's run, `namespace.restore`) write a stub in the same
-call: `embedding_dim = 0` and a zero vector. The orphan scan of `embedding_worker`
+call: `embedding_dim = 0` and a zero vector. Under the Postgres authority a restore
+batch its request did not publish is queued by the delivery worker when it publishes the
+batch. The orphan scan of `embedding_worker`
 queues a memory whose key holds no live embedding row, such as a write that stopped
 before its stub, once the memory is older than `orphan_vector_reconcile_grace_seconds`:
 a younger one may be a write between its memory insert and its embedding insert, and a
 stub over that writer's vector would be filled without the write's conflict mark.
+Among the memories created in the last `embedding_worker_orphan_recent_seconds` the scan
+also queues one whose key holds live embedding rows, none of them the memory's text
+under the served model (a copy over a key that held a vector, whose stub write failed):
+the statement compares the head's content hash with the hash on the served row. The scan
+queues a stub and retires nothing, and a `high` row, a type that is never embedded and
+an empty value get none. Its slower pass over every memory joins on the key alone, so a
+vector of other text under a memory created before that window stays until the key is
+written again or `memory.reindex` runs with `force`. So does every such vector when no
+pass reads the window (`embedding_worker_orphan_full_scan_seconds` or
+`embedding_worker_orphan_recent_seconds` at 0) or the window is at or below the grace.
 Observation rows are `episodic` and
 are never embedded. `embedding_worker` fills a stub at the stub's version plus one, so a
 later real write still wins. A row that keeps failing accrues `embed_attempts` and is
@@ -506,18 +518,18 @@ the later of two statements of one attribute in a batch retires the earlier.
 `memory.set_from_messages` runs a step pipeline over a `WorkflowState`
 (`memory/app/pipeline.py`, `DEFAULT_PIPELINE`) and writes through the bulk path:
 
-| Step                              | What it does                                                                            |
-| --------------------------------- | --------------------------------------------------------------------------------------- |
-| `loom.fetch_namespace_categories` | Loads the namespace's tag taxonomy.                                                     |
-| `loom.fetch_existing_memories`    | Shows the extractor the nearest stored memories so it does not repeat them.             |
-| `loom.llm_extract`                | The extraction call; long transcripts are split and merged.                             |
-| `loom.drop_recall_echoes`         | Drops facts that restate memories the session was served (`recalled_keys`).             |
-| `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote or read.               |
-| `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome.                               |
-| `loom.drop_non_durable`           | Coding sessions: drops status snapshots, housekeeping and plans.                        |
-| `loom.verify_durable`             | Coding sessions: a model pass drops non-durable and already stored facts. Fails open.   |
-| `loom.hash_dedup`                 | Drops facts whose canonical hash is already stored.                                     |
-| `loom.bulk_write`                 | Files bot rules to the learnings queue, then writes the rest through `memory.bulk_set`. |
+| Step                              | What it does                                                                                                                                                               |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.fetch_namespace_categories` | Loads the namespace's tag taxonomy.                                                                                                                                        |
+| `loom.fetch_existing_memories`    | Shows the extractor the nearest stored memories so it does not repeat them.                                                                                                |
+| `loom.llm_extract`                | The extraction call; long transcripts are split and merged.                                                                                                                |
+| `loom.drop_recall_echoes`         | Drops facts that restate memories the session was served (`recalled_keys`).                                                                                                |
+| `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote or read.                                                                                                  |
+| `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome.                                                                                                                  |
+| `loom.drop_non_durable`           | Coding sessions: drops status snapshots, housekeeping and plans.                                                                                                           |
+| `loom.verify_durable`             | Coding sessions: a model pass drops a fact that is non-durable, that another fact of the capture restates or replaces, or that a stored memory already states. Fails open. |
+| `loom.hash_dedup`                 | Drops facts whose canonical hash is already stored.                                                                                                                        |
+| `loom.bulk_write`                 | Files bot rules to the learnings queue, then writes the rest through `memory.bulk_set`.                                                                                    |
 
 A request may reorder or skip steps, or name steps an operator registered
 (`register_step`); see the [extraction pipeline guide](../guides/extraction-pipeline.md).
@@ -629,15 +641,24 @@ revision while the new value says the fact in the same words, and is kept until 
 is erased. A successor then goes through the
 interval repair, as a write of it does: an older value of its single-valued relation
 that another live row still states closes when the newer successor starts (see Which
-value is newer).
+value is newer). A triple the follow keeps for a winner (one the winner attests
+without having stated it for its current value, or says in a clause the update left
+unchanged; its own loser's or one another pair of the follow would close) is linked to
+that winner the same way, at the winner's current value and in the insert that writes
+the successors' links; a follow that keeps nothing and writes no successor inserts no
+link. A follow of more than 64 pairs reads its open triples 64 pairs at a time, by the
+links of those pairs' rows or by the subject and object appearing in their text: a
+winner is linked to another read's triple only when its own read fetched that triple.
 
 A write follows up to 1,024 pairs itself and records the rest, or all of them if the
 follow fails, for `projection_repair` to follow; a replay dates an undated winner by its
 last write. Other same-key retirements (a `newest_wins` policy, a point write's
 supersession) are not followed: their losers' triples stay open, a known gap.
 
-A facet edge (the agent's file, concept or topic) is no row's: it is never linked, and
-no retirement closes it.
+A facet edge (the agent's file, concept or topic) is no row's: the write links it to
+no row, and no revision or retirement closes it. The reads that decide a close also
+leave out a triple stored only as a facet, so a row linked to one closes nothing by it
+([rolling upgrades](rolling-upgrades.md), rule 116).
 
 A triple another live row's links still state stays open, unless a newer successor's
 repair closes it (above). A row whose current value has no link its extractor stated
@@ -698,6 +719,14 @@ was written or stated for (`carried`):
 - **When in doubt it closes:** words alone cannot tell detail from a retraction ("...,
   until May", "... Just kidding."). A closed triple comes back with the next write that
   states it; a wrongly open one never leaves.
+- **Linked at the new value:** a triple the revision's reconcile judges carried gets a
+  link at the row's current hash, with the writer and the kind (`inferred` or stated)
+  of the link it carries. The reconcile writes it where it judges the carry, beside its
+  read of what is open and before any close; its replay from the failure ledger writes
+  the same rows. It links only the rows it revised: another row that carries the same
+  triple is linked by its own revision. A revision that carries nothing inserts no
+  link. A restore writes the same link for a triple it states again, and a
+  consolidation for what the row its summary is written over still states.
 - **What the extractor stated for the new value:** a single-valued relation (the
   namespace's declared cardinality first) holding another object gainsays the successor;
   another relation to the same object ("works in London") is another fact and does not.
@@ -753,6 +782,18 @@ not deleted, not expired, its `valid_to` not passed, and not `high`; a proposal 
 live, so its `relations` are never graphed. The follow's live end, the check for a live
 row still stating a fact, a revision, an Undo and a replay all read it; a point write
 checks the same rule on the row it just wrote.
+
+A row link (`loom.entity_triple_rows`) says that one value of one row states one triple:
+it names the org, the namespace, the row, the row's writer, the hash of the value and the
+triple. A triple a live row holds has a link at the row's current value: the write that
+states it, the revision that carries it, the follow that keeps it for a winner, the
+restore that states it again and the consolidation that writes its summary over the row
+each write one. Links are only added: one at a value the row was revised from stays, and
+the row's erasure deletes them all. A value written without such a link (by a build one
+release behind, which links only what a write states, or by a write whose link insert
+failed) is judged by the link at the value it was revised from, as under Revisions
+([rolling upgrades](rolling-upgrades.md), rule 116). A facet edge is the exception: no
+row is linked to it.
 
 `loom.derived_facts` is retracted by the read under the same rule. The search's aggregate
 (`fetch_derived_aggregate`) keeps an operand only while the row at its

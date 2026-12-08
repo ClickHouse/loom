@@ -542,7 +542,7 @@ async def _settle_locked_pair(
     ):
         return None, None  # nothing flagged between them: nothing to clear
     captured_update = bool(
-        action in (cr.FLAG, cr.RETIRE)
+        action in (cr.FLAG, cr.RETIRE, cr.NOTHING)
         and cr.captured_update_eligible(
             policy=why.get("captured_conflict_policy", ""),
             verdict=why.get("judge_verdict", ""),
@@ -569,6 +569,9 @@ async def _settle_locked_pair(
             "winner_capture_origin": str(getattr(row, "capture_origin", "")),
             "retired_capture_origin": str(getattr(head, "capture_origin", "")),
         }
+    elif action == cr.NOTHING:
+        counts.skipped_no_action += 1
+        return None, None
     elif action == cr.RETIRE and (_capture_origin(row) or _capture_origin(head)):
         # A captured row never auto-settles against a human or unknown row, and
         # the owner’s manual-review setting overrides the general namespace policy.
@@ -675,21 +678,25 @@ async def _audit(
 ) -> None:
     """One hash-only audit row per judged row that changed memory: ids, hashes and
     the verdicts, never the text."""
+    from server.memory.store.key_write_lock import key_write_locks
     from server.observability import audit
 
-    await audit.emit_strict(
-        AUDIT_EVENT,
-        org=org,
-        namespace=namespace,
-        actor="process:loom",
-        subject={
-            "memory_id": str(row.memory_id),
-            "content_sha256": str(row.content_sha256 or ""),
-            "model": model,
-            "prompt_version": cr.PROMPT_VERSION,
-            "pairs": acted,
-        },
-    )
+    # Every pair in this audit shares the judged head. Bulk acceptance holds
+    # both head locks through its latest-suggestion read and retirement.
+    async with key_write_locks.hold(org, namespace, *queue.key_identity(row)):
+        await audit.emit_strict(
+            AUDIT_EVENT,
+            org=org,
+            namespace=namespace,
+            actor="process:loom",
+            subject={
+                "memory_id": str(row.memory_id),
+                "content_sha256": str(row.content_sha256 or ""),
+                "model": model,
+                "prompt_version": cr.PROMPT_VERSION,
+                "pairs": acted,
+            },
+        )
 
 
 async def _current(q: Mapping[str, Any]) -> Any:
@@ -972,7 +979,7 @@ async def _act_on_verdicts(
                 if v is None
                 else _action(v, policy, cross_session=cross, same_written=same)
             )
-            if (
+            check_captured_floor = (
                 v is not None
                 and captured_policy == "resolver_update"
                 and v.verdict == cr.UPDATE
@@ -981,11 +988,8 @@ async def _act_on_verdicts(
                 and v.confidence >= captured_confidence
                 and action == cr.NOTHING
                 and not cross
-            ):
-                # The owner lowered the floor; the locked re-read must still
-                # prove that both rows carry trusted capture provenance.
-                action = cr.FLAG
-            if v is None or action == cr.NOTHING:
+            )
+            if v is None or (action == cr.NOTHING and not check_captured_floor):
                 # Unsure, self-contradicting, or a peer the answer left out: the pair
                 # stays as it is.
                 counts.skipped_no_action += 1

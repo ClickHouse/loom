@@ -430,7 +430,9 @@ async def handle_conflicts_resolve(
         when=now,
         skip=skip,
         expected_sha256=expected_sha256,
-        unlink={mid: (set(flagged) if mid == own else {own}) for mid in kept},
+        unlink={mid: (set(flagged) if mid == own else {own}) for mid in kept}
+        if expected_sha256 is not None
+        else None,
     )
     if tombstoned is None:
         return unresolved  # a row left the conflict before the write read it
@@ -541,9 +543,6 @@ async def _accept_bulk_item(input: ConflictsBulkAcceptInput, item: Any) -> _Conf
     from server.memory.app.provenance import writer_actor
     from server.observability import audit
 
-    stale_reason = await _bulk_suggestion_stale_reason(input, item)
-    if stale_reason:
-        return _bulk_accept_result(item, "stale", stale_reason)
     applied = await _resolve_current_bulk_pair(input, item)
     if isinstance(applied, _ConflictBulkResult):
         return applied
@@ -627,6 +626,9 @@ async def _resolve_current_bulk_pair(
                 key_write_locks.hold(input.org, input.namespace, *identity)
             )
         winner, loser = await _bulk_memory_pair(memory_repo, input, item)
+        stale_reason = await _bulk_suggestion_stale_reason(input, item)
+        if stale_reason:
+            return _bulk_accept_result(item, "stale", stale_reason)
         if not _bulk_pair_is_current(winner, loser, item):
             return _bulk_accept_result(item, "stale", "Memory revision or conflict changed")
         if _bulk_pair_is_protected(winner, loser):

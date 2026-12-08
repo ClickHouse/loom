@@ -67,6 +67,8 @@ import { PageContainer } from "../../layout/PageContainer";
 const StewardshipPanel = lazy(() => import("./Stewardship").then((m) => ({ default: m.StewardshipPanel })));
 // The Skills tab's code loads the same way, with the Skills page's client it lists through.
 const SkillDraftsPanel = lazy(() => import("./SkillDrafts").then((m) => ({ default: m.SkillDraftsPanel })));
+// The Reports tab's code loads the same way, with its client and the report dialog.
+const ReportsPanel = lazy(() => import("./Reports").then((m) => ({ default: m.ReportsPanel })));
 
 /**
  * Review queue — the decisions of a namespace waiting for a person, one sub-tab each:
@@ -85,6 +87,9 @@ const SkillDraftsPanel = lazy(() => import("./SkillDrafts").then((m) => ({ defau
  *                  other role sees what it needs)
  *   - Stewardship: who answers for each shared memory, and what keeps a steward from acting
  *                  (a viewer's read; an admin assigns)
+ *   - Reports:     the problem reports filed about the namespace's knowledge, each opened
+ *                  read only (a viewer's read: an admin lists every report, anyone else
+ *                  the reports they filed)
  *   - Curator:     what in the namespace needs a person: the proposal queue in counts, the
  *                  facts to look at again, the startup budget and the pins (admin only;
  *                  every other role sees what it needs)
@@ -100,6 +105,7 @@ type QueueTab =
   | "duplicates"
   | "definitions"
   | "stewardship"
+  | "reports"
   | "curator";
 // One name per tab, for its trigger and the document title.
 const QUEUE_TABS: Record<QueueTab, string> = {
@@ -112,6 +118,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   duplicates: "Duplicates",
   definitions: "Definitions",
   stewardship: "Stewardship",
+  reports: "Reports",
   curator: "Curator",
 };
 
@@ -239,6 +246,7 @@ export function ReviewQueue() {
     duplicates: true,
     definitions: true,
     stewardship: true,
+    reports: true,
     curator: true,
   };
   // A tab the address asks for is held while the probe that offers it is unanswered.
@@ -252,6 +260,7 @@ export function ReviewQueue() {
     duplicates: false,
     definitions: false,
     stewardship: false,
+    reports: false,
     curator: false,
   };
   const tabOffered = offered[tab];
@@ -353,8 +362,11 @@ export function ReviewQueue() {
           setTab(t as QueueTab);
           // Every pick is written, Conflicts too: a reload keeps it over what the count says.
           setViewParam("tab", t);
-          // A proposal's key belongs to the Proposals tab.
-          if (t !== "proposals") setViewParam("key", null);
+          // An item's key belongs to the two tabs that read it: Proposals opens the pending
+          // proposal under it and Reports lists the reports about it. A report belongs to
+          // the Reports tab.
+          if (t !== "proposals" && t !== "reports") setViewParam("key", null);
+          if (t !== "reports") setViewParam("report", null);
         }}
       >
         <Tabs.TriggersList className="mb-5" aria-label="Review queue">
@@ -390,6 +402,9 @@ export function ReviewQueue() {
           </TabTrigger>
           <TabTrigger value="stewardship" icon="user">
             {QUEUE_TABS.stewardship}
+          </TabTrigger>
+          <TabTrigger value="reports" icon="flag">
+            {QUEUE_TABS.reports}
           </TabTrigger>
           <TabTrigger value="curator" icon="light-bulb">
             {QUEUE_TABS.curator}
@@ -457,6 +472,14 @@ export function ReviewQueue() {
               it needs. It reads each time the tab opens. */}
           <Suspense fallback={<TableSkeleton label="Loading stewardship" />}>
             <StewardshipPanel key={scopeKey} />
+          </Suspense>
+        </Tabs.Content>
+        <Tabs.Content value="reports">
+          {/* Keyed by namespace: another namespace's reports are a new panel. Shown to every
+              role: the panel reads for a role that reaches the list, and tells any other what
+              it needs. It reads each time the tab opens. */}
+          <Suspense fallback={<TableSkeleton label="Loading reports" />}>
+            <ReportsPanel key={scopeKey} />
           </Suspense>
         </Tabs.Content>
         <Tabs.Content value="curator">
@@ -638,14 +661,14 @@ function ConflictsPanel({
     return dropped;
   };
 
-  const refreshCounts = (myVisit: number, myQueue: string) => {
+  const refreshCounts = (myVisit: number, myQueue: string, refreshTotal: boolean) => {
     const request = ++countRefresh.current;
     const countHere = { taken: 0, stale: false };
     countsOut.current.add(countHere);
     countReview({ org: identity.org, namespace: identity.namespace }, { fresh: true })
       .then((r) => {
         if (visit.current !== myVisit || queueNow.current !== myQueue || request !== countRefresh.current) return;
-        if (!countHere.stale) setTotal(Math.max((r.total ?? 0) - countHere.taken, 0));
+        if (refreshTotal && !countHere.stale) setTotal(Math.max((r.total ?? 0) - countHere.taken, 0));
         if (!countHere.stale && countHere.taken === 0) setBacklog(r.backlog ?? null);
         onCount(countHere.stale || countHere.taken > 0 ? null : r);
       })
@@ -842,7 +865,7 @@ function ConflictsPanel({
         // A count already in flight may have observed either side of this write. Discard
         // every older answer and let the fresh read below become authoritative.
         for (const out of countsOut.current) out.stale = true;
-        refreshCounts(myVisit, myQueue);
+        refreshCounts(myVisit, myQueue, true);
       }
     } catch (e) {
       if (visit.current !== myVisit || queueNow.current !== myQueue) return;
@@ -907,7 +930,7 @@ function ConflictsPanel({
       // Another visit: the reason is not this decision's. An emptied page with more past
       // it reads the queue again (the decided flag).
       if (!sameVisit) return;
-      refreshCounts(myVisit, myQueue);
+      refreshCounts(myVisit, myQueue, false);
     } catch (e) {
       toastError("Couldn't resolve the conflict", e);
     } finally {

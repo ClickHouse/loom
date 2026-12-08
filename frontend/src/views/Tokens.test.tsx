@@ -151,6 +151,9 @@ describe("the token form", () => {
     expect(screen.queryByRole("radio", { name: "Everything you belong to" })).not.toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "Only what you choose" })).toBeChecked();
     await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
+    expect(screen.getByText("Writer", { exact: true })).toBeVisible();
+    expect(screen.queryByRole("combobox", { name: "Role on ns-a" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create namespace" })).not.toBeInTheDocument();
     const request = await create();
     expect(request.namespaces).toEqual([{ namespace: "ns-a", role: "writer" }]);
     expect(request).toMatchObject({ capture_origin: "claude-code" });

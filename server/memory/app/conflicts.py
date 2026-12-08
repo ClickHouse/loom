@@ -822,13 +822,17 @@ async def apply_refines(
         new_row = await get_by_id(
             new_memory_id, org=org, namespace=namespace, ch=ch, scope=WHOLE_NAMESPACE
         )
-    except Exception as exc:  # noqa: BLE001 — an unreadable winner cannot authorize retirement
+    except Exception as exc:
+        if reason == CONFLICT_RESOLVER:
+            raise
         logging.getLogger(__name__).warning("refines: winner unavailable: %s", exc)
         return 0
+    if reason == CONFLICT_RESOLVER and new_row is None:
+        raise RuntimeError("Conflict resolver could not read the winning head")
     if new_row is None or str(getattr(new_row, "status", "") or "") == "proposed":
         return 0
     inline = reason != CONFLICT_RESOLVER
-    if inline and getattr(new_row, "capture_origin", ""):
+    if inline and new_row.capture_origin:
         return 0
     victims = [
         {
@@ -853,9 +857,11 @@ async def apply_refines(
             current = await get_by_id(
                 new_memory_id, org=org, namespace=namespace, ch=ch, scope=WHOLE_NAMESPACE
             )
+        if reason == CONFLICT_RESOLVER and current is None:
+            raise RuntimeError("Conflict resolver could not verify the winning head")
         if current is None or str(current.content_sha256 or "") != expected_sha256:
             return 0
-        if inline and getattr(current, "capture_origin", ""):
+        if inline and current.capture_origin:
             return 0
     n = 0
     if victims:

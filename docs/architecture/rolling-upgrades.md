@@ -211,6 +211,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     N-1's `knowledge.list` rows carry no `namespace`, on any list; one naming `namespaces`
     lists `namespace` alone there, and each build refuses the cursor the other wrote for
     such a list, so a client paging it starts again.
+    N-1 ignores `assigned_to_me` and `filed_by_me` on `knowledge.reports.list` and
+    names them in `ignored_args`, so an admin is answered the unfiltered queue there; its
+    answer carries no `truncated`, and it refuses a caller below admin with 403.
     `memory.set`'s `if_match_sha256='absent'` uses an existing, nonempty precondition
     field. A build without this meaning refuses it as a hash mismatch, including on a
     missing key, instead of storing an unconditional write. First creation may therefore
@@ -2006,6 +2009,49 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      check this rule: `tests/integration/test_embedding_worker.py` checks that N's scan
      embeds a head older than the grace and leaves a younger one alone.
 
+116. **Row links at a row's current value** (`loom.entity_triple_rows`; no migration):
+     N links a triple a revision carries and a triple a follow keeps for its winner to
+     the row that holds it, at the row's current value. N-1 writes neither: a row it
+     revises, or a winner it follows to, holds such a triple only through the link at
+     the value it was revised from or through its text, which is how both builds judge
+     it, so both leave the same triples open. A link to a facet edge follows rule 3:
+     N's reads that decide a close leave out a triple stored only as a facet, and N
+     writes no such link, because N-1 reads one as the link of a stated triple and
+     would close the edge at the row's next revision. Only N+1 links a facet edge to
+     the rows that name it. After a rollback the links N wrote stay, and N-1 reads
+     them as it reads its own. `tests/integration/test_graph_links_at_current_value.py`
+     checks the links N writes and that N closes no facet edge a row is linked to; the
+     mixed-version gate does not check this rule.
+
+117. **A search ordered by date** (`order` on `knowledge.search`; no migration): N
+     answers `order: "recent"` with the documents that hold a word of the query, newest
+     first, one hit per document, unscored, and refuses it with 422 in a mode with a
+     vector leg, with a reranker or `narrow_spans`, or without a word to match. N-1 does
+     not know the field: it ranks by relevance, as it does without it, names `order` in
+     `ignored_args`, and refuses none of the three. A client that orders by date during
+     a rollout reads `ignored_args` on each answer and sends the call again until no
+     answer names the field; a page that names it is in relevance order with scored
+     hits. N's statement reads the `dated_at` column of rule 106, which N's schema holds
+     before N serves. The change adds no column and no stored shape, no gate holds the
+     rollout, and after a rollback N-1 ignores the field again.
+     `tests/unit/test_search_order_recent.py` checks N's side, and the mixed-version
+     gate sends the request to each build: neither refuses it, and a build that answers
+     no unscored hit names `order` in `ignored_args`.
+
+118. **A report about a memory is resolved only by a revision served as accepted**
+     (`knowledge.reports.update` with `action: "resolve"`; no migration): N refuses the
+     resolve while the head of the reported row awaits review or is not served, or while
+     the shared copy promoted from it under the same key holds other text, and each
+     refusal of a resolution carries `reason` in the error's detail
+     ([knowledge reports](knowledge-reports.md#maintainers-actions)). N-1 resolves the
+     report with any head revision newer than the reported one and sends no `reason`.
+     So a resolve an N-1 replica answers can close a report whose correction awaits
+     review or promotion; a maintainer who finds one reopens it. A client reads a 422
+     without `reason` as not a refusal of the resolution and shows its message. Both
+     builds store the same columns with the same meaning, so no gate holds the rollout
+     and a rollback leaves nothing behind. `tests/unit/test_knowledge_reports.py` checks
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
@@ -2019,6 +2065,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   through the other build's version write read back whole across builds;
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
+- a lexical `knowledge.search` with `order: "recent"` over one document is answered with
+  that document as one unscored hit by a build that knows `order` and named in
+  `ignored_args` by one that does not, and neither refuses it (rule 117);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

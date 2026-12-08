@@ -58,8 +58,10 @@ $ loom token revoke --name ci
   `tags:='["a","b"]'`). `--data` takes a whole JSON object, `@file` or `-`
   for stdin.
 - **Output:** the answer prints as JSON. An error from the server prints one
-  line with its code on stderr and exits 1; a mistake in the command itself
-  (an unknown operation, a malformed field) exits 2.
+  line with its code on stderr and exits 1; when the error's detail holds a
+  `reason`, a `reason:` line repeats it (a code on a refused resolve). A
+  mistake in the command itself (an unknown operation, a malformed field)
+  exits 2.
 
 The fields of each operation are listed in the
 [operations reference](../reference/operations.md).
@@ -84,6 +86,7 @@ are on `agent.account` and `agent.deployment`.
 | Review what you answer for        | `stewardship.list mine:=true`, `memory.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))      | `agent.client.stewardship.review(...)`, as a signed-in person                                                                           |
 | Review a document you answer for  | `stewardship.list mine:=true`, `knowledge.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))   | `agent.client.stewardship.review(...)`, as a signed-in person                                                                           |
 | Ask for a correction in a review  | `knowledge.reports.submit`, then `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))                  | `agent.client.knowledge.reports_submit(...)`, then `agent.client.stewardship.review(...)`                                               |
+| Work the report queue             | `knowledge.reports.list`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.evidence` ([each call](#work-the-report-queue))    | `agent.client.knowledge.reports_list(...)`, `.reports_get(...)`, `.reports_update(...)`, `.reports_evidence(...)`                       |
 | Ask AI: the Worklist card         | `namespace.worklist namespace=<ns> limit:=5` ([the worklist](../features/namespaces-and-sharing.md#the-worklist))                                    | `agent.client.namespace.worklist(...)`                                                                                                  |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                               |
 | Review queue (proposals)          | `loom proposals list`, `show <key>`, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script))                | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                           |
@@ -126,6 +129,33 @@ that namespace. The admin views need an org or platform admin.
 
 Give a shared credential only what the collection's least-privileged reader may read:
 everyone who can see the collection reads the copies it imports.
+
+## Work the report queue
+
+An admin of the namespace lists every report and acts on it. Anyone else lists and reads
+the reports they filed and adds evidence to them. A list answers at most `limit` reports,
+200 at the most, newest change first, and says `truncated` when more match.
+
+```console
+$ loom call knowledge.reports.list states:='["open","taken","needs_evidence"]'
+$ loom call knowledge.reports.list assigned_to_me:=true
+$ loom call knowledge.reports.list filed_by_me:=true
+$ loom call knowledge.reports.get report_id=<id>
+$ loom call knowledge.reports.update report_id=<id> action=take
+$ loom call knowledge.reports.update report_id=<id> action=release
+$ loom call knowledge.reports.update report_id=<id> action=dismiss reason="The page already says so."
+$ loom call knowledge.reports.update report_id=<id> action=request_evidence reason="Which run showed it?"
+$ loom call knowledge.reports.update report_id=<id> action=reopen reason="The page changed back."
+$ loom call knowledge.reports.update report_id=<id> related:='["<other id>"]'
+$ loom call knowledge.reports.evidence report_id=<id> evidence:='["run:<run id>"]'
+$ loom call knowledge.reports.update report_id=<id> action=resolve resolution_revision=<revision>
+```
+
+In order: the open reports, the reports you took, the reports you filed, one report with
+its words, take it, release it, dismiss it, ask its reporter for evidence, reopen it, link
+a related report, add evidence as its reporter, and resolve it with the published revision
+that corrected the target. The states, the actions and who reads what are in
+[knowledge reports](../architecture/knowledge-reports.md).
 
 ## What a namespace needs from a person
 

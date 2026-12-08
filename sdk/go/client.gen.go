@@ -1457,6 +1457,12 @@ type KnowledgeListInput = wire.KnowledgeListInput
 // KnowledgeListOutput is the response from knowledge.list.
 type KnowledgeListOutput = wire.KnowledgeListOutput
 
+// KnowledgeLiveHit is a model used by Loom operations.
+type KnowledgeLiveHit = wire.KnowledgeLiveHit
+
+// KnowledgeLiveResults is a model used by Loom operations.
+type KnowledgeLiveResults = wire.KnowledgeLiveResults
+
 // KnowledgeMoveInput is the request to knowledge.move.
 type KnowledgeMoveInput = wire.KnowledgeMoveInput
 
@@ -1858,6 +1864,12 @@ type LiveSearchHit = wire.LiveSearchHit
 
 // LiveSearchResults is a model used by Loom operations.
 type LiveSearchResults = wire.LiveSearchResults
+
+// LiveSourceOutcome is a model used by Loom operations.
+type LiveSourceOutcome = wire.LiveSourceOutcome
+
+// LiveSourceRef is a model used by Loom operations.
+type LiveSourceRef = wire.LiveSourceRef
 
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName

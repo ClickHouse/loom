@@ -349,10 +349,10 @@ async def handle_namespace_restore(
                         }
                     ],
                 )
-        # A policy edit can proceed once the captured rows are visible to its guard.
+        await _registry.insert_admin_grant(ch, input.org, input.target_namespace, caller)
+        # Recheck admission after our grant writes, while settings edits still wait.
         if restores_captured_rows:
             pending = await memory_snapshot.insert_version_rows(rows, ch=ch)
-    await _registry.insert_admin_grant(ch, input.org, input.target_namespace, caller)
 
     # Our namespace/grant writes move policy too: the insert rechecks all values and
     # captures admission after them, so concurrent blacklist changes still refuse.

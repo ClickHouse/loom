@@ -101,9 +101,12 @@ async def write_versions_by_ids(
     if not memory_ids:
         return 0
     ch = ch or _default_client()
-    all_ids = list(dict.fromkeys([*map(str, memory_ids), *(guard_sha256 or {}).keys()]))
+    all_ids = list(
+        dict.fromkeys(mid for mid in [*map(str, memory_ids), *(guard_sha256 or {})] if mid)
+    )
     found = await _heads_by_ids(org, namespace, all_ids, ch=ch, strong=strong)
-    by_id = {str(r.memory_id): r for r in found if r is not None}
+    # Preserve the requested spelling so the mutation can check the stored id's side.
+    by_id = dict(zip(all_ids, found, strict=True))
     guard_heads: dict[IdentityKey, MemoryRow] = {}
     for memory_id, expected in (guard_sha256 or {}).items():
         head = by_id.get(str(memory_id))

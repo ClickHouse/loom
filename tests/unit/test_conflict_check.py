@@ -309,14 +309,14 @@ async def test_a_rescheduled_date_retires_the_old_row(monkeypatch: pytest.Monkey
         victims.extend(v)
         return len(v)
 
-    async def no_row(*a: Any, **k: Any) -> None:
-        return None
+    async def winner(*a: Any, **k: Any) -> Any:
+        return NS(memory_id="n1", status="active", capture_origin="", source_class="observed")
 
     async def link(inp: Any) -> Any:
         return NS(linked=True)
 
     monkeypatch.setattr(repo, "supersede_duplicates", supersede)
-    monkeypatch.setattr(repo, "get_by_id", no_row)
+    monkeypatch.setattr(repo, "get_by_id", winner)
     monkeypatch.setattr(ops, "handle_memory_link", link)
     old = ConflictPeer(
         "p1",

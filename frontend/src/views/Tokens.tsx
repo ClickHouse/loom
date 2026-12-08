@@ -290,6 +290,7 @@ function SearchOrder({
   isRepo,
   role,
   grant,
+  fixedRole,
   onRole,
   onMove,
   touch,
@@ -299,6 +300,7 @@ function SearchOrder({
   isRepo: (ns: string) => boolean;
   role: (ns: string) => GrantRole;
   grant: (ns: string) => GrantRole;
+  fixedRole: boolean;
   onRole: (ns: string, r: GrantRole) => void;
   onMove: (ns: string, to: number) => void;
   /** A touch screen: no grip, since a long-press drag is not what a touch user expects; the
@@ -397,6 +399,8 @@ function SearchOrder({
               </span>
               {repo ? (
                 <span className="text-xs text-text-muted shrink-0">read-only</span>
+              ) : fixedRole ? (
+                <span className="text-xs text-text-muted shrink-0">{ROLE_LABELS[role(ns)]}</span>
               ) : (
                 <Tip content={`At most your own role (${ROLE_LABELS[grant(ns)]})`}>
                   <div className="w-28 shrink-0">
@@ -612,6 +616,7 @@ function TokenForm({
   const eligibleRepos = useMemo(() => captureOrigin ? [] : (mine ?? []).filter((n) => n.kind === "code"), [mine, captureOrigin]);
   // A repository is read-only: the list says so and the request sends viewer.
   const isRepo = (ns: string) => eligibleRepos.some((r) => r.namespace === ns);
+  const effectiveRole = (ns: string): GrantRole => (isRepo(ns) ? "viewer" : captureOrigin ? "writer" : nsRole[ns]);
   const repoInfo = useRepoInfo(mine ?? storedMine);
   const repoGroups = useMemo(() => {
     const by = new Map<string, { repo: string; restricted: boolean; rows: { namespace: string; branch: string }[] }>();
@@ -635,11 +640,11 @@ function TokenForm({
   const writableMemory = eligibleNs
     .filter((n) => canSaveIn(n.namespace, mine) && writes(grantRoleOf(mine, n.namespace)))
     .map((n) => n.namespace);
-  const listTargets = selectedNs.filter((ns) => canSaveIn(ns, mine) && writes(nsRole[ns]));
+  const listTargets = selectedNs.filter((ns) => canSaveIn(ns, mine) && writes(effectiveRole(ns)));
   const listSaves = listTargets.includes(listPick) ? listPick : (listTargets[0] ?? "");
   // It writes somewhere (a collection, say) even with no default target; a repository is
   // always read.
-  const listWrites = selectedNs.some((ns) => !isRepo(ns) && writes(nsRole[ns]));
+  const listWrites = selectedNs.some((ns) => writes(effectiveRole(ns)));
   // A memory namespace you write, for Everything mode's "nowhere": a `*` claim names no
   // collection, so a token of it reads none and writes none.
   const youWriteSomewhere = eligibleNs.some(
@@ -721,7 +726,7 @@ function TokenForm({
       const fresh = await sharedMine(identity.org);
       useStore.getState().setMyNamespaces(fresh);
       setRows(fresh);
-      setSelectedNs((prev) => (captureOrigin ? [ns] : [...prev.filter((x) => x !== ns), ns]));
+      setSelectedNs((prev) => [...prev.filter((x) => x !== ns), ns]);
       setMoved("");
       setNsRole((m) => ({ ...m, [ns]: "admin" }));
       setNewNs("");
@@ -758,7 +763,7 @@ function TokenForm({
       // Ordered = read priority; repositories are read-only.
       namespaces = selectedNs.map((ns) => ({
         namespace: ns,
-        role: captureOrigin ? "writer" : isRepo(ns) ? "viewer" : nsRole[ns],
+        role: effectiveRole(ns),
       }));
     }
     // A list token's target goes as `saves_to`; with none, the field is left out.
@@ -984,7 +989,8 @@ function TokenForm({
               order={selectedNs}
               label={rowName}
               isRepo={isRepo}
-              role={(ns) => nsRole[ns]}
+              role={effectiveRole}
+              fixedRole={Boolean(captureOrigin)}
               grant={(ns) => grantRoleOf(mine, ns)}
               onRole={(ns, r) => {
                 setPickNote("");
@@ -996,6 +1002,11 @@ function TokenForm({
           <p className="sr-only" role="status">
             {moved}
           </p>
+          {captureOrigin ? (
+            <p className="text-xs text-text-muted">
+              Create the namespace in Namespace settings and set its default conflict policy to Manual review before issuing a capture token.
+            </p>
+          ) : (
           <div className="flex gap-2">
             <div className="min-w-0 flex-1">
               <TextField
@@ -1016,6 +1027,7 @@ function TokenForm({
               Create namespace
             </Button>
           </div>
+          )}
           <p className="text-xs text-text-muted">{listHint}</p>
         </fieldset>
       )}

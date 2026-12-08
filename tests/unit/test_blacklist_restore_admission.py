@@ -1,5 +1,6 @@
 """Restoration admission follows its own grant writes and keeps rollback reads bounded."""
 
+import json
 from collections import OrderedDict, defaultdict
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -11,6 +12,7 @@ from fastapi import HTTPException
 
 from server.core import ch as ch_module
 from server.core import grant_cache, pg
+from server.core.hashing import sha256_value
 from server.identity.api.models import NamespaceRestoreInput, NamespaceSnapshotOutput
 from server.identity.app import namespace_snapshot as namespaces
 from server.memory import store
@@ -20,11 +22,31 @@ from server.memory.store import pg_memory, pg_publish
 from tests.unit.test_blacklist_restore_paths import row
 
 
-@pytest.mark.parametrize("count,change", [(0, "none"), (1, "none"), (1, "grant"), (1, "commit")])
-async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, count, change):
+@pytest.mark.parametrize(
+    "count,change,captured",
+    [
+        (0, "none", False),
+        (1, "none", False),
+        (1, "grant", False),
+        (1, "commit", False),
+        (1, "none", True),
+        (1, "grant", True),
+        (1, "commit", True),
+    ],
+)
+async def test_restore_rechecks_policy_after_its_real_admin_grant(
+    monkeypatch, count, change, captured
+):
+    claimed = False
+
     @asynccontextmanager
     async def lock(*args):
-        yield
+        nonlocal claimed
+        claimed = True
+        try:
+            yield
+        finally:
+            claimed = False
 
     generation = 4
     committed = []
@@ -53,6 +75,8 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
             )
 
     async def commit(rows, *, admission=None, **kwargs):
+        if captured:
+            assert claimed and all(r["capture_origin"] == "codex" for r in rows)
         wanted = admission.generations if admission else {}
         if change == "commit":
             await bump("o")
@@ -60,7 +84,25 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
             raise pg_memory.AdmissionMoved({("o", "*"): generation})
         committed.extend(rows)
 
-    ch = SimpleNamespace(query_one=AsyncMock(return_value=None), insert=AsyncMock())
+    memory = namespaces.snapshot_memory_row(store.build_memory_version_row(row("allowed")))
+
+    async def query_one(sql, **kwargs):
+        if captured and "FROM loom.namespace_snapshots" in sql:
+            digest = sha256_value(
+                {
+                    "content_sha256": memory.content_sha256 or "",
+                    "value": memory.value,
+                    "value_json": memory.value_json or "{}",
+                }
+            )
+            return {
+                "captured_origin_map": json.dumps(
+                    {memory.memory_id: {"origin": "codex", "row_hash": digest}}
+                )
+            }
+        return None
+
+    ch = SimpleNamespace(query_one=query_one, insert=AsyncMock())
     publish = AsyncMock()
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "bump_policy", bump)
@@ -73,6 +115,7 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
     monkeypatch.setattr(grant_cache, "_entries", OrderedDict())
     monkeypatch.setattr(grant_cache, "_loading", {})
     monkeypatch.setattr(namespaces, "account_change", lock)
+    monkeypatch.setattr(namespaces, "require_capture_resolver_support", AsyncMock())
     monkeypatch.setattr(namespaces, "get_client", lambda: ch)
     monkeypatch.setattr(ch_module, "get_client", lambda: ch)
     monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda: "owner")
@@ -90,8 +133,7 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
         grant_count=0,
         audit_tail_count=0,
         include_embeddings=False,
-        memories=[namespaces.snapshot_memory_row(store.build_memory_version_row(row("allowed")))]
-        * count,
+        memories=[memory] * count,
         types=[],
         grants=[],
         audit_tail=[],

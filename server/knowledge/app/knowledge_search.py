@@ -8,12 +8,15 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
+import heapq
 import logging
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any
 
 from server.auth.fanout import namespaces_to_search
+from server.core import request_work
 from server.core.diagnostics import private_work
+from server.core.errors import ValidationError
 from server.core.vectors.private_first import search_private_first
 from server.embedding import get_embedder
 from server.identity.app import namespace_visibility
@@ -22,14 +25,21 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
+from server.knowledge.api.models_live_search import (
+    KnowledgeLiveHit,
+    KnowledgeLiveResults,
+    LiveSourceOutcome,
+    LiveSourceRef,
+)
 from server.knowledge.app import gaps as gaps_app
-from server.knowledge.app import hit_documents, source_publication
+from server.knowledge.app import hit_documents, live_search, source_publication
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.date_range import date_range
+from server.knowledge.domain.search_order import UNSCORED_SOURCE, check_recent, newest_first
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import guidance_for_row
@@ -82,8 +92,11 @@ class _SearchRenderer:
         dropped: int,
         proofs: SearchProofs | None,
     ) -> KnowledgeSearchOutput:
-        all_hits = _as_search_hits(rows)
-        all_hits.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
+        if self.input.order == "recent":
+            all_hits = _newest_first([_as_search_hits([group]) for group in rows])
+        else:
+            all_hits = _as_search_hits(rows)
+            all_hits.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
         if proofs is not None:
             await proofs.check()
         reranked_by = ""
@@ -212,9 +225,98 @@ class SearchRequest:
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+    if input.live_sources:
+        return await _search_with_live_sources(input)
     checked = await checked_knowledge_search(input)
     source_publication.retain(checked.proofs)
     return checked.output
+
+
+def _check_live_request(input: KnowledgeSearchInput) -> None:
+    """Refuse what the live search cannot honour beside `live_sources`: a query over
+    1,000 characters, a filter on stored chunks, or one source named twice, as `@me`
+    and by its personal collection's name."""
+    from server.auth.context import current_auth
+    from server.auth.gateway import personal_namespace
+
+    if len(input.query) > 1000:
+        raise ValidationError("live_sources takes a query of at most 1,000 characters")
+    for name in _STORED_CHUNK_FILTERS:
+        if gaps_app.filtered(input, (name,)):
+            raise ValidationError(
+                f"live_sources cannot be combined with {name}: a live source is not filtered by it"
+            )
+    auth = current_auth()
+    named: set[tuple[str, str]] = set()
+    for ref in input.live_sources:
+        try:
+            namespace = personal_namespace(auth, input.org, ref.namespace)
+        except ValueError:
+            namespace = ref.namespace  # `@me` from no end user names no collection
+        if (namespace, ref.name) in named:
+            raise ValidationError(
+                "live_sources names a source more than once: `@me` is the caller's "
+                "personal collection"
+            )
+        named.add((namespace, ref.name))
+
+
+async def _search_with_live_sources(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+    """The indexed search and, beside it, a live search of the sources the request
+    names, over the namespaces the request reads. The answer's `live` section holds
+    their hits and one outcome per source; an indexed search that fails or is cancelled
+    cancels and joins the live one."""
+    from server.knowledge.app.source_access import prepare
+
+    _check_live_request(input)
+    request = await resolve_search(input)
+    task = asyncio.create_task(
+        live_search.search(
+            input.org,
+            list(request.namespaces),
+            input.query,
+            top_k=input.top_k,
+            selection=[(ref.namespace, ref.name) for ref in input.live_sources],
+        ),
+        name="knowledge.search.live",
+    )
+    try:
+        plan = await prepare(request.input.org, list(request.namespaces))
+        checked = await run_checked_search(request, plan)
+        source_publication.retain(checked.proofs)
+        found = await task
+        with private_work() if request_work.mirror_marked() else nullcontext():
+            found = await live_search.publish(found)
+        return checked.output.model_copy(update={"live": _live_section(found)})
+    finally:
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+def _live_section(found: live_search.LiveResult | None) -> KnowledgeLiveResults:
+    """The wire form of a named live search: its hits in source order, each under the
+    names the request gave its source, and the outcomes."""
+    if found is None or found.outcomes is None:
+        raise RuntimeError("a named live search answers its outcomes")
+    return KnowledgeLiveResults(
+        results=[
+            KnowledgeLiveHit(
+                id=hit.id,
+                title=hit.title,
+                url=hit.url,
+                provider=hit.provider,
+                content=hit.content,
+                source=LiveSourceRef(namespace=part.named[0], name=part.named[1]),
+            )
+            for part in found.contributions
+            if part.named is not None
+            for hit in part.hits
+        ],
+        sources=[LiveSourceOutcome(**dataclasses.asdict(outcome)) for outcome in found.outcomes],
+        reason=found.reason,
+    )
 
 
 async def shared_passages(org: str, namespace: str, query: str, top_k: int) -> list[ChunkHit]:
@@ -256,6 +358,15 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     from server.auth.gateway import is_end_user
 
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
+    if input.order == "recent":
+        from server.knowledge.app import bm25 as knowledge_bm25
+
+        check_recent(
+            search_mode=input.search_mode,
+            rerank=input.rerank,
+            narrow_spans=input.narrow_spans,
+            tokens=knowledge_bm25.tokenize(input.query),
+        )
     input = input.model_copy(deep=True)
     if is_end_user(current_auth()) and "namespace_scope" not in input.model_fields_set:
         # An end user's search reads what it names (`namespaces`), not every
@@ -299,9 +410,14 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     namespaces, skipped = list(request.namespaces), list(request.skipped)
     checked = SearchPasses(plan) if plan.marked else None
     embedder = get_embedder()
-    with traced("embed.compute.query", model=embedder.model_name):
-        query_vec = await embedder.embed(input.query)
-    endpoint = _rerank_endpoint(input)
+    # A search ordered by date embeds nothing and takes no reranker, the deployment's
+    # default included: its statement reads no vector and its page is in date order.
+    recent = input.order == "recent"
+    query_vec: list[float] = []
+    if not recent:
+        with traced("embed.compute.query", model=embedder.model_name):
+            query_vec = await embedder.embed(input.query)
+    endpoint = "" if recent else _rerank_endpoint(input)
     pool = settings.knowledge_search_rerank_top if endpoint else 0
     dropped = _Dropped()
     search = _namespaces_search(input, embedder, query_vec, pool, dropped, checked=checked)
@@ -361,6 +477,10 @@ _HARD_FILTERS = (
     "block_types",
 )
 
+# The filters a live source cannot honour. `namespaces` is not one: it is how a request
+# names the collection a source is in.
+_STORED_CHUNK_FILTERS = tuple(f for f in _HARD_FILTERS if f != "namespaces")
+
 
 def _missed(
     input: KnowledgeSearchInput, top: list[_SearchHit], *, skipped: bool, dropped: bool
@@ -368,8 +488,9 @@ def _missed(
     """No hit answers an unfiltered query: none as close as the noise filter's threshold,
     none an exact-key match, and in lexical mode none at all (its hits are BM25's,
     whatever their cosine). A fan-out that stopped short, or hits the authority dropped,
-    is no gap."""
-    if not settings.knowledge_gaps_enabled or skipped or dropped:
+    is no gap, and neither is a request that names live sources: what they answer is
+    not stored."""
+    if not settings.knowledge_gaps_enabled or skipped or dropped or input.live_sources:
         return False
     if gaps_app.filtered(input, _HARD_FILTERS):
         return False
@@ -513,6 +634,12 @@ def _namespaces_search(
     # so the page still fills. `pool` is a reranker's head when one applies (0 when
     # none does): the legs fetch at least that many, not that many times three.
     page_k = max(input.top_k * 3 if input.collapse_sections else input.top_k, pool)
+    recent = input.order == "recent"
+    if recent:
+        # One row per document version comes back and one hit per document is served:
+        # three times the page leaves room for the versions the head check drops and
+        # for a document's other live versions.
+        page_k = input.top_k * 3
     dated = date_range(input.since, input.until)
 
     async def _ranked(namespaces: list[str], top_k: int) -> LegPools:
@@ -533,6 +660,7 @@ def _namespaces_search(
             block_types=list(input.block_types),
             tokens=tokens,
             keys=keys,
+            recent=recent,
         )
         return await collect(base, input.search_mode, lexical_weight=input.lexical_weight)
 
@@ -578,7 +706,8 @@ async def _search_marked(
     from server.core.vectors.private_first import best_similarity, private_first_passes
 
     possible = [namespaces]
-    if input.namespace_scope == "all_mine" and len(namespaces) > 1:
+    # A search ordered by date has no similarity to end a private pass on: one pass.
+    if input.namespace_scope == "all_mine" and len(namespaces) > 1 and input.order != "recent":
         visibility = await namespace_visibility.visibility_map(input.org, namespaces)
         split = private_first_passes(input.namespace, namespaces, visibility)
         if split is not None:
@@ -621,9 +750,10 @@ async def _search_private_first(
         input.namespace,
         namespaces,
         search,
+        # A search ordered by date has no similarity to end a private pass on: one pass.
         visibility=(
             functools.partial(namespace_visibility.visibility_map, input.org)
-            if input.namespace_scope == "all_mine"
+            if input.namespace_scope == "all_mine" and input.order != "recent"
             else None
         ),
         threshold=PRIVATE_HIT_THRESHOLD,
@@ -666,8 +796,30 @@ def _as_search_hits(results_per_ns: list[tuple[str, list[ChunkHit]]]) -> list[_S
             )
             hit._context = h.context  # per hit: two versions of one chunk carry their own
             hit._stored_at = h.stored_at
+            hit._dated_at = h.dated_at
             all_hits.append(hit)
     return all_hits
+
+
+def _newest_first(pages: list[list[_SearchHit]]) -> list[_SearchHit]:
+    """One hit per document, newest first, of a search ordered by date. Each of `pages`
+    is one namespace's hits in the order their statement gave them, so they are merged
+    on the statement's key, not sorted again. A document's first hit is kept: the first
+    matching chunk of the version dated latest among those the head check left in, which
+    is not always the one written last where a document holds several live versions.
+    Each live version took a row of the statement's page, so fewer than `top_k`
+    documents can come out of a full page. Each is marked as unscored
+    (`UNSCORED_SOURCE`)."""
+    seen: set[tuple[str, str]] = set()
+    out: list[_SearchHit] = []
+    for hit in heapq.merge(
+        *pages, key=lambda h: newest_first(h._dated_at, h.namespace, h.source_uri), reverse=True
+    ):
+        if (address := (hit.namespace, hit.source_uri)) not in seen:
+            seen.add(address)
+            hit.source = UNSCORED_SOURCE
+            out.append(hit)
+    return out
 
 
 async def _narrow_spans(

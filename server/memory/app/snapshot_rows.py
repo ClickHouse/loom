@@ -219,8 +219,8 @@ async def insert_version_rows(
     pending, the rest are only committed, and the delivery worker publishes them.
     ClickHouse batches keep Keeper admission within a holder's work budget. A restore
     writes no vector: each batch that reached ClickHouse is queued for the embedding
-    worker, and its orphan scan queues a row published later whose key holds no live
-    embedding row."""
+    worker, and the delivery worker queues a batch it publishes
+    (`pg_delivery._rows_to_queue`)."""
     from server.memory.app import blacklist_guard
     from server.memory.app.embed_queue import queue_written
 

@@ -136,6 +136,7 @@ async def latest_resolver_pair_audit(
           )
         ORDER BY ts DESC, row_hash DESC
         LIMIT 1
+        SETTINGS select_sequential_consistency = 1
         """,
         params={"org": org, "ns": namespace, "mid": memory_id, "peer": peer_id},
     )

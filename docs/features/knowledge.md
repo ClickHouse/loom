@@ -150,7 +150,7 @@ the operations reference.
 | `knowledge.gaps.list`        | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                |
 | `knowledge.reports.submit`   | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)). |
 | `knowledge.reports.get`      | viewer | One report, for its reporter or an admin.                                                                      |
-| `knowledge.reports.list`     | admin  | The namespace's report queue, without anyone's words.                                                          |
+| `knowledge.reports.list`     | viewer | The report queue without anyone's words: every report for an admin, the caller's own for anyone else.          |
 | `knowledge.reports.update`   | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                       |
 | `knowledge.reports.evidence` | writer | The reporter adds evidence references to their own report.                                                     |
 
@@ -1452,22 +1452,23 @@ pages are paced half a second apart.
 `knowledge.search` runs a vector leg and a BM25 leg per namespace, and in hybrid mode
 an exact-key leg, and fuses them by reciprocal rank:
 
-| Field               | Default    | Effect                                                                                                                                                                                                                                           |
-| ------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `search_mode`       | `hybrid`   | `semantic` (vector only) or `lexical` (BM25 only) pins one leg.                                                                                                                                                                                  |
-| `lexical_weight`    | `1.0`      | The BM25 leg's weight in fusion. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                                                                                           |
-| `namespace_scope`   | `all_mine` | `this` searches only `namespace`; `all_mine` fans out over the caller's namespaces.                                                                                                                                                              |
-| `uri_prefix`        | `[]`       | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
-| `tags`              | `[]`       | Keep chunks carrying any of these tags, exact case.                                                                                                                                                                                              |
-| `tags_every`        | `false`    | Require every one of `tags` on the chunk's document instead of any one.                                                                                                                                                                          |
-| `since_seconds`     | unset      | Only chunks Loom wrote in the window: the write time, whatever the source's date.                                                                                                                                                                |
-| `since`, `until`    | unset      | Only chunks of documents dated inside the range, both bounds inclusive ([filtering by date](#filtering-by-date)).                                                                                                                                |
-| `formats`           | `[]`       | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or `""` for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
-| `block_types`       | `[]`       | Only chunks of these block types (`sql_statement`, `toml_key`, `paragraph`, `mixed`, ...).                                                                                                                                                       |
-| `collapse_sections` | `true`     | One hit per (document, section); the survivor reports `siblings_folded`.                                                                                                                                                                         |
-| `narrow_spans`      | `false`    | Also return the two-sentence `span` nearest the query, with its offsets and similarity.                                                                                                                                                          |
-| `top_k`             | `5`        | 1–100.                                                                                                                                                                                                                                           |
-| `rerank`            | `""`       | Reranker for the fused head; `""` = the deployment default, `"none"` = off.                                                                                                                                                                      |
+| Field               | Default     | Effect                                                                                                                                                                                                                                           |
+| ------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `search_mode`       | `hybrid`    | `semantic` (vector only) or `lexical` (BM25 only) pins one leg.                                                                                                                                                                                  |
+| `order`             | `relevance` | `recent` returns the documents that hold a word of the query, newest first, one hit per document ([ordering by date](#ordering-by-date)).                                                                                                        |
+| `lexical_weight`    | `1.0`       | The BM25 leg's weight in fusion. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                                                                                           |
+| `namespace_scope`   | `all_mine`  | `this` searches only `namespace`; `all_mine` fans out over the caller's namespaces.                                                                                                                                                              |
+| `uri_prefix`        | `[]`        | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
+| `tags`              | `[]`        | Keep chunks carrying any of these tags, exact case.                                                                                                                                                                                              |
+| `tags_every`        | `false`     | Require every one of `tags` on the chunk's document instead of any one.                                                                                                                                                                          |
+| `since_seconds`     | unset       | Only chunks Loom wrote in the window: the write time, whatever the source's date.                                                                                                                                                                |
+| `since`, `until`    | unset       | Only chunks of documents dated inside the range, both bounds inclusive ([filtering by date](#filtering-by-date)).                                                                                                                                |
+| `formats`           | `[]`        | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or `""` for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
+| `block_types`       | `[]`        | Only chunks of these block types (`sql_statement`, `toml_key`, `paragraph`, `mixed`, ...).                                                                                                                                                       |
+| `collapse_sections` | `true`      | One hit per (document, section); the survivor reports `siblings_folded`.                                                                                                                                                                         |
+| `narrow_spans`      | `false`     | Also return the two-sentence `span` nearest the query, with its offsets and similarity.                                                                                                                                                          |
+| `top_k`             | `5`         | 1–100.                                                                                                                                                                                                                                           |
+| `rerank`            | `""`        | Reranker for the fused head; `""` = the deployment default, `"none"` = off.                                                                                                                                                                      |
 
 Each hit carries `source_uri`, `chunk_idx`, `content`, `section` (the breadcrumb as
 text) and `section_path`, `similarity`, `lexical_score`, `score` (the fused rank in
@@ -1476,6 +1477,29 @@ read: `revision` is the document revision the chunk was written as and `format` 
 document's format. A chunk of an [ingested file](#ingesting-files) also carries its
 `block_type` and its `locator` (its lines, a key path, a PDF's pages or a deck's slides,
 a sheet and its rows), so a caller opens the passage in the source.
+
+### Searching named live sources
+
+`live_sources` on `knowledge.search` names up to three connected sources, each as
+`{namespace, name}`, to search now beside the stored documents, in the order given:
+
+```bash
+loom call knowledge.search query="deploy window" \
+  live_sources:='[{"namespace":"team-docs","name":"drive"},{"namespace":"team-docs","name":"wiki"}]'
+```
+
+The answer gains a `live` section. Its `results` are the sources' hits (`id`, `title`,
+`url`, `provider`, an excerpt in `content` and the `source` the request named), and
+Loom stores none of them. Its `sources` hold one outcome per named source, in the
+request's order: `searched` with its count of `hits`, `skipped`, `cut_off`,
+`unavailable` or `not_found`, with a `reason` where one applies. A source that had
+nothing reads `searched` with `hits: 0`, and one that was never reached reads
+`cut_off`. A source's namespace must be one the request reads, so name it in
+`namespaces` when it is not the addressed one. The filters on stored chunks (`tags`,
+the date and time fields, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
+`block_types`) are refused beside `live_sources` (422). Without `live_sources` the
+answer has no `live` key. The statuses, their reasons and what a caller may learn about
+a source are in [live-source search](../architecture/live-source-search.md#named-sources-on-knowledgesearch).
 
 ### Filtering by date
 
@@ -1512,6 +1536,62 @@ loom call knowledge.search query="deploy window" tags:='["runbook","prod"]' \
   tags_every:=true since=2024-03-01T00:00:00Z
 loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
 ```
+
+### Ordering by date
+
+`order: "recent"` on `knowledge.search` answers "the latest documents that mention this
+word": the documents with a chunk whose text or context holds at least one word of the
+query, newest first, one hit per document. Ranking by relevance and sorting that page by
+date returns the newest of the most relevant documents, which is another answer.
+
+```bash
+loom call knowledge.search query="deploy window" search_mode=lexical order=recent \
+  since=2024-03-01T00:00:00Z
+```
+
+The date is the one [`since` and `until`](#filtering-by-date) compare, the document's
+`dated_at`, and every filter of a search applies. Documents with the same date come in
+descending order of namespace, then of `source_uri`. A document's hit is the first
+matching chunk of its live version. A document that holds several live versions, as
+after an `add` again at its source [under the ClickHouse authority](#limits), answers
+with the live version dated latest, which is not always the one written last. The hits
+are not scored: `score`, `lexical_score` and `similarity` are 0, `distance` is 1, and
+`source` is `knowledge_recent` in place of `knowledge`, so the retrieval-quality metrics
+record no similarity for the page. A query that matches no document answers an empty
+page. `order` applies to the stored documents: the `live` section of a request that
+names [`live_sources`](#searching-named-live-sources) keeps its sources' order.
+
+A hit's `source_modified_at` is read from its live document after the page is ordered,
+so a document rewritten with another date while the search runs can show a date its
+place in the page does not match; its `revision` names the version the page ordered.
+
+The order is one statement over the lexical leg's two lower-case text columns, the chunk
+keys and `dated_at`: ClickHouse orders the matching chunks, keeps one row per document
+version and cuts the page at three times `top_k`. Each live version of a document
+takes a row of that page, so where documents hold several live versions an answer can
+hold fewer than `top_k` documents while more match; write with `knowledge.upsert`, or
+with `knowledge.bulk_add` and `replace: true`, to keep one live version per document.
+The statement reads no vector and not the `content` column, and the search embeds
+nothing and reads no BM25 statistics. Like the BM25 leg it reads the two text columns
+of every live chunk of the namespaces it searches, so its cost grows with their size.
+The page's text, tags and provenance are then read at its exact chunk keys. Under the
+Postgres memory authority the head check drops the versions a document's head does not
+serve before one hit per document is kept, so a document being rewritten answers with
+the version its head serves. A namespace fan-out is one pass over every namespace, and
+the pass over a [mirrored source's](#who-reads-a-sources-copies) copies orders the
+same way.
+
+Three requests are refused with 422, each message naming what to send:
+
+| Code                         | The request                                                                                         | Send instead                                                                          |
+| ---------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `ORDER_RECENT_NEEDS_LEXICAL` | `search_mode` is `hybrid` (the default) or `semantic`.                                              | `search_mode: "lexical"`.                                                             |
+| `ORDER_RECENT_NO_RERANK`     | `rerank` names a reranker, or `narrow_spans` is true.                                               | Neither field, or `rerank: "none"`; the deployment's default reranker is not applied. |
+| `ORDER_RECENT_NEEDS_A_WORD`  | The query holds no word the lexical leg matches: a run of letters or digits of three bytes or more. | A query with a word, or `knowledge.list` with `since` and `until`.                    |
+
+With a vector leg the date cannot be the sort key: ClickHouse pushes the top-k into the
+vector scan only when the distance is the one sort key
+([query shape](../architecture/clickhouse.md#vector-storage)).
 
 **The hit's document.** Every hit also carries three fields of its document, so an agent
 cites where the passage came from and a person opens it:
@@ -2780,8 +2860,13 @@ An agent or client that finds a memory claim or a document wrong or outdated, or
 knowledge missing, files a report with `knowledge.reports.submit`. A report never edits
 its target. The namespace's admins read the queue with `knowledge.reports.list`, open a
 report with `knowledge.reports.get`, and take, resolve with the revision that fixed the
-target, or dismiss it with `knowledge.reports.update`. A reporter adds evidence to their
-own report with `knowledge.reports.evidence`.
+target, or dismiss it with `knowledge.reports.update`. A reporter lists the reports they
+filed with the same `knowledge.reports.list`, which serves anyone below admin their own
+reports alone, and adds evidence to their own report with `knowledge.reports.evidence`.
+
+Deleting a report's target deletes no report: the target then reads as gone, the reporter
+still reads their own words, and a maintainer's reason is shown to nobody while the target
+cannot be read.
 
 ```bash
 curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LOOM_API_KEY" \

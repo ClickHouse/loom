@@ -3,14 +3,19 @@ and the transitions a maintainer action makes."""
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from server.knowledge.domain.reports import (
     MAX_EVIDENCE,
+    RESOLVE_REASONS,
     ReportRefused,
     after_evidence,
+    check_accepted,
     check_action,
     check_evidence,
+    check_resolution,
     check_target,
     next_state,
 )
@@ -120,3 +125,69 @@ def test_evidence_from_the_reporter_returns_the_report(
 def test_a_closed_report_takes_no_more_evidence() -> None:
     with pytest.raises(ReportRefused, match="takes no more evidence"):
         after_evidence("dismissed", "")
+
+
+def _refused(call: Any, *args: Any, **kwargs: Any) -> ReportRefused:
+    with pytest.raises(ReportRefused) as caught:
+        call(*args, **kwargs)
+    return caught.value
+
+
+def test_every_resolve_refusal_has_a_reason() -> None:
+    """A caller acts on the code, so a refusal of the resolution without one, or a code
+    no check raises, breaks the contract. The words stay the ones a person reads."""
+    refusals = [
+        (
+            _refused(check_action, "resolve", reason="", resolution_revision=" "),
+            "revision_missing",
+            "resolve names the published revision that corrected the target",
+        ),
+        (
+            _refused(check_resolution, "7", 3, None),
+            "target_gone",
+            "the target is gone, so no published revision corrects it",
+        ),
+        (
+            _refused(check_resolution, "draft-8", 3, 7),
+            "not_a_revision",
+            "resolution_revision is the target's revision number",
+        ),
+        (
+            _refused(check_resolution, "3", 3, 3),
+            "not_newer",
+            "the target has no revision newer than reported revision 3",
+        ),
+        (
+            _refused(check_resolution, "8", 3, 7),
+            "not_served_revision",
+            "readers are served revision 7, not 8",
+        ),
+        (
+            _refused(check_accepted, "not_accepted"),
+            "not_accepted",
+            "the newest revision is not accepted: it awaits review or is not served",
+        ),
+        (
+            _refused(check_accepted, "awaits_promotion"),
+            "awaits_promotion",
+            "the corrected revision is not promoted: the shared copy holds other text",
+        ),
+    ]
+    assert [(e.reason, str(e)) for e, _, _ in refusals] == [(r, m) for _, r, m in refusals]
+    assert tuple(e.reason for e, _, _ in refusals) == RESOLVE_REASONS
+    # A resolution that passes every check raises nothing.
+    check_resolution("7", 3, 7)
+    check_accepted("")
+
+
+def test_a_refusal_of_another_action_has_no_reason() -> None:
+    """A code on a refusal that is not about the resolution would read as one."""
+    others = [
+        _refused(next_state, "resolved", "resolve"),
+        _refused(next_state, "dismissed", "take"),
+        _refused(check_action, "dismiss", reason="", resolution_revision=""),
+        _refused(check_action, "take", reason="", resolution_revision="7"),
+        _refused(check_target, "incorrect", "", ""),
+        _refused(after_evidence, "resolved", ""),
+    ]
+    assert [e.reason for e in others] == [""] * len(others)

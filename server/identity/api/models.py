@@ -192,9 +192,9 @@ class NamespaceRegisterInput(BaseModel):
     tag_registry: list[NamespaceTypeConfig] = Field(default_factory=list)
     default_conflict_policy: ConflictPolicyStr | None = None  # fresh: auto_reinforce
     # Captured integration conflicts stay human-reviewable unless the owner opts in.
-    captured_conflict_policy: Literal["manual_review", "resolver_update"] | None = None
+    captured_conflict_policy: Literal["manual_review", "resolver_update"] = "manual_review"
     # Minimum resolver confidence for an opted-in captured-to-captured update.
-    captured_conflict_confidence: float | None = Field(default=None, ge=0.5, le=1.0)
+    captured_conflict_confidence: float = Field(default=0.98, ge=0.5, le=1.0)
 
     @field_validator("captured_conflict_policy", "captured_conflict_confidence", mode="before")
     @classmethod
@@ -341,8 +341,8 @@ class NamespaceGetOutput(BaseModel):
     # How close writes are settled: `auto_reinforce` (the default when unset),
     # `manual_review`, `newest_wins` or `append_only`.
     default_conflict_policy: str | None = None
-    captured_conflict_policy: str = "manual_review"
-    captured_conflict_confidence: float = 0.98
+    captured_conflict_policy: str | None = None
+    captured_conflict_confidence: float | None = None
     # How proposals (`memory.set proposed=true`) are decided; the manual default when unset.
     # The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`,
     # `run.grade` rejects one once its failed graded runs reach `reject_after_fails`
