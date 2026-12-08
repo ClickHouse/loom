@@ -123,13 +123,17 @@ _INDEXABLE = (
 )
 
 # The index rows of the chunks `chunks.copy_revision` copies, under the key the copy
-# gives them. One row per key: a key is in a partition once.
+# gives them. One row per key: a key is in a partition once. The copy gives every live
+# ingestion of the revision the same version, so a chunk two of them hold (two writes
+# of the source that raced, until the overtaken one is retired) is one key: its row is
+# the newer ingestion's, the one that stays live where the chunks came from.
 COPY_REVISION = (
     f"INSERT INTO loom.chunk_vectors {_INDEX_COLUMNS} "
     "SELECT org, {to_ns:String}, embedding_model, source_uri, chunk_idx, {to_v:UInt64}, "
     "agent, user_id, session_id, embedding FROM loom.chunks "
     "WHERE org = {org:String} AND source_uri = {uri:String} AND namespace = {ns:String} "
-    f"AND {SERVED_SQL} AND {_INDEXABLE} LIMIT 1 BY chunk_idx"
+    f"AND {SERVED_SQL} AND {_INDEXABLE} "
+    "ORDER BY chunk_idx, doc_version DESC LIMIT 1 BY chunk_idx"
 )
 
 # The index rows of a document's ingestions that hold none yet: a version retired

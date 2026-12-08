@@ -717,6 +717,11 @@ every statement that makes a chunk live writes the chunk's index row before it
 `tests/unit/test_chunk_insert_sites.py` lists every such statement under `server/` and
 fails on one that is not reached through that module.
 
+A move's copy gives every live ingestion of the document's revision one version. Two
+writes of a source that raced leave two such ingestions until the overtaken one is
+retired, so a chunk both hold is one key where the copy goes. The key's index row holds
+the vector of the newer ingestion, the one that stays live where the chunks came from.
+
 **A failed index insert fails the write**, before `chunks` holds anything, with a
 retryable 503 (`BACKEND_UNAVAILABLE`): "The namespace's vector index could not be
 written. Retry, or set the namespace's document vector search method to brute_force." A

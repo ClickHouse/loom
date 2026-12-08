@@ -30,7 +30,7 @@ from tests.integration._resources import unique_org  # noqa: E402
 
 ORG = unique_org("idx-writes")
 # The namespaces whose method is `hnsw`; any other namespace of the org has no method.
-INDEXED = ("idx-add", "idx-bulk", "idx-move", "idx-restore", "idx-refill")
+INDEXED = ("idx-add", "idx-bulk", "idx-move", "idx-raced", "idx-restore", "idx-refill")
 
 _SET_METHOD = (
     "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, actor, written_at) "
@@ -66,6 +66,32 @@ _NEW_PARTS = (
     f"WHERE {_SCOPE})"
 )
 _PARTITIONS = f"SELECT DISTINCT _partition_id FROM loom.chunk_vectors WHERE {_SCOPE}"
+_OF_SOURCE = f"{_SCOPE} AND source_uri = {{uri:String}}"
+# The one ingestion of a source: its version, its revision and how many chunks it holds.
+_INGESTION = (
+    "SELECT doc_version, JSONExtractUInt(any(chunk_metadata), 'revision'), count() "
+    f"FROM loom.chunks WHERE {_OF_SOURCE} GROUP BY doc_version"
+)
+# A second live ingestion of the source's revision, `step` versions from the first, each
+# vector the first's reversed.
+_SECOND_INGESTION = (
+    "INSERT INTO loom.chunks SELECT * REPLACE ("
+    "toUInt64(doc_version + {step:Int64}) AS doc_version, "
+    "arrayReverse(embedding) AS embedding) "
+    f"FROM (SELECT * FROM loom.chunks WHERE {_OF_SOURCE})"
+)
+# The index rows of a moved source beside the chunks of one ingestion of the namespace
+# `src` it came from: the index rows, the chunks they match by `chunk_idx`, and the
+# matched pairs whose vectors differ.
+_INDEXED_FROM = (
+    "SELECT count(), uniqExact(v.chunk_idx), "
+    "countIf(L2Distance(v.embedding, c.embedding) > 0.001) "
+    "FROM loom.chunk_vectors AS v INNER JOIN loom.chunks AS c "
+    "ON c.org = v.org AND c.embedding_model = v.embedding_model "
+    "AND c.source_uri = v.source_uri AND c.chunk_idx = v.chunk_idx "
+    "WHERE v.org = {org:String} AND v.namespace = {ns:String} AND v.source_uri = {uri:String} "
+    "AND c.namespace = {src:String} AND c.doc_version = {newest:UInt64}"
+)
 
 TEXT = "Drain a stalled ingest lane.\n\n" + "Replay the dead-letter queue, then the lane. " * 60
 
@@ -192,6 +218,58 @@ async def test_a_move_into_the_namespace_copies_the_index_rows(
     # the same chunks by the same author, under the version the move gave them
     assert [(k[1], k[2], *k[4:]) for k in keys] == [(k[1], k[2], *k[4:]) for k in before]
     assert _rows(ch_client, _LIVE_CHUNKS, src) == []
+
+
+@pytest.mark.parametrize("step", [-1, 1], ids=["older-written-last", "newer-written-last"])
+@pytest.mark.asyncio
+async def test_a_move_indexes_the_newest_ingestion_of_a_chunk(
+    control_plane_url: str, ch_client: Any, step: int
+) -> None:
+    """Two live ingestions of one revision, as two writes of a source that raced leave
+    them until the overtaken one is retired: the copy gives both the same key where
+    they go, and the one index row of that key holds the newer ingestion's vector,
+    whichever of the two was written last."""
+    from loom import Agent
+
+    from server.core.ch import get_client
+    from server.knowledge.app import chunk_writes
+
+    src, dst, uri = f"plain-{uuid.uuid4().hex[:6]}", "idx-raced", _uri("raced")
+    async with Agent(org=ORG, namespace=src, agent="writer", base_url=control_plane_url) as a:
+        await a.transport.post("/v1/knowledge.add", _doc(src, uri))
+    served = {"org": ORG, "ns": src, "uri": uri}
+    ((written, revision, chunks),) = ch_client.query(
+        _INGESTION, parameters={**served, "skip": 0}
+    ).result_rows
+    assert chunks > 1 and revision > 0
+    # The other ingestion of the revision: every chunk again, one version off, with
+    # another vector.
+    ch_client.command(_SECOND_INGESTION, parameters={**served, "step": step})
+    newest = max(written, written + step)
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        assert await chunk_writes.copy_revision(
+            ORG,
+            src,
+            uri,
+            revision=revision,
+            upto_version=newest,
+            to_namespace=dst,
+            to_version=newest + 10,
+            to_revision=revision,
+        )
+    finally:
+        await ch.disconnect()
+
+    moved = {"org": ORG, "ns": dst, "uri": uri, "src": src, "newest": newest}
+    # both ingestions were copied, and each chunk holds one index row
+    assert ch_client.query(
+        f"SELECT count() FROM loom.chunks WHERE {_SCOPE} AND source_uri = {{uri:String}}",
+        parameters=moved,
+    ).result_rows == [(2 * chunks,)]
+    assert ch_client.query(_INDEXED_FROM, parameters=moved).result_rows == [(chunks, chunks, 0)]
 
 
 @pytest.mark.asyncio

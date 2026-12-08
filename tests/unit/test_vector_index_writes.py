@@ -265,6 +265,8 @@ async def test_a_move_copies_the_index_rows_first(install: Any) -> None:
     kind, sql, params, settings = next(c for c in ch.calls if c[0] == "execute")
     assert sql == vector_index_repo.COPY_REVISION
     assert sql.startswith("INSERT INTO loom.chunk_vectors ") and " FROM loom.chunks " in sql
+    # one row a chunk, the newest ingestion's: the choice is the statement's
+    assert sql.endswith(" ORDER BY chunk_idx, doc_version DESC LIMIT 1 BY chunk_idx")
     assert settings["materialize_skip_indexes_on_insert"] == 0
     assert params == {
         "org": "o",
