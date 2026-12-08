@@ -262,6 +262,11 @@ class _Auth:
         return self.admin and required.value <= Role.ADMIN.value
 
 
+async def _directory_state(auth: Any) -> Any:
+    rules = {("clickhouse", ns): "approval" for ns in ("code-clickhouse", "code-clickhouse-25-8")}
+    return rules, {}, {}, None
+
+
 @pytest.mark.asyncio
 async def test_code_repos_filters_to_readable_entries(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.auth.authz as authz
@@ -273,6 +278,9 @@ async def test_code_repos_filters_to_readable_entries(monkeypatch: pytest.Monkey
             raise PermissionError("nope")
 
     monkeypatch.setattr(authz, "check_authorized", _check)
+    # The listing's one directory read gives each entry its rule; one with none read is not
+    # listed to a caller who may not read it.
+    monkeypatch.setattr(repos, "_repo_directory_state", _directory_state)
     monkeypatch.setattr(actx, "current_auth", lambda: _Auth({"code-clickhouse-25-8"}))
     out = await repos.handle_code_repos(CodeReposInput())
     # The entry this caller may read carries its index data;
@@ -345,6 +353,9 @@ async def test_code_repos_shows_unreadable_entries_to_flat_admins(
             raise PermissionError("nope")
 
     monkeypatch.setattr(authz, "check_authorized", _check)
+    # The listing's one directory read gives each entry its rule; one with none read is not
+    # listed to a caller who may not read it.
+    monkeypatch.setattr(repos, "_repo_directory_state", _directory_state)
     monkeypatch.setattr(actx, "current_auth", lambda: _Auth({"code-clickhouse-25-8"}, admin=True))
     out = await repos.handle_code_repos(CodeReposInput())
     by_ns = {r.namespace: r for r in out.repos}

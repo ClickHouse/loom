@@ -259,14 +259,17 @@ async def test_a_refused_entry_stays_listed_to_its_members_and_requesters(
 ) -> None:
     """The join answers them there whatever the rule (it hides a restricted namespace
     only from a caller with no grant or request there), so their own row stays on the
-    page: a member whose token does not name the repository is told so there."""
+    page: a member whose token does not name a restricted repository is told so there."""
     from server.code.api.models_repos import CodeReposInput
 
     _entries, policies = plane
     policies[("clickhouse", ns)] = rule
+    key = ("clickhouse", ns)
+    # As the grants read gives it: a member's active row carries a role, a request none.
+    roles = {key: "viewer"} if standing == "member" else {}
 
     async def _state(auth):
-        return policies, {("clickhouse", ns): standing}, {}, set()
+        return policies, {key: standing}, roles, set()
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
     set_current_auth(
@@ -280,6 +283,10 @@ async def test_a_refused_entry_stays_listed_to_its_members_and_requesters(
     )
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
     assert (ns, False, rule) in _repos(out)
+    (mine,) = [r for r in out.repos if r.namespace == ns]
+    restricted = ns == "code-example-private"
+    reason = "not_member" if standing == "pending" else "token_scope" if restricted else "closed"
+    assert (mine.my_status, mine.unreadable_reason) == (standing, reason)
 
 
 @pytest.mark.asyncio

@@ -243,7 +243,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     repo=cfg.repo,
                     branch=cfg.git_branch,
                     readable=False,
-                    join_policy=policies.get(key, "approval"),
+                    join_policy=policies[key],
                     classification="restricted" if restricted else "standard",
                     my_status=standing.get(key, "none"),
                     my_role=roles.get(key, ""),
@@ -335,8 +335,9 @@ async def _listing_gate(
         # callers still see a standard closed entry flagged unreadable (the
         # adopt path). A restricted entry is listed to anyone else only when
         # its rule is approval, as namespace.browse lists it and the join takes
-        # a stranger's request there. An unread rule (no directory row, or a
-        # failed read) lists nothing, as the join takes nothing there.
+        # a stranger's request there. An unread rule lists nothing: with no
+        # directory row the join takes nothing there, and after a failed read
+        # the rule is unknown.
         policy = policies.get(key)
         if policy is None or getattr(auth, "org", None) not in ("*", cfg.org):
             return None
@@ -375,6 +376,7 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
     from server.identity.domain import join_policy as _jp
+    from server.operations.base import grant_rank  # the ops package imports this module
 
     keys = [(c.org, c.namespace) for c in configured_repos()]
     if not keys:
@@ -431,12 +433,16 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
                 """,
                 params={"subs": subs, "keys": keys},
             )
+            # One person may hold rows under several spellings: the highest active role
+            # counts, as the gate's own read takes it, and any grant outranks a request.
             for g in grants:
                 key = (str(g["org"]), str(g["namespace"]))
-                if str(g.get("status") or "active") in ("", "active"):
-                    roles[key] = str(g.get("role") or "")
-                pending = str(g.get("status") or "active") == "pending"
-                standing[key] = "pending" if pending else "member"
+                status = str(g.get("status") or "active")
+                role = str(g.get("role") or "")
+                if status == "active" and grant_rank(role) > grant_rank(roles.get(key)):
+                    roles[key] = role
+                if status != "pending" or standing.get(key) != "member":
+                    standing[key] = "pending" if status == "pending" else "member"
         # Set only once the grants are read: a non-None `maintained` tells the
         # gate the listing read them, so a failed read must leave it None and
         # the gate reads each grant for itself.

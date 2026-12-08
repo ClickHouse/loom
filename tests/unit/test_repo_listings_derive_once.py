@@ -69,17 +69,22 @@ PAGE_BRANCH = ("o", "code-widgets-25-3")
 
 def _directory() -> RecordingCH:
     """The directory rows the listing and the gate read: `code-vault` is closed, the
-    caller reads `code-gears-25-8` by grant, and nobody maintains `code-gears`."""
+    entries the caller may ask to join have a rule, the caller reads `code-gears-25-8` by
+    grant, and nobody maintains `code-gears`."""
     ch = RecordingCH(strict=False)
     ch.on(
         "toString(join_policy) AS join_policy",
         [
             {"org": "o", "namespace": "code-vault", "join_policy": "closed"},
             {"org": "o", "namespace": "code-widgets", "join_policy": "open"},
+            *(
+                {"org": "o", "namespace": ns, "join_policy": "approval"}
+                for ns in ("code-gears", "code-safe", "code-widgets-25-3")
+            ),
         ],
     )
     ch.on(
-        "WHERE subject IN",
+        "WHERE lower(subject) IN",
         [{"org": "o", "namespace": "code-gears-25-8", "status": "active", "role": "viewer"}],
     )
     ch.on(
