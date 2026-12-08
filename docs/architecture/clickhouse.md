@@ -949,7 +949,9 @@ or checks, before that pass's `ready` row or after it, is newer than the reset t
 names: the row then vouches for nothing, and the next pass builds from an empty
 partition, or waits while the reset is an erasure's with its drop to come. A `ready`
 row written after the method was turned off stands beside a method that is not `hnsw`
-until the pass drops the partitions and writes `off`. A pass
+until the pass drops the partitions and writes `off`. A method set to `hnsw` again
+before that drop needs a `reset` beside it: the index lacks the chunks written while
+the method was off, and only a reset makes the row name an older one. A pass
 verifies a ready index in this order. A process below the state table's migration
 writes chunks with no index row and erases without the partition drop, so while one is
 live (`loom.instances`, which keeps a stopped process for an hour) the pass writes no
