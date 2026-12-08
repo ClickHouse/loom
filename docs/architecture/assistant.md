@@ -393,7 +393,8 @@ keeps:
   their own: every full write of the entities writes them (a boot's, a probe's repair,
   `loom ch-setup`, `loom ch-setup --apply-analyst-sql`), and a boot whose user has
   access management also writes them alone when the stored ones differ from its
-  settings; nothing else does, so they never touch the version. They are read at boot,
+  settings and the stored version is not newer than its own; nothing else does, so they
+  never touch the version. They are read at boot,
   not live; with [analysis key rotation](#analysis-key-rotation-limits), `loom doctor`
   reports a caps profile that differs from the server's settings.
 - **No granted table without its policy.** By default ClickHouse lets a user with no
@@ -465,7 +466,8 @@ serves on a check that has not passed; past three probe intervals with no answer
 `/v1/health` answers without a token, so the problem it shows is Loom's own text: a
 ClickHouse error shows as its code and error name, with what it means for a cause Loom
 knows (a password the server's rules refuse, a missing privilege); the password gets its
-own fix, every other cause the default, and an error without a code shows its kind. The
+own fix, every other cause the default (except a finding a write repairs on a server that
+cannot write, below), and an error without a code shows its kind. The
 driver's text and the names of policies and databases go to the server log, and the 503
 a caller gets names no cause. Unless the stored version is newer than its own, a replica
 that writes the entities itself writes them again under the lease after a check failed
