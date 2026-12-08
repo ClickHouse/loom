@@ -684,6 +684,8 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.memory_rows_by_identity_keys(
         [(ORG, NS, AGENT, "-", "-", "k1")], ch=ch, sequential=True, include_tombstoned=True
     )
+    # and each key's live vector row, whose resolver mark a stub of the same text keeps
+    await M.conflict_marks([(ORG, NS, AGENT, "-", "-", "k1")], model="m", ch=ch)
     # The sensitivity sweep's owed facts read ClickHouse's head version
     await M.clickhouse_head_versions([(ORG, NS, AGENT, "-", "-", "k1")], ch=ch)
     await ch.query_all(M.status_divergence_sql(), {})

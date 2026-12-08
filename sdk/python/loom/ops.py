@@ -422,6 +422,7 @@ OpName = Literal[
     "run.list",
     "run.reliance",
     "run.retract_credit",
+    "run.revision_runs",
     "search.query",
     "session.brief_delete",
     "session.brief_get",
@@ -871,6 +872,7 @@ OP_NAMES: tuple[str, ...] = (
     "run.list",
     "run.reliance",
     "run.retract_credit",
+    "run.revision_runs",
     "search.query",
     "session.brief_delete",
     "session.brief_get",
@@ -5495,6 +5497,18 @@ OPS: dict[str, OpSpec] = {
         800,
         True,
         False,
+    ),
+    "run.revision_runs": OpSpec(
+        "run.revision_runs",
+        "RunRevisionRunsInput",
+        "RunRevisionRunsBody",
+        "RunRevisionRunsOutput",
+        True,
+        "viewer",
+        "experimental",
+        500,
+        False,
+        True,
     ),
     "search.query": OpSpec(
         "search.query",
@@ -23447,6 +23461,7 @@ class RunRelianceInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     run_id: Required[str]
+    namespaces: NotRequired[list[str]]
 
 
 class RunRelianceBody(TypedDict, total=False):
@@ -23455,6 +23470,7 @@ class RunRelianceBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     run_id: NotRequired[str]
+    namespaces: NotRequired[list[str]]
 
 
 class RunRelianceOutput(TypedDict, total=False):
@@ -23464,6 +23480,7 @@ class RunRelianceOutput(TypedDict, total=False):
 
 
 class RunRelianceItem(TypedDict, total=False):
+    namespace: NotRequired[str]
     kind: Required[str]
     key: Required[str]
     state: Required[Literal["returned", "reported", "reported_and_served", "not_recorded"]]
@@ -23505,6 +23522,57 @@ class RunRetractCreditOutput(TypedDict, total=False):
     events_written: NotRequired[int]
     more: NotRequired[bool]
     dry_run: NotRequired[bool]
+
+
+class RunRevisionRunsInput(TypedDict, total=False):
+    "The revisions of one memory, document or skill that reads were served in a window,"
+
+    org: Required[str]
+    namespace: Required[str]
+    kind: NotRequired[Literal["memory", "document", "skill"]]
+    key: Required[str]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    limit: NotRequired[int]
+
+
+class RunRevisionRunsBody(TypedDict, total=False):
+    "The revisions of one memory, document or skill that reads were served in a window,"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    kind: NotRequired[Literal["memory", "document", "skill"]]
+    key: Required[str]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    limit: NotRequired[int]
+
+
+class RunRevisionRunsOutput(TypedDict, total=False):
+    found: Required[bool]
+    kind: Required[str]
+    key: Required[str]
+    since: Required[str]
+    until: Required[str]
+    revisions: NotRequired[list["RunRevisionRunsRevision"]]
+    revisions_total: NotRequired[Optional[int]]
+    truncated: NotRequired[bool]
+    statement: Required[str]
+
+
+class RunRevisionRunsRevision(TypedDict, total=False):
+    versions: NotRequired[list[str]]
+    written_at: NotRequired[Optional[str]]
+    comparable: Required[bool]
+    revision_recorded: Required[bool]
+    first_served_at: Required[str]
+    last_served_at: Required[str]
+    receipts: Required[int]
+    unlabelled_receipts: Required[int]
+    runs: Required[int]
+    session_runs: Required[int]
+    readers: Required[int]
+    statement: Required[str]
 
 
 class SearchQueryInput(TypedDict, total=False):

@@ -571,66 +571,84 @@ async def receipted_items(
     run_id: str,
     reported: list[str],
     *,
-    session: tuple[str, datetime, datetime] | None = None,
+    window: tuple[datetime, datetime],
+    session: str = "",
+    others: Sequence[str] = (),
 ) -> tuple[list[Served], bool]:
-    """The items the run's receipts name in the namespace, the reported ones first, then
-    last served first, each with its highest recorded (hash, version) pairs; and whether
-    the answer is cut (more than DERIVED_LIMIT items, or more than RECEIPT_PAIRS pairs of
-    one). `session` is the run of the session the run was opened in, with the run's
-    start and its close: the receipts under that label stamped between the two are the
-    run's too."""
+    """The items the run's receipts name in `ns` and in `others`, the reported ones of
+    `ns` first, then last served first, each with its highest recorded (hash, version)
+    pairs; and whether the answer is cut (more than DERIVED_LIMIT items over every
+    namespace, or more than RECEIPT_PAIRS pairs of one). `window` is the run's start and
+    its close. `session` is the run of the session the run was opened in: the receipts
+    under that label stamped inside the window are the run's too. `others` are the
+    other namespaces the caller named and may read: a receipt of one counts only inside
+    the window."""
     # One row an item, so the cap never splits one, and a report holds no more keys than
     # the cap: a cut answer keeps every reported item's receipts. The pairs are sorted
     # before they are cut, or which of them survive would differ between two calls.
-    # No time bound on the run's own label: a read can carry the run's id before its row
-    # is written and after it closes.
+    # No time bound on the run's own label in the run's own namespace: a read can carry
+    # the run's id before its row is written and after it closes. A label is a client's
+    # own value, so in a namespace that does not hold the run's row it takes only the
+    # receipts stamped while the run was open. `ts` is a whole second: the window starts
+    # at the second the run opened in.
+    opened, closed = window
     params: dict[str, Any] = {
         "org": org,
         "ns": ns,
+        "nss": [ns, *others],
         "rid": run_id,
+        "opened": opened,
+        "closed": closed,
         "reported": reported,
         "memory": MEMORY,
         "pairs": RECEIPT_PAIRS + 1,
         "lim": DERIVED_LIMIT + 1,
     }
+    in_window = "ts >= toStartOfSecond({opened:DateTime64(3)}) AND ts <= {closed:DateTime64(3)}"
     # A run id on a read is client input and the aggregate grows with the receipts that
     # carry it, so the read is the caller's to shape: a cap refuses it and says why.
     labels, narrow = "run_id = {rid:String}", "one run id for each run"
     if session:
         # A session's label is on every read of the session, so only those made while
-        # the run was open are the run's. `ts` is a whole second: the window starts at
-        # the second the run opened in. One statement reads both labels, and its `IN` is
-        # the condition the bloom filter prunes by.
+        # the run was open are the run's. One statement reads both labels, and its `IN`
+        # is the condition the bloom filter prunes by.
         labels = (
-            "run_id IN ({rid:String}, {session:String}) AND (run_id = {rid:String} OR (ts >="
-            " toStartOfSecond({opened:DateTime64(3)}) AND ts <= {closed:DateTime64(3)}))"
+            "run_id IN ({rid:String}, {session:String}) AND (run_id = {rid:String} OR ({window}))"
         )
-        params["session"], params["opened"], params["closed"] = session
+        params["session"] = session
         # Under `OR` with the unbounded own label the window prunes no part and no
         # granule: it bounds what is grouped, and the read takes every granule that holds
         # a receipt of the session's label. Such a run has an id of its own, so its close
         # and a new session are what narrow the read.
         narrow = "close the run, and open the next one in a new MCP session"
+    if others:
+        narrow = f"fewer namespaces, or {narrow}"
+    # The namespaces are one set on the key column: one range of the primary key for
+    # each, whatever their number.
+    statement = """
+        SELECT namespace, kind, item_key, max(ts) AS last_served,
+               arraySlice(
+                   arrayReverseSort(p -> (p.2, p.1), groupUniqArray((content_sha256, version))),
+                   1, {pairs:UInt32}
+               ) AS seen
+        FROM loom.read_receipts
+        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+          AND (namespace = {ns:String} OR ({window})) AND {labels}
+        GROUP BY namespace, kind, item_key
+        ORDER BY (kind = {memory:String} AND namespace = {ns:String}
+                  AND has({reported:Array(String)}, item_key)) DESC,
+                 last_served DESC, namespace, kind, item_key
+        LIMIT {lim:UInt32}
+        """
     with caller_shaped(narrow):
         rows = await ch.query_all(
-            """
-            SELECT kind, item_key, max(ts) AS last_served,
-                   arraySlice(
-                       arrayReverseSort(p -> (p.2, p.1), groupUniqArray((content_sha256, version))),
-                       1, {pairs:UInt32}
-                   ) AS seen
-            FROM loom.read_receipts
-            WHERE org = {org:String} AND namespace = {ns:String} AND {labels}
-            GROUP BY kind, item_key
-            ORDER BY (kind = {memory:String} AND has({reported:Array(String)}, item_key)) DESC,
-                     last_served DESC, kind, item_key
-            LIMIT {lim:UInt32}
-            """.replace("{labels}", labels),
+            statement.replace("{labels}", labels).replace("{window}", in_window),
             params=params,
         )
     cut = len(rows) > DERIVED_LIMIT or any(len(r["seen"]) > RECEIPT_PAIRS for r in rows)
     served = [
         Served(
+            str(r["namespace"]),
             str(r["kind"]),
             str(r["item_key"]),
             [(str(sha256), int(version)) for sha256, version in r["seen"][:RECEIPT_PAIRS]],
