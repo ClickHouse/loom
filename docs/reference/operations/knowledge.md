@@ -101,6 +101,64 @@ Check, without a model, whether each quote is in the document revision it cites.
 | `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when no answer carries one. |
 | `note` | `str` | What the verdicts mean and do not mean; fixed text. |
 
+## `knowledge.corrections.cancel`
+
+End an open correction, as its opener or an admin of the namespace; anyone else is answered as for an id that does not exist.
+
+`POST /v1/knowledge.corrections.cancel` · MCP `loom_knowledge_corrections_cancel` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+| `reason` | `str` | required | Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+
+## `knowledge.corrections.checkpoint`
+
+Record one stage of an open correction you opened: what it inspected, what it read outside Loom, how it ended and what it cost.
+
+`POST /v1/knowledge.corrections.checkpoint` · MCP `loom_knowledge_corrections_checkpoint` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+| `stage` | `str` | required | The stage's name, unique in the correction: letters, digits, '.', '_', ':' and '-'. |
+| `outcome` | `Literal['completed', 'skipped', 'failed']` | required |  |
+| `reason` | `str` | `''` | Why, required for skipped and failed: at most 500 characters once trimmed, with no credential, card or identity number or PIN. |
+| `inspected` | `list[str]` | *(computed)* | References only, never copied text: report:<report_id>, memory:<memory_id>, document:<source URI>, gap:<id>, run:<id> or reflection:<id>. document:<source URI>@<revision> names a document as read at that revision. |
+| `external` | `list[CorrectionExternalSource]` | *(computed)* | Sources you read under your own credentials; Loom does not read them. |
+| `outputs` | `list[str]` | *(computed)* | References to what the stage produced, in the form of inspected; stored as given and never read. |
+| `cost` | `CorrectionStageCost` | *(computed)* |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+
+## `knowledge.corrections.close`
+
+End an open correction you opened with a result.
+
+`POST /v1/knowledge.corrections.close` · MCP `loom_knowledge_corrections_close` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `correction_id` | `str` | required |  |
+| `result` | `Literal['no_correction_needed', 'evidence_unavailable', 'budget_exhausted']` | required |  |
+| `reason` | `str` | required | Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `correction` | `Correction` |  |
+
 ## `knowledge.corrections.get`
 
 One correction, for its opener or an admin of the namespace; anyone else is answered as for an id that does not exist.
@@ -117,6 +175,28 @@ One correction, for its opener or an admin of the namespace; anyone else is answ
 | --- | --- | --- |
 | `found` | `bool` |  |
 | `correction` | `Correction \| None` |  |
+
+## `knowledge.corrections.list`
+
+The namespace's corrections, newest change first: all of them for an admin of the namespace, your own for anyone else.
+
+`POST /v1/knowledge.corrections.list` · MCP `loom_knowledge_corrections_list` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `states` | `list[Literal['open', 'closed', 'cancelled']] \| None` | `None` | Only corrections in one of these states; empty means any. |
+| `plan_states` | `list[Literal['awaiting_review', 'partly_applied', 'applied', 'rejected', 'stale']] \| None` | `None` | Only corrections whose change plan is in one of these states; empty means any. |
+| `interrupted` | `bool \| None` | `None` | true: only open corrections with no write for longer than their max_idle_s. false: only the others. |
+| `report_id` | `str` | `''` | Only corrections opened on this knowledge report. |
+| `limit` | `int` | `50` | Rows in one page. |
+| `cursor` | `str` | `''` | The next_cursor of the page before, for the same org and namespace. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `items` | `list[CorrectionListItem]` |  |
+| `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page. |
 
 ## `knowledge.corrections.open`
 
@@ -454,13 +534,14 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `until` | `AwareDatetime \| None` | `None` | Documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: documents whose source_uri starts with one of these prefixes; empty = no prefix filter. |
 | `include_superseded` | `bool` | `False` | Also list soft-deleted and superseded documents (their `superseded` is True). |
+| `order` | `Literal['ingested', 'recent']` | `'ingested'` | Newest first by write time (`ingested`, the default) or by the date `since` compares (`recent`), so an import written in one hour lists by its sources' dates. |
 | `limit` | `int` | `50` | At most this many rows per page (1-500); `next_cursor` fetches the next page. |
-| `cursor` | `str \| None` | `None` | opaque keyset cursor |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, sent with the same `order` and namespaces; one made under the other order is refused (CURSOR_ORDER_CHANGED). |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model, as memory.list's is); unset, every field. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[_KnowledgeListEntry]` | Documents, newest `ingested_at` first. |
+| `rows` | `list[_KnowledgeListEntry]` | Documents, newest first by the request's `order`: by `ingested_at`, or with `order: "recent"` by the date `since` compares. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this is the last page. |
 
 ## `knowledge.move`

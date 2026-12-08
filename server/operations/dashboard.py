@@ -107,6 +107,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "decision.record",
             "help.get",
             "help.search",
+            "knowledge.corrections.checkpoint",
+            "knowledge.corrections.close",
             "knowledge.corrections.open",
             "knowledge.outline",
             "knowledge.query",
@@ -256,9 +258,17 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
+        "knowledge.corrections.cancel": (
+            "hosts and reviewers list and cancel corrections through the API, the SDKs and "
+            "the CLI; no dashboard page calls it until the Review queue shows corrections"
+        ),
         "knowledge.corrections.get": (
             "hosts and reviewers read a correction through the API, the SDKs and the CLI; no "
             "dashboard page calls it until the Review queue shows corrections"
+        ),
+        "knowledge.corrections.list": (
+            "hosts and reviewers list and cancel corrections through the API, the SDKs and "
+            "the CLI; no dashboard page calls it until the Review queue shows corrections"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"

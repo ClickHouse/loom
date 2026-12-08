@@ -171,6 +171,9 @@ until then, which is how a bot keeps its own "retry later" backlog.
 | Disclosure not accepted                 | 422, with the accepted values                          |
 | Brief misses a `require_evidence` field | 422, with the missing field names                      |
 
+The kind `namespace_reminder` is reserved for the
+[reminder Loom posts](../architecture/stewardship.md#reminders): `create` with it is refused with 422.
+
 ### Pull, work, finish
 
 ```python

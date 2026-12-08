@@ -762,23 +762,23 @@ class SymbolsMixin(CodeRepoBase):
     async def symbols_named(
         self, org: str, ns: str, names: list[str], *, qualified: list[str], per_name: int
     ) -> list[dict[str, Any]]:
-        """Live `(name, qualified_name, path)` rows whose bare name is one of `names`, at
-        most `per_name` live keys per name: a name with that many says nothing about
-        where it is defined. `qualified` holds the dotted spellings a caller reads some
-        of those names by (`Model.save`): the keys whose qualified name ends with one
-        are bounded apart, so the one `save` a spelling names is not lost among the
-        others. Keys come from the name-keyed side table (a point read per name) and
-        the live rows from the full key, as in `symbols_by_name`. The side table keeps
-        every version of a key and its dead keys, so the bound is taken after the
-        newest version decides liveness, as in `name_candidate_views`: a caller that
-        gets `per_name` rows for a name, or for a spelling, knows the read stopped
-        there. Tree-sitter rows only: a chunk's scope is their qualified name (the
-        compiler tier names some differently)."""
+        """Live `(name, qualified_name, path, kind)` rows whose bare name is one of
+        `names`, at most `per_name` live keys per name: a name with that many says
+        nothing about where it is defined. `qualified` holds the dotted spellings a
+        caller reads some of those names by (`Model.save`): the keys whose qualified
+        name ends with one are bounded apart, so the one `save` a spelling names is not
+        lost among the others. Keys come from the name-keyed side table (a point read
+        per name) and the live rows from the full key, as in `symbols_by_name`. The side
+        table keeps every version of a key and its dead keys, so the bound is taken
+        after the newest version decides liveness, as in `name_candidate_views`: a
+        caller that gets `per_name` rows for a name, or for a spelling, knows the read
+        stopped there. Tree-sitter rows only: a chunk's scope is their qualified name
+        (the compiler tier names some differently)."""
         if not names:
             return []
         rows: list[dict[str, Any]] = await self._ch.query_all(
             """
-            SELECT name, qualified_name, path
+            SELECT name, qualified_name, path, kind
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
               AND (qualified_name, symbol_id) IN (
@@ -902,7 +902,7 @@ class SymbolsMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         return await self._ch.query_all(
             """
-            SELECT qualified_name, symbol_id, name, kind, path, start_line, end_line
+            SELECT qualified_name, symbol_id, name, kind, path, start_line, end_line, signature
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
               AND (qualified_name IN {qns:Array(String)}

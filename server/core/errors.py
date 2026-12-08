@@ -150,13 +150,23 @@ class CursorNeedsOrderRecentError(ValidationError):
     status_code = 422
 
 
+class CursorOrderChangedError(ValidationError):
+    """422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start
+    again without a cursor to change the order."""
+
+    code = "CURSOR_ORDER_CHANGED"
+    status_code = 422
+
+
 class AuthInsufficientError(LoomServerError, PermissionError):
     """A public 403 that remains catchable as ``PermissionError`` internally.
 
     Domain callers handle authorization failures as ``PermissionError``
     while the transport receives the stable structured error code. A knowledge report
     or a correction answers it when the directory ties the token to two accounts: the
-    record needs one person.
+    record needs one person. `knowledge.corrections.checkpoint` and
+    `knowledge.corrections.close` answer it to an admin of the namespace who did not open
+    the correction: its opener records the stages and the result.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -219,7 +229,14 @@ class PreconditionFailedError(LoomServerError):
     copy rule's refusal carries no hash: delete the rule and save another, or delete a
     rule first. `knowledge.corrections.open` answers it with `reason:
     "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
-    correction on another set of inputs."""
+    correction on another set of inputs. `knowledge.corrections.cancel` answers it with
+    `reason: "state"` and the `state` of a correction that is closed: only an open
+    correction is cancelled. `knowledge.corrections.checkpoint` and
+    `knowledge.corrections.close` answer it with `reason: "state"` and the `state` of a
+    correction that is not open, a closed one's `result` beside it: open the same inputs
+    again for the next attempt. A checkpoint also answers it with `reason:
+    "stage_differs"` when the stage's name is stored with other content: record the
+    stage under another name."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -445,7 +462,8 @@ class OverloadedError(LoomServerError):
     may still serve; a source another write changed during an update's or a rotate's
     probe; `knowledge.corrections.open` while a live replica lacks the corrections table
     (`retry_after_s` 30) or while another open of the same inputs by the same opener
-    holds their claim. Safe to resend on an idempotent op, or when it came before the handler ran;
+    holds their claim, and a checkpoint, a close or a cancel of a correction likewise.
+    Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
     code = "OVERLOADED"

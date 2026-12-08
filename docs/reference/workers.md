@@ -48,7 +48,9 @@ starts one asyncio task per enabled spec and owns its loop:
 - **Deadline.** Each pass runs under a timeout: the row's `max_pass_seconds`,
   else four intervals clamped to between 60 s and 900 s
   (`default_max_pass_seconds`). A pass past its deadline is cancelled and
-  counted as a failure.
+  counted as a failure. A second before it, a pass still running logs where its
+  tasks wait, at WARNING
+  ([a pass runs to its deadline](../operations/troubleshooting.md#a-worker-pass-runs-to-its-deadline)).
 - **Failure and backoff.** A failed pass is retried after an exponential
   backoff of 1, 2, 4 … seconds, capped at 60 s. A pass cut at its deadline, or
   a worker whose interval is longer than its deadline (the daily and weekly
@@ -239,6 +241,7 @@ adding its row.
 | `erasure_reclaim` | Erasure reclaim worker: the bytes of purged rows leave the disk. | `LOOM_ERASURE_RECLAIM_ENABLED` | True | `LOOM_ERASURE_RECLAIM_INTERVAL_SECONDS` | 3600 |
 | `erasure_recovery` | Erasure Saga recovery worker. | `LOOM_ERASURE_RECOVERY_ENABLED` | True | `LOOM_ERASURE_RECOVERY_INTERVAL_SECONDS` | 60 |
 | `extraction_queue` | Replays deferred `memory.set_from_messages` requests. | `LOOM_EXTRACTION_QUEUE_ENABLED` | True | `LOOM_EXTRACTION_QUEUE_INTERVAL_SECONDS` | 15 |
+| `graph_relink` | Relink worker: row links for the facts rows hold by their key's link alone. | always on |  | fixed | 60 |
 | `keeper_sweep` | Delete the KeeperMap keys a process died holding (`server.core.leases.DEAD_KEYS`): leases and claims an hour past their expiry, and graph projection slots a day old. | always on |  | `LOOM_KEEPER_SWEEP_INTERVAL_SECONDS` | 3600.0 |
 | `knowledge_gaps` | Once a day, group each namespace's recent misses into the gaps `knowledge.gaps.list` serves. | `LOOM_KNOWLEDGE_GAPS_ENABLED` | False | `LOOM_KNOWLEDGE_GAPS_INTERVAL_SECONDS` | 86400 |
 | `knowledge_ingest` | Runs ingestion jobs (`server/knowledge/app/ingest_run.py`). | `LOOM_KNOWLEDGE_INGEST_ENABLED` | True | `LOOM_KNOWLEDGE_INGEST_INTERVAL_SECONDS` | 0 |

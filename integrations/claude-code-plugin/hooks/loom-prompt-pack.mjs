@@ -50,7 +50,8 @@
 // stops the line), where the memory plane runs and an earlier session stored
 // what a whole run of a slow test file costs in this repository
 // (lib/test-cost.mjs): the file, its case count and seconds, the seconds of a
-// run filtered with -k, and to check a change with -k selections. The row is
+// run filtered with -k, to check a change with -k selections, and the shell
+// call timeout a whole run needs where that is over the default. The row is
 // read by its key, beside the search and inside the prompt's bound, unless
 // the session keeps it: it keeps the row it read last, with the checkout it
 // was read in. The line is sent only when that read has answered by the

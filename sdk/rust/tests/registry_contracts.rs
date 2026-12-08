@@ -5231,6 +5231,54 @@ fn knowledge_corrections_get() {
     );
 }
 #[test]
+fn knowledge_corrections_list() {
+    let value: clickhouse_loom::KnowledgeCorrectionsListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeCorrectionsListOutput =
+        serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["items"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.corrections.list:items"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.corrections.list:next_cursor"
+    );
+}
+#[test]
+fn knowledge_corrections_cancel() {
+    let value: clickhouse_loom::KnowledgeCorrectionsCancelInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"correction_id\":\"sample\",\"reason\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeCorrectionsCancelOutput = serde_json::from_str("{\"correction\":{\"correction_id\":\"sample\",\"version\":1,\"namespace\":\"sample\",\"agent\":\"sample\",\"user_id\":\"sample\",\"session_id\":\"sample\",\"opened_by\":\"sample\",\"attempt\":1,\"state\":\"open\",\"limits\":{},\"opened_at\":\"sample\",\"updated_at\":\"sample\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_corrections_checkpoint() {
+    let value: clickhouse_loom::KnowledgeCorrectionsCheckpointInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"correction_id\":\"sample\",\"stage\":\"sample\",\"outcome\":\"completed\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeCorrectionsCheckpointOutput = serde_json::from_str("{\"correction\":{\"correction_id\":\"sample\",\"version\":1,\"namespace\":\"sample\",\"agent\":\"sample\",\"user_id\":\"sample\",\"session_id\":\"sample\",\"opened_by\":\"sample\",\"attempt\":1,\"state\":\"open\",\"limits\":{},\"opened_at\":\"sample\",\"updated_at\":\"sample\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_corrections_close() {
+    let value: clickhouse_loom::KnowledgeCorrectionsCloseInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"correction_id\":\"sample\",\"result\":\"no_correction_needed\",\"reason\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeCorrectionsCloseOutput = serde_json::from_str("{\"correction\":{\"correction_id\":\"sample\",\"version\":1,\"namespace\":\"sample\",\"agent\":\"sample\",\"user_id\":\"sample\",\"session_id\":\"sample\",\"opened_by\":\"sample\",\"attempt\":1,\"state\":\"open\",\"limits\":{},\"opened_at\":\"sample\",\"updated_at\":\"sample\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn knowledge_citations_check() {
     let value: clickhouse_loom::KnowledgeCitationsCheckInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"citations\":[]}")
@@ -6839,6 +6887,11 @@ fn namespace_get() {
         encoded["budget_alert_inbox"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:budget_alert_inbox"
+    );
+    assert_eq!(
+        encoded["reminder_inbox"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:reminder_inbox"
     );
     assert_eq!(
         encoded["conflict_threshold"],

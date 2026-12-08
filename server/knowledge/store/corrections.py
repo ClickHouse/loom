@@ -2,12 +2,15 @@
 
 A ReplacingMergeTree(version) sorted by (org, namespace, correction_id): the open writes
 version 1 and each change the next version of the whole row, so a read takes the latest
-with FINAL. Every read names the (org, namespace) prefix and a key or a key range that
-holds at most the attempts of one id base.
+with FINAL. Every read names the (org, namespace) prefix: a get and an open add a key or
+a key range that holds at most the attempts of one id base, and a listing reads one page
+of the namespace's range.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
@@ -94,3 +97,74 @@ async def newest_attempt(
         params={"org": org, "ns": namespace, "base": base, "base_end": base_end},
     )
     return dict(row) if row else None
+
+
+# What a listing reads of a correction: no JSON column (`inputs`, `limits`, `stages`,
+# `plan`, `outcomes`), so a page costs the same whatever its corrections hold.
+LIST_COLUMNS: tuple[str, ...] = (
+    "correction_id",
+    "version",
+    "state",
+    "result",
+    "plan_state",
+    "plan_items",
+    "applied_items",
+    "opened_by",
+    "report_ids",
+    "attempt",
+    "cost_usd",
+    "max_idle_s",
+    "opened_at",
+    "updated_at",
+)
+# `domain.corrections.interrupted` on the store's clock: open, and the last write older
+# than the row's own bound. tests/unit/test_corrections_list_sql.py ties the two.
+INTERRUPTED = "(state = 'open' AND updated_at < now64(3) - toIntervalSecond(max_idle_s))"
+
+
+async def list_corrections(
+    org: str,
+    namespace: str,
+    *,
+    limit: int,
+    opener: str | None = None,
+    states: Sequence[str] | None = None,
+    plan_states: Sequence[str] | None = None,
+    interrupted: bool | None = None,
+    report_id: str = "",
+    after: tuple[datetime, str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """At most `limit` of the namespace's corrections at their latest version, newest
+    change first, each with `interrupted`. Every filter is in the statement, so a page is
+    short only when nothing more matches: `opener` keeps one opener's corrections,
+    `states` and `plan_states` the ones in those states, `interrupted` the ones that are
+    or are not, `report_id` the ones opened on that report, and `after` the ones below
+    that `(updated_at, correction_id)`. One statement over the namespace's key range."""
+    where = ["org = {org:String}", "namespace = {ns:String}"]
+    params: dict[str, Any] = {"org": org, "ns": namespace, "n": int(limit)}
+    if opener is not None:
+        where.append("opened_by = {actor:String}")
+        params["actor"] = opener
+    if states is not None:
+        where.append("state IN {states:Array(String)}")
+        params["states"] = list(states)
+    if plan_states is not None:
+        where.append("plan_state IN {plan_states:Array(String)}")
+        params["plan_states"] = list(plan_states)
+    if interrupted is not None:
+        where.append(f"{INTERRUPTED} = {{flag:Bool}}")
+        params["flag"] = interrupted
+    if report_id:
+        where.append("has(report_ids, {report:String})")
+        params["report"] = report_id
+    if after is not None:
+        where.append("(updated_at, correction_id) < ({at:DateTime64(3)}, {id:String})")
+        params["at"], params["id"] = after
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {', '.join(LIST_COLUMNS)}, {INTERRUPTED} AS interrupted"
+        f" FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
+        " ORDER BY updated_at DESC, correction_id DESC LIMIT {n:UInt32}" + _SEQUENTIAL,
+        params=params,
+    )
+    return [dict(r) for r in rows]

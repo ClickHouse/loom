@@ -310,12 +310,13 @@ class AuthSettings(BaseModel):
     oidc_jit_org: str = ""
     # Comma-separated email domains JIT provisioning admits; empty admits any verified email.
     oidc_jit_email_domains: str = ""
-    # IdP group (exact `groups` entry, verified ID token) whose members sign in as
-    # platform_admin, with the reach `platform_admins` describes; a refresh keeps the role
-    # while listed, never adds it. Empty = none.
+    # IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when the
+    # token has none) whose members sign in as platform_admin, with the reach
+    # `platform_admins` describes; a refresh keeps the role while listed, never adds it.
+    # Empty = none.
     oidc_platform_admin_group: str = ""
-    # Seconds one call to an identity provider may take: OIDC discovery, the token and
-    # revocation endpoints, its signing keys, a machine issuer's discovery, and an end-user
+    # Seconds one call to an identity provider may take: OIDC discovery, the token, revocation
+    # and UserInfo endpoints, its signing keys, a machine issuer's discovery, and an end-user
     # issuer's JWKS fetch.
     identity_provider_timeout_s: Annotated[float, LIVE] = Field(default=10.0, gt=0)
     # Bearer tokens (comma-separated, any one accepted) an identity provider presents to
@@ -506,14 +507,16 @@ class AuthSettings(BaseModel):
     # Default org for self-signed tokens.
     self_signup_org: str = "dev"
 
-    # The mail server invitation and notice emails go through: `smtps://user:password@host:465`,
-    # or `smtp://` on 587 with STARTTLS. Empty: no email, and the inviter passes the link on.
+    # The mail server Loom's emails go through (invitations, notices, and join requests to a
+    # namespace's admins): `smtps://user:password@host:465`, or `smtp://` on 587 with STARTTLS.
+    # Empty: no email; the inviter passes the link on, and a join request waits in the dashboard.
     smtp_url: Annotated[str, AfterValidator(_mail_server)] = ""
-    # The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`: one ASCII
-    # address (quote a display name with `,` or `;`), else refused at load. Empty sends none.
+    # The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address
+    # (quote a display name with `,` or `;`), else refused at load. Empty sends none.
     mail_from: Annotated[str, AfterValidator(_one_mailbox)] = ""
-    # Seconds one email's whole send may take, at most 30; past it the email is reported not
-    # sent (an invitation's link is shown to pass on), inside the dashboard's 60 s request.
+    # Seconds one email's whole send may take, from when it is queued, at most 30; past it the
+    # email is reported not sent (an invitation's link is shown to pass on, a join request
+    # waits in the dashboard), inside the dashboard's 60 s request.
     smtp_timeout_seconds: float = Field(default=10.0, gt=0, le=30)
     # Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever
     # opens it.
@@ -756,8 +759,9 @@ class ClickHouseSettings(BaseModel):
     # HTTP connection pool size: request concurrency plus 3 x the batched-insert bound
     # (inserts a second x wait / 1000; docs/architecture/clickhouse.md#batched-inserts).
     ch_pool_maxsize: int = 64
-    # Keeper holders a fenced writer acquires or releases at once (1–256),
-    # capped by a bounded HTTP connection pool.
+    # Keys a fenced writer takes or releases at once (1–256), capped by a bounded HTTP
+    # connection pool; when none is held, they are taken in one insert and released in
+    # one delete.
     ch_write_fence_concurrency: int = Field(default=16, ge=1, le=256)
     # Memory rows per ClickHouse namespace-restore insert (1–1000).
     # Smaller batches leave more lease budget for slow Keeper calls.
@@ -1745,8 +1749,10 @@ class CodeSettings(BaseModel):
     # Long-question trim: past this many lexemes the question is treated as an
     # issue body (template headings stripped, the rarest 32 tokens gate, the
     # first 512 cleaned words embed, a test or documentation word asks for
-    # tests or docs only among the first 16 lexemes, and the functions_first
-    # kind prior ranks functions first). Under the cap nothing changes. 0 = off.
+    # tests or docs only among the first 16 lexemes, the functions_first kind
+    # prior ranks functions first, and a name that a report with a pasted block
+    # writes without an owner places no class, struct or Java record and no
+    # member function named after one). Under the cap nothing changes. 0 = off.
     code_search_query_max_tokens: int = 48
     # Search an issue body (a question past code_search_query_max_tokens) by its
     # prose, without the code blocks, indented code and form lines it pastes, when
@@ -2064,11 +2070,16 @@ class CodeSettings(BaseModel):
     code_citations_git_call_timeout_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
     # Seconds the git diff behind code.conventions may run.
     code_conventions_diff_timeout_s: Annotated[float, LIVE] = Field(default=25.0, gt=0)
+    # Runs of changed lines of a `diff` code.edit_context reads in one call, eight at a
+    # time; the rest are listed in `names_not_read`. 8 to 64: eight is one caller's batch,
+    # and 64 is what its `diff_batch` budget prices.
+    code_edit_context_diff_names: Annotated[int, LIVE] = Field(default=64, ge=8, le=64)
     # Seconds a repository job's egress tunnel waits to connect to its upstream host.
     code_egress_connect_timeout_s: Annotated[float, LIVE] = Field(default=15.0, gt=0)
     # Seconds one enrichment of a code result may take before it is left empty. A code.grep
-    # that reads lessons holds it back from its `lead` budget (1 s), so a value near that
-    # serves such a call no `lead` block.
+    # that reads lessons holds it back from its `lead` budget (1 s, scaled by
+    # LOOM_LATENCY_BUDGET_MULTIPLIER and overrides), so a value near that serves such a call
+    # no `lead` block.
     code_enrich_timeout_s: Annotated[float, LIVE] = Field(default=0.5, gt=0)
     # Incoming call sites read before ranking usage examples. The coverage lookup
     # accepts up to 50 paths.
@@ -3181,6 +3192,10 @@ class MemorySettings(BaseModel):
     usage_fold_enabled: bool = True
     # Seconds between usage-fold passes.
     usage_fold_interval_seconds: int = Field(default=300, ge=1)
+
+    # Seconds between sweeps of the graph relink worker, which links each fact a memory
+    # holds by its key's link alone to the memory's row (at least 60).
+    graph_relink_interval_s: int = Field(default=3600, ge=60)
 
     # Re-emit, with a tombstone, vector rows still live after their loom.memory
     # row was tombstoned or erased, so search stops offering them. Bounded per
@@ -6180,23 +6195,22 @@ class TrackerSettings(BaseModel):
     """The tracker plane: records, duplicate checks, bisect."""
 
     # --- tracker record, read live -------------------------
-    # Per-statement `max_execution_time` on the remote, seconds; the client's receive
-    # timeout is this plus 5 s.
+    # `max_execution_time` on the remote of a read that sends no budget, seconds; the receive
+    # timeout is the larger of this and the largest tracker read budget, plus 5 s.
     tracker_live_timeout_s: float = 1.5
-    # Caller-side budget per read, ms: past it the read is `tracker_unavailable` and
-    # counts against the breaker.
+    # Caller-side budget of a tracker read that names none of its own, ms: past it the read
+    # is `tracker_unavailable`; a cut does not count against the breaker.
     tracker_live_budget_ms: int = 300
     # Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an
     # empty result is kept at most 60 s.
     tracker_live_cache_ttl_s: float = 300.0
     # Kill switch: off = every tracker read answers `tracker_unavailable`.
     tracker_live_serve: bool = True
-    # Budget of the bisect candidate read, which scans a release range's diffs, ms: a
-    # triage step, not an interactive one.
+    # Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate
+    # reads among them, ms: triage steps, not interactive ones.
     tracker_live_bisect_budget_ms: int = 6000
-    # Budget of the text-index reads (similar bugs, threads, changelog, PRs by
-    # path, area escalations / incidents by term), ms; above the 300 ms interactive
-    # budget.
+    # Budget of the tracker reads that ask for it, the text-index and graph reads among
+    # them, ms; above the 300 ms default.
     tracker_live_text_budget_ms: int = 900
     # Consecutive failures of a tracker source's credential that open its breaker.
     tracker_circuit_failure_threshold: int = 3
@@ -6431,8 +6445,8 @@ class TrackerSettings(BaseModel):
     # The repository whose CI `tracker_checks_from` is; '' = the namespace's only
     # repository.
     tracker_checks_repo: str = ""
-    # Budget of the per-test history read, ms: play scans the whole window by its time
-    # key, far past the 300 ms interactive budget.
+    # Budget of the CI-checks reads behind the test signal (a test's history, the fail-hour
+    # baseline, its co-failure hours), ms: far past the 300 ms default.
     tracker_live_checks_budget_ms: int = 8000
     # Window of the test-signal history read, days.
     tracker_test_signal_window_days: int = 30
@@ -6803,9 +6817,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # server/knowledge/app/corrections.py: an open takes the claim on its inputs (Keeper
     # round trips), reads the newest attempt with FINAL, reads each of up to ten inputs and
     # inserts synchronously; a get is one FINAL point read, and for a reader other than the
-    # opener the inputs' reads.
+    # opener the inputs' reads; a list is one FINAL read of a page of the namespace's key
+    # range with no JSON column; a cancel is two point reads, the claim and one insert.
     "knowledge.corrections.open": 400,
     "knowledge.corrections.get": 150,
+    "knowledge.corrections.list": 200,
+    "knowledge.corrections.cancel": 300,
+    "knowledge.corrections.checkpoint": 400,
+    "knowledge.corrections.close": 400,
     # A publish takes the claim on the namespace's suites, reads every suite's current
     # selection and this suite's cases, and inserts one row; a read is one aggregate over
     # the namespace's rows, and a get also checks its cases' origin runs in one read.
@@ -7270,9 +7289,12 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "named_batch": up to eight `names` read side by side, names that reach the same
     # definition the same way reading it once; four runs of 40 batches of a merged pull
     # request's changed `path:line` lines, with `include_lessons=false`, measured p50
-    # 750-925 ms, p99 1,307-1,534 ms. Batches of other names and `at_commit` batches take
-    # it unmeasured.
-    "code.edit_context": {"named_batch": 1600},
+    # 750-925 ms, p99 1,307-1,534 ms. Batches of other names and `at_commit` batches take it
+    # unmeasured. "diff_batch": a `diff`'s runs of changed lines, up to
+    # `code_edit_context_diff_names` (64), read eight at a time: priced as eight
+    # `named_batch` reads one after another, unmeasured. It prices the 64-name case, so a
+    # diff of nine to a few dozen names is priced loose.
+    "code.edit_context": {"diff_batch": 12800, "named_batch": 1600},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
     # `latency_budget_overrides` (`{"code.symbol": "2x"}`), which scales every shape.
@@ -7329,9 +7351,16 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.history": {"audited": 130},
     # "definition": the namespace's claim around the name check and the writes.
     "memory.promote": {"definition": 150},
+    # "citations": a page whose proposals cite documents, which adds one quote check of at
+    # most 50 stored tokens under the caller's token: the listing's 400 ms and the
+    # check's 300 ms.
+    "memory.proposals": {"citations": 700},
     "memory.restore": {"undo": 130, "webhook": 130},
     "memory.update": {"webhook": 220},
     "memory.update_by_id": {"webhook": 180},
+    # "mail": the request read its admins' mail limits and sent any email they allowed, a
+    # mail server's round trip. grants.invite's figure, not a measured p99.
+    "namespace.join": {"mail": 3000},
     "session.brief_save": {
         "model": 90000,
     },

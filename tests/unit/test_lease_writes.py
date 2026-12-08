@@ -10,6 +10,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core import lease_writes as writes
+from tests.unit.claims_fake import keys_one_by_one
+
+
+@pytest.fixture(autouse=True)
+def _keys_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The multi-key tests here stub `leases.take`; a one-key fence takes no wave."""
+    keys_one_by_one(monkeypatch)
 
 
 @pytest.mark.asyncio

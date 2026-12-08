@@ -19,6 +19,8 @@ TargetKind = Literal["memory", "document"]
 MaintainerAction = Literal["take", "release", "request_evidence", "resolve", "dismiss", "reopen"]
 
 FINAL_STATES: frozenset[str] = frozenset({"resolved", "dismissed"})
+# Every other state: a report in one of these still waits for an answer.
+OPEN_STATES: tuple[str, ...] = ("open", "taken", "needs_evidence")
 
 # Evidence a report may cite, by prefix: a knowledge gap, a reflection, a graded run.
 EVIDENCE_PREFIXES: tuple[str, ...] = ("gap", "reflection", "run")

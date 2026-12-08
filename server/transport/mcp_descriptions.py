@@ -353,15 +353,24 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "request — never as cleanup."
     ),
     "namespace.browse": (
-        "Discover public namespaces in the org; anyone can join "
-        "returned rows via namespace.join. Call on 'what's shared in "
-        "my org' / 'any team spaces I can join'. Private namespaces "
-        "are excluded; access to those requires grants.create."
+        "Discover the namespaces in the org a person can join or ask for: "
+        "public ones and repositories, each with the caller's standing. "
+        "Call on 'what's shared in my org' / 'any team spaces I can join', "
+        "then namespace.join a row. A private namespace other than a "
+        "repository is not listed: ask for it by name with namespace.join, "
+        "or have an admin add a person with grants.invite or a service account "
+        "with grants.create."
     ),
     "namespace.join": (
-        "Self-add as a viewer on a public namespace. Returns the grant "
-        "row. Refuses on private namespaces — for those, the user has "
-        "to be granted explicitly by an admin via grants.create."
+        "Self-join a namespace or ask its admins for a role, writer unless "
+        "role names another. Viewer on an "
+        "open namespace whose directory row is not restricted is granted at "
+        "once, and a join for more than the caller holds waits for an admin's "
+        "grants.approve. A closed namespace, one whose row is restricted where "
+        "the caller has no grant or request (unless a repository whose rule "
+        "resolves to approval), a collection and a repository writer join are "
+        "refused; to a closed or restricted namespace an admin adds a person "
+        "with grants.invite or a service account with grants.create."
     ),
     "namespace.leave": (
         "Drop the caller's grant on a namespace. Call when the user "
@@ -1177,7 +1186,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # ---- Knowledge: bulk + dedup ----
     "knowledge.list": (
         "Enumerate stored documents (source_uri + title), of the namespace or of several "
-        "(`namespaces`) as one list, each row naming its namespace. Use for inventory "
+        "(`namespaces`) as one list, each row naming its namespace, newest first by write "
+        'time, or by the document\'s date with `order: "recent"`. Use for inventory '
         "questions; for semantic recall use loom_search."
     ),
     "knowledge.source.live": (
@@ -2533,7 +2543,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "knowledge.list": (
         "Enumerate the namespace's documents (source_uri and title), or several "
-        "namespaces' (`namespaces`) as one list, for an inventory. For content search "
+        "namespaces' (`namespaces`) as one list, for an inventory, newest first by write "
+        'time, or by the document\'s date with `order: "recent"`. For content search '
         "them with knowledge.search."
     ),
     "knowledge.get": (

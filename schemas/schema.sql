@@ -480,6 +480,7 @@ CREATE TABLE IF NOT EXISTS loom.chunks
     `keys` Array(String) DEFAULT [],
     `embed_input_sha256` String DEFAULT '',
     `dated_at` DateTime MATERIALIZED if((parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') IS NULL) OR (parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') < toDateTime64('1970-01-01 00:00:00', 0, 'UTC')) OR (parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') >= toDateTime64('2100-01-01 00:00:00', 0, 'UTC')), ingested_at, toDateTime(parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC'))),
+    `doc_len` UInt32 MATERIALIZED length(splitByNonAlpha(context_lc)) + length(splitByNonAlpha(content_lc)),
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX content_text content_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
     INDEX context_text context_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
@@ -1864,11 +1865,22 @@ CREATE TABLE IF NOT EXISTS loom.entity_edge_rows
     `content_sha256` FixedString(64),
     `entity_a` LowCardinality(String),
     `entity_b` LowCardinality(String),
-    INDEX pair_skip (entity_a, entity_b) TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX pair_skip (entity_a, entity_b) TYPE bloom_filter(0.01) GRANULARITY 4,
+    PROJECTION by_fact
+    (
+        SELECT *
+        ORDER BY
+            org,
+            namespace,
+            entity_a,
+            entity_b,
+            memory_id,
+            content_sha256
+    )
 )
 ENGINE = ReplacingMergeTree
 ORDER BY (org, namespace, memory_id, user_id, content_sha256, entity_a, entity_b)
-SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.entity_edges
 CREATE TABLE IF NOT EXISTS loom.entity_edges
@@ -1948,11 +1960,23 @@ CREATE TABLE IF NOT EXISTS loom.entity_triple_rows
     `relation` LowCardinality(String),
     `object` LowCardinality(String),
     `inferred` Bool,
-    INDEX triple_skip (subject, relation, object) TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX triple_skip (subject, relation, object) TYPE bloom_filter(0.01) GRANULARITY 4,
+    PROJECTION by_fact
+    (
+        SELECT *
+        ORDER BY
+            org,
+            namespace,
+            subject,
+            relation,
+            object,
+            memory_id,
+            content_sha256
+    )
 )
 ENGINE = ReplacingMergeTree
 ORDER BY (org, namespace, memory_id, user_id, content_sha256, subject, relation, object, inferred)
-SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.entity_triples
 CREATE TABLE IF NOT EXISTS loom.entity_triples
@@ -3734,7 +3758,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `released_aliases` Array(String) DEFAULT [],
     `daily_user_cost_cap_usd` Float64 DEFAULT 0,
     `budget_alert_inbox` String DEFAULT '',
-    `curator_mode` LowCardinality(String) DEFAULT ''
+    `curator_mode` LowCardinality(String) DEFAULT '',
+    `reminder_inbox` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org

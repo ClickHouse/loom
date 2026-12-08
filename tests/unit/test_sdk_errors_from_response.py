@@ -134,6 +134,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "CURSOR_VERSION_UNKNOWN": ValidationError,
     "CURSOR_FILTERS_CHANGED": ValidationError,
     "CURSOR_NEEDS_ORDER_RECENT": ValidationError,
+    # the 422 a knowledge.list cursor of the other order is refused with
+    "CURSOR_ORDER_CHANGED": ValidationError,
     "AUTH_INSUFFICIENT": AuthInsufficient,
     "IDENTITY_INCOMPLETE": ValidationError,
     "RESOURCE_NOT_FOUND": NotFound,

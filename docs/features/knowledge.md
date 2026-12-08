@@ -124,35 +124,35 @@ document's date: its `source_modified_at`, or its write time when it has none.
 All operations are in the [knowledge group](../reference/operations.md#knowledge) of
 the operations reference.
 
-| Operation                    | Role   | Does                                                                                                           |
-| ---------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
-| `knowledge.add`              | writer | Store one document and its chunks.                                                                             |
-| `knowledge.bulk_add`         | writer | Store up to 500 documents in one call, each as `add` does; with `replace`, each replaces its document.         |
-| `knowledge.upsert`           | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                  |
-| `knowledge.search`           | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                     |
-| `knowledge.get`              | viewer | One document's full text and metadata by `source_uri`.                                                         |
-| `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, filterable by tag, date and URI prefix.                   |
-| `knowledge.outline`          | viewer | A document's table of contents, and optionally one section's assembled text.                                   |
-| `knowledge.synthesize`       | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                |
-| `knowledge.citations.check`  | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                          |
-| `knowledge.update_metadata`  | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context.                            |
-| `knowledge.delete`           | writer | Supersede a document and its chunks.                                                                           |
-| `knowledge.bulk_delete`      | writer | The same for up to 500 `source_uris`.                                                                          |
-| `knowledge.restore`          | writer | Undo a delete: the document's last version and its chunks are live again.                                      |
-| `knowledge.reads`            | viewer | How often agents opened each document over the last `days` (1–30).                                             |
-| `knowledge.inspect`          | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).                           |
-| `knowledge.dedup_list`       | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.                            |
-| `knowledge.dedup_resolve`    | admin  | Supersede one side of a duplicate pair.                                                                        |
-| `knowledge.ingest`           | writer | Extract an uploaded file and publish it as a document revision (a job).                                        |
-| `knowledge.ingest_status`    | viewer | A job's state, stage, coverage, warnings, failure and published revision.                                      |
-| `knowledge.ingest_cancel`    | writer | Stop a job before it publishes.                                                                                |
-| `knowledge.formats`          | viewer | The formats an ingest reads, the names that select each, and the upload's limits.                              |
-| `knowledge.gaps.list`        | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                |
-| `knowledge.reports.submit`   | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)). |
-| `knowledge.reports.get`      | viewer | One report, for its reporter or an admin.                                                                      |
-| `knowledge.reports.list`     | viewer | The report queue without anyone's words: every report for an admin, the caller's own for anyone else.          |
-| `knowledge.reports.update`   | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                       |
-| `knowledge.reports.evidence` | writer | The reporter adds evidence references to their own report.                                                     |
+| Operation                    | Role   | Does                                                                                                                   |
+| ---------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.add`              | writer | Store one document and its chunks.                                                                                     |
+| `knowledge.bulk_add`         | writer | Store up to 500 documents in one call, each as `add` does; with `replace`, each replaces its document.                 |
+| `knowledge.upsert`           | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                          |
+| `knowledge.search`           | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                             |
+| `knowledge.get`              | viewer | One document's full text and metadata by `source_uri`.                                                                 |
+| `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, by write time or by date, filterable by tag, date and URI prefix. |
+| `knowledge.outline`          | viewer | A document's table of contents, and optionally one section's assembled text.                                           |
+| `knowledge.synthesize`       | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                        |
+| `knowledge.citations.check`  | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                                  |
+| `knowledge.update_metadata`  | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context.                                    |
+| `knowledge.delete`           | writer | Supersede a document and its chunks.                                                                                   |
+| `knowledge.bulk_delete`      | writer | The same for up to 500 `source_uris`.                                                                                  |
+| `knowledge.restore`          | writer | Undo a delete: the document's last version and its chunks are live again.                                              |
+| `knowledge.reads`            | viewer | How often agents opened each document over the last `days` (1–30).                                                     |
+| `knowledge.inspect`          | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).                                   |
+| `knowledge.dedup_list`       | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.                                    |
+| `knowledge.dedup_resolve`    | admin  | Supersede one side of a duplicate pair.                                                                                |
+| `knowledge.ingest`           | writer | Extract an uploaded file and publish it as a document revision (a job).                                                |
+| `knowledge.ingest_status`    | viewer | A job's state, stage, coverage, warnings, failure and published revision.                                              |
+| `knowledge.ingest_cancel`    | writer | Stop a job before it publishes.                                                                                        |
+| `knowledge.formats`          | viewer | The formats an ingest reads, the names that select each, and the upload's limits.                                      |
+| `knowledge.gaps.list`        | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                        |
+| `knowledge.reports.submit`   | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)).         |
+| `knowledge.reports.get`      | viewer | One report, for its reporter or an admin.                                                                              |
+| `knowledge.reports.list`     | viewer | The report queue without anyone's words: every report for an admin, the caller's own for anyone else.                  |
+| `knowledge.reports.update`   | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                               |
+| `knowledge.reports.evidence` | writer | The reporter adds evidence references to their own report.                                                             |
 
 `knowledge.search` and `knowledge.reads` are hidden from MCP: neither is listed, and
 `loom_op` refuses them too. An agent reaches the knowledge plane through
@@ -1537,6 +1537,49 @@ loom call knowledge.search query="deploy window" tags:='["runbook","prod"]' \
 loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
 ```
 
+### Listing by date
+
+`knowledge.list` lists newest first by the time Loom wrote each document
+(`order: "ingested"`, the default). After an import every document was written in the
+same hour, so that order says nothing about them. `order: "recent"` lists newest first by
+the document's date, the `dated_at` that [`since` and `until`](#filtering-by-date)
+compare: the source's date, or the write time of a document without one. A namespace
+where no document has a source date lists the same in both orders.
+
+```bash
+loom call knowledge.list order=recent limit=50
+loom call knowledge.list order=recent limit=50 cursor=<next_cursor>
+```
+
+`loom call knowledge.list` is the command line's way to it. The Python client takes
+`knowledge.list(order="recent")`, the generated clients send the same field, and the
+dashboard's Library offers it as the sort **Newest at the source**.
+
+- **Ties.** Documents of one time are listed in descending order of namespace, then of
+  `source_uri`, in both orders.
+- **One row per address.** A list holds one row for each `(namespace, source_uri)`: the
+  table is read at the latest row of each address, and a
+  [mirrored source's](#who-reads-a-sources-copies) copy is listed under the address it is
+  served at, only where no stored document holds that address. The time, the namespace
+  and the address therefore name one row. `next_cursor` is that position at the page's
+  last row, and the next page is the same statement with one comparison of the three
+  against it, so a page that ends inside a run of equal dates continues inside the run.
+- **The cursor names its order.** Send `next_cursor` back with the same `order` and
+  namespaces. A cursor made under the other order is refused with 422
+  `CURSOR_ORDER_CHANGED`: start again without a cursor to change the order. A cursor
+  sent without `order` is read in the default order.
+- **Writes between pages.** Each page reads the list as it is then. A document written
+  again moves to the front of the `ingested` order, behind the pages already read. In the
+  `recent` order it keeps its place while its source date is the same; a document with no
+  source date is dated by its write time, so it moves to the front there too. A document
+  whose source date is moved earlier after a page served it is served again by a later
+  page, and one moved later before its page is read is not served by that walk.
+- **Cost.** Both orders are one statement over the namespaces' range of the table's sort
+  key, sorted by the order's time, and both select the same columns.
+
+A server that does not know `order` names it in the answer's `ignored_args` and lists by
+write time ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
 ### Ordering by date
 
 `order: "recent"` on `knowledge.search` answers "the latest documents that mention this
@@ -1848,6 +1891,25 @@ lists it under `failed`) instead of being replaced by the older text.
 **Collapse and narrowing.** Collapsing keeps the best window of a long section, leaving room for another section.
 `narrow_spans` returns one sentence pair instead of a whole section, for one extra batched embed call.
 
+**The lexical leg.** A chunk is a candidate when a word of the query is one of the
+chunk's words: its context and text, lower-cased and split at ASCII whitespace and
+punctuation. Digits and non-ASCII bytes stay inside a word, and so do `~` and control
+bytes: `head~1` is one word, which the query `head~1` finds and the query `head` does
+not. A search ordered by date (`order: "recent"`) matches through the text indexes
+instead, whose tokenizer also splits at `~` and at control bytes: there the query
+`head` finds that chunk and the query `head~1` does not. A query word is at least
+three bytes, and a chunk with no text is no candidate
+whatever its context. The candidates are ordered by BM25, then by distance to the
+query's vector, then by namespace, source, chunk index and version, so chunks of one
+score and one distance return in the same order on every search. Rows stored at one
+namespace, source, chunk index and version are one hit. Chunks whose counts
+of the query's words and whose length are equal score the same. When more of them
+share the score at the end of the page than twice the page holds, the leg returns the
+nearest of them as the vector leg's read finds them: the nearest by full vectors when
+that read's short list holds every chunk of that score, and the short list's nearest
+otherwise; among chunks at one distance there, which ones take the last places is not
+fixed ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
+
 A lexical leg needs corpus statistics; a namespace with none yet (or a failed read)
 degrades to the vector leg (and, in hybrid mode, the exact-key leg). `loom
 lexical-stats-rebuild --org O --namespace N` rebuilds them. A chunk with an empty
@@ -1996,6 +2058,35 @@ quote without it is. The comparison is made on the whole document, so a quote th
 crosses two chunks is found. A quote must be at least 12 characters in its compared form
 and at most 2,000 as sent.
 
+**Measured misses.** The table counts spans of whole words, 12 to 200 characters long,
+sampled from the chunks of made-up files of every format an ingest reads and each looked
+up in the document its chunk was cut from, and how many of them the check did not find:
+
+| Format     | Spans sampled | Spans missed |
+| ---------- | ------------- | ------------ |
+| `markdown` | 96            | 0            |
+| `html`     | 96            | 0            |
+| `text`     | 996           | 0            |
+| `sql`      | 456           | 0            |
+| `toml`     | 300           | 0            |
+| `csv`      | 1,272         | 0            |
+| `pdf`      | 504           | 0            |
+| `docx`     | 564           | 0            |
+| `pptx`     | 516           | 0            |
+| `xlsx`     | 732           | 0            |
+| `parquet`  | 732           | 0            |
+
+A Markdown, HTML, text, SQL, TOML or CSV file is counted on both write paths, as text
+sent to `knowledge.add` and as an ingested file; a PDF, DOCX, PPTX, XLSX or Parquet file
+is counted as an ingested file. From a checkout,
+`pytest tests/unit/test_citation_check_fixtures.py -q` asserts these counts, and with
+`-s` it prints them by format and write path.
+
+**What a verdict does.** The op stores nothing and changes nothing, and a record that
+acts on a verdict says so where it is described: the curator's
+[draft step](../architecture/curator.md#the-draft-step) writes a drafted answer only
+when each quote it rests on reads `found`.
+
 **`found` is not support.** It says the words are in the document. A runbook that reads
 "Never run the sweep while a backup is in progress" answers `found` for the quote "run
 the sweep while a backup is in progress", whatever claim the quote was attached to.
@@ -2102,6 +2193,34 @@ ORDER BY citations DESC
 After `loom rechunk` or a reindex, a citation that was checked before and kept with its
 text hash still reads `found`. One kept with a revision only reads `superseded`; check
 it again from the live document.
+
+### A proposal that keeps its citations
+
+A proposal written with `citations`
+([citing a document on a proposal](memory/writing.md#citing-a-document-on-a-proposal))
+is checked once when it is written, and its row keeps a reference in place of each cited
+document revision:
+
+```json
+{
+  "kind": "document",
+  "namespace": "handbook",
+  "key": "policies/returns.md",
+  "version": 3,
+  "sha256": "<text_sha256 of the compared text>",
+  "doc_sha256": "<content_sha256 of the document row>",
+  "recheck": ["<the token of each quote that was found>"],
+  "missed": 1
+}
+```
+
+`namespace` is the resolved name, never `@me`. `sha256` and `doc_sha256` are empty when
+no quote of the revision was found, and `missed` counts the quotes that were not. The
+reference holds no quoted text and no count of verdicts. `memory.proposals` and an
+acceptance through `memory.proposal_decide` send the kept tokens through this check
+again, as `recheck` with `ref.sha256`, under the token of the caller who reads the
+proposal: every count a reader is served is a fresh check for that reader, held to the
+bounds above.
 
 ## Inspecting a namespace's documents
 
@@ -2975,9 +3094,10 @@ report with the acts its state allows. An admin takes or releases it, asks its r
 for evidence, dismisses or reopens it, each of the three with a reason, and links a
 related report by its id; a link is added to the report's links and merges nothing. The
 person who filed a report that waits for evidence adds a run's id as evidence, which
-sends the report back to the admin who took it, or to the queue. Resolving a report, with
-the revision that fixed its target or with a reference, is done through the API, the SDKs
-or `loom call`.
+sends the report back to the admin who took it, or to the queue. An admin resolves a
+report from the same dialog: for a report about a memory or a document the dashboard
+reads the item and sends the revision readers are served now, and for a report with no
+target it takes the memory or document that now holds the knowledge.
 
 ```bash
 curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LOOM_API_KEY" \
@@ -3013,17 +3133,25 @@ reports, facts or documents records the investigation as a
 - **Search reads only the live embedding model's vectors.** After changing
   `LOOM_EMBEDDING_MODEL`, documents are invisible to vector search until re-embedded
   (`loom rechunk --apply` re-chunks and re-embeds them).
-- **A cold namespace has no lexical leg** until its statistics exist; results are
-  vector-only in the meantime.
+- **A namespace with no chunk has no lexical leg**; its results are vector-only. The
+  leg appears at the first search after the first upload. The statistics it ranks with
+  (a namespace's chunk count and mean chunk length, and each term's document frequency)
+  are cached in each server process for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds, so
+  while a namespace is changing each of those numbers can be that old
+  ([lexical statistics](../architecture/clickhouse.md#text-indexes-and-lexical-search)).
 - **Search time grows with the namespace.** The vector leg scans every live chunk of the
-  namespaces a search reads, and the lexical leg ranks every chunk a query word matches.
+  namespaces a search reads, and the lexical leg splits the context and text of every
+  live chunk of them into words to rank them. That ranking reads no vector and no
+  stored text: both are read at the keys of the page's rows
+  ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
   A search inside the sources named by `uri_prefix` scans only their chunks in the
   vector leg. In a synthetic run on an 8-core host, one namespace of 300,000 chunks did
   not sustain lexical or hybrid search at one search a second
   ([documents at scale](../benchmarks/results.md#documents-at-scale)). The run names two
-  causes beside the size: the ranked lexical statement reads the text and the full
-  vector of every chunk a query word matches, and under load searches are refused by the
-  session-protection check each one runs, not by the vector statement.
+  causes beside the size. The lexical statement it measured read the text and the full
+  vector of every chunk a query word matched, which the ranking does not read. Under
+  load its searches were refused by the session-protection check each one runs, not by
+  the vector statement.
 - **`bulk_add` supersedes under the ClickHouse authority only with `replace`.** Without
   the flag it behaves like `add` per document, and an `add` again at a source keeps its
   earlier text searchable beside the new one; send `replace: true` to

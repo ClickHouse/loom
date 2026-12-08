@@ -371,6 +371,18 @@ both build on the same version; the second is told to retry (503). Each version 
 inserted synchronously and every read, the queue included, uses
 `select_sequential_consistency`, so the next read on any replica sees it.
 
+Server code outside the report ops that needs a namespace's open reports reads them
+through two functions of `server/knowledge/app/report_counts.py` and issues no statement
+of its own. Erasure is the one other reader and writer of the table (below).
+`open_report_counts` answers a namespace's open reports by kind and when the oldest was
+filed, in one statement. `reported_targets` answers the memory rows and documents with an
+open `incorrect` or `outdated` report, most reported first, up to a cap, and says when
+more exist. Open is `open`, `taken` or `needs_evidence` (`OPEN_STATES` in
+`server/knowledge/domain/reports.py`). Both read with `FINAL` and sequential consistency,
+answer no word of a report and no address of a mirrored copy, and raise when the read
+fails. Each reads the namespace's range of the sort key, closed reports included, so its
+cost follows the reports the namespace holds, not the reports that are open.
+
 A resolution is four columns, written together by a resolve and cleared together by a
 reopen. `resolution_revision` holds the target's corrected revision for a report about a
 target, and the revision the server read at the reference for a report with no target.
@@ -512,6 +524,10 @@ banner says when the item changed after the report was filed, and another when i
 deleted or the caller cannot read it. A resolved report with no target shows what it was
 resolved with: the memory, shared memory or document the reference names, a memory row's
 agent, and the revision the server read there, a memory's as the time it was written.
+The reference's key opens the item: a `memory` reference the row under its agent and no
+user or session, a `document` reference the document in the Library. No op serves a
+shared copy by its key, so a `shared` reference opens the memory at the key under any
+agent, which its tooltip says.
 Where the server left out the reporter's words and
 the maintainer's reason, the dialog says why: the item cannot be read, or the document
 changed since the report was filed. A memory opens in the memory drawer under the
@@ -529,6 +545,7 @@ one open form:
 | Take                  | `open` or `needs_evidence`                                   | `knowledge.reports.update` with `action: "take"`                  |
 | Release               | `taken`                                                      | `action: "release"`                                               |
 | Ask for evidence      | `open`, `taken` or `needs_evidence`                          | `action: "request_evidence"` and the `reason` typed               |
+| Resolve               | `open`, `taken` or `needs_evidence`                          | `action: "resolve"` with the revision read, or a reference        |
 | Dismiss               | `open`, `taken` or `needs_evidence`                          | `action: "dismiss"` and the `reason` typed                        |
 | Reopen                | `resolved` or `dismissed`                                    | `action: "reopen"` and the `reason` typed                         |
 | Link a related report | any state                                                    | `related` with the one id typed and no `action`                   |
@@ -537,7 +554,7 @@ one open form:
 The server holds every rule: the dialog leaves out a button the state would refuse and
 decides nothing else. Take is not offered on a taken report, where it would write a
 version that changes nothing for its assignee: taking a report another admin holds is
-Release, then Take. The six maintainer controls take the role of
+Release, then Take. The seven maintainer controls take the role of
 `knowledge.reports.update`; for a caller below admin they stay in view, unavailable, with
 the role they need. Add evidence shows only for a report the server says the caller filed,
 and compares no name: in front of a replica one release behind, which does not answer
@@ -585,6 +602,46 @@ An answer that arrives after the dialog was closed, or after another report was 
 it, shows nothing: no toast and no refusal. After a write that was made the tab still
 reads its list again.
 
-Resolving a report is not in the dialog: it is done through the API, the SDKs and
-`loom call`, as every act above can be
+Resolve opens a second dialog over the report, in the form the report's target chooses.
+For a report about a memory or a document it reads the item once, as the caller: a memory
+with `memory.get` under the identity tuple the report serves (`target_agent`,
+`target_user_id`, `target_session_id`), a document with `knowledge.get` at its address.
+It shows the reported revision beside the one readers are served now and sends the served
+one as `resolution_revision`, a memory's as the `version_text` the read answered and a
+document's as its revision number, so nobody types a revision. The read is the caller's
+own: it is recorded as any read of the item is, a memory of sensitivity `high` writes its
+sensitive-read audit row, and the dialog shows no content of the item. The dialog sends
+nothing, and says why, when the read fails, answers no row, answers a row under another
+identity tuple (`memory.get` may answer the same user's row under another agent) or
+carries no exact revision; a failed read has a Retry. It compares the served revision
+with the reported one as text, for equality only, and sends nothing for an item that has
+not changed. Whether a revision is newer, served and accepted stays the server's rule.
+
+For a report with no target the dialog asks what now holds the knowledge: a memory, by
+its key and its agent, or a document, by its address. A memory with no agent is sent as
+`resolution_kind: "shared"`, one with an agent as `memory` with `resolution_agent`, and a
+document as `document`. The key is sent trimmed, an empty one is said under its field and
+not sent, and no `resolution_revision` is sent. The dialog reads nothing first, so it
+confirms no key: the server reads the item.
+
+Resolve is unavailable, with the reason as its description, on a report whose item the
+caller cannot read (`target_readable` is `false`, one answer for a deleted item and for
+one the caller may not read) and on a memory report served without `target_agent`, which
+is what a replica one release behind answers.
+
+A refused resolve is one alert in the resolve dialog, which stays open with what was
+typed. A 422 whose `reason` the dashboard has words for shows those words, from the one
+map every surface that sends a resolve reads (`frontend/src/lib/reportReasons.ts`); a
+test fails when the server declares a code the map does not list. Any other refusal shows
+the server's message. After `not_served_revision` the dialog reads the item again and
+sends nothing. A reference refused with `revision_missing` can only come from a replica
+one release behind, which drops the reference's fields, so the dialog says the deployment
+is being upgraded. 503 `OVERLOADED` and 409 `ERASURE_RUNNING` show the server's words and
+keep the fields. After 409 `PRECONDITION_FAILED` the report is read again: while it still
+offers Resolve the resolve dialog stays and its next press names the new version, and
+otherwise it closes and the line stands under the report's controls. A 404 closes the
+resolve dialog, and the report's read shows the notice. After a resolve the resolve
+dialog closes, a toast says "Resolved", and the report and the list are read again.
+
+Every act above can also be done through the API, the SDKs and `loom call`
 ([work the report queue](../guides/without-the-dashboard.md#work-the-report-queue)).

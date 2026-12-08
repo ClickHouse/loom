@@ -55,6 +55,9 @@ export async function listKnowledge(
     uriPrefix?: string[];
     /** Also the documents of these namespaces, each read-checked. */
     namespaces?: string[];
+    /** Newest first by upload (`ingested`, the default) or by the document's date at its
+     *  source (`recent`); a cursor continues only in the order it was made in. */
+    order?: "ingested" | "recent";
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
   const body: Record<string, unknown> = {
@@ -67,6 +70,8 @@ export async function listKnowledge(
     include_superseded: opts.include_superseded || false,
     limit: opts.limit || 100,
     ...(opts.uriPrefix?.length ? { uri_prefix: opts.uriPrefix } : {}),
+    // The default order is sent as no key: the request a build without `order` reads.
+    ...(opts.order === "recent" ? { order: opts.order } : {}),
     // The fields the caller reads; unset, every field.
     ...(opts.fields ? { fields: opts.fields } : {}),
   };

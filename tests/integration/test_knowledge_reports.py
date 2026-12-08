@@ -494,6 +494,22 @@ async def test_a_report_is_resolved_only_after_its_correction_is_promoted(
     assert (row["state"], row["resolution_revision"]) == ("resolved", head)
 
 
+def _record_versions(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Each report version whose insert returns from now on, including one whose resolve
+    then answers 503. An insert that raises is not recorded, though ClickHouse may have
+    stored it before the reply was lost; a test then fails with one resolve stored. Not a
+    row count: merges fold a report's versions into one."""
+    stored: list[dict[str, Any]] = []
+    insert = reports_store.insert_version
+
+    async def recorded(row: dict[str, Any]) -> None:
+        await insert(row)
+        stored.append(row)
+
+    monkeypatch.setattr(reports_store, "insert_version", recorded)
+    return stored
+
+
 async def test_concurrent_resolves_during_revisions_store_one_served_revision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -509,6 +525,7 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
     upd = {"org": org, "namespace": NS, "report_id": report_id, "action": "resolve"}
     written: set[str] = set()
     lost: list[str] = []
+    stored = _record_versions(monkeypatch)
 
     async def write() -> None:
         try:
@@ -532,7 +549,9 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
             lost.append(e.extra.get("reason", "closed"))
             return 0
         except LoomServerError as e:
-            assert e.status_code == 503, e  # the report's claim stayed held
+            # Busy, ClickHouse failed, or the claim's time ran out; one whose time ran out
+            # after its insert returned stored its version.
+            assert e.status_code == 503, e
             lost.append("busy")
             return 0
         return 1
@@ -540,22 +559,18 @@ async def test_concurrent_resolves_during_revisions_store_one_served_revision(
     won = 0
     for _ in range(20):
         tasks = [*(write() for _ in range(16)), *(resolve() for _ in range(16))]
-        results = await asyncio.gather(*tasks)
-        won += sum(n or 0 for n in results)
-        if won:
+        won += sum(n or 0 for n in await asyncio.gather(*tasks))
+        if stored:
             break
-    assert won == 1
+    # A second success that wrote nothing leaves no entry in `stored`; only this catches it.
+    # The stored resolve can answer 503, so `won` can be 0.
+    assert won <= 1
     assert set(lost) <= {"not_newer", "not_served_revision", "closed", "busy"}
     row = await reports_store.latest(org, NS, report_id)
     assert row is not None
     assert (row["state"], row["version"]) == ("resolved", 2)
     assert row["resolution_revision"] in written
-    stored = await get_client().query_one(
-        "SELECT count() AS n FROM loom.knowledge_reports"
-        " WHERE org = {org:String} AND report_id = {id:String}",
-        {"org": org, "id": report_id},
-    )
-    assert stored is not None and stored["n"] == 2
+    assert [v["resolution_revision"] for v in stored] == [row["resolution_revision"]]
 
 
 async def _missing_report(org: str, problem: str) -> dict[str, str]:
@@ -721,6 +736,7 @@ async def test_concurrent_references_store_one_whole_reference(
         key = {"org": org, "namespace": NS, "agent": agent, "memory_key": memory_key}
         await handle_memory_set(MemorySetInput(**key, value=f"{uuid.uuid4().hex} is its code."))
     lost: list[str] = []
+    stored = _record_versions(monkeypatch)
 
     async def resolve(memory_key: str, agent: str) -> int:
         try:
@@ -738,16 +754,23 @@ async def test_concurrent_references_store_one_whole_reference(
             lost.append(e.extra.get("reason", "closed"))
             return 0
         except LoomServerError as e:
-            assert e.status_code == 503, e  # the report's claim stayed held
+            # Busy, ClickHouse failed, or the claim's time ran out; one whose time ran out
+            # after its insert returned stored its version.
+            assert e.status_code == 503, e
             lost.append("busy")
             return 0
         return 1
 
     won = sum(await asyncio.gather(*(resolve(k, a) for k, a in facts)))
-    assert won == 1 and len(lost) == 15 and set(lost) <= {"closed", "busy"}
+    # A second success that wrote nothing leaves no entry in `stored`; only this catches it.
+    # The stored resolve can answer 503, so `won` can be 0.
+    assert won <= 1 and set(lost) <= {"closed", "busy"}
     row = await reports_store.latest(org, NS, upd["report_id"])
     assert row is not None
     assert (row["state"], row["version"], row["resolution_kind"]) == ("resolved", 2, "memory")
+    assert [[v[c] for c in reports_app._RESOLUTION] for v in stored] == [
+        [row[c] for c in reports_app._RESOLUTION]
+    ]
     # Kind, key, agent and revision are one caller's: the revision is a version of the
     # row at the stored key and agent, and of no other fact. A later write to a similar
     # fact can give a row a new version, so the history is asked, not the head.
