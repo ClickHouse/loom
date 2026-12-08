@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 import time
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from fastapi import HTTPException
@@ -37,6 +37,7 @@ from server.core.repo_base import query_all_sliced
 from server.identity.app.reviewers import NotAReviewer, independent, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.knowledge.app import suite_checks
+from server.knowledge.domain import citation_pointer
 from server.memory.app import webhooks
 from server.memory.domain import proposal_triage as triage
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
@@ -163,6 +164,8 @@ class DecideResult:
     reason: str = ""  # why nothing changed
     code: str = ""  # the name of `reason` (`proposal_triage`), '' when decided
     memory_id: str = ""  # the row decided or judged ('' when none)
+    # The references an accepted row keeps to the documents it cites, as stored.
+    references: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _undecided(
@@ -259,7 +262,13 @@ async def decide(
         to_write.append(_decided_version(row, decision, actor, reason))
         decided.append(row)
         out.append(
-            DecideResult(key, True, str(to_write[-1]["status"]), memory_id=str(row.memory_id))
+            DecideResult(
+                key,
+                True,
+                str(to_write[-1]["status"]),
+                memory_id=str(row.memory_id),
+                references=_references(row, decision),
+            )
         )
     to_write, decided = await _write_unrefused(to_write, decided, decision, out, ch=ch)
     if not to_write:
@@ -277,6 +286,16 @@ async def decide(
     if decision == "accept":
         await _surface_conflicts(org, decided)
     return out
+
+
+def _references(row: Any, decision: Decision) -> list[dict[str, Any]]:
+    """The references the accepted `row` keeps to the documents it cites; none for a
+    rejection, whose row is never served."""
+    if decision != "accept":
+        return []
+    return citation_pointer.parse(
+        str(getattr(row, "grounding", "") or ""), getattr(row, "evidence", ""), str(row.namespace)
+    )
 
 
 async def _write_unrefused(

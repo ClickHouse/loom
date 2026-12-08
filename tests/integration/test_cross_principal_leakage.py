@@ -356,6 +356,9 @@ class _Seed:
         # The knowledge canary's address and text, which a citation names and quotes.
         self.document_uri = ""
         self.document_text = ""
+        # A proposal in namespace A that cites a document whose address holds a nonce.
+        self.cited_uri = ""
+        self.cited_key = ""
 
     def leaked(self, text: str) -> list[str]:
         """Nonces present anywhere in a response body EXCEPT in fields that
@@ -984,8 +987,54 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
     assert r.status_code == 200, r.text
     _seed_task_and_agent_planes(control_plane_url, tok_a, s)
     _seed_suite(control_plane_url, tok_a, s)
+    _seed_cited_proposal(control_plane_url, tok_a, s)
     _SEED_CACHE[control_plane_url] = s
     return s
+
+
+def _past_own_pace(base: str, token: str, op: str, payload: dict[str, Any]) -> httpx.Response:
+    """`_post`; a 429 is the caller's own pace on the namespace's bucket, so it waits the
+    time the refusal names and sends again, twenty sends in all."""
+    for _ in range(19):
+        r = _post(base, token, op, payload)
+        if r.status_code != 429:
+            return r
+        time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+    return _post(base, token, op, payload)
+
+
+_CITED_QUOTE = "every canary of the handbook stays under lock"
+
+
+def _seed_cited_proposal(base: str, tok_a: str, s: _Seed) -> None:
+    """A document of namespace A whose address holds a nonce, and a proposal in A that
+    cites it. `memory.proposals` names a cited document to a caller whose own check
+    reads it, so the walk's listing of A as another principal must hold no nonce."""
+    n = _canary()
+    s.nonces.append(n)
+    s.cited_uri, s.cited_key = f"canary://handbook-{n}", f"canary_cited_{uuid.uuid4().hex[:4]}"
+    here = {"org": s.org, "namespace": s.ns_a}
+    added = _past_own_pace(
+        base,
+        tok_a,
+        "knowledge.add",
+        {**here, "source_uri": s.cited_uri, "content": f"Rule: {_CITED_QUOTE}.", "title": "rules"},
+    )
+    assert added.status_code == 200, added.text
+    wrote = _past_own_pace(
+        base,
+        tok_a,
+        "memory.set",
+        {
+            **here,
+            "agent": "a",
+            "memory_key": s.cited_key,
+            "value": "The handbook keeps its canaries locked away",
+            "proposed": True,
+            "citations": [{"ref": {"key": s.cited_uri, "version": 1}, "quote": _CITED_QUOTE}],
+        },
+    )
+    assert wrote.status_code == 200 and wrote.json()["status"] == "proposed", wrote.text
 
 
 def _seed_suite(base: str, tok_a: str, s: _Seed) -> None:
@@ -1916,6 +1965,7 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
                         "reason": "no memory holds this key",
                         "code": "not_found",
                         "memory_id": "",
+                        "citation_check": None,
                     }
                 ],
             }
@@ -1937,6 +1987,137 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
         description="the rejected proposal to leave the list",
     )
     assert _pending() == []
+
+
+def test_positive_control_tenant_a_reads_its_cited_document(
+    control_plane_url, seed, tokens
+) -> None:
+    """Tenant A's own listing names the document its proposal cites, so the walk's
+    listing of namespace A as another principal is not vacuous."""
+
+    def _cited() -> dict[str, Any] | None:
+        r = _past_own_pace(
+            control_plane_url,
+            tokens["a_writer"],
+            "memory.proposals",
+            {"org": seed.org, "namespace": seed.ns_a, "memory_keys": [seed.cited_key]},
+        )
+        assert r.status_code == 200, r.text
+        listed = r.json()["proposals"]
+        return listed[0]["citation_check"] if listed else None
+
+    # The list reads ClickHouse: the proposal is listed once its write is published.
+    check = wait_until(_cited, max_wait=15, description="the citing proposal to be listed")
+    assert check["verdict_counts"] == {"found": 1, "not_in_cited_revision": 0, "unchecked": 0}
+    assert [d["key"] for d in check["documents"]] == [seed.cited_uri]
+    assert seed.leaked(json.dumps(check)), "A is not served its own cited document"
+    for who in ("b_writer", "b_viewer", "other_org"):
+        r = _past_own_pace(
+            control_plane_url,
+            tokens[who],
+            "memory.proposals",
+            {"org": seed.org, "namespace": seed.ns_a, "memory_keys": [seed.cited_key]},
+        )
+        assert r.status_code in (403, 404), f"{who}: {r.status_code} {r.text[:300]}"
+        assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
+
+
+def test_a_reviewer_is_told_nothing_of_a_cited_document_they_cannot_read(
+    control_plane_url, mint_test_token
+) -> None:
+    """A proposal in one user's scope of namespace P cites two documents of namespace V,
+    which its writer reads and P's reviewers do not; one of the two is then deleted.
+    The citations are checked under each reader's own token: the writer is named the
+    document that is there, and a reviewer of P is answered `unreadable` for both, with
+    no address, revision or hash and nothing that tells the two apart, in the listing
+    and at the decision."""
+    org, n = unique_org("leak-cited"), _canary()
+    ns_p, ns_v = f"proposals-{uuid.uuid4().hex[:6]}", f"vault-{n}"
+    erin = mint_test_token(org=org, namespaces=[ns_p, ns_v], roles=["writer"], subject="erin")
+    human = {"roles": ["admin"], "is_service_account": False}
+    reviewer = mint_test_token(org=org, namespaces=[ns_p], subject="rev", **human)
+    viewer = mint_test_token(org=org, namespaces=[ns_p], roles=["viewer"], subject="vi")
+    quote = "the vault keeps the rotation phrase under two locks"
+    uris = {key: f"vault/{n}-{key}.md" for key in ("cites_kept", "cites_gone")}
+    hashes = {}
+    for key, uri in uris.items():
+        doc = {"source_uri": uri, "content": f"Policy of {n}: {quote}.", "title": "policy"}
+        added = _past_own_pace(
+            control_plane_url, erin, "knowledge.add", {"org": org, "namespace": ns_v, **doc}
+        )
+        assert added.status_code == 200, added.text
+        wrote = _past_own_pace(
+            control_plane_url,
+            erin,
+            "memory.set",
+            {
+                "org": org,
+                "namespace": ns_p,
+                "agent": "a",
+                "user_id": "erin",
+                "memory_key": key,
+                "value": f"Fact {uuid.uuid4().hex} about {uuid.uuid4().hex} and {uuid.uuid4().hex}",
+                "proposed": True,
+                "citations": [
+                    {"ref": {"namespace": ns_v, "key": uri, "version": 1}, "quote": quote}
+                ],
+            },
+        )
+        assert wrote.status_code == 200 and wrote.json()["status"] == "proposed", wrote.text
+        hashes[key] = wrote.json()["content_sha256"]
+    gone = {"org": org, "namespace": ns_v, "source_uri": uris["cites_gone"]}
+    deleted = _past_own_pace(control_plane_url, erin, "knowledge.delete", gone)
+    assert deleted.status_code == 200, deleted.text
+
+    def _listed(token: str) -> httpx.Response:
+        r = _past_own_pace(
+            control_plane_url, token, "memory.proposals", {"org": org, "namespace": ns_p}
+        )
+        assert r.status_code == 200, r.text
+        return r
+
+    def _checks(r: httpx.Response) -> dict[str, Any]:
+        return {p["memory_key"]: p["citation_check"] for p in r.json()["proposals"]}
+
+    # Positive control: the writer, who reads V, is named the document that is there.
+    own = wait_until(
+        lambda: _checks(_listed(erin)) if len(_listed(erin).json()["proposals"]) == 2 else None,
+        max_wait=15,
+        description="both proposals to be listed",
+    )
+    assert own["cites_kept"]["verdict_counts"]["found"] == 1
+    assert [d["key"] for d in own["cites_kept"]["documents"]] == [uris["cites_kept"]]
+    assert own["cites_gone"]["reason_counts"] == {"missing": 1}
+
+    unread = {
+        "checked": True,
+        "reason": "",
+        "verdict_counts": {"found": 0, "not_in_cited_revision": 0, "unchecked": 1},
+        "reason_counts": {"unreadable": 1},
+        "note": own["cites_kept"]["note"],
+        "documents": [],
+    }
+    for who, token in (("reviewer", reviewer), ("viewer", viewer)):
+        r = _listed(token)
+        assert _checks(r) == {"cites_kept": unread, "cites_gone": unread}, who
+        assert n not in r.text, f"{who}: the listing names the cited namespace or document"
+
+    # The decision checks again, under the reviewer's token: the same answer.
+    decided = _past_own_pace(
+        control_plane_url,
+        reviewer,
+        "memory.proposal_decide",
+        {
+            "org": org,
+            "namespace": ns_p,
+            "memory_keys": list(uris),
+            "decision": "accept",
+            "approved_sha256": hashes,
+        },
+    )
+    assert decided.status_code == 200 and decided.json()["decided"] == 2, decided.text
+    assert [r["citation_check"] for r in decided.json()["results"]] == [unread, unread]
+    assert n not in decided.text
 
 
 def test_positive_control_tenant_a_reads_its_canaries_in_the_four_planes(

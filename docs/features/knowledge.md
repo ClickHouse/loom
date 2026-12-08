@@ -2146,6 +2146,34 @@ After `loom rechunk` or a reindex, a citation that was checked before and kept w
 text hash still reads `found`. One kept with a revision only reads `superseded`; check
 it again from the live document.
 
+### A proposal that keeps its citations
+
+A proposal written with `citations`
+([citing a document on a proposal](memory/writing.md#citing-a-document-on-a-proposal))
+is checked once when it is written, and its row keeps a reference in place of each cited
+document revision:
+
+```json
+{
+  "kind": "document",
+  "namespace": "handbook",
+  "key": "policies/returns.md",
+  "version": 3,
+  "sha256": "<text_sha256 of the compared text>",
+  "doc_sha256": "<content_sha256 of the document row>",
+  "recheck": ["<the token of each quote that was found>"],
+  "missed": 1
+}
+```
+
+`namespace` is the resolved name, never `@me`. `sha256` and `doc_sha256` are empty when
+no quote of the revision was found, and `missed` counts the quotes that were not. The
+reference holds no quoted text and no count of verdicts. `memory.proposals` and an
+acceptance through `memory.proposal_decide` send the kept tokens through this check
+again, as `recheck` with `ref.sha256`, under the token of the caller who reads the
+proposal: every count a reader is served is a fresh check for that reader, held to the
+bounds above.
+
 ## Inspecting a namespace's documents
 
 `knowledge.inspect` (viewer) reports what a namespace's documents are, which of their

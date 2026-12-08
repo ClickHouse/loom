@@ -23,6 +23,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.domain import lock
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of
+from server.memory.domain.grounding import CITED
 from server.memory.store.rows import next_version, version_over
 
 if TYPE_CHECKING:
@@ -81,14 +82,19 @@ def copied_memory_row(
 ) -> dict[str, Any]:
     """The loom.memory row memory.copy_to / memory.cross_promote write: every persisted
     column through the builder, so a copy keeps the source's `sensitivity`, validity
-    anchors, grounding and attestation. `proposed` stores the copy as a proposal, which
+    anchors, grounding and attestation; a copy into another namespace drops the
+    references of a `cited` source with its grade. `proposed` stores the copy as a proposal, which
     is served only once a review accepts it. `origin` is stored as the copy's
     `source_trace`; without it the source's trace is carried, less a marker only the
     server writes (`copied_trace`)."""
     from server.memory.store import build_memory_version_row, uuid_or_none
 
     stamp = now or naive_utc_now()
-    review = {"status": "proposed", "requires_review": 1} if proposed else {}
+    review: dict[str, Any] = {"status": "proposed", "requires_review": 1} if proposed else {}
+    if getattr(src, "grounding", "") == CITED and namespace != src.namespace:
+        # The references name documents of the source's namespace, which the readers of
+        # another namespace may not read: that copy keeps neither them nor the grade.
+        review.update(grounding="", evidence="")
     trace = copied_trace(getattr(src, "source_trace", "")) if origin is None else origin
     return build_memory_version_row(
         src,

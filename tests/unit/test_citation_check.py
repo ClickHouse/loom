@@ -594,6 +594,80 @@ async def test_a_found_answer_checks_again_without_the_quote(
     assert await _check(again, other) == [FOUND, NOT_FOUND]
 
 
+async def test_the_document_hash_is_not_a_wire_field(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the `content_sha256` of the compared row, which a caller inside the
+    server keeps beside a reference, is served by the op, or is set on an answer that
+    is not `found`."""
+    docs.put("doc")
+    docs.texts[(NS, "doc")]["content_sha256"] = "d" * 64
+    docs.install(monkeypatch)
+    out = await app.check_citations(
+        ORG, NS, _input(_cite(), _cite(quote="keeps every locked row. It drops")).citations
+    )
+    found, altered = out.citations
+    assert (found.verdict, found._doc_sha256) == ("found", "d" * 64)
+    assert (altered.verdict, altered._doc_sha256) == ("not_in_cited_revision", "")
+    assert found.model_dump() == FOUND | {"reason": ""}
+    assert "d" * 64 not in out.model_dump_json()
+    assert set(CitationAnswer.model_json_schema()["properties"]) == {
+        "verdict",
+        "reason",
+        "recheck",
+        "text_sha256",
+    }
+    # A body cannot set it: the answer model reads no private attribute from input.
+    assert CitationAnswer.model_validate({"verdict": "found", "_doc_sha256": "x"})._doc_sha256 == ""
+
+
+async def test_a_kept_reference_is_checked_again_for_the_reader(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the references `cite` answers cannot be checked again by
+    `recheck_pointers`, when either call checks more than once, or when the second
+    answers for a document its caller cannot read."""
+    docs.put("doc")
+    docs.texts[(NS, "doc")]["content_sha256"] = "d" * 64
+    ch = docs.install(monkeypatch)
+    asked = _input(_cite(), _cite(quote="keeps every locked row. It drops"), _cite(key="gone"))
+    references = await app.cite(ORG, NS, asked.citations)
+    assert references == [
+        {
+            "kind": "document",
+            "namespace": NS,
+            "key": "doc",
+            "version": 1,
+            "sha256": TEXT_SHA,
+            "doc_sha256": "d" * 64,
+            "recheck": [TOKEN],
+            "missed": 1,
+        },
+        {
+            "kind": "document",
+            "namespace": NS,
+            "key": "gone",
+            "version": 1,
+            "sha256": "",
+            "doc_sha256": "",
+            "recheck": [],
+            "missed": 1,
+        },
+    ]
+    assert len(ch.statements(HEADS_SQL)) == len(ch.statements(TEXT_SQL)) == 1
+
+    [again] = await app.recheck_pointers(ORG, "elsewhere", references)
+    assert again.model_dump(exclude_defaults=True) == FOUND
+    assert len(ch.statements(HEADS_SQL)) == len(ch.statements(TEXT_SQL)) == 2
+    # No token, no check.
+    assert await app.recheck_pointers(ORG, NS, references[1:]) == []
+    assert len(ch.statements(HEADS_SQL)) == 2
+    # Under a reader the gate refuses, the same reference answers as an absent one.
+    _refuse(monkeypatch, NS)
+    [refused] = await app.recheck_pointers(ORG, NS, references)
+    assert refused.model_dump(exclude_defaults=True) == _unchecked("unreadable")
+
+
 async def test_input_only_reasons_issue_no_statement(monkeypatch: pytest.MonkeyPatch) -> None:
     """What the input alone decides is answered before any read and any gate."""
     ch = RecordingCH().install(monkeypatch)

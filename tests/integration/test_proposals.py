@@ -129,6 +129,8 @@ async def test_a_decision_with_the_hash_its_read_served_decides_every_kind_of_va
                     "reason": "",
                     "code": "",
                     "memory_id": ids[key],
+                    # No proposal here cites a document.
+                    "citation_check": None,
                 }
                 for key in _VALUES
             ],
@@ -324,6 +326,8 @@ async def test_a_profile_proposal_is_accepted_from_its_review(control_plane_url:
                 "reason": "",
                 "code": "",
                 "memory_id": wrote["memory_id"],
+                # The proposal cites no document.
+                "citation_check": None,
             }
         ]
 
