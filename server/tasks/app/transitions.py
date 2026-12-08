@@ -98,7 +98,7 @@ async def handle_task_create(input: TaskCreateInput) -> TaskCreateOutput:
         )
     if input.parent_task_id and not repo.is_uuid(input.parent_task_id):
         raise _invalid("parent_task_id is not a task id")
-    async with _one_create_per_key(input, subject):
+    async with _one_create_per_key(input.org, input.inbox, subject, input.idempotency_key):
         if input.idempotency_key:
             prior = await repo.fetch_task_by_idempotency_key(
                 input.org, input.inbox, subject, input.idempotency_key
@@ -118,12 +118,16 @@ async def _prior_task(prior: TaskRow, *, backfill: bool = True) -> TaskCreateOut
     return TaskCreateOutput(task=_payload(prior), created=False, seq=int(prior["version"]))
 
 
-async def _backfill_created_event(prior: TaskRow) -> None:
-    """Log the created event a cut-off create left out; a late first create's event
-    shares its dedup token, and readers keep only the first."""
+async def _backfill_created_event(
+    prior: TaskRow, *, patch: dict[str, Any] | None = None, source_class: str = ""
+) -> bool:
+    """Log the created event a cut-off create left out, and say whether one was logged;
+    a late first create's event shares its dedup token, and readers keep only the
+    first. `patch` and `source_class` are those of a task Loom itself posts; a caller's
+    task names the mode it landed in."""
     events = await repo.task_history(prior["org"], str(prior["task_id"]), consistent=True)
     if any(e["event"] == "created" for e in events):
-        return
+        return False
     if events:
         # The task was accepted or edited since: it landed in the status the first of
         # those events left, and its created event goes just before that one. A cursor
@@ -144,22 +148,25 @@ async def _backfill_created_event(prior: TaskRow) -> None:
         # The mode follows from where it landed; whether a policy decided is not kept.
         patch={
             "kind": prior["kind"],
-            "mode": "auto" if landed == "todo" else "triage",
+            **(patch or {"mode": "auto" if landed == "todo" else "triage"}),
             BACKFILLED: True,
         },
+        source_class=source_class,
     )
+    return True
 
 
 @asynccontextmanager
-async def _one_create_per_key(input: TaskCreateInput, subject: str) -> AsyncIterator[None]:
+async def _one_create_per_key(org: str, inbox: str, subject: str, key: str) -> AsyncIterator[None]:
     """Creates with one poster's idempotency key run one at a time across replicas, from
     the lookup to the insert, so a retry that waited finds the task the first one
     stored. 409 while another create keeps the key past the wait, 503 when the
-    lease store does not answer (as for a memory key's write lock)."""
-    if not input.idempotency_key:
+    lease store does not answer (as for a memory key's write lock). A create with no
+    key takes no lease."""
+    if not key:
         yield
         return
-    digest = repo.create_key_digest(input.org, input.inbox, subject, input.idempotency_key)
+    digest = repo.create_key_digest(org, inbox, subject, key)
     name = "task.create/" + digest[:40]
     async with leases.holding(name, ttl_s=60, wait_s=10) as held:
         if not held:

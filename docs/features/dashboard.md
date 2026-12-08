@@ -726,7 +726,7 @@ would be asked).
 The **Worklist** card lists the live memories that wait for a person's decision, read with
 the operation's defaults (served reads over 30 days, 10 rows of each kind) and with no
 window or limit control. Each kind that holds a waiting row is a section (Conflicts,
-Proposals, Stale verifications) with why its rows wait and its count, or "N of M listed"
+Stale verifications, Proposals) with why its rows wait and its count, or "N of M listed"
 when more wait than the card lists; a kind the dashboard does not know yet shows under its
 own name, and its rows open nothing. A row names its key, its writer (the agent, and the
 user or session it is filed under) and a high sensitivity, then how often its key was

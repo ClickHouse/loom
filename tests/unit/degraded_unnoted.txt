@@ -408,6 +408,7 @@ server/memory/app/read_receipts.py::_record::1                                  
 server/memory/app/read_receipts.py::_send_queued::1                                    telemetry
 server/memory/app/recall_credit.py::consumer_closed_loop::1                            telemetry
 server/memory/app/reextract.py::replay.one::1                                          logged_only_nonanswer
+server/memory/app/reminders.py::run::1                                                 logged_only_nonanswer  # the reminder worker's pass: the namespace gets no reminder in this pass, its failure is noted on the pass and counted in the pass's outcome
 server/memory/app/rerank.py::_host_of::1                                               telemetry
 server/memory/app/restore.py::_insert_restore::1                                       write
 server/memory/app/restore.py::_mirror_landed::1                                        write

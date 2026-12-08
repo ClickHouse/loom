@@ -860,6 +860,30 @@ type CorrectionLimits = wire.CorrectionLimits
 // CorrectionListItem is a model used by Loom operations.
 type CorrectionListItem = wire.CorrectionListItem
 
+// CorrectionPlanAffected is a model used by Loom operations.
+type CorrectionPlanAffected = wire.CorrectionPlanAffected
+
+// CorrectionPlanCitation is a model used by Loom operations.
+type CorrectionPlanCitation = wire.CorrectionPlanCitation
+
+// CorrectionPlanExisting is a model used by Loom operations.
+type CorrectionPlanExisting = wire.CorrectionPlanExisting
+
+// CorrectionPlanItem is a model used by Loom operations.
+type CorrectionPlanItem = wire.CorrectionPlanItem
+
+// CorrectionPlanItemServed is a model used by Loom operations.
+type CorrectionPlanItemServed = wire.CorrectionPlanItemServed
+
+// CorrectionPlanReference is a model used by Loom operations.
+type CorrectionPlanReference = wire.CorrectionPlanReference
+
+// CorrectionPlanTarget is a model used by Loom operations.
+type CorrectionPlanTarget = wire.CorrectionPlanTarget
+
+// CorrectionPlanTargetServed is a model used by Loom operations.
+type CorrectionPlanTargetServed = wire.CorrectionPlanTargetServed
+
 // CorrectionStage is a model used by Loom operations.
 type CorrectionStage = wire.CorrectionStage
 
@@ -3938,11 +3962,17 @@ type WorkingMemorySetInput = wire.WorkingMemorySetInput
 // WorkingMemorySetOutput is the response from working_memory.set.
 type WorkingMemorySetOutput = wire.WorkingMemorySetOutput
 
+// WorklistEntry is a model used by Loom operations.
+type WorklistEntry = wire.WorklistEntry
+
 // WorklistItem is a model used by Loom operations.
 type WorklistItem = wire.WorklistItem
 
 // WorklistKind is a model used by Loom operations.
 type WorklistKind = wire.WorklistKind
+
+// WorklistNotListed is a model used by Loom operations.
+type WorklistNotListed = wire.WorklistNotListed
 
 // Client calls Loom operations as one org, namespace and agent.
 // Construct it with New. It is safe for concurrent use.

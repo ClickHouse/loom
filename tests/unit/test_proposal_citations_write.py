@@ -166,7 +166,7 @@ async def test_a_namespace_wide_write_cites_only_its_own_shared_documents(
         answers = [CitationAnswer(verdict="unchecked", reason="missing") for _ in cited]
         return type("Out", (), {"citations": answers})()
 
-    monkeypatch.setattr(proposal_citations, "document_heads", document_heads)
+    monkeypatch.setattr(citations, "document_heads", document_heads)
     monkeypatch.setattr(citations, "check_citations", check_citations)
     monkeypatch.setattr(citations, "current_auth", lambda: None)
     here = {"ref": {"key": "handbook", "version": 1}, "quote": QUOTE}

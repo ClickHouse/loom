@@ -437,7 +437,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.bulk_add`](operations/knowledge.md#knowledgebulk_add) | Batched ingestion: many documents in one CH round-trip. | writer | idempotent | yes |  |
 | [`knowledge.bulk_delete`](operations/knowledge.md#knowledgebulk_delete) | Soft-delete multiple documents by source_uri, in one commit. | writer | idempotent | no | yes |
 | [`knowledge.citations.check`](operations/knowledge.md#knowledgecitationscheck) | Check, without a model, whether each quote is in the document revision it cites. | viewer | read | no |  |
-| [`knowledge.corrections.cancel`](operations/knowledge.md#knowledgecorrectionscancel) | End an open correction, as its opener or an admin of the namespace; anyone else is answered as for an id that does not exist. | writer | idempotent | no | yes |
+| [`knowledge.corrections.cancel`](operations/knowledge.md#knowledgecorrectionscancel) | End an open correction, or reject the change plan of a closed one, with a reason. | writer | idempotent | no | yes |
 | [`knowledge.corrections.checkpoint`](operations/knowledge.md#knowledgecorrectionscheckpoint) | Record one stage of an open correction you opened: what it inspected, what it read outside Loom, how it ended and what it cost. | writer | idempotent | no |  |
 | [`knowledge.corrections.close`](operations/knowledge.md#knowledgecorrectionsclose) | End an open correction you opened with a result. | writer | idempotent | no |  |
 | [`knowledge.corrections.get`](operations/knowledge.md#knowledgecorrectionsget) | One correction, for its opener or an admin of the namespace; anyone else is answered as for an id that does not exist. | writer | idempotent | no |  |
@@ -664,7 +664,7 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 | [`namespace.taxonomy`](operations/namespace.md#namespacetaxonomy) | The de-facto taxonomy of a namespace — tags + entities across its memories. | viewer | read | yes |  |
 | [`namespace.tune`](operations/namespace.md#namespacetune) | Draft changes to a namespace's extraction rules, categories and guide from what its rows and the audit show, and to the chunking and extractor settings from what its documents show. | viewer | read | no |  |
 | [`namespace.validate`](operations/namespace.md#namespacevalidate) | Integrity report for one namespace, in one call, shaped for the agent that just wrote to it. | viewer | read | yes |  |
-| [`namespace.worklist`](operations/namespace.md#namespaceworklist) | The live memories of one namespace that wait for a person's decision, by kind, the most served key first. | viewer | read | no |  |
+| [`namespace.worklist`](operations/namespace.md#namespaceworklist) | List what waits for a person's decision in one namespace, by kind. | viewer | read | no |  |
 
 ### observe
 

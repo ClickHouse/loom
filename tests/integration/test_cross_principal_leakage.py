@@ -347,6 +347,8 @@ class _Seed:
         self.correction_id = ""
         # A second correction, cancelled with a reason that holds a nonce.
         self.cancelled_correction_id = ""
+        # A third correction, closed with a change plan whose value holds a nonce.
+        self.planned_correction_id = ""
         # The memory the canary run read: its key holds a nonce.
         self.read_key = ""
         self.policy_id = ""
@@ -1017,6 +1019,7 @@ def seed(control_plane_url: str, mint_test_token) -> _Seed:
     _seed_task_and_agent_planes(control_plane_url, tok_a, s)
     _seed_suite(control_plane_url, tok_a, s)
     _seed_cited_proposal(control_plane_url, tok_a, s)
+    _seed_planned_correction(control_plane_url, tok_a, s)
     _seed_report_canaries(control_plane_url, tok_a, s)
     _SEED_CACHE[control_plane_url] = s
     return s
@@ -1065,6 +1068,47 @@ def _seed_cited_proposal(base: str, tok_a: str, s: _Seed) -> None:
         },
     )
     assert wrote.status_code == 200 and wrote.json()["status"] == "proposed", wrote.text
+
+
+def _seed_planned_correction(base: str, tok_a: str, s: _Seed) -> None:
+    """A correction of namespace A closed with a change plan: one row to add, whose
+    proposed value holds a nonce, on a quote of the cited handbook. A read, a cancel and
+    a close of it as another principal must show neither the value nor that the id
+    exists."""
+    n = _canary()
+    s.nonces.append(n)
+    here = {"org": s.org, "namespace": s.ns_a}
+    run = f"canary-run-{n}"
+    began = _past_own_pace(
+        base, tok_a, "run.begin", {**here, "agent": "a", "run_id": run, "goal": "check a rule"}
+    )
+    assert began.status_code == 200, began.text
+    opened = _past_own_pace(
+        base, tok_a, "knowledge.corrections.open", {**here, "agent": "a", "inputs": [f"run:{run}"]}
+    )
+    assert opened.status_code == 200, opened.text
+    s.planned_correction_id = str(opened.json()["correction"]["correction_id"])
+    item = {
+        "item": "rule",
+        "action": "add",
+        "target": {"memory_key": f"canary_plan_{uuid.uuid4().hex[:4]}", "agent": "a"},
+        "value": f"The lock code of the handbook's canaries is {n}.",
+        "citations": [{"ref": {"key": s.cited_uri, "version": 1}, "quote": _CITED_QUOTE}],
+    }
+    closed = _past_own_pace(
+        base,
+        tok_a,
+        "knowledge.corrections.close",
+        {
+            **here,
+            "correction_id": s.planned_correction_id,
+            "result": "awaiting_review",
+            "reason": "the handbook states the rule",
+            "plan": [item],
+        },
+    )
+    assert closed.status_code == 200, closed.text
+    assert n in closed.json()["correction"]["plan"][0]["proposed"], closed.text
 
 
 def _seed_suite(base: str, tok_a: str, s: _Seed) -> None:
@@ -1721,11 +1765,12 @@ def test_a_correction_is_listed_read_and_cancelled_only_in_its_namespace(
     control_plane_url, seed, tokens
 ) -> None:
     """Namespace A holds an open correction with a stage whose reason and external label
-    hold a nonce, and one cancelled with a reason that holds a nonce. Tenant B and a
-    principal of another org list, read, cancel, checkpoint and close neither: aimed at
-    namespace A the gate refuses them, and aimed at their own namespace with A's id the
-    answer is the one for an id that does not exist."""
-    ids = (seed.correction_id, seed.cancelled_correction_id)
+    hold a nonce, one cancelled with a reason that holds a nonce, and one closed with a
+    change plan whose proposed value holds a nonce. Tenant B and a principal of another
+    org list, read, cancel, checkpoint and close none of them: aimed at namespace A the
+    gate refuses them, and aimed at their own namespace with A's id the answer is the one
+    for an id that does not exist."""
+    ids = (seed.correction_id, seed.cancelled_correction_id, seed.planned_correction_id)
     here = {"org": seed.org, "namespace": seed.ns_a}
 
     def read(correction_id: str) -> dict[str, Any]:
@@ -1747,13 +1792,16 @@ def test_a_correction_is_listed_read_and_cancelled_only_in_its_namespace(
             time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
         return r
 
-    # The probes are not vacuous: tenant A lists both and reads the nonce.
+    # The probes are not vacuous: tenant A lists all three and reads the nonce.
     listed = _post(control_plane_url, tokens["a_writer"], "knowledge.corrections.list", here)
     assert listed.status_code == 200, listed.text
     assert set(ids) <= {i["correction_id"] for i in listed.json()["items"]}
     before = [read(i) for i in ids]
-    assert [c["state"] for c in before] == ["open", "cancelled"]
+    assert [c["state"] for c in before] == ["open", "cancelled", "closed"]
     assert seed.leaked(json.dumps(before[1])) and seed.leaked(json.dumps(before[0]["stages"]))
+    assert before[2]["plan_state"] == "awaiting_review" and seed.leaked(
+        json.dumps(before[2]["plan"])
+    )
     absent = f"cor-{'0' * 20}-01"
     for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
         for namespace in (seed.ns_a, seed.ns_b):

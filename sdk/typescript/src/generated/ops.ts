@@ -4009,11 +4009,21 @@ export interface Correction {
   attempt: number;
   run_id?: string;
   state: "open" | "closed" | "cancelled";
-  /** How a closed correction ended: no_correction_needed, evidence_unavailable or budget_exhausted; empty while it is open or cancelled. */
+  /** How a closed correction ended: no_correction_needed, evidence_unavailable, budget_exhausted or awaiting_review, with a change plan; empty while it is open or ca */
   result?: string;
   reason?: string;
-  /** The person who cancelled the correction, or the cancelling token's own subject when no person stands behind it; '-' with no token, empty while nobody has. */
+  /** The person who cancelled the correction or rejected its plan, or that token's own subject when no person stands behind it; '-' with no token, empty while nobody */
   decided_by?: string;
+  /** The change plan of a correction closed awaiting_review, one entry per change; empty with no plan. */
+  plan?: CorrectionPlanItemServed[];
+  /** The hash of the stored plan: what a reviewer approves. */
+  plan_sha256?: string;
+  /** The state of the change plan; empty with no plan. */
+  plan_state?: string;
+  /** Changes in the plan; 0 with no plan. */
+  plan_items?: number;
+  /** Changes of the plan that are applied. */
+  applied_items?: number;
   /** The sum of the stages' cost.usd. */
   cost_usd?: number;
   limits: CorrectionLimits;
@@ -4028,6 +4038,79 @@ export interface Correction {
   action_reasons?: Record<string, string>;
   opened_at: string; // date-time
   updated_at: string; // date-time
+}
+
+export interface CorrectionPlanItemServed {
+  item: string;
+  action: "revise" | "add";
+  target: CorrectionPlanTargetServed;
+  proposed: Record<string, unknown> | unknown[] | string | number | boolean;
+  /** The row a revise changes, as it is now; null for an add and when you cannot read the row. */
+  existing?: CorrectionPlanExisting | null;
+  /** revise: whether the row is no longer at the item's version and hash. add: whether the key now holds a row. null when you cannot tell. */
+  target_changed?: boolean | null;
+  citations?: CorrectionPlanCitation[];
+  /** The item's citations by verdict: always the three. */
+  verdict_counts?: Record<string, number>;
+  reason_counts?: Record<string, number>;
+  /** What the verdicts mean and do not mean. */
+  note?: string;
+  supports?: CorrectionPlanReference[];
+  conflicting?: CorrectionPlanReference[];
+  resolves?: string[];
+  /** Who reads the row the item changes: every reader of the namespace, or one user. */
+  readers: "namespace" | "user";
+  affects?: CorrectionPlanAffected[];
+}
+
+export interface CorrectionPlanTargetServed {
+  memory_id?: string;
+  version?: number;
+  version_text?: string;
+  content_sha256?: string;
+  memory_key?: string;
+  memory_type?: string;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+}
+
+export interface CorrectionPlanExisting {
+  value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
+  version: number;
+  version_text?: string;
+  content_sha256: string;
+}
+
+export interface CorrectionPlanCitation {
+  /** The namespace of the cited document; null when you cannot be told which document it is. */
+  namespace?: string | null;
+  /** The document's address, or null. */
+  key?: string | null;
+  /** The cited revision, or null. */
+  version?: number | null;
+  verdict: "found" | "not_in_cited_revision" | "unchecked";
+  reason?: string;
+  /** With `found`: the document's text around the quote, in the form quotes are compared in. Empty with any other verdict. */
+  passage?: string;
+  /** With `found`: the quote's [start, end] in code points of `passage`. */
+  quote_spans?: number[][];
+}
+
+export interface CorrectionPlanReference {
+  /** The reference as it was given; null when you cannot read the record now. */
+  ref?: string | null;
+  kind: "report" | "memory" | "document" | "gap" | "run" | "reflection";
+  readable: boolean;
+}
+
+export interface CorrectionPlanAffected {
+  kind?: "memory";
+  /** The row the item revises; empty for an add. */
+  memory_id?: string;
+  memory_key: string;
+  /** The version the item revises, as text; empty for an add. */
+  version_text?: string;
 }
 
 export interface CorrectionLimits {
@@ -4142,13 +4225,48 @@ export interface KnowledgeCorrectionsCheckpointOutput {
   correction: Correction;
 }
 
+export interface CorrectionPlanItem {
+  /** The item's name, unique in the plan: letters, digits, '_', '.' and '-', starting with a letter or a digit. */
+  item: string;
+  /** revise: a new version of a memory row. add: a row under a key that holds none. */
+  action: "revise" | "add";
+  target: CorrectionPlanTarget;
+  /** The proposed content, as memory.set takes `value`. */
+  value: Record<string, unknown> | unknown[] | string | number | boolean;
+  /** The quotes the change rests on, each with `quote`, checked as knowledge.citations.check checks them. A reference to each cited revision is kept, never the quote */
+  citations?: Citation[];
+  /** References to what contradicts the change. References only, never copied text: report:<report_id>, memory:<memory_id>, document:<source URI>, gap:<id>, run:<id> */
+  conflicting?: string[];
+  /** References to what supports the change; only a report you can read supports an item that has no quote found in its cited revision. References only, never copied */
+  supports?: string[];
+  /** Ids of the reports the change resolves: each among the correction's inputs or the item's supports, on a row a revise item of the plan revises. */
+  resolves?: string[];
+}
+
+export interface CorrectionPlanTarget {
+  /** revise: the row's id. */
+  memory_id?: string;
+  /** revise: the version the row was read at; an integer or its decimal text, which is exact for a JavaScript caller. */
+  version?: number | string;
+  /** revise: the content_sha256 the row was read at. */
+  content_sha256?: string;
+  /** add: the key to write. */
+  memory_key?: string;
+  memory_type?: string;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+}
+
 export interface KnowledgeCorrectionsCloseInput {
   org: string;
   namespace: string;
   correction_id: string;
-  result: "no_correction_needed" | "evidence_unavailable" | "budget_exhausted";
+  result: "no_correction_needed" | "evidence_unavailable" | "budget_exhausted" | "awaiting_review";
   /** Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. */
   reason: string;
+  /** With result awaiting_review, and only then: 1 to 10 changes, citing at most 50 quotes in all. */
+  plan?: CorrectionPlanItem[] | null;
 }
 
 export interface KnowledgeCorrectionsCloseOutput {
@@ -10677,6 +10795,7 @@ export interface NamespaceWorklistInput {
   namespace: string;
   window_days?: number;
   limit?: number;
+  kinds?: string[] | null;
 }
 
 export interface WorklistKind {
@@ -10686,6 +10805,8 @@ export interface WorklistKind {
   reason: string;
   settle_op: string;
   settle_role: string;
+  listing_role?: string;
+  capped?: boolean;
 }
 
 export interface WorklistItem {
@@ -10708,6 +10829,25 @@ export interface WorklistItem {
   verified_at?: string | null;
 }
 
+export interface WorklistEntry {
+  kind: string;
+  target_kind: string;
+  target_key: string;
+  agent: string;
+  ref: string;
+  revision: number | null;
+  state: string;
+  label: string;
+  waiting_since: string; // date-time
+}
+
+export interface WorklistNotListed {
+  kind: string;
+  cause: string;
+  listing_role: string;
+  code: string;
+}
+
 export interface NamespaceWorklistOutput {
   org: string;
   namespace: string;
@@ -10715,6 +10855,9 @@ export interface NamespaceWorklistOutput {
   window_days: number;
   kinds: WorklistKind[];
   items: WorklistItem[];
+  entries?: WorklistEntry[];
+  not_listed?: WorklistNotListed[];
+  unknown_kinds?: string[];
   served_recorded: boolean;
   served_covers: string;
 }
@@ -12190,6 +12333,7 @@ export interface StewardshipCounts {
   total?: number;
   by_state?: Record<string, number>;
   by_problem?: Record<string, number>;
+  nobody_to_act?: number;
 }
 
 export interface StewardshipListOutput {

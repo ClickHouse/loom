@@ -744,30 +744,32 @@ async def test_a_drifted_merged_brief_with_no_placement_mark_is_rebuilt_once(
 
 
 @pytest.mark.asyncio
-async def test_a_merged_brief_with_regressions_and_no_history_mark_is_rebuilt_once(
+async def test_a_merged_brief_with_regressions_or_a_cut_history_and_no_ranking_mark_is_rebuilt_once(
     demo: dict[str, Any],
 ) -> None:
     """A merged brief of this payload version stored with history verdict `regressions`
-    and no `history_named` (by a build that let a title or description name a function) is
-    built again on read, and the build marks itself, so the next read serves it. A marked
-    one, an open PR's, or one of another history verdict is served as stored."""
+    and no `history_ranked` (by a build that did not rank its rows by the changed lines and
+    hubs; `history_named` alone is such a build) is built again on read, and the build marks
+    itself, so the next read serves it; so is one of another verdict with a `not_read` history
+    cause. A marked one, an open PR's, or one of another history verdict without it is
+    served as stored."""
     repo = demo["repo"]
     row = await _stale_row(demo)
     payload = json.loads(row["payload"])
     payload["v"] = rb.PAYLOAD_VERSION  # placed, as every build of this version is
-    assert payload[rb.DRIFT_PLACED] is True
-    payload.pop(rb.HISTORY_NAMED)  # as a build before the mark stored it
+    assert payload[rb.DRIFT_PLACED] is True and payload[rb.HISTORY_NAMED] is True
+    payload.pop(rb.HISTORY_RANKED)  # as a build before the mark stored it
     history = payload["sections"]["history"]
-    for marked, verdict, overlay in (
-        (True, "regressions", False),
-        (False, "file_fixes", False),
-        (False, "regressions", True),
+    cut_causes = [*history["causes"], f"{rb.NOT_READ}:2"]
+    for marked, verdict, overlay, causes in (
+        (True, "regressions", False, history["causes"]),
+        (True, "file_fixes", False, cut_causes),
+        (False, "file_fixes", False, history["causes"]),
+        (False, "regressions", True, history["causes"]),
     ):
-        stored = {
-            **payload,
-            "sections": {**payload["sections"], "history": {**history, "verdict": verdict}},
-        }
-        stored |= {rb.HISTORY_NAMED: True} if marked else {}
+        cases = {**history, "verdict": verdict, "causes": causes}
+        stored = {**payload, "sections": {**payload["sections"], "history": cases}}
+        stored |= {rb.HISTORY_RANKED: True} if marked else {}
         stored |= {"overlay": True} if overlay else {}
         repo.stored = {**row, "payload": json.dumps(stored)}
         out, notes = await _read()  # served as stored, not stale
@@ -780,10 +782,23 @@ async def test_a_merged_brief_with_regressions_and_no_history_mark_is_rebuilt_on
     out, notes = await _read()
     assert out.source == "built_from_mirror" and out.stored is True and notes == []
     [(_table, [built])] = repo.inserted
-    assert json.loads(built["payload"])[rb.HISTORY_NAMED] is True
+    # history_named too, without which a build before the ranking rebuilds the brief
+    rebuilt = json.loads(built["payload"])
+    assert rebuilt[rb.HISTORY_RANKED] is True and rebuilt[rb.HISTORY_NAMED] is True
     repo.stored = built  # the next read serves the rebuilt brief
     again, notes = await _read()
     assert again.source == "precomputed" and notes == [] and len(repo.inserted) == 1
+    # a `not_read` history is rebuilt whatever its verdict: a hub may hold a slot
+    cut = {**history, "verdict": "file_fixes", "causes": cut_causes}
+    repo.stored = {
+        **row,
+        "payload": json.dumps({**payload, "sections": {**payload["sections"], "history": cut}}),
+    }
+    out, notes = await _read()
+    assert out.source == "built_from_mirror" and len(repo.inserted) == 2
+    repo.stored = repo.inserted[-1][1][0]  # once: the rebuilt brief, marked, is served
+    again, notes = await _read()
+    assert again.source == "precomputed" and len(repo.inserted) == 2
 
 
 @pytest.mark.asyncio

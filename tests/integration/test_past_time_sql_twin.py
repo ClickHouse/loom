@@ -209,7 +209,7 @@ async def test_scope_too_large_refused_before_reading(
     of it is read, with the way to ask for less; under the ceiling it is served. The
     statement leaves out the users under an erasure by a read of the erasure ledger,
     which is made while the statement is planned: the refused statement reads at most
-    the rows the ledger stores, of any org, and none where the ledger is empty."""
+    the rows the ledger's parts hold, of any org."""
     from server.core.ch import caller_shaped, query_tag
     from server.core.errors import ValidationError
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -240,9 +240,21 @@ async def test_scope_too_large_refused_before_reading(
             )
 
     def ledger_rows() -> int:
-        stored = ch_client.query("SELECT count() FROM loom.erasure_requests").result_rows
+        # A lightweight delete hides a row from `count()` but leaves it in its part until a
+        # merge, and the statement reads it there.
+        stored = ch_client.query(
+            "SELECT sum(rows) FROM system.parts"
+            " WHERE database = 'loom' AND table = 'erasure_requests' AND active"
+        ).result_rows
         return int(stored[0][0])
 
+    # A ledger row, deleted: the statement reads it until a merge removes it, so a run
+    # measures a deleted row unless a merge came first. Its org, this test's own, keeps the
+    # delete to it.
+    _ledger_row(ch_client, {"org": org}, "user_id", "u-gone", "completed")
+    ch_client.command(
+        "DELETE FROM loom.erasure_requests WHERE org = {org:String}", parameters={"org": org}
+    )
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows // 4)
     ledger = ledger_rows()
     with pytest.raises(ValidationError, match=r"narrow it \(a prefix, an agent"):
@@ -255,7 +267,7 @@ async def test_scope_too_large_refused_before_reading(
         parameters={"tag": tag},
     ).result_rows
     assert logged and all(str(kind).startswith("Exception") for kind, _ in logged), logged
-    # No row of the scope, which holds `rows` of them: only what the ledger stores.
+    # No row of the scope, which holds `rows` of them: only what the ledger's parts hold.
     assert max(read for _, read in logged) <= ledger < rows // 4, (logged, ledger)
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows * 4)
     assert len(await page()) == 10
