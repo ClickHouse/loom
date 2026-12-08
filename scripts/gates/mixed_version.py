@@ -96,7 +96,8 @@ SETTLE_S = 90.0
 CALL_TIMEOUT_S = 60.0
 # The most of a build's log a failed call prints.
 LOGGED_MAX = 20000
-# Where a log record starts; a traceback's lines start with none of these.
+# Where the record after a request's last one starts. uvicorn's `ERROR:` is left out:
+# the traceback under it belongs to the request above.
 _LOG_LINE = re.compile(r"^(?:\[req=|\d{4}-\d\d-\d\d |INFO:)", re.MULTILINE)
 # How long a row link written or deleted beside a response may take to show.
 LINK_WAIT_S = 30.0
@@ -333,7 +334,8 @@ class Server:
         if first < 0:
             return self.tail()
         start = text.rfind("\n", 0, first) + 1
-        after = _LOG_LINE.search(text, text.find("\n", last) + 1)
+        end = text.find("\n", last)
+        after = _LOG_LINE.search(text, end + 1) if end >= 0 else None
         return text[start : after.start() if after else len(text)][-LOGGED_MAX:]
 
     def call(self, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -528,6 +530,7 @@ class Scenario:
             self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
         except AssertionError as e:
             print(f"  {e}")
+            self.check(False, "N answers knowledge.add")
         for label in self.builds:
             try:
                 out = self.call(label, "knowledge.search", search)
@@ -625,6 +628,7 @@ class Scenario:
                 self.call("N-1", "memory.set", {**body, **write})
             except AssertionError as e:
                 print(f"  {e}")
+                self.check(False, "N-1 answers memory.set")
             self.check(
                 self.links_in_projection(("ana", "porto"), held),
                 f"N-1's {what} the by_fact projection",
@@ -660,7 +664,7 @@ class Scenario:
                 f"{srv.url}/v1/memory.set",
                 json=body,
                 headers={"Authorization": f"Bearer {self.token}"},
-                timeout=60,
+                timeout=CALL_TIMEOUT_S,
             )
             self.check(
                 reply.status_code == 200 if label == "N" else reply.status_code in (200, 409),
@@ -680,7 +684,7 @@ class Scenario:
                 f"{srv.url}/v1/memory.set",
                 json={**body, "value": {"clobbered": True}},
                 headers={"Authorization": f"Bearer {self.token}"},
-                timeout=60,
+                timeout=CALL_TIMEOUT_S,
             )
             self.check(changed.status_code == 409, f"{label} refuses absence when a row exists")
             other = "N-1" if label == "N" else "N"
@@ -828,7 +832,7 @@ class Scenario:
                         "sql": f"SELECT count() FROM loom.{table}",
                     },
                     headers={"Authorization": f"Bearer {self.token}"},
-                    timeout=60,
+                    timeout=CALL_TIMEOUT_S,
                 )
                 self.check(response.status_code == 422, f"{label} cannot read physical {table}")
             ledger = self.call(
@@ -855,7 +859,7 @@ class Scenario:
                 f"{self.builds[label].url}/v1/insights.query",
                 json=body,
                 headers={"Authorization": f"Bearer {self.token}"},
-                timeout=60,
+                timeout=CALL_TIMEOUT_S,
             )
             if r.status_code == 200 or time.monotonic() > deadline:
                 return r.status_code == 200

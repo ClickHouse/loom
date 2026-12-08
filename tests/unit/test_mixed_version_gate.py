@@ -332,28 +332,50 @@ def test_n_ranks_a_lexical_search_over_a_document_the_older_build_added(
     assert {token for _, _, _, token in calls} == {"token:org:mixed-stats"}
 
 
+# A request's records as a build writes them: each on one line that starts with the id,
+# a handler's traceback escaped into its record, and uvicorn's own traceback under it.
 _LOG = """\
 [req=aaa] 2026-01-01 00:00:00,000 INFO    server.transport.http — op.ok memory.get ns=mixed
-[req=bbb] 2026-01-01 00:00:01,000 ERROR   server.transport.http — op.internal_error memory.set
+[req=bbb] 2026-01-01 00:00:01,000 WARNING server.memory.app.write — a write of bbb is slow
+[req=ccc] 2026-01-01 00:00:01,500 INFO    server.transport.http — op.ok memory.get ns=mixed
+[req=bbb] 2026-01-01 00:00:02,000 ERROR   server.transport.http — op.internal_error memory.set\
+ request_id=bbb: the cause\\nTraceback (most recent call last):\\nValueError: the cause
+ERROR:    Exception in ASGI application
 Traceback (most recent call last):
-  File "server/memory/app/write.py", line 1, in handle
-ValueError: the cause
-[req=ccc] 2026-01-01 00:00:02,000 INFO    server.transport.http — op.ok memory.get ns=mixed
-2026-01-01 00:00:03,000 WARNING server.core.ch — ch query_all: reconnecting
+  File "server/transport/http.py", line 1, in serve
+RuntimeError: raised again
+[req=ddd] 2026-01-01 00:00:03,000 INFO    server.transport.http — op.ok memory.get ns=mixed
+2026-01-01 00:00:04,000 WARNING server.core.ch — ch query_all: reconnecting
 """
 
 
-def _build(tmp_path, log: str = _LOG) -> mixed_version.Server:
-    (tmp_path / "base.log").write_text(log)
+def _build(tmp_path) -> mixed_version.Server:
+    (tmp_path / "base.log").write_text(_LOG)
     return mixed_version.Server("base", tmp_path, 0, tmp_path)
 
 
-def test_a_request_s_log_runs_through_its_traceback_and_no_further(tmp_path) -> None:
-    """Fails when the lines of the request before or after are printed with it, or when
-    the traceback under its last line, which carries no request id, is cut off."""
+def test_a_request_s_log_runs_from_its_first_record_through_the_traceback_under_its_last(
+    tmp_path,
+) -> None:
+    """Fails when the records before the request's first or after its last are printed
+    with it, when it stops at the first record that names it, or when uvicorn's
+    traceback under its last record, which carries no request id, is cut off."""
     said = _build(tmp_path).logged("bbb")
-    assert said.startswith("[req=bbb]") and said.endswith("ValueError: the cause\n")
-    assert "aaa" not in said and "ccc" not in said and "reconnecting" not in said
+    assert said.startswith("[req=bbb]") and "a write of bbb is slow" in said
+    assert "ValueError: the cause" in said and said.endswith("RuntimeError: raised again\n")
+    assert "aaa" not in said and "ddd" not in said and "reconnecting" not in said
+
+
+def test_a_request_s_log_is_cut_to_its_end(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mixed_version, "LOGGED_MAX", 27)
+    assert _build(tmp_path).logged("bbb") == "RuntimeError: raised again\n"
+
+
+def test_a_last_record_still_being_written_is_printed(tmp_path) -> None:
+    """Fails when a record with no line break after it yet makes the log read empty."""
+    (tmp_path / "base.log").write_text(_LOG.split("ERROR:")[0].rstrip("\n"))
+    said = mixed_version.Server("base", tmp_path, 0, tmp_path).logged("bbb")
+    assert said.startswith("[req=bbb]") and said.endswith("ValueError: the cause")
 
 
 def test_a_request_the_build_logged_nothing_for_gets_the_end_of_the_log(tmp_path) -> None:
@@ -373,9 +395,11 @@ def test_a_call_that_fails_in_the_build_carries_what_the_build_logged(
     tmp_path, monkeypatch: pytest.MonkeyPatch, status: int | None, logs: bool
 ) -> None:
     """Fails when a 5xx answer or a timeout fails the call without the build's log for
-    the request, when the request goes out without the id that finds it, or when an
-    ordinary refusal prints the log."""
+    the request, when the request goes out with an id the server would replace, or
+    when an ordinary refusal prints the log."""
     from types import SimpleNamespace
+
+    from server.transport._common import request_id_from
 
     build = _build(tmp_path)
     sent: dict[str, str] = {}
@@ -390,5 +414,22 @@ def test_a_call_that_fails_in_the_build_carries_what_the_build_logged(
     monkeypatch.setattr(mixed_version.httpx, "post", post)
     with pytest.raises(AssertionError) as failure:
         build.call("token", "memory.set", {})
+    assert request_id_from(sent["X-Request-Id"]) == sent["X-Request-Id"]
     assert (f"logged for {sent['X-Request-Id']}" in str(failure.value)) is logs
     assert str(failure.value).startswith("base memory.set: ")
+
+
+def test_a_write_the_build_does_not_answer_fails_the_gate_though_it_landed() -> None:
+    """N-1 answers neither `memory.set` in time and both writes land: fails when the
+    links showing as expected lets the gate pass."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        raise AssertionError(f"{build} {op}: no answer in 60 s")
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.links_in_projection = lambda pair, want: True  # type: ignore[method-assign]
+    scenario.links_by_fact_maintained()
+    assert scenario.failures == ["N-1 answers memory.set"] * 2
