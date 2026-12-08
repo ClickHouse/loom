@@ -270,7 +270,7 @@ def _patched_app(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
     monkeypatch.setattr(authz, "may_be_restricted", _no)
     monkeypatch.setattr(authz, "is_org_readable_code_namespace", _no)
     monkeypatch.setattr(authz, "_lookup_grant", _none)
-    monkeypatch.setattr(member_writes, "code_member_may_write", _no)
+    monkeypatch.setattr(member_writes, "is_member", _no)
     monkeypatch.setattr("server.transport.gates._admitted", _none)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _none)
     monkeypatch.setattr(access_refusal, "is_plane_op", lambda name: False)
