@@ -229,21 +229,22 @@ A row whose counts make the section `regressions` carries that record's `regress
 so the brief names the earlier fixes, reverts and culprit PRs with their test files; a
 brief stored by an earlier build has the counts without it. The rows are ordered by what
 the PR changed. A regression PR that last touched replaced lines in the row's file
-carries `lines_blamed`, the `blame` section's count, and comes first in its row, and a
-row with one comes first. That count is a floor: the `blame` section reads the largest
-replaced ranges only, the PRs that last touched most of their lines, and no added line.
-It is file-level: a blamed line in another function of the file counts too. A function
-whose name is called from at least `LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites outside
-tests, counting the busiest definition of the name, in this file or another (a symbols
-row carries that count as `fan_in_name` when it exceeds the row's `fan_in_nontest`), is
-marked `hub`. Its record holds fixes made for its callers, so its history is read after
-the other functions': a hub past the section's cap of touched functions is not read, its
-issues included, and is counted in `not_read`. A hub row that traces no issue and shares
-no changed line comes last. When a tracker namespace a record may rest on, the one bound
-to the code namespace or the one the record says it read, is restricted, the brief
-carries the counts without `regression_prs`, as it leaves that tracker out of its `qa`
-section. When its classification cannot be read, the brief leaves them out too and is not
-stored, so the next read builds it again.
+carries `lines_blamed`, the lines the `blame` section blames on it in that file summed
+over its ranges, and comes first in its row, and a row with one comes first. That count
+is a floor: the `blame` section reads the largest replaced ranges only, the PRs that last
+touched most of their lines, and no added line. It is file-level: a blamed line in
+another function of the file counts too. A function whose name is called from at least
+`LOOM_CODE_SYMBOL_USES_HUB_FAN_IN` sites outside tests, counting the busiest definition
+of the name, in this file or another (a symbols row carries that count as `fan_in_name`
+when it exceeds the row's `fan_in_nontest`), is marked `hub`. Its record holds fixes made
+for its callers, so its history is read after the other functions': a hub past the
+section's cap of touched functions is not read, its issues included, and is counted in
+`not_read`. A hub row that traces no issue and shares no changed line comes last. When a
+tracker namespace a record may rest on, the one bound to the code namespace or the one
+the record says it read, is restricted, the brief carries the counts without
+`regression_prs`, as it leaves that tracker out of its `qa` section. When its
+classification cannot be read, the brief leaves them out too and is not stored, so the
+next read builds it again.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
 holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict
@@ -346,9 +347,10 @@ overlay. `pr_files` takes a file over the cap within the request body's
 (below).
 
 A change to what a brief stores or how its verdict reads it raises the payload version (`v`
-in the payload). A stored brief of the current version is served as it was built, unless it
-is a merged PR's brief stored by a build before a rule it needs: with a drifted file by a
-build that does not place drifted lines (its payload has no `drift_placed`), or with history
+in the payload), unless only some stored briefs need it and a marker rebuilds those on read,
+as below. A stored brief of the current version is served as it was built, unless it is a
+merged PR's brief stored by a build before a rule it needs: with a drifted file by a build
+that does not place drifted lines (its payload has no `drift_placed`), or with history
 verdict `regressions` by a build that does not rank its rows by the changed lines and hubs
 (no `history_ranked`). Every merged build sets both, and `history_named` too, which a build
 before the ranking reads in place of `history_ranked`, so it serves these briefs as stored.

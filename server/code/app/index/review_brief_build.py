@@ -1173,10 +1173,11 @@ def _rank_history(
     history: dict[str, Any], blame: dict[str, Any], hubs: set[tuple[str, str]]
 ) -> None:
     """Order the history section by what the PR changed. A regression PR that last touched
-    lines this PR changes in the row's file carries `lines_blamed` (the blame section's
-    count) and comes first in its row, and a row with one comes first in the section. A
-    hub (`_hubs`) is marked `hub`; one whose record traces no issue and shares no changed
-    line comes last, as its fixes are mostly its callers'."""
+    lines this PR changes in the row's file carries `lines_blamed` (the lines the blame
+    section blames on it in that file, summed over its ranges) and comes first in its row,
+    and a row with one comes first in the section. A hub (`_hubs`) is marked `hub`; one
+    whose record traces no issue and shares no changed line comes last, as its fixes are
+    mostly its callers'."""
     blamed: dict[tuple[str, int], int] = {}
     for b in blame.get("rows") or []:
         for c in b.get("candidates") or []:
