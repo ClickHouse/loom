@@ -125,6 +125,11 @@ session in the repository can reuse without reading the code again is kept:
   definition;
 - the cause of a bug in the code as it was before the session's edits.
 
+The extractor's `constraint` tag is not stored on a session capture's fact, nor on a
+trajectory replay's: the tag marks a rule that `memory.for_file` prints whole and first
+for its files, and what a session worked out is not one. A rule for a file is written with
+`memory.set` and the tag, and a tag the caller sends with the capture is kept.
+
 The rules ask for each claim to name its definitions in backticks beside their file paths,
 without line numbers: those names and paths are what the
 [code link pass](../../use-cases/memory-linked-to-code.md) links a memory by. What the
