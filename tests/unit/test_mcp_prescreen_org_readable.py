@@ -189,28 +189,39 @@ def test_the_mcp_screen_reads_a_tracker_namespace_in_the_tracker_org(
     assert f"{ORG}/tracker-other" in body["error"]
 
 
+_CODE_NAMES = (CODE_NS, "nosuch", "acme/acme", "acme/acme@master")
+
+
 @pytest.mark.parametrize(
-    ("tool", "names"),
+    ("tool", "token_org", "plane_org", "names"),
     [
-        ("loom_tracker_item", ("tracker-other", "nosuch", "other")),
-        ("loom_code_search", (CODE_NS, "nosuch", "acme/acme")),
+        ("loom_tracker_item", "other", ORG, ("tracker-other", "nosuch", "other")),
+        ("loom_code_search", "other", ORG, _CODE_NAMES),
+        # A token with no org, on a deployment with no code org, acts in no org at all.
+        ("loom_code_search", "", "", _CODE_NAMES),
     ],
 )
 def test_the_mcp_screen_confirms_no_name_in_a_plane_org_the_token_may_not_act_in(
-    tracker_org: None, monkeypatch: pytest.MonkeyPatch, tool: str, names: tuple[str, ...]
+    tracker_org: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    token_org: str,
+    plane_org: str,
+    names: tuple[str, ...],
 ) -> None:
-    """Another org's token calling a code or tracker tool that names no org acts in the
-    plane's org, which it may not act in: every name it gives, one that exists there, one
-    that does not and one that would resolve to an index, gets the same refusal on the
-    name as given, as the gate's, never that org's names or a suggestion from them."""
+    """A code or tracker call that names no org acts in the plane's org. Where the token
+    may not act in it, or the call has no org to act in, every name it gives, one that
+    exists, one that does not, and one that would resolve to an index or a branch, gets
+    the same refusal on the name as given, as the gate's: never an org's names or a
+    suggestion from them."""
     from server.settings import settings
     from server.transport import access_refusal as ar
 
-    monkeypatch.setattr(settings, "code_org", ORG)
+    monkeypatch.setattr(settings, "code_org", plane_org)
     eve = AuthInfo(
         subject="eve",
-        org="other",
-        namespaces=("*",),
+        org=token_org,
+        namespaces=("personal-eve",),
         roles=(Role.WRITER,),
         is_service_account=False,
     )
@@ -220,5 +231,5 @@ def test_the_mcp_screen_confirms_no_name_in_a_plane_org_the_token_may_not_act_in
         req: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
         refused = asyncio.run(_screen_tool_call(req, eve))
         assert refused is not None, name
-        assert refused["result"]["structuredContent"] == ar.refusal("eve", ORG, name), name
+        assert refused["result"]["structuredContent"] == ar.refusal("eve", plane_org, name), name
         assert arguments["namespace"] == name  # nothing was resolved

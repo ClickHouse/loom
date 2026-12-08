@@ -320,11 +320,12 @@ What a client gets with and without a plugin is in
   is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the caller may be
   told of (`did_you_mean`). A token whose claim covers every namespace is not
   refused on the name it gives, so its call runs on that name and nothing is
-  resolved. A call acting in an org the token may not act in (a plane's org, when the
-  call names none) resolves nothing and suggests nothing there: every name it gives is
-  refused as given, as the gate refuses it. Over HTTP a namespace is taken as given, but for a branch spelled
-  `<repository or namespace>@<branch>`, which a code call resolves on both transports
-  (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
+  resolved. A call acting in no org, or in one the token may not act in (a plane's org,
+  when the call names none), resolves nothing and suggests nothing: every name it gives
+  is refused as given, as the gate refuses it. Over HTTP a namespace is taken as given,
+  but for a branch spelled `<repository or namespace>@<branch>`, which a code call
+  resolves on both transports (`UNKNOWN_BRANCH` for a branch the caller cannot read,
+  with the branches it can).
 - **Implicit run.** One run per (org, token subject, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which

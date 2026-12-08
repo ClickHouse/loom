@@ -104,7 +104,7 @@ def _not_accessible_result(
             creator = " This token's creator must be active and hold a grant on it too."
         # A token its own claim caps is told both what it needs, from the token alone (what
         # its grants reach on a collection it cannot see would confirm the collection).
-        needs = sharing.claim_cap(auth, auth.org, ns, Role.VIEWER)
+        needs = sharing.claim_cap(auth, org, ns, Role.VIEWER)
         if needs:
             return _refusal_body(
                 f"collection {ns!r} is not in your accessible list: {needs}, and"
@@ -185,8 +185,9 @@ async def _plane_namespace(
     cannot read is refused on the real namespace; a commit-hash near miss
     resolves only to a namespace the caller reads. Beside it, whether that
     refusal was made because a read it needed failed. `org`: the org the call
-    acts in, where the name resolves; one the token may not act in resolves
-    nothing, so every name is refused as given, as the gate refuses it."""
+    acts in, where the name resolves; one the token may not act in, or none (the
+    resolver reads an empty org as every org), resolves nothing, so every name is
+    refused as given, as the gate refuses it."""
     from server.auth.authz import may_act_in_org
     from server.code.domain.index.repos import registry_unread
     from server.transport import access_refusal as ar
@@ -194,7 +195,7 @@ async def _plane_namespace(
 
     if not ar.is_plane_tool(str(tool_name or "")):
         return None, False
-    if not may_act_in_org(auth, org):
+    if not org or not may_act_in_org(auth, org):
         return None, False  # another org's names are not this token's to confirm or list
     if registry_unread() and str(tool_name or "").startswith("loom_code_"):
         return None, False  # which code names exist is not known yet: refuse as before
