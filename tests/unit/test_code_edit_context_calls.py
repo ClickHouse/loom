@@ -379,7 +379,6 @@ def test_a_shared_id_join_marks_a_real_empty_parameter_list():
 
 
 def test_a_slow_callee_read_keeps_the_callers(monkeypatch):
-
     class SlowCallees(CallsRepo):
         async def edges_for_symbols(self, org, ns, ids, *, direction, **kw):
             if direction == "callees":
@@ -430,7 +429,6 @@ async def test_an_edit_read_of_a_type_reads_no_calls():
 
 @pytest.mark.asyncio
 async def test_a_slow_signature_read_keeps_the_callees(monkeypatch):
-
     from server.code.app.symbol.edit_calls import edit_calls
 
     class SlowParser(_TwoTierRepo):
@@ -468,7 +466,6 @@ async def test_a_slow_signature_read_keeps_the_callees(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_calls_leg_ends_within_one_bound(monkeypatch):
-
     from server.code.app.symbol.edit_calls import edit_calls
 
     class Slow(_TwoTierRepo):
