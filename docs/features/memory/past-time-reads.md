@@ -394,20 +394,26 @@ the hits.
 
 The budget of a search at another time is the 95th percentile of today's search of the
 same rows plus 1.5 s. Measured on 5,000 keys with ten versions each, 250 of the keys
-edited since the time asked, one server process and a machine shared with other work:
+edited since the time asked, one server process and a machine busy with other work:
 
 | `memory.search`                                                   | Median | 95th percentile | Slowest  |
 | ----------------------------------------------------------------- | ------ | --------------- | -------- |
-| Today's search, alone (40 runs)                                   | 335 ms | 401 ms          |          |
-| A search with `known_as_of`, alone (20 runs)                      | 911 ms | 1,109 ms        |          |
-| Today's search beside 20 searches with `known_as_of` sent at once |        | 2,078 ms        |          |
-| Those 20 searches                                                 |        |                 | 7,026 ms |
+| Today's search, alone (40 runs)                                   | 418 ms | 1,107 ms        |          |
+| A search with `known_as_of`, alone (20 runs)                      | 819 ms | 1,594 ms        |          |
+| Today's search beside 20 searches with `known_as_of` sent at once |        | 1,000 ms        |          |
+| Those 20 searches                                                 |        |                 | 6,490 ms |
 
-Alone, a search at another time is inside the budget (1,901 ms here). Twenty sent at once
-are over it: the slowest took 7,026 ms, and today's searches beside them had a 95th
-percentile of 2,078 ms against a bound of 441 ms (110% of the figure alone). Each of the
-two legs computes the set searched and reads every version row of the namespace at or
-before the time asked, about 50,000 rows here, and the legs run one after the other.
+Alone, a search at another time is inside the budget (2,607 ms here). Twenty sent at once
+are over it: the slowest took 6,490 ms. The other work on the machine moved these
+figures: today's search alone had a 95th percentile 2.6 times its median, so the bound
+on today's searches beside the twenty (110% of the figure alone, 1,217 ms here) held in
+this run without showing that the twenty leave today's searches undisturbed.
+
+Each of the two legs computes the set searched, an aggregation over every version row of
+the namespace at or before the time asked, about 50,000 rows here: ClickHouse builds the
+set of an `IN` once for each statement, so the legs, which run at once, do not share it.
+For the twenty searches ClickHouse used 10 to 13 s of processor time and the one server
+process 2 s. Twenty of today's searches sent at once took 2.8 s on the same machine.
 `tests/integration/test_past_time_search_scale.py` asserts both bounds and prints the
 figures:
 

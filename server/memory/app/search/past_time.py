@@ -22,6 +22,7 @@ of each hit served with its text, and one exposure-ledger row. Nothing else is w
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Sequence
@@ -189,7 +190,8 @@ async def _legs(
 ) -> tuple[list[Candidate], list[Candidate], int]:
     """The candidates of the vector leg and of the words leg, each in its order, and the
     most either returns: `max(4 x top_k, 60)`, three times that about a world time,
-    where the rule may turn candidates down."""
+    where the rule may turn candidates down. The legs read different tables and neither
+    waits for the other, so they run at once: the search waits for the slower one."""
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
     limit = max(4 * int(input.top_k), 60) * (1 if instants.world is None else 3)
@@ -200,31 +202,35 @@ async def _legs(
         since_s=started_s,
         margin_s=LEDGER_CLOCK_MARGIN_S,
     )
-    by_vector: list[Candidate] = []
-    by_words: list[Candidate] = []
+
+    async def by_vector() -> list[Candidate]:
+        if vector is None:
+            return []
+        sql, params = store.vector_leg(as_of, input.org, input.namespace, model, vector, limit)
+        return await store.candidates(sql + await store.codes_settings(), params, "value_distance")
+
+    async def by_words() -> list[Candidate]:
+        if input.search_mode == "semantic":
+            return []
+        words = SearchQuery(
+            org=input.org,
+            namespace=input.namespace,
+            scope="private",
+            agent="*",
+            embedding_model=model,
+            query_vec=[],
+            top_k=int(input.top_k),
+            query_text=input.query,
+            search_mode="lexical",
+        )
+        score_params: dict[str, Any] = {}
+        score = _lexical_score_expr(words, score_params)
+        sql, params = store.words_leg(as_of, score, limit)
+        return await store.candidates(sql, params | score_params, "score")
+
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
-        if vector is not None:
-            sql, params = store.vector_leg(as_of, input.org, input.namespace, model, vector, limit)
-            by_vector = await store.candidates(
-                sql + await store.codes_settings(), params, "value_distance"
-            )
-        if input.search_mode != "semantic":
-            words = SearchQuery(
-                org=input.org,
-                namespace=input.namespace,
-                scope="private",
-                agent="*",
-                embedding_model=model,
-                query_vec=[],
-                top_k=int(input.top_k),
-                query_text=input.query,
-                search_mode="lexical",
-            )
-            score_params: dict[str, Any] = {}
-            score = _lexical_score_expr(words, score_params)
-            sql, params = store.words_leg(as_of, score, limit)
-            by_words = await store.candidates(sql, params | score_params, "score")
-    return by_vector, by_words, limit
+        vectors, words = await asyncio.gather(by_vector(), by_words())
+    return vectors, words, limit
 
 
 def _iso(at: Any) -> str:

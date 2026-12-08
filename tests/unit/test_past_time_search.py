@@ -180,6 +180,21 @@ def test_the_as_of_set_reads_the_history_alone_and_leaves_out_what_meaning_may_n
     assert named <= set(as_of.params), named - set(as_of.params)
 
 
+@pytest.mark.parametrize("served", [("active", "conflicted"), None])
+def test_the_as_of_set_reads_a_head_as_two_values_ordered_by_one_number(
+    served: tuple[str, ...] | None,
+) -> None:
+    """Each key's head is read as its content hash and whether it passes the head test,
+    in the order of one number. Fails when the statement reads a head column by column
+    or orders the rows of a key by a pair again: either form costs every search a
+    multiple of the statement's time."""
+    sql = _as_of(served=served).sql
+    assert sql.count("argMaxIf(") == 2, sql
+    assert "AS head_sha" in sql and "AS head_passes" in sql
+    assert "(head_differs OR head_passes)" in sql
+    assert "(version, cityHash64(" not in sql and "(version, bitNot(" not in sql
+
+
 def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:
     as_of = _as_of()
     sql, params = store.vector_leg(as_of, "o", "n", "m", [0.1, 0.2], 60)

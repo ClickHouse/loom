@@ -32,7 +32,6 @@ from server.memory.store.past_time import (
     _UNFENCED,
     KeyId,
     ScopeQuery,
-    _head_of,
     _key_filters,
     _key_id,
     _reduction_params,
@@ -43,6 +42,15 @@ from server.memory.store.past_time import (
 # expiry and of a validity end (`domain.past_time._passed`), on a head column that holds
 # the time as seconds, 0 for none.
 _NOT_PASSED = "({column} = 0 OR toUInt64({column}) * 1000000000 > {{k:UInt64}})"
+
+# A row's place among the rows of its key: its version, then its state
+# (`store.past_time._state`). The head is the counted row that is highest in it, so
+# every column of a head is read from one row. One number, not a pair: an aggregate
+# function compares a number in less time than a pair.
+_HEAD_ORDER = "bitOr(bitShiftLeft(toUInt128(version), 64), toUInt128({state}))"
+# What the highest row in `_HEAD_ORDER` and the highest in it with the state inverted
+# differ in when every row of the head version has one state: the 64 bits of the state.
+_ONE_STATE = "toUInt128(18446744073709551615)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,7 +98,9 @@ def as_of_set(
     with expiry and validity ends applied (`domain.past_time.decide`), written in SQL:
     the head is not a delete, is in a served status, and neither its `expires_at` nor
     its `valid_to` had come. About a world time (`search.served` is None) those three
-    are left to the rule, which judges each candidate over its versions.
+    are left to the rule, which judges each candidate over its versions. The test is
+    computed on every row and read from the head (`head_passes`), so a key carries one
+    value for it, not one for each column it reads.
 
     Left out whatever the head passes, before any leg ranks a row: a key with a delete
     at or above that head, a head that is redacted or at or below the key's newest
@@ -110,47 +120,44 @@ def as_of_set(
         where += " AND memory_key NOT IN {exclude_keys:Array(String)}"
         params["exclude_keys"] = list(search.exclude_keys)
     where += _UNFENCED
-    heads = {
-        "head_version": "version",
-        "head_deleted": "isNotNull(tombstoned_at)",
-        "head_sha": "toStringCutToZero(content_sha256)",
-    }
-    tested = {"head_redacted": "isNotNull(redacted_at)", "head_type": "toString(memory_type)"}
-    passes = ["NOT head_deleted", "NOT head_redacted"]
+    tested = ["isNotNull(redacted_at)", "toString(memory_type)"]
+    passes = ["tombstoned_at IS NULL", "redacted_at IS NULL"]
     if search.served is not None:
-        heads["head_status"] = "toString(status)"
-        tested["head_expires"] = "ifNull(toUnixTimestamp(expires_at), 0)"
-        tested["head_valid_to"] = "ifNull(toUnixTimestamp(valid_to), 0)"
+        expires, valid_to = (
+            f"ifNull(toUnixTimestamp({column}), 0)" for column in ("expires_at", "valid_to")
+        )
+        tested += [expires, valid_to]
         passes += [
-            "head_status IN {served:Array(String)}",
-            _NOT_PASSED.format(column="head_expires"),
-            _NOT_PASSED.format(column="head_valid_to"),
+            "toString(status) IN {served:Array(String)}",
+            _NOT_PASSED.format(column=expires),
+            _NOT_PASSED.format(column=valid_to),
         ]
         params["served"] = list(search.served)
     if search.memory_type is not None:
-        passes.append("head_type = {mt:String}")
+        passes.append("toString(memory_type) = {mt:String}")
         params["mt"] = search.memory_type
     else:
-        passes.append("head_type NOT IN {excluded_types:Array(String)}")
+        passes.append("toString(memory_type) NOT IN {excluded_types:Array(String)}")
         params["excluded_types"] = list(search.excluded_types)
     if search.tags:
-        tested["head_tags"] = "tags"
-        passes.append("hasAny(head_tags, {tags:Array(String)})")
+        tested.append("tags")
+        passes.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = list(search.tags)
     if search.run_id is not None:
-        tested["head_run"] = "run_id"
-        passes.append("head_run = {run:String}")
+        tested.append("run_id")
+        passes.append("run_id = {run:String}")
         params["run"] = search.run_id
-    state = _state(tested.values())
-    columns = ",\n               ".join(
-        f"{_head_of(c, state)} AS {name}" for name, c in (heads | tested).items()
-    )
+    state = _state(tested)
+    head, lowest = _HEAD_ORDER.format(state=state), _HEAD_ORDER.format(state=f"bitNot({state})")
     sql = f"""
         SELECT {_KEY_COLS}, head_version, head_sha
         FROM (
             SELECT {_KEY_COLS},
-               {columns},
-               {_head_of(state, state)} != {_head_of(state, f"bitNot({state})")} AS head_differs,
+               maxIf(version, {_COUNTED}) AS head_version,
+               argMaxIf(toStringCutToZero(content_sha256), {head}, {_COUNTED}) AS head_sha,
+               argMaxIf({" AND ".join(passes)}, {head}, {_COUNTED}) AS head_passes,
+               bitXor(maxIf({head}, {_COUNTED}), maxIf({lowest}, {_COUNTED})) != {_ONE_STATE}
+                   AS head_differs,
                countIf({_COUNTED}) AS counted_rows,
                maxIf(version, tombstoned_at IS NOT NULL) AS newest_delete,
                max(sensitivity = 'high') AS ever_high,
@@ -164,7 +171,7 @@ def as_of_set(
             HAVING counted_rows > 0
                AND newest_delete < head_version AND anonymized_through < head_version
                AND NOT ever_high AND NOT ever_consolidated
-               AND (head_differs OR ({" AND ".join(passes)}))
+               AND (head_differs OR head_passes)
         )
         """
     return AsOfSet(sql, params)
