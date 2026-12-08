@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from server.auth import sharing
+from server.auth import fail_closed, sharing
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import (
     marks_unverified,
@@ -831,8 +831,9 @@ async def _check_restricted(
     The refusal text is the generic "cannot access" line so a caller learns
     nothing about whether the namespace exists or why it was refused. For a token
     that holds `platform_admin` without wielding it, the refusals a wielding token
-    would pass, a repository read and the own-role factor, add why the role counts as
-    writer (`with_unwielded_note`).
+    would pass add why the role counts as writer (`with_unwielded_note`): a repository
+    read, and the own-role factor where the direct grant reaches the role
+    (`_wielding_passes`).
     `LOOM_RESTRICTED_SERVE=false` refuses everyone (kill switch: the plane
     keeps ingesting, nobody reads). `grants`: the subject's cached grant map,
     when the caller already holds it, in place of a read of its own.
@@ -868,13 +869,38 @@ async def _check_restricted(
     if own is None and not auth.has_ns_roles():
         own = max(auth.wielded_roles, default=None)
     if own is None or own.value < required_role.value:
-        raise noted
+        if await _wielding_passes(auth, required_role, org, namespace, grants):
+            raise noted
+        raise refusal
     if grants is not None:
         grant = rank_role(grants.rank(namespace) or 0)
     else:
         grant = await grant_role_for(org, namespace, auth.subject)
     if grant is None or grant.value < required_role.value:
         raise refusal
+
+
+async def _wielding_passes(
+    auth: AuthorizationClaims,
+    required_role: Role,
+    org: str,
+    namespace: str,
+    grants: GrantMap | None,
+) -> bool:
+    """Whether a token refused on its own role by the restricted gate would pass it
+    wielding the platform_admin it holds: its flat roles count there, and its direct grant
+    reaches the role, which a role above admin never does. The refusal stands either way,
+    so a grant read that fails only leaves the note out, and marks nothing unverified."""
+    if Role.PLATFORM_ADMIN not in auth.roles or auth.has_ns_roles():
+        return False
+    if grants is not None:
+        grant = rank_role(grants.rank(namespace) or 0)
+    else:
+        failed_before = unreadable()
+        grant = await grant_role_for(org, namespace, auth.subject)
+        if not failed_before:
+            fail_closed.reset()
+    return grant is not None and grant.value >= required_role.value
 
 
 async def restricted_allows(

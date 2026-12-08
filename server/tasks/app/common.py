@@ -63,9 +63,10 @@ def _err(status: int, code: str, message: str, **extra: Any) -> HTTPException:
 
 def _role_refused(message: str) -> HTTPException:
     """`authz.scope_refusal` as the tasks plane answers: an HTTPException."""
-    from server.auth.authz import scope_refusal
+    from server.auth.authz import with_unwielded_note
+    from server.auth.context import current_auth
 
-    return _err(403, "AUTH_INSUFFICIENT", scope_refusal(message).message)
+    return _err(403, "AUTH_INSUFFICIENT", with_unwielded_note(message, current_auth()))
 
 
 def _not_found() -> HTTPException:

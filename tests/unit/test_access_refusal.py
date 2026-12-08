@@ -327,13 +327,21 @@ async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
         raise refused
 
     monkeypatch.setattr(authz, "check_authorized", refuse_subject)
-    monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *_a, **_k: None)
+    ledgered: list[str] = []
+    monkeypatch.setattr(
+        mcp_auth, "_ledger_refusal", lambda *_a, **k: ledgered.append(k.get("org", ""))
+    )
     for tool, ns in (("loom_memory_get", "team-x"), ("loom_code_grep", "code-loom")):
         call = {"id": 1, "params": {"name": tool, "arguments": {"namespace": ns}}}
         screened = await mcp_auth._screen_tool_call(call, session)
         assert screened is not None
         body = screened["result"]["structuredContent"]
         assert body == {"error": str(refused), "code": "AUTH_INSUFFICIENT"}, body
+    # Recorded in the org the call acts in, which an org-wide token names.
+    args = {"org": "acme", "namespace": "team-x"}
+    call = {"id": 1, "params": {"name": "loom_memory_get", "arguments": args}}
+    assert await mcp_auth._screen_tool_call(call, replace(session, org="*")) is not None
+    assert ledgered == ["clickhouse", "clickhouse", "acme"]
 
     reserved = "acl-" + "0" * 24
     screen = mcp_auth._not_accessible_result("loom_memory_get", session, reserved)

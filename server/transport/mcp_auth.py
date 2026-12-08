@@ -469,10 +469,13 @@ async def _screen_tool_call(
             req, tool_name, args, auth, target_org, req_ns, consumer, away=away
         )
     except ActedForRefused as e:
-        # The subject's refusal, answered as the op gate answers it on either transport.
+        # The subject's refusal: the gate's code and message, with no namespace, index
+        # reason or note, recorded in the org the call acts in.
         from server.transport.gates import ROLE_REFUSAL_CODE
 
-        _ledger_refusal(tool_name, auth, error_code=ROLE_REFUSAL_CODE, consumer=consumer)
+        _ledger_refusal(
+            tool_name, auth, error_code=ROLE_REFUSAL_CODE, org=target_org, consumer=consumer
+        )
         body = {"error": str(e), "code": ROLE_REFUSAL_CODE}
         refused = {"content": [{"type": "text", "text": str(e)}], "isError": True}
         return _ok(req.get("id"), {**refused, "structuredContent": body})

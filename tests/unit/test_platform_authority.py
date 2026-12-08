@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
-from server.auth import authz, context, delegation, sharing, tenancy
+from server.auth import authz, context, delegation, fail_closed, sharing, tenancy
 from server.auth import directory as directory_module
 from server.auth.jwt import AuthInfo
 from server.code.app import coverage_watch, repo_admin, search_fanout
@@ -307,9 +307,37 @@ async def test_the_restricted_gate_says_why_only_where_the_wielded_role_passes(
         assert str(repository_read.value).endswith(f". {authz.UNWIELDED_NOTE}")
     with pytest.raises(PermissionError):
         await authz._check_restricted(WIELDS["password sign-in"], Role.VIEWER, HOME, "hr")
+    # Refused on its own role, a token gets the note only where its direct grant then
+    # admits: an admin grant on an admin check, not a writer grant, and never on a role
+    # above admin, which no grant reaches.
+    refused_on_its_own_role = ("third-party session", "impersonated subject", "delegated token")
+    for grant, required, noted in (
+        (Role.ADMIN, Role.ADMIN, True),
+        (Role.WRITER, Role.ADMIN, False),
+        (Role.ADMIN, Role.PLATFORM_ADMIN, False),
+    ):
+        monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=grant))
+        for token in refused_on_its_own_role:
+            with pytest.raises(PermissionError) as own_role:
+                await authz._check_restricted(HOLDS_ONLY[token], required, HOME, "personal")
+            assert str(own_role.value).endswith(f". {authz.UNWIELDED_NOTE}") is noted
+
+    # The refusal stands whatever the grant says, so a grant read that fails only leaves
+    # the note out and marks nothing unverified.
+    async def unread_grant(*_a: Any) -> None:
+        fail_closed.note_unreadable()
+
+    monkeypatch.setattr(authz, "grant_role_for", unread_grant)
+    with pytest.raises(PermissionError) as unread:
+        await authz._check_restricted(
+            HOLDS_ONLY["third-party session"], Role.ADMIN, HOME, "personal"
+        )
+    assert authz.UNWIELDED_NOTE not in str(unread.value)
+    assert not getattr(unread.value, "unverified", False)
     # A restricted namespace's update answers as the gate does: on the own-role factor
     # with the note, on a namespace the claim does not name without it.
-    for token in ("third-party session", "impersonated subject", "delegated token"):
+    monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=Role.ADMIN))
+    for token in refused_on_its_own_role:
         auth = HOLDS_ONLY[token]
         for namespace, noted in (("personal", True), ("hr", False)):
             update = namespace_app.require_admin_of_existing(
