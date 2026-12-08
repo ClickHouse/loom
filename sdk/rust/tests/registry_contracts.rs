@@ -7207,6 +7207,11 @@ fn namespace_register_category() {
         serde_json::from_str("{\"category_id\":\"sample\",\"embedded\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["written"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "namespace.register_category:written"
+    );
 }
 #[test]
 fn namespace_list_categories() {

@@ -11204,11 +11204,12 @@ type NamespacePolicy struct {
 
 // NamespaceRegisterCategoryInput is the request to namespace.register_category.
 type NamespaceRegisterCategoryInput struct {
-	Org         string  `json:"org"`
-	Namespace   string  `json:"namespace"`
-	Name        string  `json:"name"`
-	Description *string `json:"description,omitempty"`
-	Summary     *string `json:"summary,omitempty"`
+	Org           string  `json:"org"`
+	Namespace     string  `json:"namespace"`
+	Name          string  `json:"name"`
+	Description   *string `json:"description,omitempty"`
+	Summary       *string `json:"summary,omitempty"`
+	IfMatchSHA256 *string `json:"if_match_sha256,omitempty"`
 }
 
 // NamespaceRegisterCategoryOutput is the response from namespace.register_category.
@@ -11219,6 +11220,7 @@ type NamespaceRegisterCategoryOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	CategoryID  string             `json:"category_id"`
 	Embedded    bool               `json:"embedded"`
+	Written     *bool              `json:"written,omitempty"`
 }
 
 // NamespaceRegisterInput is the request to namespace.register.
