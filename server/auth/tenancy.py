@@ -131,6 +131,16 @@ async def acted_for_and_held(
     await ensure_held(org, auth if principal else None)
 
 
+def refused_because(e: PermissionError) -> str:
+    """Why `acted_for_and_held` refused, for the caller, read from the refusal's kind
+    rather than its text."""
+    from server.auth.authz import ActedForRefused
+
+    if isinstance(e, ActedForRefused):
+        return "the subject this token acts for is refused there"
+    return "the token is for another org"
+
+
 async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None:
     """Pass when this cell holds `org`, recording or placing it as the mode allows.
     Raise `PermissionError` (403) first for a principal that may not act in the org,

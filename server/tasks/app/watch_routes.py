@@ -155,10 +155,7 @@ async def _resolve_key(
     try:
         await tenancy.acted_for_and_held(org, auth)
     except PermissionError as e:
-        message = (
-            f"the token may not act in org {org!r}: it is another org's, or the subject it "
-            "acts for is refused there"
-        )
+        message = f"the token may not act in org {org!r}: {tenancy.refused_because(e)}"
         raise _err(403, "AUTH_INSUFFICIENT", message) from e
     if inbox:
         row = await repo.fetch_inbox_row(org, inbox)

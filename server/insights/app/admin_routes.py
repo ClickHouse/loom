@@ -528,7 +528,9 @@ async def admin_budget_set(input: BudgetSetInput) -> BudgetSetOutput:
 
 
 @admin_router.post("/v1/admin/ratelimit.set")
-async def admin_ratelimit_set(input: RatelimitSetInput) -> RatelimitSetOutput:
+async def admin_ratelimit_set(
+    input: RatelimitSetInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> RatelimitSetOutput:
     """Install a per-(namespace|org) rate-limit override.
 
     Body shapes (exactly one of namespace / org, plus op_class):
@@ -552,10 +554,9 @@ async def admin_ratelimit_set(input: RatelimitSetInput) -> RatelimitSetOutput:
             },
         )
     if org:
-        # A cell sets limits only for an org it holds (a platform admin places none).
-        from server.auth import tenancy
-
-        await tenancy.ensure_held(org, None)
+        # A cell sets limits only for an org it holds, after the gate's subject check; the
+        # cell is checked with no principal, so the org is never placed.
+        await admit_org(info, org, "set a rate limit for", principal=False)
     limiter = get_limiter()
     if input.clear:
         if ns:
@@ -1008,21 +1009,27 @@ def refuse_browser_reach(request: Request, what: str) -> None:
         raise HTTPException(403, f"Cross-origin {what} is not allowed")
 
 
-async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
+async def admit_org(
+    info: AuthInfo | None, org: str, action: str, *, principal: bool = True
+) -> None:
     """An admin acts inside its own org, a platform admin in any, and on a cell only in
     an org the cell holds (`server.auth.tenancy`): every route whose body names the
     org it acts in admits it here before anything else. As at the op gate, the subject
     the token acts for is checked in that org first (`authz.check_acted_for`), so one
-    the gate refuses there learns nothing of where the org is placed, nor records it."""
+    the gate refuses there learns nothing of where the org is placed, nor records it.
+    `principal=False` checks the cell with no principal (`tenancy.acted_for_and_held`)."""
     from server.auth import tenancy
     from server.core.cell import ORG_FREE
 
     refuse_foreign_org(info, org, action)
     try:
         # A body naming no org ("every org") is checked in the token's own, as the gate does.
-        await tenancy.acted_for_and_held(None if org in ORG_FREE else org, info)
+        await tenancy.acted_for_and_held(
+            None if org in ORG_FREE else org, info, principal=principal
+        )
     except PermissionError as e:
-        message = f"cannot {action} org {org!r}: the subject this token acts for is refused there"
+        where = "the token's own org" if org in ORG_FREE else f"org {org!r}"
+        message = f"cannot {action} {where}: {tenancy.refused_because(e)}"
         raise HTTPException(
             status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": message}
         ) from e

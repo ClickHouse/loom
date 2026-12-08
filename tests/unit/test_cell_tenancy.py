@@ -389,14 +389,29 @@ def test_admit_org_refuses_a_subject_the_gate_refuses_before_the_cells_check(
     assert calls == [] and cell_pg.writes == []
 
 
-# Each platform-admin account route that acts in the org its body names, and that body.
-_ACCOUNT_ROUTE_BODIES: dict[str, tuple[str, dict[str, Any]]] = {
-    "sso_adopt": ("AdoptInput", {"domain": "example.com", "org": "beta"}),
-    "sso_link": ("LinkInput", {"email": "a@example.com", "org": "beta", "namespace": "ns"}),
-    "sso_unlink": ("EmailInput", {"email": "a@example.com", "org": "beta"}),
-    "sso_password_link": ("EmailInput", {"email": "a@example.com", "org": "beta"}),
-    "bots_create": ("BotInput", {"name": "b", "org": "beta", "namespace_roles": []}),
-    "revoke_subject": ("RevokeSubjectInput", {"org": "beta", "subject": "a@example.com"}),
+# Each platform-admin route that acts in the org its body names: its module, input model
+# and body.
+_ACCOUNTS = "server.identity.app.admin_account_routes"
+_ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
+    "sso_adopt": (_ACCOUNTS, "AdoptInput", {"domain": "example.com", "org": "beta"}),
+    "sso_link": (
+        _ACCOUNTS,
+        "LinkInput",
+        {"email": "a@example.com", "org": "beta", "namespace": "ns"},
+    ),
+    "sso_unlink": (_ACCOUNTS, "EmailInput", {"email": "a@example.com", "org": "beta"}),
+    "sso_password_link": (_ACCOUNTS, "EmailInput", {"email": "a@example.com", "org": "beta"}),
+    "bots_create": (_ACCOUNTS, "BotInput", {"name": "b", "org": "beta", "namespace_roles": []}),
+    "revoke_subject": (
+        _ACCOUNTS,
+        "RevokeSubjectInput",
+        {"org": "beta", "subject": "a@example.com"},
+    ),
+    "admin_ratelimit_set": (
+        "server.insights.app.admin_routes",
+        "RatelimitSetInput",
+        {"org": "beta", "op_class": "read", "capacity": 1, "rate": 1},
+    ),
 }
 
 
@@ -404,21 +419,23 @@ class _CellChecked(Exception):
     pass
 
 
-@pytest.mark.parametrize("route", sorted(_ACCOUNT_ROUTE_BODIES))
-def test_an_admin_account_route_refuses_a_subject_the_gate_refuses_before_the_cells_check(
+@pytest.mark.parametrize("route", sorted(_ADMIN_ROUTE_BODIES))
+def test_an_admin_route_refuses_a_subject_the_gate_refuses_before_the_cells_check(
     monkeypatch: pytest.MonkeyPatch, route: str
 ) -> None:
+    import importlib
+
     from fastapi import HTTPException
 
     from server.auth import authz
-    from server.identity.app import admin_account_routes as routes
 
     async def _held(org: Any, auth: Any) -> None:
         raise _CellChecked(org)
 
     monkeypatch.setattr(tenancy, "ensure_held", _held)
     monkeypatch.setattr(authz, "check_acted_for", _acted_for_refused)
-    model, body = _ACCOUNT_ROUTE_BODIES[route]
+    module, model, body = _ADMIN_ROUTE_BODIES[route]
+    routes = importlib.import_module(module)
     args: list[Any] = [getattr(routes, model)(**body), _auth("ops", Role.PLATFORM_ADMIN)]
     if route == "sso_password_link":
         args.append(None)  # the request, read only after the checks
@@ -426,6 +443,8 @@ def test_an_admin_account_route_refuses_a_subject_the_gate_refuses_before_the_ce
         asyncio.run(getattr(routes, route)(*args))
     assert refused.value.status_code == 403
     assert refused.value.detail["code"] == "AUTH_INSUFFICIENT"
+    assert "beta" in refused.value.detail["message"]
+    assert "refused" in refused.value.detail["message"]
 
 
 @pytest.mark.parametrize("org", ["placed-elsewhere", "held"])
@@ -434,7 +453,8 @@ def test_a_task_watch_for_a_subject_the_gate_refuses_is_refused_before_the_cells
 ) -> None:
     """`GET /v1/task/watch` checks the subject the token acts for, then the org's cell, as
     the op gate does: a refused subject learns nothing of where the org is placed, and
-    gets no stream of the tasks it posted in an org this cell holds."""
+    gets no stream of the tasks it posted in an org this cell holds. The caller acts in
+    another org than its token's, where authentication did not check its subject."""
     from fastapi import HTTPException
 
     from server.auth import authz
@@ -443,7 +463,7 @@ def test_a_task_watch_for_a_subject_the_gate_refuses_is_refused_before_the_cells
 
     monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
     monkeypatch.setattr(authz, "check_acted_for", _acted_for_refused)
-    token = _auth(org)
+    token = _auth("ops", Role.PLATFORM_ADMIN)
 
     async def _watch_posted() -> Any:
         set_current_auth(token)
@@ -454,7 +474,19 @@ def test_a_task_watch_for_a_subject_the_gate_refuses_is_refused_before_the_cells
     assert refused.value.status_code == 403
     assert refused.value.detail["code"] == "AUTH_INSUFFICIENT"
     assert "us-1" not in str(refused.value.detail)
+    assert "the subject this token acts for is refused" in refused.value.detail["message"]
     assert cell_pg.writes == []
+
+
+def test_a_task_watch_of_another_orgs_token_says_so() -> None:
+    from fastapi import HTTPException
+
+    from server.tasks.app import watch_routes
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(watch_routes._resolve_key("beta", "", True, "", _auth("acme")))
+    assert refused.value.status_code == 403
+    assert "the token is for another org" in refused.value.detail["message"]
 
 
 @pytest.mark.asyncio
@@ -490,8 +522,10 @@ async def test_the_middleware_checks_a_raw_routes_token_org(
 
 # Every route outside the op registry, and how the org it acts in is checked:
 #   "token": it acts only in the verified token's own org, which the middleware checks;
-#   "named": its request names the org, and its module checks that org itself
-#            (check_authorized, admit_org, ensure_held or a fail-closed is_held);
+#   "named": its request names the org, and its module checks that org itself, in the
+#            gate's order (check_authorized, admit_org or acted_for_and_held), or, on a
+#            route with no verified principal (`_NO_PRINCIPAL`), with the cell check alone
+#            (ensure_held with none, or a fail-closed is_held);
 #   anything else: why it acts in no org.
 _ORG_FREE_MODULES = {
     "server.identity.app.dashboard_routes": "the dashboard's pages and assets: no data",
@@ -594,7 +628,17 @@ ROUTES: dict[str, str] = {
 # SCIM's user routes, mounted only with SCIM on: the accounts are this cell's, in the
 # org it was attached with (`oidc_jit_org`, placed at attach).
 SCIM_USERS = "server.auth.scim_routes"
-_CHECKS = {"acted_for_and_held", "check_authorized", "admit_org", "ensure_held", "is_held"}
+# A route that verifies a bearer checks the subject it acts for before the org's cell.
+_GATE_CHECKS = {"acted_for_and_held", "check_authorized", "admit_org"}
+_CELL_CHECKS = {"ensure_held", "is_held"}
+# The "named" routes with no verified principal, which check the org's cell alone.
+_NO_PRINCIPAL = {
+    "/hooks/knowledge/{namespace}/{source_id}/{generation} POST": "a push signed by the source's secret",
+    "/oauth/agent-claim POST": "an agent claim proven by its one-time code",
+    "/v1/auth/agent-signup POST": "a sign-up: the account does not exist yet",
+    "/v1/auth/self-signup POST": "a sign-up: the account does not exist yet",
+    "/v1/connect/{kind}/callback GET": "the provider's redirect, bound by its state and cookie",
+}
 
 
 def _routes(routes: list[Any], prefix: str = "") -> list[tuple[str, str]]:
@@ -647,16 +691,16 @@ def _calls(fn: Any) -> set[str]:
     return out
 
 
-def _checks(endpoint: Any) -> bool:
+def _checks(endpoint: Any, checks: set[str]) -> bool:
     """Whether a route's handler, or a function of its module it calls, calls a check."""
     called = _calls(endpoint)
-    if called & _CHECKS:
+    if called & checks:
         return True
     module = sys.modules[endpoint.__module__]
     for name in called:
         fn = getattr(module, name, None)
         if callable(fn) and getattr(fn, "__module__", "") == module.__name__:
-            if _calls(fn) & _CHECKS:
+            if _calls(fn) & checks:
                 return True
     return False
 
@@ -682,9 +726,17 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
         key for key in ROUTES if acts_in_token_org(key.split(" ")[0]) != (ROUTES[key] == "token")
     )
     assert not drift, f"the middleware and the census disagree on: {drift}"
+    named = {key for key, how in ROUTES.items() if how == "named"}
+    assert not set(_NO_PRINCIPAL) - named, f"not named routes: {set(_NO_PRINCIPAL) - named}"
     endpoints = {key: ep for key, ep in _endpoints(app.routes)}
-    missing = [key for key, how in ROUTES.items() if how == "named" and not _checks(endpoints[key])]
-    assert not missing, f"these routes name an org but check none: {missing}"
+    missing = [
+        key
+        for key in sorted(named)
+        if not _checks(endpoints[key], _CELL_CHECKS if key in _NO_PRINCIPAL else _GATE_CHECKS)
+    ]
+    assert not missing, (
+        f"these routes name an org but do not check it in the gate's order: {missing}"
+    )
 
 
 def test_every_route_is_tenancy_checked_or_org_free() -> None:
