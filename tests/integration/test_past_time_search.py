@@ -409,6 +409,36 @@ async def test_shared_copies_named_none_not_returned(client, me, ch_client) -> N
     assert all(h["source"] == "fact" for h in out["results"])
 
 
+async def test_user_dash_reads_every_users_keys_as_todays_search_does(client, me) -> None:
+    """`user_id: "-"` names no user, with a time field as without one: the search reads
+    the keys under no user and the keys under a user, the rows a search of today
+    returns for it. Fails when a search at another time reads `-` as a user's name: it
+    then returns the key under no user alone."""
+    scope = {"org": me["org"], "namespace": me["namespace"], "agent": AGENT}
+    written = {}
+    for key, user, text in (
+        ("nobody", None, "the Osaka office opens at nine"),
+        ("somebody", "u1", "the Osaka warehouse closes at six on Fridays"),
+    ):
+        body = {**scope, "memory_key": key, "value": text} | ({"user_id": user} if user else {})
+        r = await _post(client, "memory.set", body)
+        assert r.status_code == 200, r.text
+        written[key] = int(r.json()["version"])
+    k = _just_after(max(written.values()))
+
+    def rows(out: dict[str, Any]) -> list[tuple[str, str, int]]:
+        return sorted((h["memory_key"], h["user_id"], h["version"]) for h in out["results"])
+
+    both = [("nobody", "-", written["nobody"]), ("somebody", "u1", written["somebody"])]
+    today = await _search(client, me, "Osaka office", user_id="-", auto_touch=False)
+    then = await _search(client, me, "Osaka office", user_id="-", known_as_of=k)
+    assert rows(then) == rows(today) == both
+    # A user's name is a filter in each: `-` above left no key out because it is none.
+    today = await _search(client, me, "Osaka office", user_id="u1", auto_touch=False)
+    then = await _search(client, me, "Osaka office", user_id="u1", known_as_of=k)
+    assert rows(then) == rows(today) == both[1:]
+
+
 @pytest.mark.parametrize("op", OPS)
 async def test_one_namespace_required_with_time_field(client, me, op: str) -> None:
     """`all_mine` is refused beside a time field on each op."""
