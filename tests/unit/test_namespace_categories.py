@@ -231,11 +231,8 @@ def test_a_guarded_register_equal_to_the_live_category_writes_nothing_and_embeds
 def test_a_no_write_answer_states_the_category_live_at_a_moment_inside_the_call(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The answer comes from one read made during the call, where a row another replica
-    wrote a moment ago is visible: it never reports a category that was replaced before
-    the call began. A replacement that lands after the read is not undone by this call,
-    which writes nothing; a claim on the name, released before the answer is sent, would
-    order the two the same way."""
+    """Fails when a no-write answer takes more than one read, reads without sequential
+    consistency, or writes over a replacement that landed after the read."""
     ch.stored.append(_stored("invoices", "how we bill"))
     read = ch.query_one
 

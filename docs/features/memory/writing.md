@@ -152,7 +152,7 @@ accepts it for the row being attested or revoked, and takes the hash a `memory.g
 one identity into one `memory.bulk_set` (from the third set inside 200 ms); a coalesced
 result carries `coalesced: true` and no `content_sha256`. A set with `if_match_sha256`
 is never coalesced. `namespace.register_category` takes the same field for a category:
-`absent`, or the SHA-256 of the description read
+`absent`, or the SHA-256 of the description read; its refusal carries no hash
 ([reading a namespace's health](../namespaces-and-sharing.md#reading-a-namespaces-health)).
 
 A `memory.set` or `memory.update` that carries the precondition holds a lock on its key

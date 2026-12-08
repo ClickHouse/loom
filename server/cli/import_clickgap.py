@@ -306,7 +306,8 @@ async def _clickgap_dry_run_report(
 class _ClickgapWrite:
     """Request-scoped state the import-clickgap write phases share: the
     destination tuple, the CH client, the embedder, and the per-run clock and
-    version stamped on every row."""
+    the version stamped on every row but a category's, which `write_category`
+    versions."""
 
     ch: Any
     org: str

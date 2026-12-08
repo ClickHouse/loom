@@ -309,9 +309,12 @@ def _precondition(
     return None
 
 
-async def write_category[T](
-    row: dict[str, Any], *, ch: Any, check: Callable[[], Awaitable[T | None]] | None = None
-) -> T | None:
+async def write_category(
+    row: dict[str, Any],
+    *,
+    ch: Any,
+    check: Callable[[], Awaitable[NamespaceRegisterCategoryOutput | None]] | None = None,
+) -> NamespaceRegisterCategoryOutput | None:
     """Insert one `loom.categories` row under the deployment-wide claim on its name, with
     a version above the row it replaces. `check` runs first under the claim: what it
     returns, when not None, is answered and nothing is written. OverloadedError when

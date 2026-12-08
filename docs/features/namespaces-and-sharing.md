@@ -626,12 +626,15 @@ summary is not compared. The refusal names the category and returns no hash: rea
 categories again. A guarded register whose description and summary the live category
 already holds writes nothing and answers `written: false` with that category's id, so
 sending a guarded create again is safe. Every register takes a claim on the category's
-name, so of two guarded registers of one name one writes; a register that waits past
-the claim answers 503 `OVERLOADED` and wrote nothing.
+name, so of two guarded registers of one name one writes. A register that does not get
+the claim within 5 seconds answers 503 `OVERLOADED` and wrote nothing; the op is not
+idempotent, so the answer carries `retryable: false`, and sending it again is safe.
 
 Category search compares only vectors from the query's embedding model with the same
-dimension as the query vector. After changing models, re-register a category to make
-it searchable with that model.
+dimension as the query vector. After changing models, or after a register that answered
+`embedded: false`, register the category again without `if_match_sha256` to make it
+searchable: a guarded register of the description and summary the category already
+holds writes nothing and embeds nothing.
 
 Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 `namespace.rollback`) are covered in

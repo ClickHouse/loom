@@ -166,7 +166,7 @@ async def test_a_register_against_a_lease_another_holds_is_overloaded_and_writes
     control_plane_url: str, mint_test_token: Any, ch_client: Any, guard: str
 ) -> None:
     """Fails when a register writes while another holder keeps the claim on its name, or
-    answers anything but a retryable 503."""
+    answers anything but a 503 OVERLOADED."""
     ns = f"cats-{uuid.uuid4().hex[:8]}"
     lease = "namespace-category:" + json.dumps([ORG, ns, "billing"])
     holder = f"test-{uuid.uuid4().hex}"
@@ -182,6 +182,7 @@ async def test_a_register_against_a_lease_another_holds_is_overloaded_and_writes
             assert busy.status_code == 503, busy.text
             detail = busy.json()["detail"]
             assert detail["code"] == "OVERLOADED" and detail["retry_after_s"] >= 1
+            assert detail["retryable"] is False
             assert _rows(ch_client, ns, "billing", final=False) == []
     finally:
         ch_client.command(
