@@ -271,6 +271,20 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 'timeout 120 bash -c "\nuntil grep -q passed /tmp/t.out; do sleep 3; done\n"; cat /tmp/t.out',
             )
         ),
+        # A background run started after the change is a run with no verdict, and the loop
+        # that waits for it is none: the pass the loop shows bears no record out, with a
+        # pass of a run before the background one or without.
+        *(
+            [
+                _edit(),
+                *before,
+                _run("", "pytest -q > /tmp/t.out 2>&1 &"),
+                _run(
+                    _PASS, "until grep -q passed /tmp/t.out; do sleep 5; done; tail -8 /tmp/t.out"
+                ),
+            ]
+            for before in ([], [_run(_PASS)])
+        ),
         # Nor did a command that shows a file it wrote from a here-document: that text is
         # no part of the command.
         [
