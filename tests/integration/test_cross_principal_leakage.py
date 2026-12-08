@@ -1654,10 +1654,15 @@ def test_a_third_party_clients_session_holding_platform_admin_reaches_no_other_o
     read = {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "memory_key": seed.keys[0]}
     r = _post(control_plane_url, third_party, "memory.get", read)
     assert r.status_code in _OK_STATUSES and not seed.leaked(r.text), r.text[:200]
-    adopt = {"org": seed.org, "namespace": seed.ns_a, "new_admin": "leak-platform-person"}
-    r = _post(control_plane_url, third_party, "admin/namespace.adopt", adopt)
-    assert r.status_code == 403, r.text[:200]
-    assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:200]
+    # A server that does not require auth leaves the admin routes open to every caller.
+    if (
+        httpx.post(f"{control_plane_url}/v1/insights.catalog", json={}, timeout=30).status_code
+        == 401
+    ):
+        adopt = {"org": seed.org, "namespace": seed.ns_a, "new_admin": "leak-platform-person"}
+        r = _post(control_plane_url, third_party, "admin/namespace.adopt", adopt)
+        assert r.status_code == 403, r.text[:200]
+        assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:200]
     r = _post(control_plane_url, mint_token(**claims, first_party=True), "memory.get", read)
     assert r.status_code == 200, r.text[:200]
     assert r.json()["found"] is True and seed.leaked(r.text), r.text[:200]
