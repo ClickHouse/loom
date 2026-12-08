@@ -11,6 +11,7 @@ time, and run the point read and the org read on clickhouse-local.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -26,6 +27,7 @@ from server.identity.app import namespace_classification as classification
 from server.memory.api.models_learnings import LearningsQualityInput
 from server.operations.base import Role, grant_rank
 from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import acting_as, principal
@@ -44,40 +46,25 @@ NAMES = ["team-a", "repo-page", "team-b", "repo-access", "repo-removed", CONFIGU
 pytestmark = pytest.mark.registry_rows
 
 
-class _Registry:
-    """A client holding `REGISTRY`: it answers the point read and the org read from it,
-    any other statement with no row, and keeps every statement on loom.code_repos."""
+REGISTRY_READS = "loom.code_repos"
 
-    def __init__(self) -> None:
-        self.reads: list[str] = []
-        self.down = False
 
-    def _read(self, sql: str) -> bool:
-        if "loom.code_repos" not in sql:
-            return False
-        self.reads.append(sql)
-        if self.down:
-            raise OSError("registry down")
-        return True
+@dataclass
+class _Outage:
+    """While `down`, both registry reads raise."""
 
-    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-        params = params or {}
-        if not self._read(sql) or params.get("org") != ORG:
-            return None
-        return REGISTRY.get(params["ns"])
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
-        if not self._read(sql) or (params or {}).get("org") != ORG:
-            return []
-        return [
-            {"namespace": ns}
-            for ns, row in REGISTRY.items()
-            if row["active"] and row["row_kind"] != "access"
-        ]
+    down: bool = False
 
 
 @pytest.fixture
-def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
+def outage() -> _Outage:
+    return _Outage()
+
+
+@pytest.fixture
+def registry(monkeypatch: pytest.MonkeyPatch, outage: _Outage) -> RecordingCH:
+    """A client answering the point read and the org read from `REGISTRY`, and any
+    other statement with no rows."""
     entry = repo_config(org=ORG, namespace=CONFIGURED, repo="acme/configured")
     monkeypatch.setattr(
         repos, "config_entry", lambda org, ns: entry if (org, ns) == (ORG, CONFIGURED) else None
@@ -85,9 +72,28 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     monkeypatch.setattr(repos, "configured_repos", lambda: [entry])
     monkeypatch.setattr(classification, "restricted_set", AsyncMock(return_value=frozenset()))
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
-    fake = _Registry()
-    monkeypatch.setattr("server.core.ch.get_client", lambda: fake)
-    return fake
+
+    def point_read(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if outage.down:
+            raise OSError("registry down")
+        row = REGISTRY.get(params["ns"]) if params["org"] == ORG else None
+        return [row] if row else []
+
+    def org_read(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if outage.down:
+            raise OSError("registry down")
+        if params["org"] != ORG:
+            return []
+        return [
+            {"namespace": ns}
+            for ns, row in REGISTRY.items()
+            if row["active"] and row["row_kind"] != "access"
+        ]
+
+    ch = RecordingCH(strict=False)
+    ch.on("SELECT active, row_kind FROM loom.code_repos", point_read)
+    ch.on("SELECT namespace FROM loom.code_repos", org_read)
+    return ch.install(monkeypatch)
 
 
 def _platform_admin() -> AuthInfo:
@@ -100,7 +106,7 @@ PLATFORM_ADMIN_SEES = ["team-a", "team-b", "repo-access", "repo-removed"]
 
 
 async def test_a_platform_admins_quality_rollup_reads_the_registry_once(
-    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+    registry: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.auth import context
     from server.memory.app.learnings import handle_learnings_quality
@@ -122,17 +128,17 @@ async def test_a_platform_admins_quality_rollup_reads_the_registry_once(
     with acting_as(_platform_admin()):
         await handle_learnings_quality(LearningsQualityInput(org=ORG, source_kind=None))
     assert kept == [PLATFORM_ADMIN_SEES]
-    assert len(registry.reads) == 1
+    assert len(registry.statements(REGISTRY_READS)) == 1
 
 
-async def test_a_platform_admins_skill_reach_reads_the_registry_once(registry: _Registry) -> None:
+async def test_a_platform_admins_skill_reach_reads_the_registry_once(registry: RecordingCH) -> None:
     from server.identity.app import skills
 
     with acting_as(_platform_admin()):
         readable, writable, administered = await skills.reach(ORG, NAMES, admin=True)
     assert readable == NAMES  # platform authority reads every repository
     assert writable == administered == set(PLATFORM_ADMIN_SEES)
-    assert len(registry.reads) == 1
+    assert len(registry.statements(REGISTRY_READS)) == 1
 
 
 def _member() -> AuthInfo:
@@ -176,7 +182,7 @@ ADMIN_GRANTS = {"team-b": grant_rank("admin"), "repo-page": grant_rank("admin")}
     ],
 )
 async def test_each_caller_sees_what_its_checks_one_by_one_see(
-    registry: _Registry,
+    registry: RecordingCH,
     monkeypatch: pytest.MonkeyPatch,
     caller: Any,
     grants: dict[str, int],
@@ -192,21 +198,23 @@ async def test_each_caller_sees_what_its_checks_one_by_one_see(
     monkeypatch.setattr(grant_cache, "grant_map", AsyncMock(return_value=held))
     with acting_as(caller()):
         one_by_one = [ns for ns in NAMES if await private_candidates_visible(ORG, ns)]
-        point_reads = len(registry.reads)
+        point_reads = len(registry.statements(REGISTRY_READS))
         assert await private_candidates_visible_in(ORG, NAMES) == one_by_one == sees
-    assert len(registry.reads) - point_reads == reads
+    assert len(registry.statements(REGISTRY_READS)) - point_reads == reads
 
 
-async def test_an_unreadable_registry_answers_the_rollup_a_retry(registry: _Registry) -> None:
+async def test_an_unreadable_registry_answers_the_rollup_a_retry(
+    registry: RecordingCH, outage: _Outage
+) -> None:
     """As a check one namespace at a time does: a 503, never the namespaces passed over."""
     from server.memory.app.learning_access import private_candidates_visible_in
 
-    registry.down = True
+    outage.down = True
     with acting_as(_platform_admin()), pytest.raises(BackendUnavailableError):
         await private_candidates_visible_in(ORG, NAMES)
 
 
-async def test_no_check_outside_the_rollup_answers_from_its_read(registry: _Registry) -> None:
+async def test_no_check_outside_the_rollup_answers_from_its_read(registry: RecordingCH) -> None:
     """The org's set ends with the call: a check after it reads its row at the check, and
     the next rollup reads the org again."""
     from server.auth.directory import repositories_read
@@ -220,21 +228,21 @@ async def test_no_check_outside_the_rollup_answers_from_its_read(registry: _Regi
         assert repositories_read() is None
         assert await private_candidates_visible(ORG, "team-a")
         await private_candidates_visible_in(ORG, NAMES)
-    point_reads = ["namespace = {ns:String}" in sql for sql in registry.reads]
+    point_reads = ["namespace = {ns:String}" in s.sql for s in registry.statements(REGISTRY_READS)]
     assert point_reads == [False, True, False]  # the org read, the point read, the org read
 
 
 async def test_the_org_read_reads_no_registry_with_self_service_off(
-    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+    registry: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """As the point read: with self-service off the snapshot reads no registry either."""
     from server.code.app.index import repo_registry
 
     assert await repo_registry.registered_namespaces(ORG) == {"repo-page"}
-    assert len(registry.reads) == 1
+    assert len(registry.statements(REGISTRY_READS)) == 1
     monkeypatch.setattr(settings, "code_self_service_enabled", False)
     assert await repo_registry.registered_namespaces(ORG) == frozenset()
-    assert len(registry.reads) == 1
+    assert len(registry.statements(REGISTRY_READS)) == 1
 
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -251,6 +259,7 @@ def _row(org: str, ns: str, kind: str, active: bool, version: int) -> str:
 
 
 @needs_clickhouse
+@pytest.mark.slow  # eight clickhouse-local runs
 async def test_the_org_read_agrees_with_the_point_read_on_clickhouse() -> None:
     """Merges are stopped, so each insert stays its own part and only `FINAL` decides
     which version counts."""
