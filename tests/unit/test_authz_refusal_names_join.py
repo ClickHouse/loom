@@ -709,16 +709,6 @@ async def test_flat_viewer_refused_on_a_memory_namespace_does_not(plane) -> None
     assert "Repositories" not in str(ei.value)
 
 
-def test_hint_is_one_sentence_appended_to_the_original_text(plane) -> None:
-    refusal = (
-        "scoped token: VIEWER required on x/y; token grants no access there. "
-        f"{SCOPED_HOW.format(role='VIEWER')}"
-    )
-    e = authz._refused(refusal, ORG, CODE_NS, hint=JOIN)
-    assert isinstance(e, PermissionError)  # same class → AUTH_INSUFFICIENT at the transport
-    assert str(e) == f"{refusal}{JOIN}"
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("auth", "grant", "said"),

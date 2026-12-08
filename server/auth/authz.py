@@ -466,8 +466,7 @@ def _claims_refusal(
             ),
             org,
             namespace,
-            offer_join=grant_role is None,
-            hint=join,
+            hint=join if grant_role is None else "",
         )
     if grant_role is not None:
         # The grant can be a service account's inheriting creator's: the text says what a
@@ -491,8 +490,7 @@ def _claims_refusal(
             ),
             org,
             namespace,
-            offer_join=not principal_id(auth.subject, USER),
-            hint=join,
+            hint="" if principal_id(auth.subject, USER) else join,
         )
     # No live grant is held here, and a claim that names the namespace has no row there (`cap`
     # is None). A `*` claim's subject may hold a pending request or a revoked grant there,
@@ -887,10 +885,11 @@ def _scoped_refusal(
             f"there and the token's own role must both allow {required_role.name}.",
             org,
             namespace,
-            offer_join=live is None and own.value >= required_role.value,
             # Reached on a repository above viewer only (`_code_namespace_read`), and not for a
             # member's write, which the branch above takes.
-            hint=_access_hint(auth, reader=False),
+            hint=_access_hint(auth, reader=False)
+            if live is None and own.value >= required_role.value
+            else "",
         )
     if own is None and auth.effective_role(org, namespace) is not None:
         member_repo = member_write and _is_code_namespace(org, namespace)
@@ -1130,17 +1129,15 @@ def _access_hint(auth: AuthorizationClaims, *, reader: bool) -> str:
     return f" This is a repository namespace: unless it is closed, {how}."
 
 
-def _refused(
-    message: str, org: str, namespace: str, *, hint: str, offer_join: bool = True
-) -> PermissionError:
+def _refused(message: str, org: str, namespace: str, *, hint: str) -> PermissionError:
     """The refusal for a namespace-bound check. On a repository namespace the refusal also
     says how to get in: the join IS the read, so "no access" on a code namespace is an
-    invitation the caller could not see. A refusal a join would not lift passes
-    `offer_join=False`, or is raised without this. The kind comes from the in-memory repo
+    invitation the caller could not see. A refusal a join or grant would not lift passes
+    no hint, or is raised without this. The kind comes from the in-memory repo
     config this path already consults (`_is_code_namespace`): no directory read, no CH, so
     the scoped-resolve path stays CH-free. The error class, and so the AUTH_INSUFFICIENT
     code the transport maps it to, is unchanged."""
-    if offer_join and _is_code_namespace(org, namespace):
+    if hint and _is_code_namespace(org, namespace):
         message += ("" if message.endswith(".") else ".") + hint
     return PermissionError(message)
 
