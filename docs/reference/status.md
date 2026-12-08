@@ -116,7 +116,7 @@ default is `off`) are not listed here.
 | `LOOM_CODE_SEARCH_CARD_LEG` | The card leg: file cards are searched by cosine and the top files' chunks join fusion as a capped RRF list (the history leg's shape). |
 | `LOOM_CODE_SEARCH_REPORT_PROSE` | Search an issue body (a question past code_search_query_max_tokens) by its prose, without the code blocks, indented code and form lines it pastes, when the prose is itself past that cap and asks for… |
 | `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` | True lets a host without the sandbox add and fetch a self-service entry with a network remote: its git jobs (ls-remote, clone, fetch) run as plain processes and it gets no compiler tier. |
-| `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` | True leaves code.repo.remote_branches, code.repo.add and code.repo.add_branch to platform admins: a token scoped to namespaces, or a trusted caller acting for another subject, is refused too. |
+| `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` | True leaves code.repo.remote_branches, code.repo.add and code.repo.add_branch to a token that wields platform_admin (docs/architecture/security.md, who wields platform_admin). |
 | `LOOM_CODE_SHELL_ISLANDS` | A shell test's SQL strings (`$CLICKHOUSE_CLIENT -q`, heredocs, `echo \|`) become `statement` symbols with facets; leftover chunks coalesce up to `code_shell_chunk_target_chars`, never across a… |
 | `LOOM_CODE_SQL_COLUMN_LINEAGE` | Column-level SQL lineage: `<table>.<column>` symbols, `column_read` / `column_write` facets and statement → column edges, for `.sql` and Python SQL islands. |
 | `LOOM_CODE_SQL_STATEMENT_RECORDS` | SQL tests as statement records: one `statement` symbol per record, chunks packed by whole statements, facet rows in loom.code_test_facets. |

@@ -295,29 +295,39 @@ def test_a_cutoff_revocation_does_not_refuse_acting_for_the_subject(
     asyncio.run(authz.check_acted_for(_acting("bob"), "acme"))
 
 
-def test_the_tokens_own_org_is_checked_too(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A personal namespace is provisioned in the token's org: a spelling tied to a
-    revoked subject there refuses, though the target org ties nothing."""
+def test_an_acted_for_subject_is_checked_in_the_org_the_request_acts_in(
+    monkeypatch: pytest.MonkeyPatch, _scim: set[str]
+) -> None:
+    """The spellings come from the org the request acts in alone: one tied to a revoked
+    subject there refuses, one tied in the token's own org does not reach a request in
+    another. The `platform_admin` a trusted caller holds is not the subject's (it counts
+    as writer), so its request acts in its own org or is refused."""
     from dataclasses import replace
 
     from server.auth import authz, revocation
     from server.core import grant_cache
     from server.operations.base import Role
 
+    read: list[str] = []
+
     async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        read.append(org)
         tied = {"bob@corp.com", "bob"} if org == "clickhouse" else {subject}
         return grant_cache.GrantMap(ranks={}, held=tuple(tied))
 
     monkeypatch.setattr(grant_cache, "grant_map", grant_map)
     monkeypatch.setattr(revocation, "_revoked_folded", frozenset({"bob"}))
+    acting = replace(_acting("bob@corp.com", "clickhouse"), roles=(Role.PLATFORM_ADMIN,))
     # its own refusal, so the HTTP 403 adds no code-index reason to it
     with pytest.raises(authz.ActedForRefused, match="acts for is revoked"):
-        asyncio.run(
-            authz.check_acted_for(
-                replace(_acting("bob@corp.com", "clickhouse"), roles=(Role.PLATFORM_ADMIN,)),
-                "acme",
-            )
-        )
+        asyncio.run(authz.check_acted_for(acting, "clickhouse"))
+    with pytest.raises(PermissionError, match="token is for another org"):
+        asyncio.run(authz.check_acted_for(acting, "acme"))
+    assert read == ["clickhouse"]
+    # An org-wide (`*`) caller reaches every org and is checked in the one it acts in.
+    read.clear()
+    asyncio.run(authz.check_acted_for(replace(acting, org="*"), "acme"))
+    assert read == ["acme"]
 
 
 def test_an_end_user_token_is_not_checked_as_acted_for(monkeypatch: pytest.MonkeyPatch) -> None:
