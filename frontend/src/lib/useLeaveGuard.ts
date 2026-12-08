@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
-import { setSavedNamespace } from "../api";
-import { navigationHref, useStore } from "./state";
+import { forgetSavedNamespace, getSavedNamespace } from "../api";
+import { navigationHref, savePick, useStore } from "./state";
 
 type Store = ReturnType<typeof useStore.getState>;
 
@@ -46,11 +46,15 @@ export function useLeaveGuard(dirty: boolean, ask: () => Promise<boolean>): void
       setIdentity: (next) => {
         const now = useStore.getState().identity;
         if (!now || !next || (now.org === next.org && now.namespace === next.namespace)) return setIdentity(next);
+        // Before the picker saves its pick as the namespace to open next.
+        const savedBefore = getSavedNamespace();
         void asking.current().then((leave) => {
-          if (leave) setIdentity(next);
-          // The picker has saved its pick as the namespace to open next: staying saves
-          // this one again.
-          else setSavedNamespace(now.namespace);
+          if (leave) return setIdentity(next);
+          // Staying saves this namespace again, unless a link opened it: a link's namespace
+          // is never saved, so the pick saved before comes back.
+          if (useStore.getState().linkOpened !== now.namespace) savePick(now.namespace);
+          else if (savedBefore) savePick(savedBefore);
+          else forgetSavedNamespace();
         });
       },
     });
