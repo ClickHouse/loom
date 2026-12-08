@@ -1046,7 +1046,9 @@ Benchmarks and harnesses write into namespaces under the prefixes in
 `LOOM_NAMESPACE_BENCH_PREFIXES`; auto-register stamps them `kind = bench`. The
 `namespace_gc` worker purges bench namespaces with live memory and no write for
 `LOOM_NAMESPACE_GC_IDLE_HOURS` (default 24) through one list-scoped erasure saga per
-batch. `loom namespaces-gc --org <org>` lists candidates, and `--erase` purges them by
+batch. A pass reads the memory rows and write marks of the bench names alone, so its
+cost follows the bench namespaces, not the other tenants of the deployment.
+`loom namespaces-gc --org <org>` lists candidates, and `--erase` purges them by
 hand; `loom namespaces-adopt` gives namespaces that hold memory but no registry row an
 owner row.
 

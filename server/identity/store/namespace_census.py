@@ -34,22 +34,35 @@ GROUP BY m.org, m.namespace
 # is the primary clock; a namespace with no mark falls
 # back to its newest memory row. The registry row itself must be older than
 # the idle window too, so a namespace registered ahead of its first write is
-# never a candidate.
+# never a candidate. `bench` is every name any registry version marks bench, read
+# without FINAL: a superset of the candidates that keeps each read to the bench
+# names' (org, namespace) key ranges, so a pass reads their rows, not every
+# tenant's. An empty {org:String} or {nss:Array(String)} narrows nothing.
 BENCH_GC_CANDIDATES_SQL = """
+WITH bench AS (
+    SELECT org, namespace
+    FROM loom.namespaces
+    WHERE kind = 'bench'
+      AND ({org:String} = '' OR org = {org:String})
+      AND (empty({nss:Array(String)}) OR has({nss:Array(String)}, namespace))
+)
 SELECT n.org AS org, n.namespace AS namespace, n.owner_email AS owner_email,
        live.live_rows AS live_rows,
        greatest(ifNull(w.last_write, toDateTime64(0, 3)),
                 toDateTime64(live.last_created, 3)) AS last_write
-FROM (SELECT org, namespace, owner_email, created_at
+FROM (SELECT org, namespace, owner_email
       FROM loom.namespaces FINAL
-      WHERE kind = 'bench' AND created_at < now() - INTERVAL {idle:UInt32} HOUR) AS n
+      WHERE (org, namespace) IN (SELECT org, namespace FROM bench)
+        AND kind = 'bench' AND created_at < now() - INTERVAL {idle:UInt32} HOUR) AS n
 INNER JOIN (SELECT org, namespace, count() AS live_rows, max(created_at) AS last_created
             FROM loom.memory FINAL
-            WHERE tombstoned_at IS NULL
+            WHERE (org, namespace) IN (SELECT org, namespace FROM bench)
+              AND tombstoned_at IS NULL
             GROUP BY org, namespace) AS live
   ON n.org = live.org AND n.namespace = live.namespace
 LEFT JOIN (SELECT org, namespace, max(last_write) AS last_write
            FROM loom.namespace_write_marks
+           WHERE (org, namespace) IN (SELECT org, namespace FROM bench)
            GROUP BY org, namespace) AS w
   ON n.org = w.org AND n.namespace = w.namespace
 WHERE greatest(ifNull(w.last_write, toDateTime64(0, 3)),
@@ -152,22 +165,12 @@ async def bench_gc_candidates(
     live memory, oldest write first. `org` / `namespaces` narrow the scan
     (the CLI's one-off run); `limit` bounds a pass."""
     ch = ch or _default_client()
-    preds: list[str] = []
-    params: dict[str, Any] = {"idle": int(idle_hours)}
-    if org:
-        preds.append("org = {org:String}")
-        params["org"] = org
-    if namespaces:
-        preds.append("namespace IN {nss:Array(String)}")
-        params["nss"] = list(namespaces)
-    where = f"WHERE {' AND '.join(preds)}" if preds else ""
+    params: dict[str, Any] = {"idle": int(idle_hours), "org": org or "", "nss": list(namespaces)}
     lim = ""
     if limit and limit > 0:
         lim = "LIMIT {lim:UInt32}"
         params["lim"] = int(limit)
     rows = await ch.query_all(
-        f"SELECT org, namespace, owner_email, live_rows, last_write "
-        f"FROM ({BENCH_GC_CANDIDATES_SQL}) {where} ORDER BY last_write ASC, namespace {lim}",
-        params,
+        f"{BENCH_GC_CANDIDATES_SQL}ORDER BY last_write ASC, namespace {lim}", params
     )
     return [BenchGcCandidate.from_row(r) for r in rows]

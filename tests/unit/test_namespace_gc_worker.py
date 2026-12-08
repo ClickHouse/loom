@@ -11,6 +11,9 @@ import pytest
 
 from server.identity.store import namespace_census as census
 from server.identity.workers import namespace_gc as gc
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+local = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 
 class _CH:
@@ -45,6 +48,77 @@ async def test_candidates_are_registered_bench_rows_with_live_memory_and_no_rece
     assert "retention_days" not in sql, "a bench namespace is never on a TTL"
     assert "LIKE" not in sql, "the registry, not a prefix, names the candidates"
     assert params == {"idle": 24, "org": "clickhouse", "nss": ["lme-a"], "lim": 5}
+
+
+def _memory(org: str, ns: str, rows: int, *, tombstoned: bool = False) -> str:
+    gone = "now()" if tombstoned else "NULL"
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, memory_key, memory_type, value,"
+        f" created_at, tombstoned_at) SELECT '{org}', '{ns}', 'a', toString(number), 'fact',"
+        f" 'v', now() - INTERVAL 2 DAY, {gone} FROM numbers({rows})"
+    )
+
+
+def _registered(org: str, ns: str, kind: str = "bench", hours_ago: int = 48) -> str:
+    return (
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, kind, created_at)"
+        f" VALUES ('{org}', '{ns}', 'b', '{kind}', now() - INTERVAL {hours_ago} HOUR)"
+    )
+
+
+def _gc_store(*rows: str) -> LocalCH:
+    return LocalCH(ddl("memory"), ddl("namespaces"), ddl("namespace_write_marks"), *rows)
+
+
+@local
+@pytest.mark.asyncio
+async def test_candidates_are_idle_bench_names_with_live_rows() -> None:
+    ch = _gc_store(
+        _registered("dev", "lme-idle"),
+        _memory("dev", "lme-idle", 3),
+        # written to an hour ago
+        _registered("dev", "lme-busy"),
+        _memory("dev", "lme-busy", 3),
+        "INSERT INTO loom.namespace_write_marks VALUES ('dev', 'lme-busy', 'memory',"
+        " now64(3) - INTERVAL 1 HOUR)",
+        # registered inside the idle window
+        _registered("dev", "lme-new", hours_ago=1),
+        _memory("dev", "lme-new", 3),
+        # nothing live
+        _registered("dev", "lme-gone"),
+        _memory("dev", "lme-gone", 3, tombstoned=True),
+        # not a bench namespace
+        _registered("dev", "prod", kind="memory"),
+        _memory("dev", "prod", 3),
+        # the same bench name in another org
+        _registered("ops", "lme-idle"),
+        _memory("ops", "lme-idle", 2),
+    )
+    found = await census.bench_gc_candidates(idle_hours=24, ch=ch)
+    assert sorted((c.org, c.namespace, c.live_rows) for c in found) == [
+        ("dev", "lme-idle", 3),
+        ("ops", "lme-idle", 2),
+    ]
+    narrowed = await census.bench_gc_candidates(
+        idle_hours=24, org="ops", namespaces=("lme-idle",), ch=ch
+    )
+    assert [(c.org, c.namespace) for c in narrowed] == [("ops", "lme-idle")]
+
+
+@local
+@pytest.mark.asyncio
+async def test_a_pass_reads_the_bench_names_rows_not_every_tenants() -> None:
+    """Another tenant's 20,000 rows stay unread: the memory read keeps to the bench
+    names' key ranges, whatever the fleet holds."""
+    ch = _gc_store(
+        _registered("big", "prod", kind="memory"),
+        _memory("big", "prod", 20_000),
+        _registered("dev", "lme-a"),
+        _memory("dev", "lme-a", 3),
+        "SET max_rows_to_read = 2000",
+    )
+    found = await census.bench_gc_candidates(idle_hours=24, limit=200, ch=ch)
+    assert [(c.namespace, c.live_rows) for c in found] == [("lme-a", 3)]
 
 
 @pytest.mark.asyncio

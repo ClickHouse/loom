@@ -536,7 +536,7 @@ async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
     statements = [
         (sql, params)
         for sql, params in ch.query_all_calls
-        if sql.lstrip().upper().startswith("SELECT")
+        if sql.lstrip().upper().startswith(("SELECT", "WITH"))
     ]
     assert len(statements) == 3, [s[:40] for s, _ in statements]
     for sql, params in statements:
