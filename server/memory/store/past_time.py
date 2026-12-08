@@ -35,6 +35,7 @@ from server.erasure.domain.ledger_sql import (
     unfinished_reaching_params,
 )
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
@@ -106,10 +107,10 @@ _BOUNDS_SQL = """
                maxIf(version, tombstoned_at IS NOT NULL) AS last_delete,
                minIf(version, version > {k:UInt64}) AS next_above,
                max(sensitivity = 'high') AS high,
-               maxIf(version, startsWith(redaction_reason, 'expired:anonymize'))
+               maxIf(version, startsWith(redaction_reason, {anonymized:String}))
                    AS anonymized_through,
                argMaxIf(redacted_at, version,
-                        startsWith(redaction_reason, 'expired:anonymize')) AS anonymized_at,
+                        startsWith(redaction_reason, {anonymized:String})) AS anonymized_at,
                min(created_at) AS first_write,
                argMax((toStringCutToZero(content_sha256), status), version) AS newest_state,
                NULL AS head_tombstoned_at, NULL AS head_expires_at
@@ -292,7 +293,7 @@ async def _bounds(
     record_ns: int,
     scope: ReadFilters,
 ) -> dict[KeyId, KeyBounds]:
-    params = {**_base(org, namespace, ids), "k": int(record_ns)}
+    params = {**_base(org, namespace, ids), "k": int(record_ns), "anonymized": ANONYMIZED_REASON}
     sql = _BOUNDS_SQL.replace(_SCOPE, scope_and(scope, params))
     return {_key_id(r): _key_bounds(r) for r in await query_all_sliced(ch, sql, params, "ids")}
 
@@ -340,7 +341,11 @@ async def bounds_and_heads(
     if not ids:
         rows = await ch.query_all(_DIRECTORY_LEG_SQL, {"org": org, "ns": namespace})
     else:
-        params = {**_base(org, namespace, ids), "k": int(record_ns)}
+        params = {
+            **_base(org, namespace, ids),
+            "k": int(record_ns),
+            "anonymized": ANONYMIZED_REASON,
+        }
         sql = (_BOUNDS_SQL + _HEADS_LEG_SQL + "UNION ALL" + _DIRECTORY_LEG_SQL).replace(
             _SCOPE, scope_and(scope, params)
         )
