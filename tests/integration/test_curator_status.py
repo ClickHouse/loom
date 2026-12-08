@@ -61,6 +61,8 @@ NO_STEWARDSHIP = {
     "last_reminder": None,
     "unavailable": "",
 }
+# No drafted answer waits for review; the cap is the server's open-draft limit.
+NO_DRAFTS = {"open": 0, "cap": 20, "items": [], "unavailable": ""}
 
 
 def _ago(days: int) -> datetime:
@@ -637,6 +639,7 @@ async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
         # The opinions section has the shape of a list section, and is empty here.
         "opinions": NO_FINDINGS,
         "stewardship": NO_STEWARDSHIP,
+        "drafts": NO_DRAFTS,
     }
     # Two sections at the smallest limit: empty lists, and no proposal count.
     one = await space.status("flagged", "stale", limit=1)
