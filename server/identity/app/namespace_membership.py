@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from server.auth.aliases import lowered
 from server.auth.grant_claims import admins_change, grant_change
@@ -53,7 +53,7 @@ async def handle_namespace_join(
     waits on the org's admins (`grants.pending_for_me`), and one on a restricted namespace
     with no admin, which no org authority reaches, is refused. The caller's grant or
     request is the row stored under any of their spellings (`_held_spelling`), which the
-    join writes over.
+    join writes over, so a person keeps one row.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -80,18 +80,25 @@ async def handle_namespace_join(
     return out
 
 
-async def _held_spelling(org: str, namespace: str, subject: str) -> str:
-    """The subject the join reads and writes the caller's row on `namespace` under: the
-    one their live grant or request is stored under, their own spelling first, else
-    another of theirs (`subject_aliases`, the spellings `code.repos` reads their standing
-    under) matched in any case, as the gate matches it; `subject` when none holds one. So
-    the join finds the grant the listing showed them, and a person keeps one row."""
+async def _caller_rows(
+    org: str, namespace: str, subject: str, *, rows: Literal["live", "active"] = "live"
+) -> list[str]:
+    """The subjects the caller's rows on `namespace` are stored under (`rows` as
+    `grants_repo.stored_spellings` reads them): each of their spellings, the login handle
+    and verified emails `subject_aliases` ties, matched in any case as the gate matches
+    them, those spelled as `subject` first."""
     from server.auth.aliases import subject_aliases
     from server.identity.store import grants as grants_repo
 
     spellings = await subject_aliases(org, subject)
-    stored = await grants_repo.stored_spellings(org, namespace, spellings)
-    return subject if subject in stored or not stored else stored[0]
+    stored = await grants_repo.stored_spellings(org, namespace, spellings, rows=rows)
+    return sorted(stored, key=lambda s: s.lower() != subject.lower())
+
+
+async def _held_spelling(org: str, namespace: str, subject: str) -> str:
+    """The subject the join reads and writes the caller's row under: the first of their
+    live rows (`_caller_rows`), else `subject`."""
+    return next(iter(await _caller_rows(org, namespace, subject)), subject)
 
 
 async def _join(input: NamespaceJoinInput, caller: str) -> tuple[NamespaceJoinOutput, str | None]:
@@ -306,13 +313,26 @@ async def _list_namespace_admins(ch: Any, org: str, namespace: str) -> list[str]
 async def handle_namespace_leave(
     input: NamespaceLeaveInput,
 ) -> NamespaceLeaveOutput:
-    """Drop caller's own grant on a namespace.
+    """Drop the caller's grants on a namespace: the active row under each of their
+    spellings (`_caller_rows`), each under its own claim, since the gate admits them by
+    any of them, as `grants.revoke` takes every live row of a person's.
 
-    Refuses if the caller is the only active admin — forces an explicit
-    ownership transfer first (via `grants.create` to promote another
-    member, then re-leave).
+    Refuses a row that is the only active admin grant — forces an explicit ownership
+    transfer first (via `grants.create` to promote another member, then re-leave); a row
+    dropped before it stays dropped.
     """
     caller = _registry.resolve_subject(input.subject)
+    out = NamespaceLeaveOutput(left=False, namespace=input.namespace)
+    for subject in await _caller_rows(input.org, input.namespace, caller, rows="active"):
+        left = await _leave_row(input, subject)
+        if left.left and not out.left:
+            out = left
+    return out
+
+
+async def _leave_row(input: NamespaceLeaveInput, caller: str) -> NamespaceLeaveOutput:
+    """The leave of the row stored under `caller`, under its claim, and under the admins'
+    claim when it is an admin grant."""
     from server.identity.store import grants as grants_repo
 
     before = await grants_repo.find_active_grant(input.org, input.namespace, caller)
@@ -367,10 +387,17 @@ async def _leave(input: NamespaceLeaveInput, caller: str) -> NamespaceLeaveOutpu
 async def handle_namespace_cancel_request(
     input: NamespaceCancelRequestInput,
 ) -> NamespaceCancelRequestOutput:
-    """Clear the caller's pending_role; preserve their base grant."""
+    """Clear the caller's requests and keep their base grants: on the row under each of
+    their spellings (`_caller_rows`), each under its own claim, since the admins' bell
+    lists a request on any of them. Answers with the first request cleared."""
     caller = _registry.resolve_subject(input.subject)
-    async with grant_change(input.org, input.namespace, caller):
-        return await _cancel_request(input, caller)
+    out = NamespaceCancelRequestOutput(cancelled=False, namespace=input.namespace)
+    for subject in await _caller_rows(input.org, input.namespace, caller):
+        async with grant_change(input.org, input.namespace, subject):
+            done = await _cancel_request(input, subject)
+        if done.cancelled and not out.cancelled:
+            out = done
+    return out
 
 
 async def _cancel_request(

@@ -1,0 +1,211 @@
+"""namespace.join, namespace.cancel_request and namespace.leave act on a person's rows under
+any of their spellings: a login handle and the verified email the directory ties to it are
+one person, as the gate counts them. Read back on clickhouse-local."""
+
+from __future__ import annotations
+
+from contextlib import nullcontext
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ORG, NS = "clickhouse", "team"
+_ASKED = datetime(2026, 1, 2, 3, 4, 5)
+_ANN = f"('{ORG}', '{NS}', 'ann', 'admin', '2026-01-01 00:00:00', 'ann', 1, 'active', NULL, NULL)"
+
+
+def _wired(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, policy: str, grants: str, caller: str
+) -> Any:
+    """`caller` acting on `team`, a memory namespace joined by `policy`, on clickhouse-local
+    holding `grants` (the VALUES of an insert into loom.namespace_grants). The directory
+    ties `alice`, in any case, to `alice@x.com`."""
+    import server.auth.aliases as aliases
+    import server.identity.app.namespace as registry
+    import server.identity.app.namespace_membership as ns
+    from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    ch = KeptCH(
+        tmp_path,
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        "INSERT INTO loom.namespaces (org, namespace, kind, join_policy, active, created_at,"
+        f" updated_at) VALUES ('{ORG}', '{NS}', 'memory', '{policy}', 1, now(), now())",
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_at,"
+        " granted_by, version, status, pending_role, pending_since) VALUES " + grants,
+    )
+
+    async def _tied(org: str, subject: str, _ch: object) -> list[str]:
+        return [subject, "alice@x.com"] if subject.lower() == "alice" else [subject]
+
+    async def _no_mail(*_a: object, **_k: object) -> None:
+        return None
+
+    for target in ("server.core.ch", "server.identity.app.namespace_membership"):
+        monkeypatch.setattr(f"{target}.get_client", lambda: ch)
+    monkeypatch.setattr(aliases, "_CACHE", {})
+    monkeypatch.setattr(aliases, "read_aliases", _tied)
+    monkeypatch.setattr(ns, "grant_change", lambda *_a: nullcontext())
+    monkeypatch.setattr(ns, "admins_change", lambda *_a: nullcontext())
+    monkeypatch.setattr(ns, "tell_admins", _no_mail)
+    monkeypatch.setattr(registry, "resolve_subject", lambda *_a, **_k: caller)
+    return ch
+
+
+async def _rows(ch: Any, since: datetime) -> dict[str, dict[str, Any]]:
+    """Every grant row by subject with every field, but the time and version a write
+    stamps: `written` says the row is one this test's calls wrote, at or after `since`
+    and above the seeded version. A time a call stamped (`pending_since`, `revoked_at`)
+    reads as `"now"`."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in await ch.query_all("SELECT * FROM loom.namespace_grants FINAL ORDER BY subject"):
+        granted_at, version = r.pop("granted_at"), r.pop("version")
+        assert (granted_at >= since) == (version > 1)
+        for k in ("pending_since", "revoked_at"):
+            if r[k] is not None and r[k] >= since:
+                r[k] = "now"
+        subject = r.pop("subject")
+        out[subject] = {**r, "written": version > 1}
+    return out
+
+
+def _row(role: str, by: str, **kw: Any) -> dict[str, Any]:
+    """A grant row as `_rows` reads it: active, no request, not revoked, seeded."""
+    return {
+        "org": ORG,
+        "namespace": NS,
+        "role": role,
+        "granted_by": by,
+        "revoked_at": None,
+        "status": "active",
+        "pending_role": None,
+        "pending_since": None,
+        "written": False,
+        **kw,
+    }
+
+
+def _now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+
+
+@pytest.mark.asyncio
+async def test_a_request_the_join_files_on_the_email_row_is_withdrawn_by_the_handle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An operator granted `alice@x.com` viewer; signed in as `alice`, she asks for writer.
+    The join writes the request onto that row, and her cancel clears it there, so it
+    leaves the admins' bell."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.api.models import NamespaceCancelRequestInput, NamespaceJoinInput
+
+    ch = _wired(
+        monkeypatch,
+        tmp_path,
+        "approval",
+        f"{_ANN}, ('{ORG}', '{NS}', 'alice@x.com', 'viewer', '2026-01-01 00:00:00', 'ops', 1,"
+        " 'active', NULL, NULL)",
+        "alice",
+    )
+    since = _now()
+    joined = await ns.handle_namespace_join(
+        NamespaceJoinInput(org=ORG, namespace=NS, role="writer")
+    )
+    assert (joined.role, joined.status, joined.requested_role) == ("viewer", "pending", "writer")
+    assert await _rows(ch, since) == {
+        "alice@x.com": _row(
+            "viewer", "alice@x.com", pending_role="writer", pending_since="now", written=True
+        ),
+        "ann": _row("admin", "ann"),
+    }
+
+    out = await ns.handle_namespace_cancel_request(
+        NamespaceCancelRequestInput(org=ORG, namespace=NS)
+    )
+    assert (out.cancelled, out.cleared_role) == (True, "writer")
+    assert await _rows(ch, since) == {
+        "alice@x.com": _row("viewer", "alice@x.com", written=True),
+        "ann": _row("admin", "ann"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_grant_the_join_activates_on_the_email_row_is_left_by_the_handle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Her writer request waits under `alice@x.com`; signed in as `alice`, a viewer join on
+    the open namespace makes that row an active viewer grant with the request kept, and
+    her leave revokes it there."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.api.models import NamespaceJoinInput, NamespaceLeaveInput
+
+    ch = _wired(
+        monkeypatch,
+        tmp_path,
+        "open",
+        f"{_ANN}, ('{ORG}', '{NS}', 'alice@x.com', 'writer', '{_ASKED}', 'alice@x.com', 1,"
+        f" 'pending', NULL, '{_ASKED}')",
+        "alice",
+    )
+    since = _now()
+    joined = await ns.handle_namespace_join(
+        NamespaceJoinInput(org=ORG, namespace=NS, role="viewer")
+    )
+    assert (joined.role, joined.status, joined.requested_role) == ("viewer", "active", "writer")
+    assert (await _rows(ch, since))["alice@x.com"] == _row(
+        "viewer", "alice@x.com", pending_role="writer", pending_since=_ASKED, written=True
+    )
+
+    out = await ns.handle_namespace_leave(NamespaceLeaveInput(org=ORG, namespace=NS))
+    assert out.left is True
+    assert await _rows(ch, since) == {
+        "alice@x.com": _row("viewer", "alice@x.com", revoked_at="now", written=True),
+        "ann": _row("admin", "ann"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_join_takes_the_callers_own_spelling_in_any_case_and_the_leave_takes_all(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Signed in as `Alice`, she holds viewer under `alice` and under `Alice@x.com`. Her
+    writer request lands on `alice`, her own spelling in another case, though
+    `Alice@x.com` sorts first; her leave revokes both rows, since the gate admits her by
+    either."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.api.models import NamespaceJoinInput, NamespaceLeaveInput
+
+    ch = _wired(
+        monkeypatch,
+        tmp_path,
+        "approval",
+        f"{_ANN}"
+        + "".join(
+            f", ('{ORG}', '{NS}', '{s}', 'viewer', '2026-01-01 00:00:00', 'ops', 1, 'active',"
+            " NULL, NULL)"
+            for s in ("alice", "Alice@x.com")
+        ),
+        "Alice",
+    )
+    since = _now()
+    joined = await ns.handle_namespace_join(
+        NamespaceJoinInput(org=ORG, namespace=NS, role="writer")
+    )
+    assert (joined.status, joined.requested_role) == ("pending", "writer")
+    assert await _rows(ch, since) == {
+        "Alice@x.com": _row("viewer", "ops"),
+        "alice": _row("viewer", "alice", pending_role="writer", pending_since="now", written=True),
+        "ann": _row("admin", "ann"),
+    }
+
+    out = await ns.handle_namespace_leave(NamespaceLeaveInput(org=ORG, namespace=NS))
+    assert out.left is True
+    assert await _rows(ch, since) == {
+        "Alice@x.com": _row("viewer", "ops", revoked_at="now", written=True),
+        "alice": _row("viewer", "alice", revoked_at="now", written=True),
+        "ann": _row("admin", "ann"),
+    }

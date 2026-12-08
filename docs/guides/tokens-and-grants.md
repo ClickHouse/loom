@@ -479,9 +479,7 @@ A restricted namespace (by its directory row or, for a repository, its config) a
 nobody at once: unless its rule is `closed`, a join for more than a caller holds there
 waits for an admin, as on `approval`, and to a caller with no grant or request there it
 answers as for an absent name, except a repository whose rule resolves to `approval`,
-which takes their request. The join finds a grant or request of the caller's under any of
-their spellings (the login handle or a verified email), as `code.repos` lists it, and
-writes over that row.
+which takes their request.
 
 A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
 them, the dashboard's pending-approvals bell shows it, and, when the server sends mail, the
@@ -500,6 +498,12 @@ there with no admin of its own is refused with 409 `PRECONDITION_FAILED` and
 
 `namespace.leave`, `namespace.cancel_request`, `namespace.browse` and `namespace.list_mine`
 complete the self-service surface.
+
+`namespace.join`, `namespace.leave` and `namespace.cancel_request` act on the caller's rows
+under any of their spellings: the login handle and the verified emails tied to it, matched
+in any case, as the gate matches them. A join writes over the row it finds, one spelled as
+the caller first, so a person keeps one row; a leave revokes each of them, and a cancel
+clears the request on each.
 
 **Code namespaces** (`kind=code`, one per indexed repository and branch) have readers
 (`viewer`) and maintainers (`admin`). `visibility=public` makes one joinable, not readable:

@@ -277,6 +277,7 @@ async def test_a_request_under_the_callers_verified_email_is_listed_and_joined_a
     name, and a request for more replaces that row under the spelling it is stored
     under."""
     from contextlib import nullcontext
+    from datetime import UTC, datetime
 
     import server.auth.aliases as aliases
     import server.identity.app.namespace_membership as ns
@@ -338,17 +339,38 @@ async def test_a_request_under_the_callers_verified_email_is_listed_and_joined_a
         "viewer",
         ["ann"],
     )
+    before = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     more = await ns.handle_namespace_join(
         NamespaceJoinInput(org=ORG, namespace=ns_name, role="admin")
     )
     assert (more.status, more.requested_role) == ("pending", "admin")
-    rows = await ch.query_all(
-        "SELECT subject, role, status, granted_by FROM loom.namespace_grants FINAL ORDER BY subject"
+    replaced, ann = await ch.query_all("SELECT * FROM loom.namespace_grants FINAL ORDER BY subject")
+    assert replaced.pop("granted_at") >= before and replaced.pop("pending_since") >= before
+    assert replaced.pop("version") > 1 and ann.pop("version") == 1
+    ann.pop("granted_at")  # the seed's now()
+    assert (replaced, ann) == (
+        {
+            "org": ORG,
+            "namespace": ns_name,
+            "subject": "alice@x.com",
+            "role": "admin",
+            "granted_by": "alice@x.com",
+            "revoked_at": None,
+            "status": "pending",
+            "pending_role": None,
+        },
+        {
+            "org": ORG,
+            "namespace": ns_name,
+            "subject": "ann",
+            "role": "admin",
+            "granted_by": "ann",
+            "revoked_at": None,
+            "status": "active",
+            "pending_role": None,
+            "pending_since": None,
+        },
     )
-    assert [tuple(r.values()) for r in rows] == [
-        ("alice@x.com", "admin", "pending", "alice@x.com"),
-        ("ann", "admin", "active", "ann"),
-    ]
 
 
 def test_code_repos_is_authorized_at_org_level_not_on_the_default_code_namespace() -> None:

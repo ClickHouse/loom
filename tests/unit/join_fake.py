@@ -41,7 +41,8 @@ def directory_row(**kw: Any) -> dict[str, Any]:
 def wire_join(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None) -> JoinCH:
     """`namespace.join` as `alice`, with no other spelling tied to her, on `row` (None: no
     directory row). She holds no grant until a test replaces `grants_repo.find_any_grant`;
-    the spelling a grant is stored under is one that call answers for."""
+    `stored_spellings` answers the spellings that call returns a grant for (for
+    `rows="active"`, one that is not a pending request)."""
     import server.auth.aliases as aliases
     import server.identity.app.namespace as registry
     import server.identity.app.namespace_membership as ns
@@ -57,10 +58,11 @@ def wire_join(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None) -> Jo
     async def _alone(org: str, subject: str, ch: Any) -> list[str]:
         return [subject]
 
-    async def _stored(org: str, namespace: str, spellings: list[str], **_: Any) -> list[str]:
-        return [
-            s for s in spellings if await grants_repo.find_any_grant(org, namespace, s) is not None
-        ]
+    async def _stored(
+        org: str, namespace: str, spellings: list[str], *, rows: str = "live", **_: Any
+    ) -> list[str]:
+        held = [(s, await grants_repo.find_any_grant(org, namespace, s)) for s in spellings]
+        return [s for s, g in held if g is not None and (rows != "active" or g.status != "pending")]
 
     async def _insert(row_: dict[str, Any], **_: Any) -> None:
         ch.inserted.append(row_)

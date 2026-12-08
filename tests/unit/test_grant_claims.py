@@ -332,7 +332,7 @@ def test_a_leave_whose_grant_became_admin_meanwhile_counts_the_admins(
 ) -> None:
     from contextlib import asynccontextmanager
 
-    from server.identity.api.models import NamespaceLeaveInput
+    from server.identity.api.models import NamespaceLeaveInput, NamespaceLeaveOutput
     from server.identity.app import namespace_membership
 
     reads = iter(["writer", "admin", "admin"])  # promoted between the read and the claim
@@ -346,8 +346,10 @@ def test_a_leave_whose_grant_became_admin_meanwhile_counts_the_admins(
         claims.append("admins")
         yield
 
-    async def _left(input: Any, caller: str) -> str:
-        return "left"
+    left = NamespaceLeaveOutput(left=True, namespace="team")
+
+    async def _left(input: Any, caller: str) -> NamespaceLeaveOutput:
+        return left
 
     monkeypatch.setattr(grants_repo, "find_active_grant", _find)
     monkeypatch.setattr(namespace_membership, "admins_change", _admins)
@@ -357,7 +359,7 @@ def test_a_leave_whose_grant_became_admin_meanwhile_counts_the_admins(
             NamespaceLeaveInput(org="acme", namespace="team", subject="alice")
         )
     )
-    assert out == "left" and claims == ["admins"]
+    assert out is left and claims == ["admins"]
 
 
 @pytest.mark.parametrize(("roles", "admins"), [(["viewer"], 0), (["viewer", "admin"], 1)])
