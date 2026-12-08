@@ -136,14 +136,15 @@ def test_off_clears_the_inbox(wire: _Registry, capsys: pytest.CaptureFixture[str
 def test_inbox_and_off_together_are_refused(
     wire: _Registry, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the command takes both, or neither, and guesses which was meant; a
-    namespace with no row is an error and nothing is sent."""
-    for args in (["--inbox", "support-reviews", "--off"], []):
+    """Fails when the command takes both, or neither, and guesses which was meant, or
+    takes a blank inbox name, which the server reads as off; a namespace with no row is
+    an error and nothing is sent."""
+    for args in (["--inbox", "support-reviews", "--off"], [], ["--inbox", ""], ["--inbox=  "]):
         with pytest.raises(SystemExit) as refused:
             cli.main(["curator", "reminders", "--namespace", "support", *args, "--apply"])
         assert refused.value.code == 2
     assert wire.calls == []
-    capsys.readouterr()
+    assert "argument --inbox: name an inbox, or pass --off" in capsys.readouterr().err
     wire.row = {"found": False, "namespace": "support"}
     code, out, err = _reminders(capsys, "--inbox", "support-reviews", "--apply")
     assert (code, out) == (1, "")

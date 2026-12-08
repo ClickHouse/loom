@@ -40,7 +40,7 @@ from server.tasks.api.models_task import (
     TaskPayload,
 )
 from server.tasks.app import wakeups as task_wakeups
-from server.tasks.domain.reminders import is_reminder
+from server.tasks.domain.reminders import REMINDER_SUBJECT, is_reminder
 from server.tasks.store import repo as repo
 from server.tasks.store.rows import InboxRow, PolicyRow, TaskEventRow, TaskRow
 
@@ -232,6 +232,18 @@ def _is_poster(task: TaskRow, subject: str) -> bool:
     if is_reminder(task):
         return False
     return bool(subject) and task.get("from_subject") == subject
+
+
+def _poster_cursor_subject(fallback: str = "") -> str:
+    """The subject whose posted tasks a poster cursor follows. The cursor is keyed by the
+    subject alone and an event names no kind, so the reminder process's subject has none:
+    it would hold the events of every reminder in the org."""
+    subject = _caller_subject(fallback)
+    if not subject:
+        raise _invalid("no caller subject; name from_subject in dev mode")
+    if subject == REMINDER_SUBJECT:
+        raise _invalid(f"the subject {REMINDER_SUBJECT!r} has no poster cursor")
+    return subject
 
 
 # ============================================================
@@ -486,10 +498,23 @@ def owner_subject(inbox: InboxRow) -> str:
     return ""
 
 
-async def _load_task_owner_side(org: str, task_id: str) -> TaskRow:
+def _hidden_reminder(task: TaskRow) -> bool:
+    """A reminder's brief names the accounts that should act: a request whose read scope
+    is one user or one session reads none, from a read or from the answer of a write."""
+    return is_reminder(task) and request_narrowed()
+
+
+async def _load_task(org: str, task_id: str) -> TaskRow:
+    """The row a write starts from, or the missing-task answer: for an unknown id, and for
+    a reminder the request may not read (`_hidden_reminder`)."""
     task = await repo.fetch_task(org, task_id)
-    if task is None:
+    if task is None or _hidden_reminder(task):
         raise _not_found()
+    return task
+
+
+async def _load_task_owner_side(org: str, task_id: str) -> TaskRow:
+    task = await _load_task(org, task_id)
     if not await _in_scope(org, task["namespace"], write=True):
         # A refusal must not confirm the id exists.
         raise _not_found()
@@ -529,9 +554,7 @@ async def _drop_lease(task: TaskRow) -> None:
 
 
 async def _readable(task: TaskRow) -> bool:
-    # A reminder's brief names the accounts that should act: a request whose read scope
-    # is one user or one session reads none, and is answered as for a missing task.
-    if is_reminder(task) and request_narrowed():
+    if _hidden_reminder(task):
         return False
     # The poster's way in needs no read, so the owner check, last, decides alone.
     if _is_poster(task, _caller_subject()):

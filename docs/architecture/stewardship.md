@@ -263,22 +263,31 @@ would send, and sends it with `--apply`; `--off` clears the inbox.
 and none of them writes the brief.
 
 **Who reads one.** A caller who reads the inbox's namespace reads a reminder as any
-task. A token whose read scope is one user or one session reads none: `task.get` and
-`task.history` answer as for a missing task, and `task.list` leaves the kind out. A
-reminder has no poster side: a token whose subject is spelled as the process is not its
-poster, so it reads and cancels nothing without a role on the namespace, and
-`task.list` with `posted_by_me` never lists the kind. `task.counts`, `task.updates` and
-the `task.watch` stream are not filtered: they hold a kind, ids and statuses, and no
-brief.
+task. A token whose read scope is one user or one session reads none, whatever role it
+holds on the namespace: `task.get`, `task.history` and every write that answers with
+the task (`task.cancel`, `task.wont_do`, `task.unblock`, `task.reopen`, `task.claim` and
+the others that take a task id) answer as for a missing task, `task.list` leaves the
+kind out, and `task.pull` neither lists nor leases one.
+
+A reminder has no poster side: a token whose subject is spelled as the process is not
+its poster, so it reads and cancels nothing without a role on the namespace, and
+`task.list` with `posted_by_me` never lists the kind. The poster cursor of
+`task.updates` and `task.watch` refuses that subject with a 422: the cursor is keyed by
+the subject alone, and would serve the events of every reminder in the org.
+
+`task.counts` and the inbox cursor of `task.updates` and `task.watch` are not filtered:
+an event holds the task's id, inbox and statuses, the actor, reason and note of the
+transition, and no brief.
 
 **Erasure.** A namespace erasure deletes a reminder with the namespace's other tasks
 (`tasks.delete`). A user erasure deletes every row version of each reminder whose
 `brief.accounts` lists the user under any spelling the directory ties to them
 (`tasks.reminder_delete`), in every namespace of the org, as one mutation under the
 lease the namespace step holds. The reminder is deleted whole, with the other accounts
-it names. Its events stay: they hold a kind, statuses and the process's name. A
-transition a person makes after the step can write a row version that still holds the
-brief: the census counts it, and a resumed saga runs the step again.
+it names. Its events stay: they hold no brief. An event of a transition a person made
+holds that person's principal, reason and note, as any task's event does. A transition
+a person makes after the step can write a row version that still holds the brief: the
+census counts it, and a resumed saga runs the step again.
 
 ## What fails closed
 

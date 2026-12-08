@@ -259,7 +259,7 @@ STEWARD_OR_ACTOR = f"(has({{spellings:Array(String)}}, steward) OR {LABEL_ACTOR}
 # A reminder task whose brief names the user: `brief.accounts` lists the accounts that
 # should act, stored lower-cased, as `spellings` are bound. The kind is reserved and its
 # brief is never edited, so every row version of a reminder holds the one brief it was
-# posted with, and no other column of the row names an account.
+# posted with.
 REMINDER_ACCOUNTS = (
     f"(kind = '{REMINDER_KIND}' AND hasAny(JSONExtract(brief, 'accounts', 'Array(String)'), "
     "{spellings:Array(String)}))"

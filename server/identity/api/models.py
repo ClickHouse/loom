@@ -153,9 +153,9 @@ class NamespaceRegisterInput(BaseModel):
         default=None,
         max_length=128,
         description=(
-            "Task inbox owned by this namespace that receives its weekly reminder; empty "
-            "turns the reminder off. Everyone who reads the inbox sees how much waits and "
-            "which accounts should act. None keeps the stored inbox."
+            "Task inbox owned by this namespace that receives its weekly reminder, where "
+            "every reader of the inbox sees how much waits and which accounts should act; "
+            "empty turns the reminder off and None, the default, keeps the stored inbox."
         ),
     )
     # Omitted keeps the stored threshold; an explicit null inherits LOOM_CONFLICT_THRESHOLD.

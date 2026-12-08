@@ -370,7 +370,7 @@ Create a shared memory workspace within an org; caller becomes admin.
 | `daily_cost_cap_usd` | `float \| None` | `None` | 0.0 inherits the global cap. |
 | `daily_user_cost_cap_usd` | `float \| None` | `None` | Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default. |
 | `budget_alert_inbox` | `str \| None` | `None` | Existing task inbox owned by this namespace for budget warnings; empty disables them. |
-| `reminder_inbox` | `str \| None` | `None` | Task inbox owned by this namespace that receives its weekly reminder; empty turns the reminder off. |
+| `reminder_inbox` | `str \| None` | `None` | Task inbox owned by this namespace that receives its weekly reminder, where every reader of the inbox sees how much waits and which accounts should act; empty turns the reminder off and None, the default, keeps the stored inbox. |
 | `conflict_threshold` | `float \| None` | `None` | Omitted keeps the stored threshold; an explicit null inherits LOOM_CONFLICT_THRESHOLD. |
 | `retention_days` | `int \| None` | `None` | Days rows are kept, except memory, document and chunk rows under the Postgres authority; 0 inherits the global retention, a positive value overrides it per (org, namespace). |
 | `warm_days` | `int \| None` | `None` | Rows older than this many days move to the warm storage tier; 0 inherits the global tiering setting. |

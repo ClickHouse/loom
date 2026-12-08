@@ -229,8 +229,15 @@ class FakeRepo:
             out = [{k: v for k, v in r.items() if k in keep} for r in out]
         return out
 
-    async def claimable_candidates(self, org, inbox, *, kinds, now, limit):
-        rows = await self.list_tasks(org, inbox=inbox, statuses=["todo"], kinds=kinds, limit=limit)
+    async def claimable_candidates(self, org, inbox, *, kinds, now, limit, exclude_kinds=None):
+        rows = await self.list_tasks(
+            org,
+            inbox=inbox,
+            statuses=["todo"],
+            kinds=kinds,
+            exclude_kinds=exclude_kinds,
+            limit=limit,
+        )
         return [r for r in rows if r.get("not_before") is None or r["not_before"] <= now]
 
     async def sweep_candidates(self, *, now, limit):

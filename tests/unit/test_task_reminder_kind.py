@@ -1,7 +1,8 @@
 """The reminder task kind: no caller posts, edits or moves a task of the kind
-`namespace_reminder`; a request narrowed to one user or session reads none; no token is
-a reminder's poster; cancel, wont_do, unblock and reopen work as for any task; and the
-constants the erasure predicate and the fleet gate read name the kind and the migration.
+`namespace_reminder`; a request narrowed to one user or session reads none, from a read
+or from the answer of a write; no token is a reminder's poster; cancel, wont_do, unblock
+and reopen work as for any task; and the constants the erasure predicate and the fleet
+gate read name the kind and the migration.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from server.erasure.store.predicates import REMINDER_ACCOUNTS
 from server.memory.domain.provenance import PIPELINE_ACTORS
 from server.operations.base import Role
 from server.tasks.api import models_task as wire
-from server.tasks.app import reads, transitions
+from server.tasks.app import reads, transitions, watch_routes
 from server.tasks.domain import reminders
 from server.tasks.store import repo
 from tests.unit import clickhouse_local
@@ -226,6 +227,73 @@ async def test_a_narrowed_token_gets_and_lists_no_reminder(
         assert got.found
 
 
+async def test_a_narrowed_writer_gets_no_reminder_from_a_write(
+    fake: FakeRepo,  # noqa: F811
+    signed_out: None,
+) -> None:
+    """Fails when a token narrowed to one user or session, with writer on the inbox's
+    namespace, receives the brief in the answer of a write or a pull: every operation
+    that answers with the task answers such a token as for a missing task."""
+    task_id = await _reminder(fake)
+    other = (await _post(fake, **_caller("private", "private-bot"), from_subject="")).task
+    await _register(fake, inbox="other-bot", owner_ns="private")
+    who = _caller("private", "alice")
+    by_id = {**who, "task_id": task_id}
+
+    def writes() -> list[Any]:
+        version = fake.tasks[task_id]["version"]
+        return [
+            transitions.handle_task_cancel(wire.TaskReasonInput(**by_id, reason="seen")),
+            transitions.handle_task_wont_do(wire.TaskReasonInput(**by_id, reason="seen")),
+            transitions.handle_task_reopen(wire.TaskReasonInput(**by_id, reason="seen")),
+            transitions.handle_task_unblock(wire.TaskUnblockInput(**by_id)),
+            transitions.handle_task_resume(wire.TaskResumeInput(**by_id)),
+            transitions.handle_task_accept(wire.TaskAcceptInput(**by_id)),
+            transitions.handle_task_claim(wire.TaskClaimInput(**by_id)),
+            transitions.handle_task_update(
+                wire.TaskUpdateInput(**by_id, if_match_version=version, title="x")
+            ),
+            transitions.handle_task_reassign(
+                wire.TaskReassignInput(**by_id, to_inbox="other-bot", reason="elsewhere")
+            ),
+        ]
+
+    async def pulled(status: str) -> list[str]:
+        out = await transitions.handle_task_pull(
+            wire.TaskPullInput(**who, inbox="private-bot", limit=5, status=status)
+        )
+        return sorted(t.kind for t in out.tasks)
+
+    for narrowed in (
+        {"read_scope": "own_user", "read_user_id": "u1"},
+        {"read_scope": "own_session", "read_user_id": "u1", "session_id": "s1"},
+    ):
+        context.set_current_auth(_as("alice@example.com", "private", **narrowed))
+        for status in ("blocked", "todo", "triage", "deferred", "wont_do"):
+            fake.tasks[task_id]["status"] = status
+            before = dict(fake.tasks[task_id])
+            for call in writes():
+                with pytest.raises(HTTPException) as hidden:
+                    await call
+                assert (hidden.value.status_code, hidden.value.detail) == (
+                    404,
+                    {"code": "RESOURCE_NOT_FOUND", "message": "task not found"},
+                )
+            assert fake.tasks[task_id] == before
+        # A pull neither lists a reminder in triage nor claims one that is todo.
+        fake.tasks[str(other.task_id)]["status"] = "triage"
+        fake.tasks[task_id]["status"] = "triage"
+        assert await pulled("triage") == ["security_finding"]
+        fake.tasks[task_id]["status"] = "todo"
+        assert await pulled("todo") == []
+        assert (fake.tasks[task_id]["status"], fake.tasks[task_id]["owner"]) == ("todo", "")
+
+    # The same token without the narrowing is served the task, brief included.
+    context.set_current_auth(_as("alice@example.com", "private"))
+    assert await pulled("triage") == ["security_finding"]
+    assert await pulled("todo") == [reminders.REMINDER_KIND]
+
+
 async def test_a_token_named_as_the_process_is_not_the_poster(
     fake: FakeRepo,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -268,6 +336,24 @@ async def test_a_token_named_as_the_process_is_not_the_poster(
     assert refused.value.status_code == 404
     assert fake.tasks[task_id] == before
     assert (await reads.handle_task_get(wire.TaskGetInput(**who, task_id=str(own.task_id)))).found
+
+    # The poster cursor is keyed by the subject alone and an event names no kind, so the
+    # subject has no poster cursor: it would hold the events of every reminder in the org.
+    no_cursor = {
+        "code": "VALIDATION_FAILED",
+        "message": "the subject 'process:namespace_reminder' has no poster cursor",
+    }
+    with pytest.raises(HTTPException) as refused:
+        await reads.handle_task_updates(wire.TaskUpdatesInput(**who))
+    assert (refused.value.status_code, refused.value.detail) == (422, no_cursor)
+    with pytest.raises(HTTPException) as refused:
+        await watch_routes._resolve_key(ORG, "", True, "", context.current_auth())
+    assert (refused.value.status_code, refused.value.detail) == (422, no_cursor)
+    # Another subject's cursor is served as before.
+    context.set_current_auth(_as("sa:public-bot", "public"))
+    assert (await reads.handle_task_updates(wire.TaskUpdatesInput(**who))).events == []
+    key, inbox, subject = await watch_routes._resolve_key(ORG, "", True, "", context.current_auth())
+    assert (inbox, subject) == (None, "sa:public-bot")
 
 
 def test_the_erasure_predicate_names_the_kind() -> None:

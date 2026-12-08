@@ -130,10 +130,17 @@ def add_parser(sub: Any) -> None:
     )
     reminders.add_argument("--namespace", required=True, help="the namespace to set it on")
     target = reminders.add_mutually_exclusive_group(required=True)
-    target.add_argument("--inbox", help="a task inbox the namespace owns")
+    target.add_argument("--inbox", type=_inbox_name, help="a task inbox the namespace owns")
     target.add_argument("--off", action="store_true", help="send no reminder")
     add_apply_flags(reminders, sends="send the row with namespace.register")
     _session_options(reminders)
+
+
+def _inbox_name(value: str) -> str:
+    """The name as given. A blank one is refused: the server reads it as off."""
+    if not value.strip():
+        raise argparse.ArgumentTypeError("name an inbox, or pass --off")
+    return value
 
 
 def _session_options(p: argparse.ArgumentParser) -> None:
@@ -170,9 +177,11 @@ async def status(args: argparse.Namespace, base_url: str | None) -> dict[str, An
         return answer
 
 
-async def set_mode(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
-    """The `namespace.register` row that sets the mode on `--namespace`: the stored owner
-    and tags, which a register replaces, and the mode. Sent unless the run is a dry run."""
+async def _register_setting(
+    args: argparse.Namespace, base_url: str | None, field: str, value: str
+) -> dict[str, Any]:
+    """The `namespace.register` row that sets one field on `--namespace`: the stored owner
+    and tags, which a register replaces, and the field. Sent unless the run is a dry run."""
     async with _session(args, base_url) as agent:
         stored = await agent.call("namespace.get", {})
         if not stored.get("found"):
@@ -182,31 +191,21 @@ async def set_mode(args: argparse.Namespace, base_url: str | None) -> dict[str, 
             "namespace": args.namespace,
             "owner_email": stored["owner_email"],
             "tags": list(stored.get("tags") or []),
-            "curator_mode": args.mode,
+            field: value,
         }
         if not args.dry_run:
             await agent.call("namespace.register", row)
         return row
+
+
+async def set_mode(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    """The row that sets the curator's mode on `--namespace`."""
+    return await _register_setting(args, base_url, "curator_mode", args.mode)
 
 
 async def set_reminders(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
-    """The `namespace.register` row that names the reminder inbox of `--namespace`, or
-    clears it: the stored owner and tags, which a register replaces, and the inbox. Sent
-    unless the run is a dry run."""
-    async with _session(args, base_url) as agent:
-        stored = await agent.call("namespace.get", {})
-        if not stored.get("found"):
-            raise ValueError(f"namespace {args.namespace!r} is not registered")
-        row = {
-            "org": agent.org,
-            "namespace": args.namespace,
-            "owner_email": stored["owner_email"],
-            "tags": list(stored.get("tags") or []),
-            "reminder_inbox": "" if args.off else args.inbox,
-        }
-        if not args.dry_run:
-            await agent.call("namespace.register", row)
-        return row
+    """The row that names the reminder inbox of `--namespace`, or clears it."""
+    return await _register_setting(args, base_url, "reminder_inbox", "" if args.off else args.inbox)
 
 
 def _line(text: object) -> str:

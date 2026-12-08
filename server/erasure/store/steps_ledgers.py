@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
@@ -806,7 +807,10 @@ async def delete_memory_webhook_outbox_by_user(
 _TASK_TABLES = ("loom.tasks", "loom.task_events")
 
 
-async def delete_task_events_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+@asynccontextmanager
+async def _tasks_writer_lease(org: str, ch: _CHClient | None) -> AsyncIterator[None]:
+    """The org's lease for writes to the task tables, held for one erasure step: a write
+    in flight would land behind the step's mutation. Not held: the step is retried."""
     async with leases.holding(
         writer_lease_name(org),
         ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
@@ -815,6 +819,11 @@ async def delete_task_events_by_user(org: str, user_id: str, *, ch: _CHClient | 
     ) as held:
         if not held:
             raise BackendUnavailableError("budget warning writes have not settled; retry erasure")
+        yield
+
+
+async def delete_task_events_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+    async with _tasks_writer_lease(org, ch):
         return await delete_scoped(
             "loom.task_events", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
         )
@@ -825,14 +834,7 @@ async def delete_tasks_by_namespace(
 ) -> int:
     """Task briefs, notes and outcomes quote code and issue text.
     Both tables key on the inbox's owner namespace."""
-    async with leases.holding(
-        writer_lease_name(org),
-        ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
-        wait_s=30,
-        ch=ch,
-    ) as held:
-        if not held:
-            raise BackendUnavailableError("budget warning writes have not settled; retry erasure")
+    async with _tasks_writer_lease(org, ch):
         return await _delete_many(_TASK_TABLES, org, NS_EQ, {"ns": namespace}, ch)
 
 
@@ -842,15 +844,8 @@ async def delete_reminder_tasks_by_user(
     """Every row version of every reminder task whose brief names the user under any of
     their spellings (`REMINDER_ACCOUNTS`), in every namespace of the org: one mutation by
     predicate, under the lease `delete_tasks_by_namespace` holds. A reminder's events
-    stay: they hold a kind, statuses and the process's name."""
-    async with leases.holding(
-        writer_lease_name(org),
-        ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
-        wait_s=30,
-        ch=ch,
-    ) as held:
-        if not held:
-            raise BackendUnavailableError("budget warning writes have not settled; retry erasure")
+    stay: they hold no brief."""
+    async with _tasks_writer_lease(org, ch):
         return await delete_scoped(
             "loom.tasks",
             org=org,

@@ -1,7 +1,8 @@
 """A namespace's reminder inbox on the registry row: `namespace.register` takes only a
 task inbox the namespace itself owns, keeps the stored inbox when the call omits the
-field and clears it on the empty name; `namespace.get` and `namespace.list` serve it; an
-instance import lands the namespace with none."""
+field and clears it on the empty name; `namespace.get` and `namespace.list` serve it.
+An instance import lands the namespace with none: `tests/unit/test_instance_consolidation.py`
+compares the landed row."""
 
 from __future__ import annotations
 
@@ -204,14 +205,3 @@ async def test_get_and_list_serve_the_inbox(monkeypatch: pytest.MonkeyPatch) -> 
         None,
         None,
     )
-
-
-def test_an_import_clears_the_inbox() -> None:
-    """Fails when an imported namespace keeps the source's inbox: the name means nothing
-    in the target, or names an inbox another namespace owns there. The landed row is
-    compared whole in `tests/unit/test_instance_consolidation.py`."""
-    from server.cli import instance_import as imp
-
-    source = {"namespace": NS, "reminder_inbox": "support-reviews", "budget_alert_inbox": "ops"}
-    landed = {**source, **imp._CLEARED}
-    assert (landed["reminder_inbox"], landed["budget_alert_inbox"]) == ("", "")

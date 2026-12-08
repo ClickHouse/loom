@@ -1,7 +1,8 @@
 """A namespace's reminder inbox and the reserved reminder task, on a live server and
 ClickHouse: the setting takes only an inbox the namespace owns and round-trips through
 `namespace.get` and `namespace.list`; a reminder task seeded into `loom.tasks` is hidden
-from a narrowed token and from a token named as the process; a user erasure deletes
+from a narrowed token, in a read and in the answer of a write, and from a token named as
+the process; a user erasure deletes
 every row version of each reminder that names the user and keeps the others; and a user
 erasure run beside a namespace erasure leaves no reminder either of them owns, under one
 lease.
@@ -217,6 +218,15 @@ async def test_the_setting_round_trips_and_a_user_erasure_reaches_a_seeded_remin
         "task.cancel", spelled, namespace=other, task_id=names_erin, reason="mine"
     )
     assert cancelled.status_code == 404, cancelled.text
+    # Its subject has no poster cursor, which would hold every reminder's events.
+    cursor = await api.send("task.updates", spelled, namespace=other)
+    assert cursor.status_code == 422 and "has no poster cursor" in cursor.text, cursor.text
+    stream = await api.client.get(
+        "/v1/task/watch",
+        params={"org": org, "posted_by_me": 1},
+        headers={"Authorization": f"Bearer {spelled}"},
+    )
+    assert stream.status_code == 422 and "has no poster cursor" in stream.text, stream.text
     # Neither an edit nor a move is taken, from the owner side either.
     edited = await api.send(
         "task.update", namespace=main, task_id=names_others, if_match_version=1, title="x"
@@ -227,6 +237,25 @@ async def test_the_setting_round_trips_and_a_user_erasure_reaches_a_seeded_remin
         "task.reassign", namespace=main, task_id=names_others, to_inbox="main-second", reason="x"
     )
     assert moved.status_code == 422 and "not moved to another inbox" in moved.text, moved.text
+
+    # The narrowed token holds writer on the namespace, and a write serves it no reminder
+    # either: one that names the task answers as for a missing task, and a pull leases
+    # none, while the same pull by a reader of the whole namespace leases it.
+    for op, more in (
+        ("task.cancel", {"reason": "seen"}),
+        ("task.wont_do", {"reason": "seen"}),
+        ("task.unblock", {}),
+        ("task.claim", {}),
+    ):
+        hidden = await api.send(op, narrowed, namespace=main, task_id=names_others, **more)
+        assert hidden.status_code == 404, (op, hidden.text)
+    # A reopen gives the seeded task the lease row a claim takes, and leaves it `todo`.
+    for op in ("task.wont_do", "task.reopen"):
+        await api.post(op, namespace=main, task_id=names_others, reason="again")
+    pulled = await api.post("task.pull", narrowed, namespace=main, inbox=inbox, limit=5)
+    assert REMINDER_KIND not in {t["kind"] for t in pulled["tasks"]}, pulled
+    pulled = await api.post("task.pull", namespace=main, inbox=inbox, limit=5)
+    assert names_others in {t["task_id"] for t in pulled["tasks"]}, pulled
 
     reminders = "kind = {kind:String}"
     assert _tasks(ch_client, org, reminders, kind=REMINDER_KIND) == {

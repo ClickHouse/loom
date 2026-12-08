@@ -26,6 +26,7 @@ from server.tasks.app.common import (
     _load_readable_inbox,
     _loads,
     _payload,
+    _poster_cursor_subject,
     _readable,
     _warning_read_filters,
 )
@@ -132,9 +133,7 @@ async def handle_task_updates(input: TaskUpdatesInput) -> TaskUpdatesOutput:
         key = task_wakeups.inbox_key(input.org, input.inbox)
         subject = None
     else:
-        subject = _caller_subject(input.from_subject)
-        if not subject:
-            raise _invalid("no caller subject; name from_subject in dev mode")
+        subject = _poster_cursor_subject(input.from_subject)
         key = task_wakeups.poster_key(input.org, subject)
     started = time.monotonic()
     deadline = started + input.wait_seconds
