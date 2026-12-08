@@ -51,8 +51,9 @@ ENGINE_SQL = (
 )
 
 _STRICT = "SETTINGS keeper_map_strict_mode = 1"
+_STALE = "(renewed_at + toIntervalSecond(ttl_s)) < now64(3)"
 LOCK_HOLDER = (
-    "SELECT holder, acquired_at, ttl_s, (renewed_at + toIntervalSecond(ttl_s)) < now64(3) AS stale "
+    f"SELECT holder, acquired_at, ttl_s, {_STALE} AS stale "
     f"FROM {LOCK_TABLE} WHERE name = {{name:String}}"
 )
 LOCK_INSERT = (
@@ -66,7 +67,7 @@ LOCK_TAKEOVER = (
     f"ALTER TABLE {LOCK_TABLE} UPDATE holder = {{me:String}}, acquired_at = now64(3), "
     "renewed_at = now64(3), ttl_s = {ttl:UInt32}, build_commit = {commit:String} "
     "WHERE name = {name:String} AND holder = {old:String} "
-    f"AND (renewed_at + toIntervalSecond(ttl_s)) < now64(3) {_STRICT}"
+    f"AND {_STALE} {_STRICT}"
 )
 LOCK_RENEW = (
     f"ALTER TABLE {LOCK_TABLE} UPDATE renewed_at = now64(3) "
@@ -80,7 +81,7 @@ LOCK_RELEASE = (
 # or none, so the wave is taken only when no key is held.
 # A live holder of any of the names sorts first: one is enough to refuse the wave.
 LOCK_ANY_HELD = (
-    f"SELECT name, (renewed_at + toIntervalSecond(ttl_s)) < now64(3) AS stale FROM {LOCK_TABLE} "
+    f"SELECT name, {_STALE} AS stale FROM {LOCK_TABLE} "
     "WHERE name IN {names:Array(String)} ORDER BY stale LIMIT 1"
 )
 LOCK_INSERT_WAVE = (
@@ -394,7 +395,6 @@ async def take_free(names: list[str], *, ttl_s: float, ch: Any = None) -> list[L
     answer."""
     client = _client(ch)
     holder = default_holder()
-    wave = [Lease(n, ttl_s=ttl_s, ch=client, holder=holder) for n in names]
     try:
         row = await client.query_one(LOCK_ANY_HELD, {"names": names})
     except Exception as e:
@@ -403,6 +403,7 @@ async def take_free(names: list[str], *, ttl_s: float, ch: Any = None) -> list[L
         if not row["stale"]:
             raise LeaseBusy(str(row["name"]))
         return None
+    wave = [Lease(n, ttl_s=ttl_s, ch=client, holder=holder) for n in names]
     try:
         sent = time.monotonic()
         for lease in wave:
