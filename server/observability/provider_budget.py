@@ -81,6 +81,9 @@ class Budget:
                 cost_accumulator.report_charge(sent.model, sent.reserved, estimated=True)
 
 
+# The request extension holding the send a request reserved.
+_SEND = "loom_provider_send"
+
 _last_send: contextvars.ContextVar[Send | None] = contextvars.ContextVar(
     "loom_provider_send", default=None
 )
@@ -111,16 +114,18 @@ def observed(model: str, dollars: float) -> None:
         budget.observed(model, dollars)
 
 
-def redirected() -> None:
-    """A redirect bills nothing: release the reservation its hop made, so the call the
-    client follows it to is the one send booked."""
-    budget, sent = _current.get(), _last_send.get()
-    if budget is None or sent is None or sent.reported:
+def redirected(request: httpx.Request) -> None:
+    """A redirect bills nothing: release the reservation `request` made, so the call the
+    client follows it to is the one send booked. A request that reserved nothing (the
+    token exchange) releases nothing."""
+    budget, sent = _current.get(), request.extensions.get(_SEND)
+    if budget is None or not isinstance(sent, Send) or sent.reported:
         return
     if any(item is sent for item in budget.sends):
         budget.sends = [item for item in budget.sends if item is not sent]
         budget.reserved -= sent.reserved
-    _last_send.set(None)
+    if _last_send.get() is sent:
+        _last_send.set(None)
 
 
 def _text(value: object) -> bool:
@@ -257,3 +262,4 @@ def sending(request: httpx.Request) -> None:
         budget.refuse()
         return
     budget.reserve(model, dollars)
+    request.extensions[_SEND] = _last_send.get()

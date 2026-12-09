@@ -779,14 +779,20 @@ def test_responses_refuses_work_without_a_text_and_output_bound(overrides: dict)
 def test_a_redirected_priced_send_releases_its_reservation() -> None:
     from server.observability import provider_budget
 
+    body = {"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "q"}]}
+    body["max_completion_tokens"] = 9
+    hop = httpx.Request("POST", "https://api.openai.com/v1/chat/completions", json=body)
+    final = httpx.Request("POST", "https://api.openai.com/v1/chat/completions/", json=body)
     with cost_accumulator.isolated_op() as acc:
         with provider_budget.limited(1) as budget:
-            budget.reserve("gpt-4o-mini", 0.4)
-            provider_budget.redirected()
-            budget.reserve("gpt-4o-mini", 0.4)
-            provider_budget.observed("gpt-4o-mini", 0.1)
-    assert [(sent.reserved, sent.actual, sent.reported) for sent in budget.sends] == [
-        (0.4, 0.1, True)
-    ]
-    assert budget.reserved == pytest.approx(0.4) and budget.cost_usd == pytest.approx(0.4)
+            provider_budget.sending(hop)
+            provider_budget.redirected(hop)
+            provider_budget.sending(final)
+            # A redirect answering a request that reserved nothing (the gateway's token
+            # exchange) leaves the pending send alone.
+            provider_budget.redirected(httpx.Request("POST", "https://gateway.example/token"))
+            provider_budget.observed("gpt-4o-mini", 1e-6)
+    [sent] = budget.sends
+    assert sent.reported and sent.reserved > 0
+    assert budget.reserved == sent.reserved and budget.cost_usd == sent.reserved
     assert not budget.refused and not acc.cost_estimated
