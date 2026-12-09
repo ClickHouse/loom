@@ -13,7 +13,13 @@ import { mobileMoreItems } from "./MobileMore";
 // The phone's "More" sheet is generated from the sidebar's nav arrays, so every route the
 // sidebar offers is reachable on a phone under the same label.
 
-const admin = { authenticated: true, subject: "op@example.com", org: "dev", roles: ["PLATFORM_ADMIN"] };
+const admin = {
+  authenticated: true,
+  subject: "op@example.com",
+  org: "dev",
+  roles: ["PLATFORM_ADMIN"],
+  wielded_roles: ["PLATFORM_ADMIN"],
+};
 const writer = { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] };
 const NS = "team-a";
 const identity = { org: "dev", namespace: NS, agent: "loom-ui" };

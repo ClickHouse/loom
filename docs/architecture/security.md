@@ -304,8 +304,10 @@ the org-wide rollups (`context.reads_every_namespace`), the erasure handlers and
 blacklist pattern of `org` or `global` scope. The checks that read the token's own role
 read `wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), the search
 `top_k` ceiling, the restricted gate's own-role factor and a collection's claim limit.
-`/v1/whoami` lists the roles as minted, so a refusal that turns on the role says it
-counts as `writer` and why. One rule decides where (`authz.wielding_admits`): the token
+`/v1/whoami` lists the roles as minted in `roles` and the roles the checks count in
+`wielded_roles`, which the dashboard's role checks read, so a token that holds
+`platform_admin` without wielding it is offered no platform page. A refusal that turns on the role says it counts as `writer` and
+why. One rule decides where (`authz.wielding_admits`): the token
 holds the role without wielding it, and the role wielded would admit the call; a token
 that wields the role or never held it gets no note. Where no namespace binds the check
 (an org-level role, another org, a check `platform_admin` passes anywhere) the role

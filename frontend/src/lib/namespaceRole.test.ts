@@ -33,7 +33,13 @@ const row = (
   is_new: false,
 });
 
-const user = (roles: string[]): WhoAmI => ({ authenticated: true, subject: "u@example.com", org: "dev", roles });
+const user = (roles: string[]): WhoAmI => ({
+  authenticated: true,
+  subject: "u@example.com",
+  org: "dev",
+  roles,
+  wielded_roles: roles,
+});
 
 describe("roleOnNamespace", () => {
   it("is unknown without whoami or a namespace", () => {
@@ -48,6 +54,13 @@ describe("roleOnNamespace", () => {
   it("an admin claim wins before list_mine is even read", () => {
     expect(roleOnNamespace(user(["PLATFORM_ADMIN"]), null, "team")).toBe("admin");
     expect(roleOnNamespace(user(["org_admin"]), [row("team", "viewer")], "team")).toBe("admin");
+  });
+
+  it("a platform_admin the token does not wield is its writer claim, as the server counts it", () => {
+    const heldOnly: WhoAmI = { ...user(["PLATFORM_ADMIN"]), wielded_roles: ["WRITER"] };
+    expect(roleOnNamespace(heldOnly, [row("team", "jwt")], "team")).toBe("writer");
+    expect(roleOnNamespace(heldOnly, [row("team", "viewer")], "team")).toBe("viewer");
+    expect(roleOnNamespace(heldOnly, [], "team")).toBeNull();
   });
 
   it("is unknown while list_mine is loading or failed", () => {

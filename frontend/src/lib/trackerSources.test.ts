@@ -138,6 +138,13 @@ describe("trackerVerbs", () => {
     expect(trackerVerbs(mixed, "dev", { org: "other", roles: ["admin"] }).manage).toBe(false);
     expect(trackerVerbs(mixed, "dev", null).manage).toBe(false);
   });
+  it("a platform_admin the token does not wield is no admin-role token, as the server counts it", () => {
+    const mixed = source({ namespaces: [pub, priv] });
+    const wields = { org: "dev", roles: ["PLATFORM_ADMIN"], wielded_roles: ["PLATFORM_ADMIN"] };
+    expect(trackerVerbs(mixed, "dev", wields).manage).toBe(true);
+    expect(trackerVerbs(mixed, "dev", { ...wields, wielded_roles: ["WRITER"] }).manage).toBe(false);
+    expect(trackerVerbs(mixed, "dev", { org: "dev", roles: ["PLATFORM_ADMIN"] }).manage).toBe(false);
+  });
   it("managing needs every namespace, public ones too", () => {
     const notPub = ns({ namespace: "tracker-pub2", member_role: "viewer" });
     for (const token of [admin, writer]) {

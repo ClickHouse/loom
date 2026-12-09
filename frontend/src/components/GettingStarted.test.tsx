@@ -293,7 +293,7 @@ describe("GettingStarted on Memories", () => {
       JSON.stringify({ done: {}, started: true, dismissed: false }),
     );
     rows.entries = [memory("loom-ui")];
-    seed(null, { ...writer, subject: "local", roles: ["PLATFORM_ADMIN"] });
+    seed(null, { ...writer, subject: "local", roles: ["PLATFORM_ADMIN"], wielded_roles: ["PLATFORM_ADMIN"] });
     render(<Recent />);
     const bar = await screen.findByTestId("getting-started-bar", {}, WAIT);
     expect(getModelStatus).not.toHaveBeenCalled();
@@ -317,7 +317,7 @@ describe("GettingStarted on Memories", () => {
 
   it("does not say all set while the models row still asks, and the bar keeps Continue for it", async () => {
     auth.off = true;
-    seed(null, { ...writer, subject: "local", roles: ["PLATFORM_ADMIN"] });
+    seed(null, { ...writer, subject: "local", roles: ["PLATFORM_ADMIN"], wielded_roles: ["PLATFORM_ADMIN"] });
     const first = render(<Recent />);
     const panel = await screen.findByRole("region", { name: "Getting started" }, WAIT);
     rows.entries = [memory("claude-code")];
@@ -486,7 +486,7 @@ describe("GettingStarted on Memories", () => {
 
   it("with auth off shows the plugin setup that needs no token, and the models step", async () => {
     auth.off = true;
-    seed(null, { ...writer, subject: "local", roles: ["PLATFORM_ADMIN"] });
+    seed(null, { ...writer, subject: "local", roles: ["PLATFORM_ADMIN"], wielded_roles: ["PLATFORM_ADMIN"] });
     render(<Recent />);
     const panel = await screen.findByRole("region", { name: "Getting started" }, WAIT);
     expect(

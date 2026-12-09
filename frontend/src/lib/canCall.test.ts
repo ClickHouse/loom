@@ -78,6 +78,7 @@ describe("canCallOn: an op on one repository row's namespace", () => {
     org,
     namespaces,
     roles,
+    wielded_roles: roles,
   });
 
   it("a standard namespace: an admin claim, or the grant the row states", () => {
@@ -113,6 +114,13 @@ describe("canCallOn: an op on one repository row's namespace", () => {
     expect(canCallOn("knowledge.source.rotate", viewer, token(["ADMIN"], ["*"]))).toBe(true);
     const pending = row({ my_status: "pending" });
     expect(canCallOn("knowledge.add", pending, token(["WRITER"], ["code-x"]))).toBe(false);
+  });
+
+  it("a platform_admin the token does not wield claims writer on a namespace it covers", () => {
+    const heldOnly: WhoAmI = { ...token(["PLATFORM_ADMIN"], ["*"]), wielded_roles: ["WRITER"] };
+    expect(canCallOn("knowledge.source.rotate", row(), token(["PLATFORM_ADMIN"], ["*"]))).toBe(true);
+    expect(canCallOn("knowledge.source.rotate", row(), heldOnly)).toBe(false);
+    expect(canCallOn("knowledge.add", row(), heldOnly)).toBe(true);
   });
 
   it("a restricted namespace: the grant, and a token of its org naming it whose claim reaches", () => {

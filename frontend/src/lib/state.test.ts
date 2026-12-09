@@ -653,6 +653,7 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     org: "dev",
     namespaces: ["own", "outlived"],
     roles,
+    wielded_roles: roles,
   });
   // list_mine answers `listed` (or fails); each me/set-default-namespace body is recorded.
   const serve = (listed: unknown[] | "failing") => {
@@ -745,7 +746,11 @@ describe("losing the platform admin role", () => {
     const grant = { namespace: "group-b", role: "writer", status: "active" } as never;
     const reached = { namespace: "group-b", role: "jwt", kind: "memory" } as never;
     const who = { authenticated: true, subject: "ada", org: "dev", namespaces: ["own"] };
-    useStore.setState({ whoami: { ...who, roles: ["PLATFORM_ADMIN"] }, myNamespaces: [own], reachedNamespaces: [] });
+    useStore.setState({
+      whoami: { ...who, roles: ["PLATFORM_ADMIN"], wielded_roles: ["PLATFORM_ADMIN"] },
+      myNamespaces: [own],
+      reachedNamespaces: [],
+    });
     useStore.getState().addReachedNamespace(reached);
     // A grant arrived since: list_mine now names group-b, so its own row stands.
     useStore.getState().setMyNamespaces([own, grant]);

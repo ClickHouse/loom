@@ -17,10 +17,7 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  *   claim does not reach it.
  * - `hasPlatformAdminClaim`: the flat claim holds PLATFORM_ADMIN, the gate on the
  *   deployment-wide `/v1/admin/*` routes (`admin_routes.py::require_admin`:
- *   `workers.status`, `settings.*`; `/v1/admin/models`). The server counts it only
- *   on a token that wields it (`AuthorizationClaims.wielded_roles`); whoami lists
- *   the roles as minted, so a scoped or delegated token, or one from a
- *   third-party client's sign-in, passes here and is refused there.
+ *   `workers.status`, `settings.*`; `/v1/admin/models`).
  * - `isNamespaceAdmin`: the caller is admin on the current namespace — an
  *   admin claim, or an active `admin` grant row from `namespace.list_mine`.
  *   Registry ops gate on the grant, so a password-login user whose token
@@ -28,6 +25,11 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  *   `holdsAdminGrant` is the same rule for a screen that read the namespace's
  *   own grant list (`grants.list`) rather than `namespace.list_mine`.
  * - `canUpdateNamespace` and the restricted gate's misses live in `lib/namespaceUpdate.ts`.
+ *
+ * Each claim check reads the roles the server counts (`wieldedRoles`), not the roles as
+ * minted: a `platform_admin` the token does not wield (a scoped or delegated token, or
+ * one from a third-party client's sign-in) counts as `writer`, so it opens no surface
+ * above that.
  *
  * `LOOM_AUTH_REQUIRED=false` (whoami says `authenticated: false` for the
  * synthesised local identity) means the operator is the user: admin.
@@ -41,10 +43,18 @@ const ADMIN_CLAIMS = new Set(["admin", "org_admin", "platform_admin"]);
 const ORG_ADMIN_CLAIMS = new Set(["org_admin", "platform_admin"]);
 const PLATFORM_ADMIN_CLAIMS = new Set(["platform_admin"]);
 
+/** The roles every server check counts: whoami's `wielded_roles`, the minted `roles` with a
+ *  `platform_admin` the token does not wield counted as `writer`
+ *  (`AuthorizationClaims.wielded_roles`). An older replica answers without the field; its
+ *  `platform_admin` reads as not wielded, so no platform surface is offered on a guess. */
+export function wieldedRoles(whoami: Pick<WhoAmI, "roles" | "wielded_roles">): string[] {
+  return whoami.wielded_roles ?? (whoami.roles ?? []).map((r) => (r.toLowerCase() === "platform_admin" ? "WRITER" : r));
+}
+
 function claimIn(whoami: WhoAmI | null, claims: ReadonlySet<string>): boolean {
   if (!whoami) return false;
   if (!whoami.authenticated) return true;
-  return (whoami.roles || []).some((r) => claims.has(r.toLowerCase()));
+  return wieldedRoles(whoami).some((r) => claims.has(r.toLowerCase()));
 }
 
 /** The flat claim reaches WRITER: what an op authorized for the org (`skip_namespace_authz`)

@@ -632,7 +632,14 @@ describe("a link's namespace", () => {
           .replace("/v1/", "");
         calls.push({ path, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
         if (path === "whoami")
-          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles });
+          return json({
+            authenticated: true,
+            subject: "alice",
+            org: ORG,
+            namespaces: [NS],
+            roles,
+            wielded_roles: roles,
+          });
         if (path === "namespace.list_mine")
           return rows === "failing" ? new Response("{}", { status: 500 }) : json({ ...GENERIC, rows });
         const asked = calls[calls.length - 1].body?.namespace;
@@ -972,7 +979,7 @@ describe("a link's namespace", () => {
     const w = useStore.getState().whoami;
     if (w) useStore.getState().setWhoami({ ...w });
     expect(useStore.getState().reachedNamespaces).toEqual([row]);
-    if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"] });
+    if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"], wielded_roles: ["ADMIN"] });
     expect(useStore.getState()).toMatchObject({ myNamespaces: MINE, reachedNamespaces: [] });
     await until(() => document.querySelector('[data-nav="ns:group-b-shared"]') === null);
     expect(document.querySelector('[data-nav="ns:joined-later"]')).not.toBeNull();
@@ -1006,7 +1013,14 @@ describe("a link's namespace", () => {
     // StrictMode's second boot: the first boot's namespace.get row is already stored.
     localStorage.setItem("loom_namespace_v1", "group-b-shared");
     useStore.setState({
-      whoami: { authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["PLATFORM_ADMIN"] },
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: ORG,
+        namespaces: [NS],
+        roles: ["PLATFORM_ADMIN"],
+        wielded_roles: ["PLATFORM_ADMIN"],
+      },
       reachedNamespaces: [
         {
           namespace: "group-b-shared",
@@ -1072,7 +1086,7 @@ describe("a link's namespace", () => {
   // Another tab signs the same person in without the role before namespace.get answers.
   const losingTheRole = (answer: unknown) => () => {
     const w = useStore.getState().whoami;
-    if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"] });
+    if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"], wielded_roles: ["ADMIN"] });
     return answer;
   };
 

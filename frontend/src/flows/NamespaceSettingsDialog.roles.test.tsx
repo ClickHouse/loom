@@ -164,7 +164,7 @@ describe("NamespaceSettingsDialog on a restricted namespace, before and beside t
 
   it.each([
     [
-      { org: "*", roles: ["PLATFORM_ADMIN"], namespaces: ["*"] },
+      { org: "*", roles: ["PLATFORM_ADMIN"], wielded_roles: ["PLATFORM_ADMIN"], namespaces: ["*"] },
       "To change its settings, your token must be of dev and name team, and you need a direct admin grant on team.",
     ],
     [

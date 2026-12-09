@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
-import { hasAdminClaim } from "./role";
+import { hasAdminClaim, wieldedRoles } from "./role";
 import { isPersonalCollection } from "./namespace";
 
 /**
@@ -38,10 +38,10 @@ export function needsRole(role: NamespaceRole, namespace: string): string {
  *  picked: its ops require one. */
 export const NO_NAMESPACE_PICKED = "No namespace selected. Pick one from the namespace picker in the header.";
 
-/** The token's flat VIEWER / WRITER claim; admin claims go through
- * `hasAdminClaim` so both gates read the same list. */
+/** The token's flat VIEWER / WRITER claim, as the server counts it (`wieldedRoles`); admin
+ * claims go through `hasAdminClaim` so both gates read the same list. */
 function flatClaim(whoami: WhoAmI): NamespaceRole | null {
-  const roles = (whoami.roles || []).map((r) => r.toLowerCase());
+  const roles = wieldedRoles(whoami).map((r) => r.toLowerCase());
   if (roles.includes("writer")) return "writer";
   if (roles.includes("viewer")) return "viewer";
   return null;

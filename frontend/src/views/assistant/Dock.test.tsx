@@ -68,7 +68,7 @@ function signIn(who: Who, claims: Record<string, unknown> = {}) {
   const roles = who === "platform" ? ["PLATFORM_ADMIN"] : who === "orgAdmin" ? ["ORG_ADMIN"] : ["VIEWER"];
   localStorage.setItem("loom_token_v1", jwt({ sub: "alice", org: "acme", namespaces: ["team"], roles, ...claims }));
   useStore.setState({
-    whoami: { authenticated: true, subject: "alice", org: "acme", namespaces: ["team"], roles },
+    whoami: { authenticated: true, subject: "alice", org: "acme", namespaces: ["team"], roles, wielded_roles: roles },
     identity: { org: "acme", namespace: "team", agent: "loom-ui" },
     myNamespaces: [
       {

@@ -32,7 +32,7 @@ it.each([
   );
   if (savedBefore) localStorage.setItem("loom_namespace_v1", savedBefore);
   useStore.setState({
-    whoami: { authenticated: true, subject: "ada", org: "dev", namespaces: [], roles: [role] },
+    whoami: { authenticated: true, subject: "ada", org: "dev", namespaces: [], roles: [role], wielded_roles: [role] },
     identity: { org: "dev", namespace: here, agent: "loom-ui" },
     linkOpened,
   });

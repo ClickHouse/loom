@@ -139,6 +139,7 @@ const WHOAMI = {
   org: "dev",
   namespaces: [NAMESPACE],
   roles: ["PLATFORM_ADMIN"],
+  wielded_roles: ["PLATFORM_ADMIN"],
   is_service_account: false,
 };
 
@@ -501,7 +502,7 @@ export function knowledgeSourcesFixture(): Record<string, unknown>[] {
 }
 
 /** A token with the flat VIEWER role and no admin claim. */
-const WHOAMI_VIEWER = { ...WHOAMI, roles: ["VIEWER"] };
+const WHOAMI_VIEWER = { ...WHOAMI, roles: ["VIEWER"], wielded_roles: ["VIEWER"] };
 
 // ---- Patterns mode: the tracker plane's answers for the bound namespace — the binding,
 // the board and gaps, a cell's area plan, the record of 97288 (caused by PR 90220, fixed

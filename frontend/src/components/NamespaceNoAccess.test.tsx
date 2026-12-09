@@ -62,7 +62,15 @@ describe("NamespaceNoAccess", () => {
   });
 
   it("keeps an account's words when it gains the platform admin role after boot denied the link", () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] } });
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "ada",
+        org: "dev",
+        roles: ["PLATFORM_ADMIN"],
+        wielded_roles: ["PLATFORM_ADMIN"],
+      },
+    });
     render(<NamespaceNoAccess namespace="group-b-shared" />);
     expect(
       screen.getByRole("heading", { level: 2, name: "Your account cannot read this namespace" }),

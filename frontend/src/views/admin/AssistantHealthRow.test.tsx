@@ -29,6 +29,7 @@ function signIn(platform: boolean) {
       org: "acme",
       namespaces: ["team"],
       roles: platform ? ["PLATFORM_ADMIN"] : ["VIEWER"],
+      wielded_roles: platform ? ["PLATFORM_ADMIN"] : ["VIEWER"],
     },
   });
 }
