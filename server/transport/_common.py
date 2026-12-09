@@ -140,7 +140,7 @@ def begin_request() -> RequestWork:
     injection counts, skipped legs). A fresh set per op, so nothing leaks
     across requests on a long-lived task."""
     from server.auth import fail_closed
-    from server.core import request_work
+    from server.core import pg, request_work
     from server.memory.app.blacklist_guard import begin_request_budget
     from server.observability import cost_accumulator, degradations
 
@@ -148,6 +148,7 @@ def begin_request() -> RequestWork:
     degradations.begin()
     fail_closed.reset()
     begin_request_budget()
+    pg.answer_request()
     return request_work.begin()
 
 

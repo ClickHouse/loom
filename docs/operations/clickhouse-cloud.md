@@ -69,8 +69,10 @@ helm install loom deploy/helm/loom -n loom \
 With `postgres.host` set, the chart gives every pod that runs Loom (web, workers, the hook
 Jobs and the analytics export):
 
-- `LOOM_STORAGE_AUTHORITY=postgres`, `LOOM_PG_DURABILITY` and `LOOM_PG_POOL_MAX_SIZE` from
-  `postgres.durability` and `postgres.poolMaxSize`;
+- `LOOM_STORAGE_AUTHORITY=postgres` and `LOOM_PG_DURABILITY` from `postgres.durability`;
+- the connection sizes of each process, from `postgres.poolMaxSize`,
+  `postgres.dedicatedMax` and `postgres.dedicatedLongMax`, and on the workers pods from
+  `workers.pg*` ([connection budget](postgres.md#on-kubernetes));
 - `LOOM_PG_DSN` with no password,
   `postgres://<user>@<host>:<port>/<database>?sslmode=verify-full&sslrootcert=/etc/loom/pg-ca/<key>`,
   so the password never sits in the pod spec;
@@ -86,23 +88,14 @@ the names it renders set a second time in `env`, `extraEnv`, `secrets.extra` or
 
 ### Connections
 
-Each Loom process holds up to `postgres.poolMaxSize` connections; a call that finds them
-all busy waits up to `LOOM_PG_STATEMENT_TIMEOUT_MS` for one, then answers 503. A rollout
-runs the old and the new pods side by side, so size the service for twice the steady count:
-
-```text
-poolMaxSize × (webWorkers × web pods + worker processes) × 2
-  + booting processes + running erasures + CLI runs  ≤  max_connections − reserved
-```
-
-Web pods are `autoscaling.maxReplicas` with autoscaling on, else `replicaCount`; worker
-processes are `workers.replicaCount` with `workers.enabled`, else one, which a web pod
-runs. Each running erasure holds one more connection for its Postgres step. The overlay
-sets `webWorkers` to 2, what the image picks for the chart's 2-CPU limit, and
-`poolMaxSize` to 5: with three web pods and one workers pod that is 70 connections, which
-fits a service whose `max_connections` leaves 100 for Loom. Raising `webWorkers` needs
-`resources.limits.cpu` and memory (1 GiB per process) to match.
-Replicas added past the chart's count by anything else are outside the sum.
+The pods open at most what the chart counts, and with `postgres.connectionBudget` set it
+refuses values that would not fit through a rollout
+([connection budget](postgres.md#connection-budget)). The overlay sets `webWorkers` to 2,
+what the image picks for the chart's 2-CPU limit: three web pods of 2 processes at 8
+connections each and one workers pod at 13 open 61, 146 with a rollout, a hook Job and
+the operator reserve. Set `postgres.connectionBudget` to what the service's
+`max_connections` leaves for Loom. Raising `webWorkers` needs `resources.limits.cpu` and
+memory (1 GiB per process) to match.
 
 ## After the install
 

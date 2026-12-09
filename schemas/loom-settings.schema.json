@@ -6487,6 +6487,12 @@
           "type": "boolean",
           "description": "Whether an answer for another time reports where the namespace's retained history starts (`coverage.kinds[].retained_from`). On, each such read computes the oldest version of the namespace, which reads the namespace's whole version range; off, the read only checks that the history reaches the time asked."
         },
+        "pg_acquire_wait_ms": {
+          "default": 250,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Milliseconds a request waits for a pooled Postgres connection or a dedicated session when every one is in use, before it answers 503 OVERLOADED."
+        },
         "pg_admission_deadline_ms": {
           "default": 3000,
           "minimum": 100,
@@ -6534,6 +6540,18 @@
           "minimum": 1,
           "type": "integer",
           "description": "Milliseconds a Postgres commit or a `memory.redact` waits for any one lock before answering a retryable 503, so a long erasure or forget does not hold every pooled connection it blocks. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
+        },
+        "pg_dedicated_long_max_sessions": {
+          "default": 1,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Postgres sessions a process opens outside the pool for work with no statement timeout (an erasure's steps, the boot migration) at once; more wait."
+        },
+        "pg_dedicated_max_sessions": {
+          "default": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Postgres sessions a process opens outside the pool for request-bounded work (a document source write's lock, the capacity read) at once; more wait."
         },
         "pg_delivery_batch_rows": {
           "default": 500,
@@ -6614,15 +6632,15 @@
         },
         "pg_pool_max_size": {
           "default": 20,
-          "minimum": 1,
+          "minimum": 2,
           "type": "integer",
-          "description": "Most connections the Postgres pool opens per process; a request waits for one."
+          "description": "Most connections the Postgres pool opens per process; at least 2, what one request holds at once (a search's validation reads two side by side)."
         },
         "pg_pool_min_size": {
-          "default": 2,
+          "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Connections the Postgres pool keeps open per process."
+          "description": "Connections the Postgres pool keeps open per process; 0 = opened on first use."
         },
         "pg_projection_wait_ms": {
           "default": 2000,
@@ -6653,7 +6671,7 @@
           "default": 5000,
           "minimum": 100,
           "type": "integer",
-          "description": "Milliseconds a Postgres statement may run, and a request may wait for a pooled connection, before it fails."
+          "description": "Milliseconds a Postgres statement may run, and a background task may wait for a pooled connection or a dedicated session, before it fails."
         },
         "platform_admins": {
           "default": "",
@@ -7938,6 +7956,24 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "A pass with a failed leg on a worker whose interval is longer than this retries after this long, doubling with each further failing pass in a row, up to the interval: a weekly pass must not leave one namespace's transient failure standing for a week."
+        },
+        "workers_child_pg_dedicated_long_max_sessions": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "pg_dedicated_long_max_sessions of the workers child this process starts; 0 = this process's own."
+        },
+        "workers_child_pg_dedicated_max_sessions": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "pg_dedicated_max_sessions of the workers child this process starts; 0 = this process's own."
+        },
+        "workers_child_pg_pool_max_size": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "pg_pool_max_size of the workers child this process starts (server/workers/child.py): 0 = this process's own, else at least 2."
         },
         "workers_child_retirement_timeout_s": {
           "default": 1.0,

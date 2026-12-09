@@ -35,7 +35,7 @@ from server.erasure.api.erasure import (
     ErasureStatusInput,
     ErasureStatusOutput,
 )
-from server.erasure.app.saga import audit_namespace, begin_erasure, run_saga
+from server.erasure.app.saga import audit_namespace, begin_erasure, run_saga, saga_session
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.receipts import codes_only
 from server.erasure.domain.scopes import applied_purge, names_reserved, only_reserved, shown_scope
@@ -98,14 +98,15 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
                 )
             )
 
-    input, row, erasure_id, now = await begin_erasure(input)
-    out = await run_saga(
-        input=input,
-        row=row,
-        erasure_id=erasure_id,
-        requested_at=now,
-        previously_completed=set(),
-    )
+    async with saga_session():
+        input, row, erasure_id, now = await begin_erasure(input)
+        out = await run_saga(
+            input=input,
+            row=row,
+            erasure_id=erasure_id,
+            requested_at=now,
+            previously_completed=set(),
+        )
     return (
         ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
         if row.get("mirror_marked")
@@ -125,10 +126,15 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
         requester=requester,
         purge=True,
     )
-    input, row, erasure_id, now = await begin_erasure(input)
-    out = await run_saga(
-        input=input, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()
-    )
+    async with saga_session():
+        input, row, erasure_id, now = await begin_erasure(input)
+        out = await run_saga(
+            input=input,
+            row=row,
+            erasure_id=erasure_id,
+            requested_at=now,
+            previously_completed=set(),
+        )
     return (
         ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
         if row.get("mirror_marked")
