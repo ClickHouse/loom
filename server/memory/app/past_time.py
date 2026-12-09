@@ -1000,7 +1000,7 @@ async def _guarded[K](
     org: str,
     namespace: str,
     content: _Content[K],
-    instants: Instants,
+    instants: Instants | Callable[[K], Instants],
     *,
     stated_dates_only: bool,
     started_s: int,
@@ -1010,10 +1010,12 @@ async def _guarded[K](
 ) -> tuple[dict[K, KeyAnswer], Window | None, Fence]:
     """What each key of `content` answers under the head check, the erasure fence, the
     rule and the refusal probe, with the retention window in force and the fence that
-    was read. A read by key and a list both end here, each with its own `rule`, so
-    neither serves what these guards withhold. `read_text` is sent by a caller whose
-    `content` holds versions with no text: it reads the versions the answers serve,
-    whole, before the probe inspects them."""
+    was read. A read by key, a list and a read of named versions all end here, each
+    with its own `rule`, so none serves what these guards withhold. `instants` is the
+    read's, or gives each key its own (a read of named versions asks each at its own
+    version). `read_text` is sent by a caller whose `content` holds versions with no
+    text: it reads the versions the answers serve, whole, before the probe inspects
+    them."""
     window = _window(content.registration, now)
 
     def judged(fence: Fence) -> dict[K, KeyAnswer]:
@@ -1023,7 +1025,7 @@ async def _guarded[K](
                 content.versions.get(key_id, []),
                 content.bounds.get(key_id),
                 content.heads.get(key_id),
-                instants,
+                instants if isinstance(instants, Instants) else instants(key),
                 window=window,
                 fence=fence,
                 stated_dates_only=stated_dates_only,
@@ -1048,6 +1050,84 @@ async def _guarded[K](
     for key in await _refused(org, namespace, answers, sized):
         answers[key] = replace(answers[key], refused=True)
     return answers, window, fence
+
+
+# One version of a key: the key, and the version stamp (0 asks for no version).
+VersionId = tuple[KeyId, int]
+
+
+@dataclass(frozen=True, slots=True)
+class VersionsRead:
+    """What named versions of a namespace's keys answer now."""
+
+    # By the version asked. One asked at version 0 serves nothing: its answer says
+    # whether the guards hide the key.
+    answers: dict[VersionId, KeyAnswer]
+    # The head of each key that has one, as the head check read it, and what the
+    # history holds of each key over its whole range.
+    heads: dict[KeyId, Head]
+    bounds: dict[KeyId, KeyBounds]
+    window: Window | None
+
+
+async def version_ladder(
+    org: str, namespace: str, memory_keys: Sequence[str]
+) -> tuple[dict[str, list[tuple[KeyId, int, str]]], bool]:
+    """The versions the history holds of each key inside the caller's scope, newest
+    first, as identity, version stamp and content hash, with no text
+    (`store.ladder`), and whether any list is cut. Under the Postgres authority the
+    read first waits at the barrier a read by key waits at, or answers 503
+    PROJECTION_BEHIND; `read_versions` in the same request then passes
+    `admitted=True`."""
+    await _admit(org, namespace)
+    with sequential_reads():
+        return await store.ladder(org, namespace, memory_keys, scope=request_scope())
+
+
+async def read_versions(
+    org: str,
+    namespace: str,
+    asked: Sequence[VersionId],
+    *,
+    started_s: int,
+    admitted: bool = False,
+) -> VersionsRead:
+    """What each named version answers, as a read by key of that exact version answers
+    it: under the head check, the erasure fence, the label check and the refusal probe
+    of `read_keys`, unchanged. A version the history no longer holds, and a key those
+    guards hide, answer as a version that never existed. `started_s` is when the
+    request began reading: an erasure unfinished then, or finished since, fences.
+    Nothing is written. A store, a ledger or a probe that fails fails the request."""
+    now = utc_now()
+    asked = list(dict.fromkeys(asked))
+    if not admitted:
+        await _admit(org, namespace)
+    scope = request_scope()
+    ids = list(dict.fromkeys(key for key, _ in asked))
+    with sequential_reads():
+        rows = await store.version_rows(
+            org, namespace, [(key, version) for key, version in asked if version], scope=scope
+        )
+        bounds, heads, registration = await store.bounds_and_heads(
+            org, namespace, ids, max((version for _, version in asked), default=0), scope=scope
+        )
+    versions: dict[KeyId, list[MemoryRow]] = {}
+    for (key, _), row in rows.items():
+        versions.setdefault(key, []).append(row)
+    content = _Content(
+        {target: target[0] for target in asked}, versions, bounds, heads, registration
+    )
+    answers, window, _ = await _guarded(
+        org,
+        namespace,
+        content,
+        lambda target: Instants("record", target[1], version=target[1]),
+        stated_dates_only=False,
+        started_s=started_s,
+        now=now,
+        rule=KEY_RULE,
+    )
+    return VersionsRead(answers, heads, bounds, window)
 
 
 # How a list that passes a ceiling of one request asks for less.

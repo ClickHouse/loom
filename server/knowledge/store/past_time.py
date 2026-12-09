@@ -141,6 +141,51 @@ async def passages_of_revision(
     )
 
 
+async def passages_named(
+    org: str,
+    namespace: str,
+    passages: list[tuple[str, int, int]],
+    wholes: list[tuple[str, int]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The chunks named by `passages`, each a (source_uri, doc_version, chunk_idx), one
+    row a chunk under whichever embedding model holds it, with its text; and for each
+    ingestion of `wholes`, a (source_uri, doc_version), its first chunk without text,
+    which says the ingestion is stored. Retired ingestions are read; a chunk an erasure
+    stamped is not."""
+    if not passages and not wholes:
+        return []
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT source_uri, doc_version, chunk_idx,
+               argMax(if(named, content, ''), embedding_model) AS content,
+               max(named) AS named, any(user_id) AS user_id, min(ingested_at) AS ingested_at
+        FROM (
+            SELECT source_uri, doc_version, chunk_idx, content, embedding_model, user_id,
+                   ingested_at,
+                   (source_uri, doc_version, chunk_idx)
+                       IN {{passages:Array(Tuple(String, UInt64, UInt32))}} AS named
+            FROM loom.chunks
+            WHERE {_NS} AND doc_superseded_at IS NULL
+              AND source_uri IN {{uris:Array(String)}}
+              AND (named OR (chunk_idx = 0
+                             AND (source_uri, doc_version)
+                                 IN {{wholes:Array(Tuple(String, UInt64))}}))
+        )
+        GROUP BY source_uri, doc_version, chunk_idx
+        ORDER BY source_uri, doc_version, chunk_idx
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "passages": passages,
+            "wholes": wholes,
+            "uris": sorted({uri for uri, *_ in [*passages, *wholes]}),
+        },
+    )
+
+
 async def ingestions_at(
     org: str,
     namespace: str,

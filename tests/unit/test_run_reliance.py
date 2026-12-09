@@ -23,10 +23,12 @@ from server.core.errors import ValidationError
 from server.memory.domain.read_receipts import DOCUMENT, MEMORY
 from server.tasks.api.models_run import RunCompleteInput, RunRelianceInput, RunRelianceOutput
 from server.tasks.domain.reliance import (
+    Held,
     Reported,
     Revision,
     Served,
     reliance,
+    resolve,
     revisions_of,
 )
 from server.tasks.store import runs as runs_store
@@ -58,7 +60,12 @@ def _served(
     at: datetime = T0,
     namespace: str = "n",
 ) -> Served:
-    return Served(namespace, kind, key, seen, at)
+    return Served(namespace, kind, key, _triples(seen), at)
+
+
+def _triples(seen: list[tuple[str, int]]) -> list[tuple[str, int, bool]]:
+    """`seen` as the receipts of reads that carried no time field."""
+    return [(sha256, version, False) for sha256, version in seen]
 
 
 # ------------------------------------------------------------------ the function
@@ -123,19 +130,24 @@ def test_a_zero_version_or_an_empty_hash_never_matches_a_report() -> None:
 
 def test_versions_under_one_hash_are_one_revision() -> None:
     # One content read as the row, as its search document and by hash alone.
-    assert revisions_of([(H1, V2), (H1, V1), (H1, 0), (H1, V2)]) == (Revision(H1, (V1, V2)),)
+    assert revisions_of(_triples([(H1, V2), (H1, V1), (H1, 0), (H1, V2)])) == (
+        Revision(H1, (V1, V2)),
+    )
 
 
 def test_a_hashless_receipt_joins_the_revision_that_lists_its_version() -> None:
     # A leg that reads no hash held the stored row another read hashed.
-    assert revisions_of([(H1, V1), ("", V1)]) == (Revision(H1, (V1,)),)
+    assert revisions_of(_triples([(H1, V1), ("", V1)])) == (Revision(H1, (V1,)),)
     # A version no hashed revision lists is a revision of its own, highest version first.
-    assert revisions_of([(H1, V1), ("", V2)]) == (Revision("", (V2,)), Revision(H1, (V1,)))
+    assert revisions_of(_triples([(H1, V1), ("", V2)])) == (
+        Revision("", (V2,)),
+        Revision(H1, (V1,)),
+    )
 
 
 def test_a_hash_with_no_version_is_a_revision_with_no_versions() -> None:
     # Two contents served by hash alone are two revisions, listed after a versioned one.
-    assert revisions_of([(H2, 0), (H1, 0), ("", V1)]) == (
+    assert revisions_of(_triples([(H2, 0), (H1, 0), ("", V1)])) == (
         Revision("", (V1,)),
         Revision(H1, ()),
         Revision(H2, ()),
@@ -143,7 +155,7 @@ def test_a_hash_with_no_version_is_a_revision_with_no_versions() -> None:
 
 
 def test_a_served_item_with_no_version_or_hash_lists_no_revision_and_keeps_its_time() -> None:
-    assert revisions_of([("", 0)]) == ()
+    assert revisions_of(_triples([("", 0)])) == ()
     [item] = reliance([_served("k", [("", 0)], at=T1)], [], "n")
     assert item.state == "returned" and item.revisions == () and item.last_served == T1
 
@@ -226,6 +238,149 @@ def test_an_answer_with_no_namespace_on_an_item_decodes() -> None:
     assert '#[serde(default = "default_run_reliance_item_namespace")]' in model
 
 
+def test_a_revision_is_past_time_only_when_every_receipt_of_it_is() -> None:
+    """Fails when one read of today's state beside a read at another time still marks
+    the revision, or when a revision every read of which carried a time field is not."""
+    assert revisions_of([(H1, V1, True), (H1, V2, True)]) == (Revision(H1, (V1, V2), True),)
+    assert revisions_of([(H1, V1, True), (H1, V1, False)]) == (Revision(H1, (V1,), False),)
+    # A hashless read of the same stored row counts with the revision that lists it.
+    assert revisions_of([(H1, V1, True), ("", V1, False)]) == (Revision(H1, (V1,), False),)
+    assert revisions_of([("", V2, True), (H1, V1, False)]) == (
+        Revision("", (V2,), True),
+        Revision(H1, (V1,), False),
+    )
+
+
+# ----------------------------------------------------------------------- the ladder
+
+_W1 = ("writer-a", "-", "-")
+_W2 = ("writer-b", "-", "-")
+
+
+@pytest.mark.parametrize(
+    ("revision", "held", "expected"),
+    [
+        # 1. hash: the version with the hash the read held
+        (Revision(H1, (V1,)), [Held(_W1, V2, H2), Held(_W1, V1, H1)], ("hash", V1)),
+        # a hash under several versions: the one the receipt names, else the newest
+        (Revision(H1, (V1,)), [Held(_W1, V3, H1), Held(_W1, V1, H1)], ("hash", V1)),
+        (Revision(H1, ()), [Held(_W1, V3, H1), Held(_W1, V1, H1)], ("hash", V3)),
+        (Revision(H1, (V2,)), [Held(_W1, V3, H1), Held(_W1, V1, H1)], ("hash", V3)),
+        # the hash decides before the version: a rewrite at the same stamp never stands in
+        (Revision(H1, (V2,)), [Held(_W1, V2, H2), Held(_W1, V1, H1)], ("hash", V1)),
+        # 2. version: no hash on the receipt, or a hash the history does not hold
+        (Revision("", (V2,)), [Held(_W1, V2, H2), Held(_W1, V1, H1)], ("version", V2)),
+        (Revision("c" * 64, (V2,)), [Held(_W1, V2, H2)], ("version", V2)),
+        # 3. nearest_version: the newest at or below, under one identity
+        (Revision("", (V3,)), [Held(_W1, V2, H2), Held(_W1, V1, H1)], ("nearest_version", V2)),
+        # two writers hold the key at or below the version: not told apart
+        (Revision("", (V3,)), [Held(_W1, V2, H2), Held(_W2, V1, H1)], ("none", None)),
+        # a second writer above the version does not count
+        (Revision("", (V2,)), [Held(_W2, V3, H2), Held(_W1, V1, H1)], ("nearest_version", V1)),
+        # 4. none: nothing at or below, no version and no hash, or an empty history
+        (Revision("", (V1,)), [Held(_W1, V2, H2)], ("none", None)),
+        (Revision("", ()), [Held(_W1, V1, H1)], ("none", None)),
+        (Revision(H1, (V1,)), [], ("none", None)),
+    ],
+)
+def test_resolve_takes_the_first_rung_that_holds(
+    revision: Revision, held: list[Held], expected: tuple[str, int | None]
+) -> None:
+    """Fails when a rung is skipped, when a hash held under several versions answers
+    with another than the receipt's, or when `nearest_version` is given for a key two
+    writers hold."""
+    found = resolve(revision, held)
+    assert (found.match, found.held.version if found.held else None) == expected
+
+
+# ------------------------------------------------------------------- the validator
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"run_id": "r1", "request_id": "q1"},
+        {"request_id": "q1", "namespaces": ["team"]},
+        {"run_id": "r1", "namespaces": ["team"], "include_content": True},
+        {"run_id": "r1", "keys": [f"k{n}" for n in range(201)]},
+    ],
+)
+def test_the_input_names_one_label_and_reads_content_in_one_namespace(body: dict) -> None:
+    """Fails when a call with no id, with both, or with content over several namespaces
+    is accepted: each would read receipts no window bounds, or text of a namespace
+    whose removal rules the call did not read."""
+    from pydantic import ValidationError as Invalid
+
+    with pytest.raises(Invalid):
+        RunRelianceInput(org="o", namespace="n", **body)
+
+
+def test_a_run_id_or_a_request_id_alone_is_accepted() -> None:
+    assert RunRelianceInput(org="o", namespace="n", run_id="r1").request_id == ""
+    by_request = RunRelianceInput(org="o", namespace="n", request_id="q1", include_content=True)
+    assert (by_request.run_id, by_request.keys) == ("", [])
+
+
+# -------------------------------------------------------------------- the coverage
+
+
+def _gaps(coverage: Any) -> list[tuple[str, str, int | None]]:
+    return [(gap.kind, gap.reason, gap.count) for gap in coverage.gaps]
+
+
+def test_a_run_with_no_receipt_is_never_complete() -> None:
+    """Fails when an empty list reads as "nothing was served", or when a namespace with
+    no receipt as old as the run reads as one whose receipts were kept."""
+    from server.tasks.app.run_as_served import reliance_coverage
+
+    empty = reliance_coverage("n", [], kept=True, truncated=False, content=None)
+    assert empty.complete is False and _gaps(empty) == [("receipts", "not_recorded", None)]
+    unkept = reliance_coverage("n", [], kept=False, truncated=False, content=None)
+    assert _gaps(unkept) == [
+        ("receipts", "before_retained_history", None),
+        ("receipts", "not_recorded", None),
+    ]
+    items = reliance(
+        [_served("served", [(H1, V1)])], [Reported("served"), Reported("unrecorded")], "n"
+    )
+    reported = reliance_coverage("n", items, kept=True, truncated=True, content=None)
+    assert _gaps(reported) == [("receipts", "not_recorded", 1), ("receipts", "cut", None)]
+    served = reliance_coverage("n", items[:1], kept=True, truncated=False, content=None)
+    assert served.complete is True and [k.kind for k in served.kinds] == ["receipts"]
+    assert served.kinds[0].level == "identified" and served.record_defaulted is True
+    assert served.summary.startswith("Receipts as recorded at ")
+
+
+def test_the_coverage_of_content_counts_what_was_not_returned() -> None:
+    """Fails when a revision that is not returned leaves the answer complete, or when
+    a nearest-version match still reads as exact."""
+    from server.tasks.app.run_as_served import Content, reliance_coverage
+
+    items = reliance([_served("k", [(H1, V1)])], [], "n")
+    exact = reliance_coverage("n", items, kept=True, truncated=False, content=Content())
+    assert exact.complete is True
+    assert [(k.kind, k.level) for k in exact.kinds] == [
+        ("receipts", "identified"),
+        ("memory", "exact"),
+        ("documents", "identified"),
+        ("skills", "exact"),
+    ]
+    content = Content(
+        not_recorded={"memory": 2, "skills": 1}, retention_window=3, nearest=True, cut=True
+    )
+    partial = reliance_coverage("n", items, kept=True, truncated=True, content=content)
+    assert partial.complete is False
+    assert [(k.kind, k.level) for k in partial.kinds][1] == ("memory", "identified")
+    assert _gaps(partial) == [
+        ("receipts", "cut", None),
+        ("memory", "retention_window", 3),
+        ("memory", "not_recorded", 2),
+        ("skills", "not_recorded", 1),
+        ("memory", "cut", None),
+    ]
+
+
 # ------------------------------------------------------- the handler and the read
 
 
@@ -245,7 +400,13 @@ def _receipts(
     at: datetime = T0,
     namespace: str = "n",
 ) -> dict:
-    return {"namespace": namespace, "kind": kind, "item_key": key, "last_served": at, "seen": seen}
+    return {
+        "namespace": namespace,
+        "kind": kind,
+        "item_key": key,
+        "last_served": at,
+        "seen": _triples(seen),
+    }
 
 
 def _reliance(
@@ -293,9 +454,12 @@ def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> N
     out = _reliance(h, "r1", org="o", namespace="n")
 
     assert out.found is True and [i.state for i in out.items] == ["not_recorded", "not_recorded"]
-    (_, run_sql, run_params), (kind, sql, params) = fake.calls
+    (_, run_sql, run_params), (_, kept_sql, kept_params), (kind, sql, params) = fake.calls
     assert "FROM loom.agent_runs FINAL" in run_sql
     assert run_params == {"org": "o", "ns": "n", "rid": "r1"}
+    # Whether receipts were being kept when the run started: one keyed row, no label.
+    assert "FROM loom.read_receipts" in kept_sql and "LIMIT 1" in kept_sql
+    assert kept_params == {"org": "o", "ns": "n", "start": T0}
     assert kind == "all" and "FROM loom.read_receipts" in sql and "FINAL" not in sql
     assert "WHERE org = {org:String} AND namespace IN {nss:Array(String)}\n" in sql
     assert "AND (namespace = {ns:String} OR (ts >= " in sql and "AND run_id = {rid:String}\n" in sql
@@ -330,8 +494,12 @@ def test_the_statement_selects_no_reader_column_and_the_answer_has_no_hash_or_re
     assert H1 not in text and H2 not in text
     readers = {"actor", "token_id", "agent", "user_id", "session_id", "request_id", "operation"}
     hashes = {"sha256", "content_sha256", "hash"}
+    # A served revision's `actor` is the writer of that version, as memory.get returns
+    # it; no model names who read.
+    writers = {"RunRelianceServed": {"actor"}}
     for model in (RunRelianceOutput, *_nested_models(RunRelianceOutput)):
-        assert not (set(model.model_fields) & (readers | hashes)), model.__name__
+        named = set(model.model_fields) - writers.get(model.__name__, set())
+        assert not (named & (readers | hashes)), model.__name__
     # The hash still tells two contents apart: each is one revision.
     assert [len(i.revisions) for i in out.items] == [1, 1]
     assert out.items[1].revisions[0].versions == []
@@ -402,7 +570,8 @@ def _read_both_ways(versions: int) -> list[tuple[str, int]]:
 def test_the_pair_cap_counts_a_version_read_with_and_without_its_hash_twice(env) -> None:
     fake, h = env
     half = runs_store.RECEIPT_PAIRS // 2
-    fake.one.extend([_run_row(), _run_row()])
+    # Each call reads its run row, then whether receipts were kept by its start.
+    fake.one.extend([_run_row(), None, _run_row()])
     # Half the cap's count of versions fills it; the pair past it names no revision.
     fake.all.append([_receipts("k", [*_read_both_ways(half), ("", 0)])])
     # One version more is two pairs more: the statement returns one pair more than is kept.
@@ -538,8 +707,9 @@ def test_only_the_receipt_read_runs_under_the_caller_shaped_ceilings(env) -> Non
     _reliance(h)
 
     # A run id on a read is client input, so the read grouped by it is the caller's to
-    # shape; the point read of the run's row is not.
-    assert shaped == [("one", False), ("all", True)]
+    # shape; the point read of the run's row and the one keyed row that says receipts
+    # were kept are not.
+    assert shaped == [("one", False), ("one", False), ("all", True)]
 
 
 @pytest.mark.parametrize(
@@ -768,7 +938,9 @@ def test_another_namespaces_item_with_a_reported_key_sorts_after_the_runs_report
     window = (opened, opened + timedelta(seconds=5))
 
     served, cut = asyncio.run(
-        runs_store.receipted_items(ch, "o", "n", "r1", ["k"], window=window, others=["team"])
+        runs_store.receipted_items(
+            ch, "o", "n", runs_store.run_label("r1", window), ["k"], others=["team"]
+        )
     )
 
     assert cut is False
@@ -875,7 +1047,9 @@ def test_the_two_label_statement_returns_the_union_of_the_two_single_label_reads
 
     def read(run_id: str, session_run: str = "") -> dict[str, Served]:
         served, cut = asyncio.run(
-            runs_store.receipted_items(ch, "o", "n", run_id, [], window=window, session=session_run)
+            runs_store.receipted_items(
+                ch, "o", "n", runs_store.run_label(run_id, window, session_run), []
+            )
         )
         assert cut is False
         return {item.key: item for item in served}
@@ -886,8 +1060,8 @@ def test_the_two_label_statement_returns_the_union_of_the_two_single_label_reads
     assert set(both) == set(own) | set(session)
     for key, item in both.items():
         parts = [label[key] for label in (own, session) if key in label]
-        pairs = {(sha256, version) for part in parts for sha256, version in part.seen}
-        assert {(sha256, version) for sha256, version in item.seen} == pairs, key
+        pairs = {(sha256, version) for part in parts for sha256, version, _ in part.seen}
+        assert {(sha256, version) for sha256, version, _ in item.seen} == pairs, key
         assert len(item.seen) == len(pairs), key
         assert item.last_served == max(part.last_served for part in parts), key
     assert [key for key in both] == ["both", "session_only", "own_only"]
@@ -901,7 +1075,12 @@ _DOMAIN = "server/tasks/domain/reliance.py"
 # that may: `not_recorded` is also a reason a read of the past gives for a gap.
 _SPELLED_IN = {
     "reported_and_served": {_DOMAIN},
-    "not_recorded": {_DOMAIN, "server/core/past_time.py"},
+    "not_recorded": {
+        _DOMAIN,
+        "server/core/past_time.py",
+        "server/knowledge/app/past_time.py",
+        "server/tasks/app/run_as_served.py",
+    },
 }
 
 

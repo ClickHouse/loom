@@ -184,7 +184,10 @@ KIND_LEVELS: dict[Kind, tuple[Level, str | None]] = {
     "documents": ("identified", "the passages recorded then, with today's title and tags"),
     "skills": ("exact", None),
     "guides": ("exact", None),
-    "receipts": ("none", _NOT_READ),
+    "receipts": (
+        "identified",
+        "which items a run was served and at which revisions; the text is read from the histories",
+    ),
     "graph": ("today_only", "the graph is read as projected today"),
     "conversations": ("none", _NOT_READ),
     "code": ("none", _NOT_READ),

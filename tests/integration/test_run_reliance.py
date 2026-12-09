@@ -64,6 +64,36 @@ def _ns(label: str) -> str:
     return f"rel-{label}-{uuid.uuid4().hex[:6]}"
 
 
+def _rev(*versions: Any) -> dict[str, Any]:
+    """A revision as a call that asks for no text lists it: served by a current read,
+    with no text beside it."""
+    return {
+        "versions": [str(v) for v in versions],
+        "past_time": False,
+        "match": None,
+        "served": None,
+    }
+
+
+def _unfound(answer: dict[str, Any]) -> bool:
+    """Whether `answer` is that of a run the namespace does not hold: no item, and a
+    coverage that never reads as complete."""
+    listed = {k: v for k, v in answer.items() if k != "coverage"}
+    return (
+        listed == {"found": False, "items": [], "truncated": False}
+        and answer["coverage"]["complete"] is False
+    )
+
+
+def _filled(value: Any) -> Any:
+    """`value` as an MCP answer carries it: without its empty fields."""
+    if isinstance(value, dict):
+        return {k: _filled(v) for k, v in value.items() if v not in ("", [], None)}
+    if isinstance(value, list):
+        return [_filled(v) for v in value]
+    return value
+
+
 async def _begin(agent: Any, run_id: str = "") -> str:
     return str((await agent.run.begin(goal="answer a retention question", run_id=run_id))["run_id"])
 
@@ -97,7 +127,7 @@ async def test_an_unreported_read_is_returned_at_its_version(
     [item] = answer["items"]
     assert (item["kind"], item["key"], item["state"]) == ("memory", "snapshots", "returned")
     # a memory version is past 2^53: the wire carries its digits
-    assert item["revisions"] == [{"versions": [str(got["version"])]}]
+    assert item["revisions"] == [_rev(got["version"])] and item["now"] is None
     assert datetime.fromisoformat(item["last_served_at"]).tzinfo is not None
 
 
@@ -120,10 +150,7 @@ async def test_a_key_only_report_reads_reported_beside_the_versions_served(
     assert second["version"] > first["version"]
     # the report names a key and no revision: it never reads as a revision served
     assert item["state"] == "reported"
-    assert item["revisions"] == [
-        {"versions": [str(second["version"])]},
-        {"versions": [str(first["version"])]},
-    ]
+    assert item["revisions"] == [_rev(second["version"]), _rev(first["version"])]
 
 
 async def test_a_report_without_a_record_is_not_recorded_also_with_receipts_off(
@@ -213,9 +240,7 @@ async def test_the_sdk_and_the_cli_answer_as_http_and_mcp_by_name_lists_the_same
     listed = over_mcp["structuredContent"]
     assert (listed["found"], listed["truncated"]) == (True, False)
     # an MCP answer leaves out an empty field (docs/reference/mcp.md, Results)
-    assert listed["items"] == [
-        {k: v for k, v in item.items() if v not in ("", [])} for item in over_http["items"]
-    ]
+    assert listed["items"] == _filled(over_http["items"])
 
 
 async def test_the_same_run_id_in_another_namespace_lists_that_namespace_only(
@@ -239,7 +264,7 @@ async def test_the_same_run_id_in_another_namespace_lists_that_namespace_only(
     assert [item["key"] for item in answers[here]["items"]] == ["kept_here"]
     assert [item["key"] for item in answers[there]["items"]] == ["kept_there"]
     # a namespace that holds no such run reads no receipt
-    assert answers[nowhere] == {"found": False, "items": [], "truncated": False}
+    assert _unfound(answers[nowhere])
 
 
 async def test_a_cut_answer_keeps_the_reported_item_and_the_highest_versions(
@@ -289,9 +314,9 @@ async def test_a_cut_answer_keeps_the_reported_item_and_the_highest_versions(
     items = answer["items"]
     assert len(items) == 500
     assert (items[0]["key"], items[0]["state"]) == ("reported_first", "reported")
-    assert items[0]["revisions"] == [{"versions": ["7"]}]
+    assert items[0]["revisions"] == [_rev(7)]
     assert items[1]["key"] == "many"
-    assert items[1]["revisions"] == [{"versions": [str(v)]} for v in range(34, 2, -1)]
+    assert items[1]["revisions"] == [_rev(v) for v in range(34, 2, -1)]
     # the item read longest ago among the unreported is the one the cut drops
     assert "item-499" not in {item["key"] for item in items}
 
@@ -565,6 +590,8 @@ async def test_without_namespaces_the_answer_is_the_runs_namespace(
     alone = (await m.reliance(run)).json()
     own_named = (await m.reliance(run, m.home)).json()
 
+    # The coverage names the instant of each call; the rest is one answer.
+    assert alone.pop("coverage")["complete"] and own_named.pop("coverage")["complete"]
     assert alone == own_named
     assert [(i["namespace"], i["key"], i["state"]) for i in alone["items"]] == [
         (m.home, "own", "returned")
@@ -591,7 +618,7 @@ async def test_the_run_row_must_be_in_the_addressed_namespace(
     answer = await m.reliance(run, m.team)
 
     assert answer.status_code == 200, answer.text[:300]
-    assert answer.json() == {"found": False, "items": [], "truncated": False}
+    assert _unfound(answer.json())
 
 
 async def test_another_namespaces_item_with_a_reported_key_takes_no_reported_place_at_the_bound(
@@ -635,11 +662,11 @@ async def test_another_namespaces_item_with_a_reported_key_takes_no_reported_pla
     assert [(i["namespace"], i["key"], i["state"]) for i in own] == [
         (home, key, "reported") for key in reported
     ]
-    assert all(i["revisions"] == [{"versions": ["7"]}] for i in own)
+    assert all(i["revisions"] == [_rev(7)] for i in own)
     # The bound counts every namespace's items together: 494 of the other 600.
     assert {i["state"] for i in theirs} == {"returned"}
     assert {i["namespace"] for i in theirs} <= set(teams) and len(theirs) == 494
-    assert all(i["revisions"] == [{"versions": ["9"]}] for i in theirs)
+    assert all(i["revisions"] == [_rev(9)] for i in theirs)
 
 
 async def test_receipts_of_a_named_namespace_outside_the_runs_window_are_not_listed(
@@ -761,7 +788,7 @@ async def test_an_erased_readers_receipts_in_a_named_namespace_leave_the_answer(
 
     assert [(i["namespace"], i["key"]) for i in answer["items"]] == [(team, "read_by_both")]
     # The kept user's read alone: the erased user's version of the item is gone too.
-    assert answer["items"][0]["revisions"] == [{"versions": ["2"]}]
+    assert answer["items"][0]["revisions"] == [_rev(2)]
 
 
 async def test_a_grant_lowered_after_the_token_was_minted_refuses_the_named_namespace(
@@ -875,9 +902,8 @@ async def test_reliance_over_a_hundred_namespaces_reads_only_the_runs_receipts(c
 
     set_query_tag(tag)
     try:
-        served, cut = await runs_store.receipted_items(
-            ch, org, "aa-home", run, [], window=(now - timedelta(hours=1), now), others=named
-        )
+        label = runs_store.run_label(run, (now - timedelta(hours=1), now))
+        served, cut = await runs_store.receipted_items(ch, org, "aa-home", label, [], others=named)
     finally:
         set_query_tag("")
 
@@ -916,7 +942,7 @@ async def test_reliance_over_the_ceiling_says_what_narrows_it(
 
     with pytest.raises(ValidationError) as refused:
         await runs_store.receipted_items(
-            ch, org, "aa-home", run, [], window=window, others=["kb-0", "kb-1"]
+            ch, org, "aa-home", runs_store.run_label(run, window), [], others=["kb-0", "kb-1"]
         )
 
     assert refused.value.status_code == 422

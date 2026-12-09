@@ -1214,12 +1214,21 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the run's own label, with the label of the session the run was opened in, and
     # over other namespaces the call names.
     window, session = (_DT, _DT), "mcp-" + "0" * 40
-    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window)
-    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window, session=session)
-    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window, others=["team"])
-    await runs.receipted_items(
-        ch, ORG, NS, "r1", ["k1"], window=window, session=session, others=["team"]
-    )
+    own, both = runs.run_label("r1", window), runs.run_label("r1", window, session)
+    await runs.receipted_items(ch, ORG, NS, own, ["k1"])
+    await runs.receipted_items(ch, ORG, NS, both, ["k1"])
+    await runs.receipted_items(ch, ORG, NS, own, ["k1"], others=["team"])
+    await runs.receipted_items(ch, ORG, NS, both, ["k1"], others=["team"])
+    # The same read narrowed to named items, and for one request in place of a run.
+    await runs.receipted_items(ch, ORG, NS, own, ["k1"], keys=["k1"])
+    await runs.receipted_items(ch, ORG, NS, runs.request_label("q1"), [])
+    # Whether receipts were kept when the run began, the passages of the documents it
+    # was served, and the runs one item was served to.
+    await runs.receipts_kept_by(ch, ORG, NS, _DT)
+    await runs.receipted_passages(ch, ORG, NS, own, ["doc://a"])
+    await runs.receipted_passages(ch, ORG, NS, both, ["doc://a"])
+    await runs.receipted_passages(ch, ORG, NS, runs.request_label("q1"), ["doc://a"])
+    await runs.runs_served(ch, ORG, NS, "memory", "k1")
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
     # The curator worker's read of pass rows: no op reaches it.
     await runs.pass_rows(ch, ORG, [NS], 1_700_000_000, 10)

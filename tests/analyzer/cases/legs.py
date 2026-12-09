@@ -379,6 +379,11 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # a list's page: the versions without their text, then the text of the ones it serves
     await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, text=False, ch=ch)
     await past_time.version_rows(ORG, NS, [(ids[0], 3), (ids[1], 1)], scope=scope, ch=ch)
+    # the versions held of the keys a run was served, and the passages of its documents
+    await past_time.ladder(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
+    from server.knowledge.store import past_time as documents_then
+
+    await documents_then.passages_named(ORG, NS, [("doc://a", 3, 0)], [("doc://b", 4)], ch=ch)
     await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, ch=ch)
     # with no key asked, the directory leg alone
     await past_time.bounds_and_heads(ORG, NS, [], record_ns, scope=scope, ch=ch)

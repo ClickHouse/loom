@@ -62,8 +62,9 @@ from server.tasks.api.models_run import (
     RunRetractCreditOutput,
     RunRow,
 )
+from server.tasks.app import run_as_served
 from server.tasks.domain.budgets import budgets_exceeded
-from server.tasks.domain.reliance import Reported, reliance
+from server.tasks.domain.reliance import Reliance, Reported, reliance
 from server.tasks.domain.session_runs import (
     PASS_AGENT,
     PASS_ENVIRONMENT,
@@ -1378,47 +1379,102 @@ def _run_window(row: RunLedgerRow) -> tuple[datetime, datetime]:
 async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     """What the run was served in the namespace and in the others the call names, under
     its own id and, while it was open, under the run of the session it was opened in,
-    beside what its last `run.complete` kept as relied on. A failed receipt read fails
-    the op: a partial answer would print a report as having no record."""
+    beside what its last `run.complete` kept as relied on; or what one request served.
+    With `include_content`, the text of each revision where its history retains it and
+    what each item says now (`run_as_served`). A failed receipt read fails the op: a
+    partial answer would print a report as having no record. Nothing is written."""
+    started_s = int(time.time())
     # Each named namespace is checked as a read of its own before the run row is read,
     # so a refusal does not depend on whether the run exists.
     namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
     ch = get_client()
-    existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
-    if existing is None:
-        return RunRelianceOutput(found=False)
-    reported = [str(k) for k in (existing.get("memories_used") or [])]
-    # A run label is a client's own value, and the stored session run can be a client's
-    # too (`session_run_of`): a label chooses which receipts are listed, never whose,
-    # inside the namespaces its caller named and may read, and the run's own window.
-    # Refused to narrowed tokens, as run.get: a run's receipts name rows other users wrote.
+    reported: list[str] = []
+    kept = True
+    if input.request_id:
+        label = runs_store.request_label(input.request_id)
+    else:
+        existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
+        if existing is None:
+            return _no_reliance(input.namespace)
+        reported = [str(k) for k in (existing.get("memories_used") or [])]
+        # A run label is a client's own value, and the stored session run can be a
+        # client's too (`session_run_of`): a label chooses which receipts are listed,
+        # never whose, inside the namespaces its caller named and may read, and the
+        # run's own window. Refused to narrowed tokens, as run.get: a run's receipts
+        # name rows other users wrote.
+        label = runs_store.run_label(
+            str(existing["run_id"]),
+            _run_window(existing),
+            session_run_of(_parse_metadata(existing.get("metadata"))),
+        )
+        kept = await runs_store.receipts_kept_by(
+            ch, input.org, input.namespace, existing["started_at"]
+        )
+    if input.keys:
+        reported = [key for key in reported if key in set(input.keys)]
     served, truncated = await runs_store.receipted_items(
         ch,
         input.org,
         input.namespace,
-        str(existing["run_id"]),
+        label,
         reported,
-        window=_run_window(existing),
-        session=session_run_of(_parse_metadata(existing.get("metadata"))),
         others=namespaces[1:],
+        keys=input.keys,
     )
+    if input.request_id and not served:
+        # A request id of another namespace, and one that never was, hold no receipt here.
+        return _no_reliance(input.namespace)
+    items = reliance(served, [Reported(key) for key in reported], input.namespace)
+    content = None
+    if input.include_content:
+        truncated = truncated or len(items) > run_as_served.CONTENT_ITEMS
+        items = items[: run_as_served.CONTENT_ITEMS]
+        content = await run_as_served.read_content(
+            input.org, input.namespace, items, label, ch, started_s=started_s
+        )
+        truncated = truncated or content.cut
     return RunRelianceOutput(
         found=True,
-        items=[
-            RunRelianceItem(
-                namespace=item.namespace,
-                kind=item.kind,
-                key=item.key,
-                state=item.state,
-                revisions=[
-                    RunRelianceRevision(versions=[str(v) for v in revision.versions])
-                    for revision in item.revisions
-                ],
-                last_served_at=_iso(item.last_served),
-            )
-            for item in reliance(served, [Reported(key) for key in reported], input.namespace)
-        ],
+        items=[_reliance_item(item, content) for item in items],
         truncated=truncated,
+        coverage=run_as_served.reliance_coverage(
+            input.namespace, items, kept=kept, truncated=truncated, content=content
+        ),
+    )
+
+
+def _no_reliance(namespace: str) -> RunRelianceOutput:
+    """The answer for a run id or a request id the namespace does not hold: the same for
+    an id of another namespace and one that never existed, and never complete."""
+    return RunRelianceOutput(
+        found=False,
+        coverage=run_as_served.reliance_coverage(
+            namespace, [], kept=True, truncated=False, content=None
+        ),
+    )
+
+
+def _reliance_item(item: Reliance, content: run_as_served.Content | None) -> RunRelianceItem:
+    """One item of the answer; with `content`, its revisions as the histories hold
+    them and what it says now."""
+    revisions = [
+        RunRelianceRevision(
+            versions=[str(v) for v in revision.versions], past_time=revision.past_time
+        )
+        for revision in item.revisions
+    ]
+    now = None
+    if content is not None:
+        revisions = content.revisions.get((item.kind, item.key), revisions)
+        now = content.now.get((item.kind, item.key))
+    return RunRelianceItem(
+        namespace=item.namespace,
+        kind=item.kind,
+        key=item.key,
+        state=item.state,
+        revisions=revisions,
+        last_served_at=_iso(item.last_served),
+        now=now,
     )
 
 
@@ -1456,6 +1512,15 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
         where.append(runs_store.RUN_TEXT_MATCH)
         params["q"] = q
     ch = get_client()
+    coverage = None
+    if input.served_key:
+        # The runs the item's receipts name, then the list's own filters over them.
+        served_runs, cut = await runs_store.runs_served(
+            ch, input.org, input.namespace, input.served_kind, input.served_key
+        )
+        where.append("run_id IN {served:Array(String)}")
+        params["served"] = served_runs
+        coverage = run_as_served.served_runs_coverage(input.namespace, cut=cut)
     limit, offset = input.limit, input.offset
     page = runs_store.list_runs(
         ch,
@@ -1485,7 +1550,7 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
 
     runs = [_row_to_model(r) for r in rows]
     project_rows(runs, RunRow, input.fields, always=frozenset({"run_id"}))
-    return RunListOutput(runs=runs, total=total)
+    return RunListOutput(runs=runs, total=total, coverage=coverage)
 
 
 async def recent_run_heads(

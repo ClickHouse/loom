@@ -261,6 +261,58 @@ async def version_rows(
     }
 
 
+# not a setting: the most versions of one key under one identity a ladder names; a key
+# with more is reported as cut
+LADDER_VERSIONS = 512
+
+# Every version of each key, under every identity that holds it, with no value column:
+# the key's bloom index prunes it.
+_LADDER_SQL = """
+        SELECT agent, user_id, session_id, memory_key, version,
+               toStringCutToZero(content_sha256) AS sha256
+        FROM loom.memory_versions FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND memory_key IN {keys:Array(String)}/*scope*/
+        ORDER BY memory_key, version DESC
+        LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
+        """
+
+
+async def ladder(
+    org: str,
+    namespace: str,
+    memory_keys: Sequence[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> tuple[dict[str, list[tuple[KeyId, int, str]]], bool]:
+    """The versions the history holds of each of `memory_keys`, newest first, each as
+    its identity, its version stamp and its stored content hash, with no text; and
+    whether any identity's list is cut at `LADDER_VERSIONS`. A key the history holds no
+    version of is absent."""
+    if not memory_keys:
+        return {}, False
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "keys": list(memory_keys),
+        "per": LADDER_VERSIONS + 1,
+    }
+    sql = _LADDER_SQL.replace(_SCOPE, scope_and(scope, params))
+    out: dict[str, list[tuple[KeyId, int, str]]] = {}
+    held: dict[KeyId, int] = {}
+    cut = False
+    for r in await query_all_sliced(ch, sql, params, "keys"):
+        key_id = _key_id(r)
+        held[key_id] = held.get(key_id, 0) + 1
+        if held[key_id] > LADDER_VERSIONS:
+            cut = True
+            continue
+        out.setdefault(key_id[3], []).append((key_id, int(r["version"]), str(r["sha256"])))
+    return out, cut
+
+
 def _key_bounds(r: Any) -> KeyBounds:
     sha, status = r["newest_state"]
     return KeyBounds(

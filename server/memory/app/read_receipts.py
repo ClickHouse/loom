@@ -28,6 +28,7 @@ reads as "not recorded".
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import functools
 import logging
 import time
@@ -39,6 +40,7 @@ from server.core import instances, request_work
 from server.core.diagnostics import public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
+from server.core.past_time import Coverage, record_bound_ns
 from server.memory.app import after_write, recall_credit
 from server.memory.app.served_reads import reader
 from server.memory.domain.read_receipts import (
@@ -287,9 +289,22 @@ def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, notes: No
         # every row of its insert.
         served = [(item, noted) for item, noted in served if not is_reserved_name(item.namespace)]
         if served and _replicas_can_erase():
-            _enqueue(store.build_rows(_request_reader(input), served))
+            reader = dataclasses.replace(_request_reader(input), as_of_ns=as_of_ns(out))
+            _enqueue(store.build_rows(reader, served))
     except Exception as e:  # noqa: BLE001 — a receipt must not fail the read
         log.warning("read receipts of %s not recorded (non-fatal): %s", name, e)
+
+
+def as_of_ns(out: Any) -> int:
+    """The record time an answer was read at, in epoch nanoseconds: that of its coverage
+    block, which only a read that carried a time field has; 0 otherwise. The block is
+    the answer's field typed as `Coverage`: `coverage`, or `history_coverage` on an
+    answer whose `coverage` is another report (a document's extraction)."""
+    for name in ("history_coverage", "coverage"):
+        block = getattr(out, name, None)
+        if isinstance(block, Coverage):
+            return record_bound_ns(block.known_as_of)
+    return 0
 
 
 def _enqueue(rows: list[dict[str, Any]]) -> None:
