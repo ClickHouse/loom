@@ -29,6 +29,7 @@ from server.memory.api.models_facts import (
     _RelatedEntity,
     _TraversalNode,
 )
+from server.memory.domain.graph_quality import entity_spellings
 from server.memory.store.fact_graph import (
     _HUB_DEGREE_SQL,
     STRONGEST_PROVENANCE_SQL,
@@ -86,20 +87,22 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
     # `entity` is a convenience that ORs across subject + object.
     # When set, it overrides subject/object so the caller can't
     # accidentally write a contradictory filter set.
+    # A name matches every spelling a stored node can have for it (`entity_spellings`):
+    # "repos" finds "repo", "Tomas" a row an older version stored as "toma".
     # A name with no canonical form is no node: nothing can match it.
     if input.entity is not None:
-        if not (ent := _stored_spellings(input.entity)):
+        if not (ent := entity_spellings(input.entity)):
             return FactsListOutput(rows=[])
         where.append("(subject IN {ent:Array(String)} OR object IN {ent:Array(String)})")
         params["ent"] = ent
     else:
         if input.subject is not None:
-            if not (subj := _stored_spellings(input.subject)):
+            if not (subj := entity_spellings(input.subject)):
                 return FactsListOutput(rows=[])
             where.append("subject IN {subj:Array(String)}")
             params["subj"] = subj
         if input.object is not None:
-            if not (obj := _stored_spellings(input.object)):
+            if not (obj := entity_spellings(input.object)):
                 return FactsListOutput(rows=[])
             where.append("object IN {obj:Array(String)}")
             params["obj"] = obj
@@ -295,7 +298,7 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     "acme EMPLOYS alice" (alice is object).
     """
 
-    spellings = _stored_spellings(input.entity)
+    spellings = entity_spellings(input.entity)
     if not spellings:
         return FactsRelatedOutput(entity="", related=[])  # no canonical form, no node
     ch = get_client()
@@ -497,8 +500,6 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     the shortest chain the walk found and a reader can draw the result as
     a tree.
     """
-    from server.memory.domain.graph_quality import entity_spellings
-
     ch = get_client()
     # The seed is canonicalised the way the WRITE path stores entities (articles and
     # possessives stripped, head noun singularised, first person -> "user"), exactly as
@@ -630,16 +631,6 @@ def _hub_lookup(ch: Any, org: str, namespace: str, hub_degree: int, hub_share: f
         return held, degree_of
 
     return _hubs
-
-
-def _stored_spellings(raw: str) -> list[str]:
-    """The spellings a stored node can have for `raw`, canonical first: the form every
-    writer stores, then `raw` lowered, which a "commit:" or "error:" concept facet row can
-    still hold. Empty for a name with no canonical form."""
-    from server.memory.domain.graph_quality import canonical_entity_text
-
-    node = canonical_entity_text(raw)
-    return list(dict.fromkeys((node, raw.strip().lower()))) if node else []
 
 
 def _new_nodes(rows: list[dict[str, Any]], *, seen: Mapping[str, float]) -> list[dict[str, Any]]:
@@ -779,14 +770,18 @@ async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
     Validity mirrors facts.traverse exactly: `as_of` = interval containment;
     default = edges whose valid_to is open or in the future. Both entities are
     canonicalised the way the write path stores them (canonical_entity_text),
-    so "Alice's" finds "alice" and "error:Timeouts" finds "error:timeouts".
+    so "Alice's" finds "alice" and "error:Timeouts" finds "error:timeouts", and each
+    side starts from every spelling a stored node can have for its name
+    (`entity_spellings`): "repos" leaves from "repo" too, "Tomas" from an older "toma".
+    `path` names the stored nodes, so it can start or end in such a spelling. Two names
+    that share a spelling are one entity: the path is that entity alone.
     """
     from server.memory.domain import graph_path as gp
-    from server.memory.domain.graph_quality import canonical_entity_text
 
-    a_text = canonical_entity_text(input.entity_a) or input.entity_a.strip().lower()
-    b_text = canonical_entity_text(input.entity_b) or input.entity_b.strip().lower()
-    if a_text == b_text:
+    a_spellings = entity_spellings(input.entity_a) or [input.entity_a.strip().lower()]
+    b_spellings = entity_spellings(input.entity_b) or [input.entity_b.strip().lower()]
+    a_text, b_text = a_spellings[0], b_spellings[0]
+    if not set(a_spellings).isdisjoint(b_spellings):
         return FactsPathOutput(
             entity_a=a_text,
             entity_b=b_text,
@@ -854,8 +849,8 @@ async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
     ORDER BY src, rn
     """
 
-    a = gp.Side(root=a_text)
-    b = gp.Side(root=b_text)
+    a = gp.Side(root=a_text, spellings=tuple(a_spellings[1:]))
+    b = gp.Side(root=b_text, spellings=tuple(b_spellings[1:]))
     trimmed = False
     hops_explored = 0
     while a.depth + b.depth < int(input.max_hops):

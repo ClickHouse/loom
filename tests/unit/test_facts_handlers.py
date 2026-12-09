@@ -1122,7 +1122,76 @@ async def test_facts_list_and_related_match_the_canonical_and_the_lowered_spelli
     await facts_handlers.handle_facts_list(
         FactsListInput(org="o", namespace="n", subject="Alice's")
     )
-    assert ch.query_all_calls[-1][1]["subj"] == ["alice", "alice's"]
+    # Then the plural a writer keeps for a word the noun lexicon does not know.
+    assert ch.query_all_calls[-1][1]["subj"] == ["alice", "alice's", "alices"]
+
+
+class _TriplesCH(StubCH):
+    """`entity_triples` rows, filtered by the subject/object/entity IN lists the
+    statement names, as ClickHouse would."""
+
+    def __init__(self, triples: list[tuple[str, str, str]]) -> None:
+        super().__init__()
+        self.triples = triples
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+        self.query_all_calls.append((sql, params or {}))
+        p = params or {}
+        if "neighbor" in sql:  # facts.related: the other end of each row that names one
+            ent = p["ent"]
+            out = [(o, "object") for s, _, o in self.triples if s in ent]
+            out += [(s, "subject") for s, _, o in self.triples if o in ent]
+            return [{"neighbor": n, "role": role, "co_occur": 1} for n, role in out]
+        rows = []
+        for s, r, o in self.triples:
+            if "subj" in p and s not in p["subj"] or "obj" in p and o not in p["obj"]:
+                continue
+            if "ent" in p and s not in p["ent"] and o not in p["ent"]:
+                continue
+            last = datetime(2026, 1, 1, tzinfo=UTC)
+            rows.append(
+                {"subject": s, "relation": r, "object": o, "co_occur": 1, "last_seen": last}
+            )
+        return rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "stored"),
+    [
+        ("repos", "repo"),  # the lexicon keeps "repos": an earlier write said "repo"
+        ("Repo", "repos"),
+        ("Tomas", "toma"),  # the rule before the lexicon stored "toma"
+    ],
+)
+async def test_facts_list_finds_a_name_stored_in_another_spelling(
+    monkeypatch: pytest.MonkeyPatch, name: str, stored: str
+) -> None:
+    from server.memory.api.models_facts import FactsListInput, FactsRelatedInput
+    from server.memory.app import facts as facts_handlers
+
+    ch = _TriplesCH([(stored, "use", "ci"), ("ci", "build", stored), ("x", "use", "y")])
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    by = {}
+    for field in ("subject", "object", "entity"):
+        out = await facts_handlers.handle_facts_list(
+            FactsListInput(org="o", namespace="n", **{field: name})
+        )
+        by[field] = [(r.subject, r.object) for r in out.rows]
+    # The row shows the spelling it was stored in.
+    assert by == {
+        "subject": [(stored, "ci")],
+        "object": [("ci", stored)],
+        "entity": [(stored, "ci"), ("ci", stored)],
+    }
+    related = await facts_handlers.handle_facts_related(
+        FactsRelatedInput(org="o", namespace="n", entity=name)
+    )
+    lists = [p.get("subj") or p.get("obj") or p.get("ent") for _, p in ch.query_all_calls]
+    assert all(stored in spellings for spellings in lists)
+    assert len(ch.query_all_calls) == 4, "one statement per call, as before"
+    assert related.entity == lists[0][0]
+    assert [(n.entity, n.role) for n in related.related] == [("ci", "both")]
 
 
 @pytest.mark.asyncio
