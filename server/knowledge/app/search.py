@@ -331,13 +331,14 @@ def _common_where(
         "q": q.query_vec,
         "top_k": int(q.top_k),
     }
-    # Retirements are read under the one model the statement reads, or under all of them.
-    retired_under = "" if other_models else "model"
+    # Retirements are read under the models the statement reads: the request's, or at
+    # a past time every other one.
     if q.record_ns is None:
-        live = live_chunk_sql(namespaces="nss", model=retired_under)
+        live = live_chunk_sql(namespaces="nss", model="" if other_models else "model")
     else:
         (namespace,) = q.namespaces  # a search at a past time reads one namespace
-        live = live_chunk_at_sql(namespace="ns_at", model=retired_under)
+        models = {"not_model": "model"} if other_models else {"model": "model"}
+        live = live_chunk_at_sql(namespace="ns_at", **models)
         params |= {
             "ns_at": namespace,
             "k": q.record_ns,

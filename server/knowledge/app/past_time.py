@@ -454,7 +454,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 hits = await _ranked_at(input, query)
             restores = await _Restores.after(org, ns, asked)
             found = _Found(todays=list(_TODAYS_SEARCH), searched=True, cut=restores.cut)
-            kept, heads = await _kept(input, asked, hits, restores)
+            kept, heads = await _kept(input, asked, embedder.model_name, hits, restores)
             results = live._as_search_hits([(ns, kept)])
             results.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
             reranked_by = ""
@@ -533,9 +533,10 @@ async def _left_out(
     deleted since, without a row or fenced does not count, nor, under the Postgres
     authority, an ingestion a newer one stands for; under the ClickHouse authority an
     ingestion live then beside a newer one counts, as two live ingestions are both
-    served. They are judged a step at a time and a kept one ends the judging. More such
-    ingestions than one read takes, none of them kept, is a read cut at its bound. No
-    address and no number of them reaches the answer."""
+    served. An ingestion with chunks under the legs' model too is one they read, and
+    does not count. They are judged a step at a time and a kept one ends the judging.
+    More such ingestions than one read takes, none of them kept, is a read cut at its
+    bound. No address and no number of them reaches the answer."""
     ch = _default_client()
     where, params = await search._where(query, ch, other_models=True)
     unread = await store.other_model_ingestions(where, params, limit=store.UNREAD_BOUND + 1, ch=ch)
@@ -547,7 +548,8 @@ async def _left_out(
     ]
     kept: list[Any] = []
     for start in range(0, len(keys), store.UNREAD_STEP):
-        kept, _heads = await _kept(input, asked, keys[start : start + store.UNREAD_STEP], restores)
+        step = keys[start : start + store.UNREAD_STEP]
+        kept, _heads = await _kept(input, asked, query.embedding_model, step, restores, unread=True)
         if kept:
             break
     found.unsearched = bool(kept)
@@ -555,10 +557,19 @@ async def _left_out(
 
 
 async def _kept(
-    input: KnowledgeSearchInput, asked: _Asked, hits: list[Any], restores: _Restores
+    input: KnowledgeSearchInput,
+    asked: _Asked,
+    model: str,
+    hits: list[Any],
+    restores: _Restores,
+    *,
+    unread: bool = False,
 ) -> tuple[list[Any], dict[str, RevisionHead]]:
     """`hits` without the documents absent at the time asked (`restores`), deleted now,
-    withheld or fenced, and the live heads of the hits' documents."""
+    withheld or fenced, and the live heads of the hits' documents. `model` is the
+    embedding model the search legs read. `unread` judges ingestions found under another
+    model (`_left_out`): one with chunks under `model` too is dropped, as the legs read
+    it."""
     org, ns = input.org, input.namespace
     # A source can pass the bound after the legs ranked its copies: such a hit has no
     # head here, so it leaves with the documents that have no row.
@@ -566,12 +577,14 @@ async def _kept(
     if not uris:
         return [], {}
     heads = await documents_repo.revision_heads(org, ns, uris)
-    ingestions = await store.ingestions_at(org, ns, uris, asked.k, asked.k_s)
+    ingestions = await store.ingestions_at(org, ns, model, uris, asked.k, asked.k_s)
     writer = {(str(r["source_uri"]), int(r["doc_version"])): r for r in ingestions}
     kept = []
     for h in hits:
         row = writer.get((h.source_uri, h.doc_version))
         if row is None or h.source_uri in restores.absent or h.source_uri not in heads:
+            continue
+        if unread and int(row["searched"]):
             continue
         # Under the Postgres authority the newest ingestion at the time asked stands for
         # a document whatever its embedding model, as the present-time search serves the

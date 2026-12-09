@@ -186,7 +186,7 @@ async def test_a_search_at_a_past_time_drops_a_hit_whose_source_passed_the_bound
     listed: list[list[str]] = []
 
     async def ingestions_at(
-        org: str, namespace: str, uris: list[str], *_: Any
+        org: str, namespace: str, model: str, uris: list[str], *_: Any
     ) -> list[dict[str, Any]]:
         listed.append(uris)
         return [
@@ -210,6 +210,7 @@ async def test_a_search_at_a_past_time_drops_a_hit_whose_source_passed_the_bound
     kept, heads = await past_time._kept(
         KnowledgeSearchInput(org=ORG, namespace=NS, query="text", known_as_of=now),
         past_time._Asked.at(now),
+        "fixture",
         [hit(uri), hit(THERE)],
         past_time._Restores([]),
     )

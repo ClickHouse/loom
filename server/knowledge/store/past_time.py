@@ -90,10 +90,9 @@ async def passages_at(
     """The document's chunks that were live at the stamp `k`, in document order. Each
     ingestion live then is read once: under `model` when it has chunks of it, else under
     the model whose name sorts last, so one written under another embedding model is not
-    left out. Two
-    ingestions live then are both returned, as the live read returns two live
-    ingestions; `newest_only` returns the newest alone, as the Postgres authority serves
-    a document's current ingestion alone."""
+    left out. Two ingestions live then are both returned, as the live read returns two
+    live ingestions; `newest_only` returns the newest alone, as the Postgres authority
+    serves a document's current ingestion alone."""
     newest = " AND doc_version = newest" if newest_only else ""
     return await (ch or _default_client()).query_all(
         f"""
@@ -145,6 +144,7 @@ async def passages_of_revision(
 async def ingestions_at(
     org: str,
     namespace: str,
+    model: str,
     source_uris: list[str],
     k: int,
     k_s: datetime,
@@ -153,19 +153,29 @@ async def ingestions_at(
 ) -> list[dict[str, Any]]:
     """The ingestions of these documents that were live at the stamp `k`, under any
     embedding model: each one's stamp, the user it was written for, the oldest write
-    time of its chunks, and `newest`, the newest such stamp of its document."""
+    time of its chunks, `newest`, the newest such stamp of its document, and `searched`,
+    whether it holds an embedded chunk under `model`, the one a search's legs read (a
+    move copies an ingestion's chunks under every model it has to one stamp)."""
     if not source_uris:
         return []
     return await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, doc_version, any(user_id) AS user_id,
                min(ingested_at) AS ingested_at,
-               max(doc_version) OVER (PARTITION BY source_uri) AS newest
+               max(doc_version) OVER (PARTITION BY source_uri) AS newest,
+               countIf(embedding_model = {{em:String}} AND embedding_dim > 0) > 0 AS searched
         FROM loom.chunks
         WHERE {_NS} AND source_uri IN {{uris:Array(String)}} AND {_LIVE_AT_DOCS}
         GROUP BY source_uri, doc_version
         """,
-        params={"org": org, "ns": namespace, "uris": source_uris, "k": k, "k_s": k_s},
+        params={
+            "org": org,
+            "ns": namespace,
+            "em": model,
+            "uris": source_uris,
+            "k": k,
+            "k_s": k_s,
+        },
     )
 
 
@@ -229,7 +239,9 @@ async def other_model_ingestions(
     search at a record time builds that scope for the chunks its legs do not read: those
     live then inside its filters under any embedding model but its own
     (`search._where`). That model is in the table's sort key after the namespace, so a
-    namespace written under one model reads no chunk row. No text is read."""
+    namespace written under one model reads no chunk row and no retirement. No text is
+    read. An ingestion stored under the search's model too is returned: `ingestions_at`
+    says of each whether the legs read it."""
     rows = await (ch or _default_client()).query_all(
         "SELECT DISTINCT source_uri, doc_version FROM loom.chunks"
         f" WHERE {' AND '.join(where)} ORDER BY source_uri, doc_version LIMIT {{limit:UInt32}}",

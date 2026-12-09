@@ -11,6 +11,8 @@ skip without the `clickhouse` binary.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -217,11 +219,13 @@ class _Search:
         return self.unread[:limit]
 
     async def ingestions_at(
-        self, org: str, namespace: str, uris: list[str], *_: Any
+        self, org: str, namespace: str, model: str, uris: list[str], *_: Any
     ) -> list[dict[str, Any]]:
+        assert model == TODAYS  # the model the legs read
         self.judged.append(uris)
+        row = {"user_id": "-", "ingested_at": self.at, "searched": 0}
         return [
-            {"source_uri": u, "doc_version": v, "user_id": "-", "ingested_at": self.at, "newest": v}
+            {**row, "source_uri": u, "doc_version": v, "newest": v}
             for u, v in self.unread
             if u in uris
         ]
@@ -260,9 +264,11 @@ async def test_a_search_lists_cut_for_a_document_it_could_return_under_another_m
     assert out.coverage is not None and out.coverage.complete is False
     assert URI not in out.model_dump_json()
     # The statement is asked for the chunks the legs do not read, inside the request's
-    # filters, and the candidates are judged.
+    # filters, and its one address is judged.
     ((where, params, limit),) = world.asked
     assert "embedding_model != {model:String}" in where
+    # Its retirements are those of the models it reads: none in a one-model namespace.
+    assert any("embedding_model != {model:String} AND superseded_at <=" in term for term in where)
     assert "(startsWith(source_uri, {pfx0:String}))" in where
     assert (params["model"], params["pfx0"], params["k"]) == (TODAYS, "notes/", world.k)
     assert limit == past_store.UNREAD_BOUND + 1
@@ -416,6 +422,31 @@ async def test_a_filter_that_excludes_the_document_under_another_model_lists_no_
     assert world.heads_read == ([["other/both.md", "other/ledger.md"]] if left_out else [])
 
 
+@needs_clickhouse
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside one the legs do not read"])
+async def test_an_ingestion_the_legs_read_too_is_not_one_the_search_left_out(
+    now: datetime, monkeypatch: pytest.MonkeyPatch, beside: bool
+) -> None:
+    """The statements on the real tables. One ingestion holds chunks under today's model
+    and under the earlier one, as a move writes them. Fails when a search lists `cut`
+    for it, since its legs read that ingestion; a document under the earlier model
+    alone beside it is still what the search left out."""
+    at = now - timedelta(days=1)
+    written = record_bound_ns(at) - 5
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _chunk("other/moved.md", written, EARLIER),
+        _chunk("other/moved.md", written, TODAYS),
+        *([_chunk("other/ledger.md", written, EARLIER)] if beside else []),
+    )
+    world = _Search(monkeypatch, now, tables)
+    assert _block(await world.run()) == (
+        ([("cut", None)], _UNSEARCHED) if beside else ([], "complete from 1970-01-01.")
+    )
+
+
 # ------------------------------------------- a document read and another embedding model
 
 
@@ -502,11 +533,14 @@ async def test_a_search_and_a_document_read_agree_on_the_ingestions_live_then(
     now: datetime, monkeypatch: pytest.MonkeyPatch, authority: str
 ) -> None:
     """The statements on the real tables, for a document with two ingestions live at the
-    time asked: the older under today's embedding model, which the search legs read, and
-    the newer under another. Fails when the search keeps a hit of an ingestion the
-    document read at the same time does not serve: under the Postgres authority the
-    newest ingestion stands for the document whatever its model, so the hit of the older
-    one leaves and the newer one is what the search left out."""
+    time asked: the older under today's embedding model, which the search legs rank a
+    hit of, and the newer under another. Fails when the search serves a hit of an
+    ingestion the document read at the same time does not serve. Under the Postgres
+    authority the newest ingestion stands for the document whatever its model: the hit
+    of the older one leaves and the newer one is what the search left out. Under the
+    ClickHouse authority both are served, so the hit stays beside the same gap."""
+    from server.knowledge.app import hit_documents
+
     at = now - timedelta(days=1)
     k = record_bound_ns(at)
     old, new = k - 10, k - 5
@@ -518,29 +552,31 @@ async def test_a_search_and_a_document_read_agree_on_the_ingestions_live_then(
         _chunk(URI, new, EARLIER, content="new"),
         *[_retired(URI, v, m, at + timedelta(hours=1)) for v, m in ((old, TODAYS), (new, EARLIER))],
     )
-    monkeypatch.setattr(past_store, "_default_client", lambda: tables)
-    monkeypatch.setattr(past_time.pg, "enabled", lambda: authority == "postgres")
-    monkeypatch.setattr(past_time, "get_embedder", lambda: SimpleNamespace(model_name=TODAYS))
-    # clickhouse-local answers a write time as text, which the fence does not read.
-    monkeypatch.setattr(past_time, "_fenced", AsyncMock(return_value=False))
+    world = _Search(monkeypatch, now, tables)
+    postgres = authority == "postgres"
+    monkeypatch.setattr(past_time.pg, "enabled", lambda: postgres)
+
+    @asynccontextmanager
+    async def published(*_: Any, **__: Any) -> AsyncIterator[None]:
+        yield  # ClickHouse holds what the namespace committed
+
+    monkeypatch.setattr(past_time.pg_validation, "published_reads", published)
+    monkeypatch.setattr(hit_documents, "fill", AsyncMock())
     monkeypatch.setattr(
         documents_store, "get_one", AsyncMock(return_value=_head(now, k + 10, revision=3))
     )
-    monkeypatch.setattr(
-        documents_store,
-        "revision_heads",
-        AsyncMock(return_value={URI: RevisionHead(3, k + 10, 10)}),
-    )
-    asked = past_time._Asked.at(at)
     got = await past_time._get_at(
-        KnowledgeGetInput(org=ORG, namespace=NS, source_uri=URI, known_as_of=at), asked
+        KnowledgeGetInput(org=ORG, namespace=NS, source_uri=URI, known_as_of=at),
+        past_time._Asked.at(at),
     )
     assert got.passages is not None
     read = sorted({p.doc_version for p in got.passages})
-    assert read == ([new] if authority == "postgres" else [old, new])
-    # The hit the legs rank, of the older ingestion, and the newer one as `_left_out`
-    # judges it.
-    hits = [ChunkHit(NS, URI, 0, "", [], 1.0, doc_version=version) for version in (old, new)]
-    search = KnowledgeSearchInput(org=ORG, namespace=NS, query="tide tables", known_as_of=at)
-    kept, _heads = await past_time._kept(search, asked, hits, past_time._Restores([]))
-    assert [h.doc_version for h in kept] == read
+    assert read == ([new] if postgres else [old, new])
+
+    hit = ChunkHit(NS, URI, 0, "old", [], 0.1, doc_version=old)
+    monkeypatch.setattr(past_time, "_ranked_at", AsyncMock(return_value=[hit]))
+    out = await world.run()
+    assert out.coverage is not None
+    assert [h.doc_version for h in out.results] == ([] if postgres else [old])
+    assert ("cut", None) in [(g.reason, g.count) for g in out.coverage.gaps]
+    assert _UNSEARCHED.removeprefix("incomplete: ").removesuffix(".") in out.coverage.summary
