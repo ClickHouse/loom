@@ -6120,8 +6120,9 @@ class StorageSettings(BaseModel):
     # more wait.
     pg_dedicated_max_sessions: int = Field(default=4, ge=1)
     # Postgres sessions a process opens outside the pool for work with no statement
-    # timeout (an erasure's steps, a removal from a pre-copy, the boot migration, a
-    # pre-copy pass's lock) at once; more wait.
+    # timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy
+    # and its census count, the boot migration, a pre-copy pass's lock) at once; more
+    # wait.
     pg_dedicated_long_max_sessions: int = Field(default=1, ge=1)
     # pg_pool_max_size of the workers child this process starts (server/workers/child.py):
     # 0 = this process's own, else at least 2.
