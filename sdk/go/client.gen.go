@@ -3446,11 +3446,20 @@ type RunRelianceInput = wire.RunRelianceInput
 // RunRelianceItem is a model used by Loom operations.
 type RunRelianceItem = wire.RunRelianceItem
 
+// RunRelianceNow is a model used by Loom operations.
+type RunRelianceNow = wire.RunRelianceNow
+
 // RunRelianceOutput is the response from run.reliance.
 type RunRelianceOutput = wire.RunRelianceOutput
 
+// RunReliancePassage is a model used by Loom operations.
+type RunReliancePassage = wire.RunReliancePassage
+
 // RunRelianceRevision is a model used by Loom operations.
 type RunRelianceRevision = wire.RunRelianceRevision
+
+// RunRelianceServed is a model used by Loom operations.
+type RunRelianceServed = wire.RunRelianceServed
 
 // RunRetractCreditInput is the request to run.retract_credit.
 type RunRetractCreditInput = wire.RunRetractCreditInput
@@ -9797,9 +9806,8 @@ func (s RunService) List(ctx context.Context, opts ...Option[RunListInput]) (*Ru
 
 // Reliance calls run.reliance.
 // Use WithInput to supply additional request fields.
-func (s RunService) Reliance(ctx context.Context, runID string, opts ...Option[RunRelianceInput]) (*RunRelianceOutput, error) {
+func (s RunService) Reliance(ctx context.Context, opts ...Option[RunRelianceInput]) (*RunRelianceOutput, error) {
 	in := applyOptions(opts)
-	in.RunID = runID
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}

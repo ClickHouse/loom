@@ -798,6 +798,27 @@ answer = await agent.memory.ask("when does the launch ship", known_as_of=moment)
 print(answer["answer"], answer["coverage"]["complete"])
 ```
 
+## What a run was served
+
+`run.reliance` with `include_content` returns, for each revision a run was served, the
+text the history holds of it beside what the item says today
+([what it was served, as it was then](../runs.md#what-it-was-served-as-it-was-then)).
+Its `coverage` has the record clock, `known_as_of` the instant of the call with
+`record_defaulted: true`, and these kinds:
+
+| Kind        | Level                                                                 | Gaps                                                                                                                                    |
+| ----------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `receipts`  | `identified`                                                          | `before_retained_history` (no receipt at or before the run's start), `not_recorded` (no served item, or reported and never read), `cut` |
+| `memory`    | `exact`, or `identified` when a revision matched by `nearest_version` | `retention_window`, `not_recorded` (revisions with `match: "none"`), `cut`                                                              |
+| `documents` | `identified`                                                          | `not_recorded`, `cut`; the title, tags and access are today's                                                                           |
+| `skills`    | `exact`                                                               | `not_recorded`                                                                                                                          |
+
+The three content kinds are listed only with `include_content`. `complete` is true only
+when no gap is listed. The removal rules above apply to each text: an erased key
+answers as one the history never held, a redacted version is its marker, and a `high`
+key's text is read by key alone. `run.list` with `served_key` carries the `receipts`
+kind.
+
 ## A client checks the coverage
 
 Every SDK raises when a request with a time field gets an answer without `coverage`:
@@ -808,7 +829,9 @@ during a rolling upgrade, serves today's row and names the field in `ignored_arg
 check keeps that row from being read as the answer for the time asked. The error is
 retryable. An op whose answer has no `coverage` block, such as `memory.search` with
 `as_of`, is not checked. The Java and .NET clients take the two time fields on their
-typed `get` and reach every other op through their generic call.
+typed `get` and reach every other op through their generic call. The Python client
+applies the same check to `run.reliance` sent with `include_content`, `keys` or
+`request_id`, and to `run.list` sent with `served_key`.
 
 Search over another time is described in
 [validity time](./writing.md#validity-time-valid_at-and-valid_to); the version list of

@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core.ch import query_tag
 from server.core.datetimes import as_aware_utc, utc_now
@@ -37,7 +37,6 @@ from server.core.past_time import (
     kind_coverage,
     record_bound_ns,
 )
-from server.identity.app.request_scope import request_scope
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.read_receipts import DOCUMENT, MEMORY, SKILL
 from server.tasks.api.models_run import (
@@ -57,11 +56,26 @@ from server.tasks.domain.reliance import (
 )
 from server.tasks.store import runs as runs_store
 
+if TYPE_CHECKING:
+    from server.memory.app.past_time import KeyAnswer, VersionsRead
+
 # not a setting: the items one answer with content holds; more sets `truncated`, and
 # `keys` reaches the rest
 CONTENT_ITEMS = 200
 
 _ItemId = tuple[str, str]
+# A key under its identity tuple: (agent, user_id, session_id, memory_key).
+KeyId = tuple[str, str, str, str]
+
+# A receipt names an item and its revision, never its text. No other read answers
+# for receipts, so the level is this answer's and not the kind's level for a read
+# of a namespace at a past time.
+_RECEIPTS = KindCoverage(
+    kind="receipts",
+    level="identified",
+    reason="which items a run was served and at which revisions; the text is read from"
+    " the histories",
+)
 
 
 @dataclass
@@ -108,26 +122,25 @@ def _expired(at: datetime | None, now: datetime) -> bool:
     return at is not None and as_aware_utc(at) <= now
 
 
-async def _memory(
-    org: str, namespace: str, items: Sequence[Reliance], content: Content, started_s: int
-) -> None:
-    """The memory items: each revision resolved on the key's ladder (`resolve`), then
-    read as a read by key of that exact version reads it."""
-    import server.memory.store as memory_repo
-    from server.memory.app import past_time
-    from server.memory.store.past_time import KeyId
+def _live(head: Any, now: datetime) -> bool:
+    """Whether today's read serves `head`: a row that is neither deleted nor expired."""
+    return head is not None and head.tombstoned_at is None and not _expired(head.expires_at, now)
 
-    ladder, cut = await past_time.version_ladder(org, namespace, [item.key for item in items])
-    content.cut = content.cut or cut
-    resolved: dict[_ItemId, list[Resolved]] = {}
-    # The identity each item's `now` is judged under: that of its newest matched
-    # revision, else the one identity that holds the key.
+
+def _ladder_matches(
+    items: Sequence[Reliance], ladder: dict[str, list[tuple[KeyId, int, str]]]
+) -> tuple[dict[str, list[Resolved]], dict[str, KeyId], list[tuple[KeyId, int]]]:
+    """Each item's revisions resolved on its key's ladder (`resolve`), by key; the
+    identity each item's `now` is judged under (that of its newest matched revision,
+    else the one identity that holds the key); and the (identity, version) pairs to
+    read, a version of 0 for an identity whose guards alone are read."""
+    resolved: dict[str, list[Resolved]] = {}
     identity: dict[str, KeyId] = {}
     asked: list[tuple[KeyId, int]] = []
     for item in items:
         held = [Held(key_id[:3], version, sha) for key_id, version, sha in ladder.get(item.key, [])]
         matches = [resolve(revision, held) for revision in item.revisions]
-        resolved[(MEMORY, item.key)] = matches
+        resolved[item.key] = matches
         found = [(*m.held.identity, item.key) for m in matches if m.held is not None]
         holders = {h.identity for h in held}
         if found:
@@ -136,114 +149,141 @@ async def _memory(
             identity[item.key] = (*next(iter(holders)), item.key)
             asked.append((identity[item.key], 0))
         asked += [((*m.held.identity, item.key), m.held.version) for m in matches if m.held]
-    read = await past_time.read_versions(org, namespace, asked, started_s=started_s, admitted=True)
-    now = utc_now()
-    # The items whose text changed since, by the identity their head is read under.
-    changed: dict[tuple[str, str, str], list[str]] = {}
-    for item in items:
-        item_id = (MEMORY, item.key)
-        out: list[RunRelianceRevision] = []
-        newest_since: str | None = None
-        for revision, match in zip(item.revisions, resolved[item_id], strict=True):
-            target = (
-                None
-                if match.held is None
-                else ((*match.held.identity, item.key), match.held.version)
-            )
-            answer = None if target is None else read.answers[target]
-            if answer is None or target is None or not answer.found or answer.row is None:
-                if answer is not None and answer.verdict == "not_retained":
-                    content.retention_window += 1
-                    out.append(
-                        RunRelianceRevision(
-                            versions=_versions(revision), past_time=revision.past_time, match="none"
-                        )
-                    )
-                else:
-                    content.pending = content.pending or (
-                        answer is not None and answer.verdict == "pending"
-                    )
-                    out.append(_unmatched(revision, content, "memory"))
-                continue
-            key_id, row = target[0], answer.row
-            head = read.heads.get(key_id)
-            live = (
-                head is not None
-                and head.tombstoned_at is None
-                and not _expired(head.expires_at, now)
-            )
-            since = answer.since if live else "deleted"
-            newest_since = newest_since or since
-            redacted = answer.verdict == "redacted"
-            bounds = read.bounds.get(key_id)
-            above = [v for k, v, _ in ladder[item.key] if k == key_id and v > row.version]
-            content.nearest = content.nearest or match.match == "nearest_version"
-            out.append(
-                _stamped(
-                    revision,
-                    match.match,
-                    RunRelianceServed(
-                        value=row.value if answer.serves_value and not answer.high else None,
-                        withheld="high" if answer.high else "refused" if answer.refused else "",
-                        redacted_at=(
-                            row.redacted_at or (bounds.anonymized_at if bounds else None)
-                            if redacted
-                            else None
-                        ),
-                        redaction_reason=(
-                            str(row.redaction_reason or ANONYMIZED_REASON) if redacted else ""
-                        ),
-                        version=str(row.version),
-                        recorded_at=bound_time(row.version),
-                        actor=row.actor,
-                        source_class=row.source_class,
-                        status=row.status,
-                        valid_from=answer.decision.valid_from,
-                        valid_to=row.valid_to,
-                        valid_basis=answer.decision.valid_basis,
-                        since=since,
-                        superseded_at=bound_time(min(above)) if above else None,
-                    ),
-                )
-            )
-        content.revisions[item_id] = out
-        holder = identity.get(item.key)
-        answers = [a for (k, _), a in read.answers.items() if k == holder]
-        head = None if holder is None else read.heads.get(holder)
-        hidden = any(a.dropped or a.verdict == "not_retained" for a in answers)
-        if (
-            holder is None
-            or head is None
-            or hidden
-            or head.tombstoned_at is not None
-            or _expired(head.expires_at, now)
-        ):
-            content.now[item_id] = RunRelianceNow()
+    return resolved, identity, asked
+
+
+def _not_served(
+    revision: Revision, answer: KeyAnswer | None, content: Content
+) -> RunRelianceRevision:
+    """A revision with no text to return: counted under the retention window when the
+    read says the key is past it, else as one the history does not hold."""
+    if answer is not None and answer.verdict == "not_retained":
+        content.retention_window += 1
+        return RunRelianceRevision(
+            versions=_versions(revision), past_time=revision.past_time, match="none"
+        )
+    content.pending = content.pending or (answer is not None and answer.verdict == "pending")
+    return _unmatched(revision, content, "memory")
+
+
+def _served_version(
+    answer: KeyAnswer, *, since: str | None, anonymized_at: datetime | None, above: list[int]
+) -> RunRelianceServed:
+    """The version `answer` holds, as a read by key of that version returns it."""
+    row = answer.row
+    assert row is not None
+    redacted = answer.verdict == "redacted"
+    return RunRelianceServed(
+        value=row.value if answer.serves_value and not answer.high else None,
+        withheld="high" if answer.high else "refused" if answer.refused else "",
+        redacted_at=(row.redacted_at or anonymized_at) if redacted else None,
+        redaction_reason=str(row.redaction_reason or ANONYMIZED_REASON) if redacted else "",
+        version=str(row.version),
+        recorded_at=bound_time(row.version),
+        actor=row.actor,
+        source_class=row.source_class,
+        status=row.status,
+        valid_from=answer.decision.valid_from,
+        valid_to=row.valid_to,
+        valid_basis=answer.decision.valid_basis,
+        since=since,  # type: ignore[arg-type]
+        superseded_at=bound_time(min(above)) if above else None,
+    )
+
+
+def _item_revisions(
+    item: Reliance,
+    matches: list[Resolved],
+    read: VersionsRead,
+    held: list[tuple[KeyId, int, str]],
+    content: Content,
+    now: datetime,
+) -> str | None:
+    """Fill the item's revisions in `content`; the `since` of its newest served one."""
+    out: list[RunRelianceRevision] = []
+    newest_since: str | None = None
+    for revision, match in zip(item.revisions, matches, strict=True):
+        target = (
+            None if match.held is None else ((*match.held.identity, item.key), match.held.version)
+        )
+        answer = None if target is None else read.answers[target]
+        if answer is None or target is None or not answer.found or answer.row is None:
+            out.append(_not_served(revision, answer, content))
             continue
-        high = any(a.high for a in answers)
-        content.now[item_id] = RunRelianceNow(
-            found=True,
-            version=str(head.version),
-            recorded_at=bound_time(head.version),
-            withheld="high" if high else "",
+        key_id, version = target[0], answer.row.version
+        since = answer.since if _live(read.heads.get(key_id), now) else "deleted"
+        newest_since = newest_since or since
+        bounds = read.bounds.get(key_id)
+        content.nearest = content.nearest or match.match == "nearest_version"
+        served = _served_version(
+            answer,
+            since=since,
+            anonymized_at=bounds.anonymized_at if bounds else None,
+            above=[v for k, v, _ in held if k == key_id and v > version],
         )
-        if newest_since == "changed" and not high:
-            changed.setdefault(holder[:3], []).append(item.key)
-    # Today's text of the items that changed, as a bulk read by key reads it.
-    for (agent, user_id, session_id), keys in changed.items():
-        rows = await memory_repo.get_many_by_keys(
-            memory_repo.Identity(
-                org=org, namespace=namespace, agent=agent, user_id=user_id, session_id=session_id
-            ),
-            keys,
-            scope=request_scope(),
-        )
-        for row in rows:
+        out.append(_stamped(revision, match.match, served))
+    content.revisions[(MEMORY, item.key)] = out
+    return newest_since
+
+
+def _item_now(
+    holder: KeyId | None, read: VersionsRead, now: datetime
+) -> tuple[RunRelianceNow, bool]:
+    """What today's read serves under `holder`, and whether the key is labelled high."""
+    answers = [a for (k, _), a in read.answers.items() if k == holder]
+    head = None if holder is None else read.heads.get(holder)
+    hidden = any(a.dropped or a.verdict == "not_retained" for a in answers)
+    if head is None or hidden or not _live(head, now):
+        return RunRelianceNow(), False
+    high = any(a.high for a in answers)
+    today = RunRelianceNow(
+        found=True,
+        version=str(head.version),
+        recorded_at=bound_time(head.version),
+        withheld="high" if high else "",
+    )
+    return today, high
+
+
+async def _todays_values(
+    org: str, namespace: str, changed: dict[tuple[str, str, str], list[str]], content: Content
+) -> None:
+    """Today's text of the items that changed, as a bulk read by key reads it."""
+    from server.memory.app import past_time
+
+    for identity, keys in changed.items():
+        for row in await past_time.rows_today(org, namespace, identity, keys):
             was = content.now[(MEMORY, row.memory_key)]
             if row.sensitivity == "high":
                 content.now[(MEMORY, row.memory_key)] = was.model_copy(update={"withheld": "high"})
             elif str(row.version) == was.version:
                 content.now[(MEMORY, row.memory_key)] = was.model_copy(update={"value": row.value})
+
+
+async def _memory(
+    org: str, namespace: str, items: Sequence[Reliance], content: Content, started_s: int
+) -> None:
+    """The memory items: each revision resolved on the key's ladder (`resolve`), then
+    read as a read by key of that exact version reads it."""
+    from server.memory.app import past_time
+
+    ladder, cut = await past_time.version_ladder(org, namespace, [item.key for item in items])
+    content.cut = content.cut or cut
+    resolved, identity, asked = _ladder_matches(items, ladder)
+    read = await past_time.read_versions(org, namespace, asked, started_s=started_s, admitted=True)
+    now = utc_now()
+    # The items whose text changed since, by the identity their head is read under.
+    changed: dict[tuple[str, str, str], list[str]] = {}
+    for item in items:
+        newest_since = _item_revisions(
+            item, resolved[item.key], read, ladder.get(item.key, []), content, now
+        )
+        holder = identity.get(item.key)
+        today, high = _item_now(holder, read, now)
+        content.now[(MEMORY, item.key)] = today
+        if holder is not None and today.found and newest_since == "changed" and not high:
+            changed.setdefault(holder[:3], []).append(item.key)
+    await _todays_values(org, namespace, changed, content)
 
 
 # ---------------------------------------------------------------------- documents
@@ -417,7 +457,7 @@ def reliance_coverage(
         gaps.append(Gap(kind="receipts", reason="not_recorded"))
     if truncated:
         gaps.append(Gap(kind="receipts", reason="cut"))
-    kinds = [kind_coverage("receipts")]
+    kinds = [_RECEIPTS]
     todays = ["access"]
     if content is not None:
         memory = kind_coverage("memory")
@@ -460,7 +500,7 @@ def served_runs_coverage(namespace: str, *, cut: bool) -> Coverage:
     return build_coverage(
         _now_instants(),
         namespace=namespace,
-        kinds=[kind_coverage("receipts")],
+        kinds=[_RECEIPTS],
         gaps=[Gap(kind="receipts", reason="cut")] if cut else [],
         todays=["access"],
         retention_days=None,

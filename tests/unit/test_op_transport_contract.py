@@ -64,6 +64,7 @@ _BODIES: dict[str, dict[str, Any]] = {
     "memory.touch": {"memory_key": "k", "clear_expiry": True},
     "memory.apply": {"target": {"keys": ["k"]}},
     "run.grade": {"run_id": "r", "grade": "pass"},
+    "run.reliance": {"run_id": "r"},
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},

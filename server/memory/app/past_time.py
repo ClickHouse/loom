@@ -1070,6 +1070,23 @@ class VersionsRead:
     window: Window | None
 
 
+async def rows_today(
+    org: str, namespace: str, identity: tuple[str, str, str], memory_keys: Sequence[str]
+) -> list[MemoryRow]:
+    """Today's rows of `memory_keys` under one identity tuple, as a bulk read by key
+    reads them under the caller's read scope."""
+    import server.memory.store as repo
+
+    agent, user_id, session_id = identity
+    return await repo.get_many_by_keys(
+        repo.Identity(
+            org=org, namespace=namespace, agent=agent, user_id=user_id, session_id=session_id
+        ),
+        list(memory_keys),
+        scope=request_scope(),
+    )
+
+
 async def version_ladder(
     org: str, namespace: str, memory_keys: Sequence[str]
 ) -> tuple[dict[str, list[tuple[KeyId, int, str]]], bool]:

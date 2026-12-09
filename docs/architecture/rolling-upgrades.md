@@ -2974,6 +2974,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      means "not recorded". N-1 reads and erases the rows N wrote as any receipt. No gate
      holds the rollout, and a rollback needs no step. `tests/unit/test_read_receipts.py`
      checks N's side, and the mixed-version gate does not check this rule.
+160. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
+     `loom.read_receipts`, `UInt64 DEFAULT 0`, and the index `request_id_bloom_idx`;
+     `include_content`, `keys` and `request_id` on `run.reliance`; `served_key` on
+     `run.list`). N-1 inserts a receipt without the column, so a read about a past time
+     it serves leaves an unmarked receipt and `past_time` reads false for it. N-1
+     ignores `include_content` and `keys`, names them in `ignored_args` and answers
+     with no `coverage`; it refuses `request_id` without `run_id` with 422; and it
+     ignores `served_key`, answering the unfiltered page. A client that sent one of
+     those fields treats an answer without `coverage` as not answered
+     ([read receipts](read-receipts.md#what-the-run-was-served-as-it-was-then)). The
+     index is added without a mutation, so no part is rewritten during the roll. No
+     gate holds the rollout; after a rollback the column stays and reads as 0.
+     `tests/integration/test_run_as_served.py` checks that a row inserted without the
+     column reads as a current read, and the mixed-version gate does not check this
+     rule.
 
 ## What checks them
 

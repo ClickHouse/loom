@@ -334,7 +334,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `qa_test_daily` | `ReplacingMergeTree(version)` | `(org, qa_namespace, test_name, day)` |  |  |  |
 | `query_history_sources` | `ReplacingMergeTree(version)` | `(org, namespace, name)` |  |  |  |
 | `query_nodes` | `AggregatingMergeTree` | `(org, namespace, query_hash)` |  |  |  |
-| `read_receipts` | `MergeTree` | `(org, namespace, kind, item_key, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(190)` | 1 skip index (bloom_filter) |
+| `read_receipts` | `MergeTree` | `(org, namespace, kind, item_key, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(190)` | 2 skip index (bloom_filter) |
 | `revoked_tokens` | `ReplacingMergeTree(version)` | `jti` |  | `toDateTime(expires_at) + toIntervalDay(10)` |  |
 | `runtime_overrides` | `ReplacingMergeTree(version)` | `(kind, key)` |  |  |  |
 | `scim_users` | `ReplacingMergeTree(version)` | `id` |  |  |  |

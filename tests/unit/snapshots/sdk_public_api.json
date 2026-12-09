@@ -4023,11 +4023,16 @@
           "grade",
           "offset",
           "order_by",
-          "q"
+          "q",
+          "served_key",
+          "served_kind"
         ],
         "reliance": [
           "run_id",
-          "namespaces"
+          "namespaces",
+          "request_id",
+          "include_content",
+          "keys"
         ],
         "retract_credit": [
           "run_id",

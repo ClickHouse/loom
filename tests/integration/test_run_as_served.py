@@ -5,7 +5,8 @@ A run that read a key still reads the text it was served after the key is edited
 deleted, with today's state beside it. The history names a revision by its hash, then
 its version, then the nearest version of one writer's key, and otherwise returns no
 text. A run with no receipt, and one that began before the namespace kept receipts, are
-never complete. A request id finds one request's items, `keys` reaches an item a cut
+never complete. A redacted version is its marker, a high-sensitivity key and an
+erased one return no text. A request id finds one request's items, `keys` reaches an item a cut
 answer left out, a read about a past time marks its receipts with the record time it
 answered for, `run.list` finds the runs an item was served to, and the read writes
 nothing.
@@ -13,6 +14,7 @@ nothing.
 
 from __future__ import annotations
 
+import json
 import sys
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -27,6 +29,13 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 
 from tests.integration._eventually import eventually  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
+from tests.integration.test_past_time_get import (  # noqa: E402
+    _now,
+    _put,
+    _stamp_head_deleted,
+    client,  # noqa: F401 — the fixture, used by name
+    me,  # noqa: F401 — the fixture, used by name
+)
 from tests.integration.test_read_receipts import _landed as _landed_in  # noqa: E402
 from tests.integration.test_read_receipts import _read  # noqa: E402
 
@@ -418,3 +427,96 @@ async def test_older_build_writes_zero(control_plane_url: str, ch_client: Any) -
     assert as_of_ns == 0
     [item] = answer["items"]
     assert [(r["versions"], r["past_time"]) for r in item["revisions"]] == [(["3"], False)]
+
+
+async def _served_of(
+    client: httpx.AsyncClient,  # noqa: F811 — the fixture's value
+    me: dict[str, str],  # noqa: F811
+    ch: Any,
+    receipts: list[tuple[str, int, str]],
+) -> dict[str, Any]:
+    """The answer with content for a run opened in the caller's namespace with
+    `receipts` (key, version, hash) under it."""
+    scope = {"org": me["org"], "namespace": me["namespace"]}
+    begun = await client.post("/v1/run.begin", json={**scope, "agent": "writer", "goal": "read"})
+    assert begun.status_code == 200, begun.text
+    run = begun.json()["run_id"]
+    ch.insert(
+        "loom.read_receipts",
+        [
+            [_now(), me["org"], me["namespace"], "memory", key, version, sha256, run]
+            for key, version, sha256 in receipts
+        ],
+        column_names=_COLUMNS,
+    )
+
+    async def answer() -> dict[str, Any]:
+        r = await client.post(
+            "/v1/run.reliance", json={**scope, "run_id": run, "include_content": True}
+        )
+        assert r.status_code == 200, r.text
+        got: dict[str, Any] = r.json()
+        return got if len(got["items"]) >= len(receipts) else {}
+
+    return await eventually(answer, description=f"the receipts of {run} are listed")
+
+
+async def test_redacted_since_is_a_marker(
+    client: httpx.AsyncClient,  # noqa: F811
+    me: dict[str, str],  # noqa: F811
+    ch_client: Any,
+) -> None:
+    """The version a run read was redacted: the marker stands for the text, and the
+    text of the version before it is not returned in its place."""
+    t1, t2 = _now() - timedelta(hours=3), _now() - timedelta(hours=2)
+    _put(ch_client, me, "scrubbed", FIRST, t1)
+    version = _put(
+        ch_client, me, "scrubbed", "", t2, created_at=t1, redacted_at=t2, redaction_reason="pii"
+    )
+    answer = await _served_of(client, me, ch_client, [("scrubbed", version, "")])
+
+    [revision] = answer["items"][0]["revisions"]
+    served = revision["served"]
+    assert revision["match"] == "version" and served["value"] is None
+    assert served["redaction_reason"] == "pii" and served["redacted_at"] is not None
+    assert FIRST not in json.dumps(answer)
+
+
+async def test_high_key_is_withheld(
+    client: httpx.AsyncClient,  # noqa: F811
+    me: dict[str, str],  # noqa: F811
+    ch_client: Any,
+) -> None:
+    """A key that holds a high-sensitivity version returns no text here, then or now."""
+    secret = "4111 1111 1111 1111"
+    version = _put(ch_client, me, "card", secret, _now() - timedelta(hours=3), sensitivity="high")
+    answer = await _served_of(client, me, ch_client, [("card", version, "")])
+
+    [item] = answer["items"]
+    served = item["revisions"][0]["served"]
+    assert (served["withheld"], served["value"]) == ("high", None)
+    assert (item["now"]["withheld"], item["now"]["value"]) == ("high", None)
+    assert secret not in json.dumps(answer)
+
+
+async def test_served_text_erased_since_is_unavailable(
+    client: httpx.AsyncClient,  # noqa: F811
+    me: dict[str, str],  # noqa: F811
+    ch_client: Any,
+) -> None:
+    """A key erased in place after the run read it answers as a key the history never
+    held: no text, and no field or count that tells the two apart."""
+    version = _put(ch_client, me, "erased", "must not return", _now() - timedelta(hours=3))
+    _stamp_head_deleted(ch_client, me, "erased")
+    answer = await _served_of(
+        client, me, ch_client, [("erased", version, ""), ("never_held", version, "")]
+    )
+
+    items = _by_key(answer)
+    assert items["erased"]["revisions"] == items["never_held"]["revisions"]
+    assert items["erased"]["revisions"][0]["match"] == "none"
+    assert items["erased"]["revisions"][0]["served"] is None
+    assert items["erased"]["now"] == items["never_held"]["now"]
+    assert "must not return" not in json.dumps(answer)
+    [gap] = [g for g in answer["coverage"]["gaps"] if g["kind"] == "memory"]
+    assert (gap["reason"], gap["count"]) == ("not_recorded", 2)

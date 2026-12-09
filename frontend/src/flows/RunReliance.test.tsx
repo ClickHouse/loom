@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type MyNamespaceEntry, type RunRelianceItem, type RunRelianceResponse } from "../api";
+import { ApiError, type Coverage, type MyNamespaceEntry, type RunRelianceItem, type RunRelianceResponse } from "../api";
 import { useStore } from "../lib/state";
 import { must } from "../test/must";
 import { opNames } from "../test/opNames";
@@ -11,9 +11,14 @@ import { RunReliance } from "./RunReliance";
 // the section words it and never infers one.
 
 const getRunReliance = vi.fn<typeof import("../api").getRunReliance>();
+const getRunAsServed = vi.fn<typeof import("../api").getRunAsServed>();
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
-  return { ...actual, getRunReliance: (...args: Parameters<typeof actual.getRunReliance>) => getRunReliance(...args) };
+  return {
+    ...actual,
+    getRunReliance: (...args: Parameters<typeof actual.getRunReliance>) => getRunReliance(...args),
+    getRunAsServed: (...args: Parameters<typeof actual.getRunAsServed>) => getRunAsServed(...args),
+  };
 });
 
 const identity = { org: "dev", namespace: "team" };
@@ -33,6 +38,17 @@ const answer = (items: RunRelianceItem[], over: Partial<RunRelianceResponse> = {
   found: true,
   items,
   truncated: false,
+  ...over,
+});
+
+/** What an answer covers, as the server words it. */
+const coverage = (over: Partial<Coverage> = {}): Coverage => ({
+  clock: "record",
+  known_as_of: "2026-12-03T15:00:00Z",
+  namespace: "team",
+  complete: true,
+  gaps: [],
+  summary: "Receipts as recorded now in namespace team: complete.",
   ...over,
 });
 
@@ -492,5 +508,118 @@ describe("RunReliance", () => {
     const { names } = await opNames();
     expect(names.has("run.get")).toBe(true);
     for (const op of names) expect(text).not.toContain(op);
+  });
+
+  it("marks a revision the run read as of another time, and no other", async () => {
+    getRunReliance.mockResolvedValue(
+      answer([
+        item({ key: "then", revisions: [{ versions: [V1], past_time: true }] }),
+        item({ key: "current", revisions: [{ versions: [V2], past_time: false }] }),
+      ]),
+    );
+    render(<RunReliance identity={identity} runId="r1" />);
+    expect(within(await rowOf("then")).getByText("Read as of an earlier time")).toBeInTheDocument();
+    expect(within(await rowOf("current")).queryByText("Read as of an earlier time")).toBeNull();
+  });
+
+  it("a run with no read on record is marked incomplete, with the server's sentence", async () => {
+    const summary = "Receipts as recorded now in namespace team: incomplete: 1 item is not recorded.";
+    getRunReliance.mockResolvedValue(answer([], { coverage: coverage({ complete: false, summary }) }));
+    render(<RunReliance identity={identity} runId="r1" />);
+    expect(await screen.findByText(EMPTY)).toBeInTheDocument();
+    expect(screen.getByText("Incomplete record")).toBeInTheDocument();
+    expect(screen.getByText(summary)).toBeInTheDocument();
+    // Nothing to show the text of: the control is not offered.
+    expect(screen.queryByRole("checkbox", { name: "Show as served" })).toBeNull();
+  });
+
+  it("a complete answer shows the sentence with no mark", async () => {
+    getRunReliance.mockResolvedValue(answer([item()], { coverage: coverage() }));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    expect(screen.getByText(coverage().summary)).toBeInTheDocument();
+    expect(screen.queryByText("Incomplete record")).toBeNull();
+  });
+
+  it("Show as served reads the text and draws it beside what each item says now", async () => {
+    useStore.setState({ myNamespaces: [mine("team"), mine("kb")] });
+    getRunReliance.mockResolvedValue(answer([item()]));
+    getRunAsServed.mockResolvedValue(
+      answer(
+        [
+          item({
+            key: "edited",
+            revisions: [
+              { versions: [V1], match: "hash", served: { value: "ship on Tuesday", since: "changed", withheld: "" } },
+            ],
+            now: { found: true, value: "ship on Friday" },
+          }),
+          item({
+            key: "same",
+            revisions: [{ versions: [V1], match: "version", served: { value: { day: 2 }, since: "current" } }],
+            now: { found: true, value: null },
+          }),
+          item({ key: "gone", revisions: [{ versions: [V1], match: "none", served: null }], now: { found: false } }),
+          item({
+            key: "secret",
+            revisions: [{ versions: [V1], match: "version", served: { value: null, withheld: "high" } }],
+            now: { found: true, withheld: "high" },
+          }),
+          item({
+            key: "scrubbed",
+            revisions: [
+              { versions: [V1], match: "version", served: { value: null, redacted_at: "2026-12-03T15:00:00Z" } },
+            ],
+            now: { found: true, value: null },
+          }),
+          item({
+            kind: "document",
+            key: "doc://runbook",
+            revisions: [
+              {
+                versions: ["3"],
+                match: "version",
+                served: { passages: [{ chunk_idx: 0, text: "Restart the primary first." }], since: "deleted" },
+              },
+            ],
+            now: { found: false },
+          }),
+        ],
+        { coverage: coverage() },
+      ),
+    );
+    render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    expect(screen.queryByRole("columnheader", { name: "As served" })).toBeNull();
+    expect(getRunAsServed).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show as served" }));
+    const edited = await rowOf("edited");
+    expect(getRunAsServed).toHaveBeenCalledTimes(1);
+    expect(getRunAsServed).toHaveBeenCalledWith(identity, "r1");
+    for (const header of ["As served", "Now"]) {
+      expect(screen.getByRole("columnheader", { name: header })).toBeInTheDocument();
+    }
+    expect(within(edited).getByText("ship on Tuesday")).toBeInTheDocument();
+    expect(within(edited).getByText("Changed since")).toBeInTheDocument();
+    expect(within(edited).getByText("ship on Friday")).toBeInTheDocument();
+    const same = await rowOf("same");
+    expect(within(same).getByText('{"day":2}')).toBeInTheDocument();
+    expect(within(same).getByText("Unchanged since")).toBeInTheDocument();
+    expect(within(same).getByText("Same as served")).toBeInTheDocument();
+    const gone = await rowOf("gone");
+    expect(within(gone).getByText("Not retained")).toBeInTheDocument();
+    expect(within(gone).getByText("Not served today")).toBeInTheDocument();
+    expect(within(await rowOf("secret")).getAllByText("Withheld: open the memory to read it")).toHaveLength(2);
+    expect(within(await rowOf("scrubbed")).getByText("Redacted")).toBeInTheDocument();
+    const document = await rowOf("doc://runbook");
+    expect(within(document).getByText("Restart the primary first.")).toBeInTheDocument();
+    expect(within(document).getByText("Deleted since")).toBeInTheDocument();
+    // The text is read in the run's namespace alone, and the line under the list says so.
+    expect(screen.getByText("1 other namespace you can read was not read.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show as served" }));
+    await waitFor(() => expect(screen.queryByRole("columnheader", { name: "As served" })).toBeNull());
+    expect(getRunReliance).toHaveBeenCalledTimes(2);
   });
 });

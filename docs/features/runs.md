@@ -318,8 +318,9 @@ answers without the session's reads while a rolling upgrade lasts
   names. A report keeps only keys of the run's namespace.
 - **A read older than the receipts' lifetime**
   ([the receipt row](../architecture/read-receipts.md#the-receipt-row)).
-- **Which passage of a document was served.** A document is listed once, with its
-  revisions.
+- **Which passage of a document was served**, unless the call asks for the text
+  ([what it was served, as it was then](#what-it-was-served-as-it-was-then)). A
+  document is listed once, with its revisions.
 - **Who read.** A run id on a read is client input: any caller that can read the
   namespace can label a read with a run's id, so the list can hold another caller's
   reads of the namespace's items, and it never names a reader. The label chooses which
@@ -332,6 +333,89 @@ answers without the session's reads while a rolling upgrade lasts
   list shows with "Show runs with no memory activity" while that run saved and reported
   nothing. A run the agent opens itself with `run.begin` over MCP lists them
   ([a run opened in an MCP session](#a-run-opened-in-an-mcp-session)).
+
+### What it was served, as it was then
+
+With `include_content`, each revision the run was served carries what the history holds
+of it (`served`) and how the history names it (`match`), and each item carries what it
+says today (`now`). An item edited, deleted or ingested again since the run still shows
+the text the run read.
+
+- **`served`** holds a memory's value or a skill's body in `value`, a document's
+  passages in `passages`, the stored version, when it was recorded, and `since`:
+  `current` when the item is unchanged, `changed`, or `deleted`.
+- **`match`** is `hash`, `version` or `nearest_version` when the history holds the
+  revision, and `none` when it does not: the revision was not retained, was removed, or
+  is withheld from this read. `served` is then absent, and nothing tells those cases
+  apart. [What the run was served, as it was then](../architecture/read-receipts.md#what-the-run-was-served-as-it-was-then)
+  gives each rung and every removal rule.
+- **`now`** says whether today's read serves the item, at which version, and its value
+  when the item changed since.
+- **`past_time`** on a revision, sent on every answer, says the run read it as recorded
+  at another time (a read with `known_as_of`, `as_of`, `version` or `revision`), so it
+  was not necessarily the current revision when the run read it.
+- **`coverage`**, sent on every answer, says what the answer covers and every reason it
+  may be incomplete ([coverage](./memory/past-time-reads.md#coverage)). A run with no
+  receipt, and a run that began before the namespace kept receipts, are never
+  `complete`: an empty list is not "nothing was served".
+
+A redacted version returns its marker and no text. A key that held a high-sensitivity
+version returns `withheld: "high"` and no text, then or now: `memory.get` with `version`
+reads it under the role check and the audit of a sensitive read. A call with
+`include_content` keeps 200 items and names no other namespace; `keys` (at most 200)
+names the items to read, and reaches one a cut answer left out.
+
+```bash
+loom history run <run_id> --namespace <namespace> --content
+loom history run <run_id> --namespace <namespace> --content --key <memory_key> --fail-incomplete
+```
+
+```python
+answer = await agent.run.reliance(run_id, include_content=True)
+for item in answer["items"]:
+    for revision in item["revisions"]:
+        served = revision["served"]
+        print(item["key"], revision["match"], served and served["since"])
+        print("  then:", served and served["value"])
+    print("  now: ", item["now"]["value"] if item["now"]["found"] else "not served")
+print(answer["coverage"]["summary"])
+```
+
+`loom history run` prints the coverage sentence last and, with `--fail-incomplete`,
+exits 3 when the answer is not complete. The Python client and the command refuse an
+answer with no `coverage` to a call that sent `include_content`, `keys` or `request_id`
+(`PastTimeNotAnswered`): a build that does not read those fields answered it.
+
+### What one request was served
+
+A call that names `request_id` in place of `run_id` lists what that one request was
+served in the namespace, with the same fields. It takes no `namespaces`. A request id
+that left no receipt in the namespace answers `found: false`.
+
+```bash
+loom history run --request-id <request_id> --namespace <namespace> --content
+```
+
+```python
+answer = await agent.run.reliance(request_id="<request_id>", include_content=True)
+```
+
+### The runs an item was served to
+
+`run.list` with `served_key` keeps the runs that were served the item in the namespace:
+a memory key, or with `served_kind` a document's source URI (`document`) or a skill's
+name (`skill`). The page's other filters apply, the newest 1,000 such runs are read, and
+the answer carries a `coverage` block. A run opened in an MCP session is listed by the
+session's run when the reads were filed under it.
+
+```bash
+loom history run --served-key <memory_key> --namespace <namespace>
+loom history run --served-key <source_uri> --kind document --namespace <namespace>
+```
+
+```python
+page = await agent.run.list(served_key="<memory_key>")
+```
 
 ## What an item's revisions were served to
 
@@ -894,7 +978,9 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
 - `turns` and `cost_usd` are 0 when the run has no `session_id` or the client does not
   report turn usage. They count only the turns made while the run was open.
 - `run.reliance` takes at most 100 names in `namespaces`, and its 500 items and 32 pairs
-  an item cover every named namespace together.
+  an item cover every named namespace together. With `include_content` it keeps 200
+  items, 32 passages a document and 512 versions a key, and takes at most 200 `keys`.
+- `run.list` with `served_key` reads the newest 1,000 runs that were served the item.
 - `run.revision_runs` lists at most 50 revisions a call, reads a window of at most 190
   days (30 by default), and reads at most 512 served pairs of version and content of
   the item, the newest first.

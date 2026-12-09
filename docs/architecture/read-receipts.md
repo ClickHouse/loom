@@ -226,7 +226,8 @@ who reads the table must not take it to mean the item was not served.
 
 `loom.read_receipts` is a plain MergeTree sorted by `(org, namespace, kind, item_key,
 ts)`, so an item's reads are one range of the primary key, filtered by revision inside
-it. A bloom filter on `run_id` serves "what did this run read". A row is filed under the
+it. A bloom filter on `run_id` serves "what did this run read", and one on
+`request_id` "what did this request read". A row is filed under the
 namespace that holds the item, so one read over several namespaces writes under each.
 
 | Column                              | Meaning                                                                                                                                                                               |
@@ -240,6 +241,7 @@ namespace that holds the item, so one read over several namespaces writes under 
 | `operation`, `request_id`, `run_id` | The op the caller invoked, its request, and the run the request is filed under (`-`: none).                                                                                           |
 | `actor`, `token_id`                 | The token's subject and id.                                                                                                                                                           |
 | `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's.                                                                                           |
+| `as_of_ns`                          | The record time the read answered for, in epoch nanoseconds, when the request carried a time field (`known_as_of`, `as_of`, `version` or `revision`). 0: a read of the current state. |
 | `consumer`                          | The client the request named ([the consumer](#the-consumer)). Empty: it named none.                                                                                                   |
 
 The reader comes from the request: `actor` and `token_id` from the token, `agent` as the
@@ -550,8 +552,8 @@ gives the answer's states and limits.
 
 ```sql
 SELECT namespace, kind, item_key, max(ts) AS last_served,
-       arraySlice(arrayReverseSort(p -> (p.2, p.1),
-                                   groupUniqArray((content_sha256, version))),
+       arraySlice(arrayReverseSort(p -> (p.2, p.1, p.3),
+                                   groupUniqArray((content_sha256, version, as_of_ns != 0))),
                   1, {pairs:UInt32}) AS seen
 FROM loom.read_receipts
 WHERE org = {org:String} AND namespace IN {nss:Array(String)}
@@ -580,7 +582,8 @@ LIMIT {lim:UInt32}
   namespace that does not hold the run's row the same label can be another client's
   run: the window keeps the list to what the label read there while this run was open.
 - **One row an item.** The statement groups by `namespace`, `kind` and `item_key` and
-  collects the item's distinct `(content_sha256, version)` pairs, so its bound counts
+  collects the item's distinct `(content_sha256, version)` pairs, each with whether
+  the read carried a time field, so its bound counts
   items and never cuts inside one, and two namespaces that hold one key are two items.
   The revisions are then grouped as the rule above says: on the hash where there is
   one, on the version where there is none.
@@ -659,6 +662,87 @@ LIMIT {lim:UInt32}
   (`LOOM_CH_TIMEOUT_READ_S`,
   [statement classes](clickhouse.md#statement-classes-deadlines-and-traffic-classes))
   fails the op.
+
+### What the run was served, as it was then
+
+Every answer of `run.reliance` carries a `coverage` block
+([coverage](../features/memory/past-time-reads.md#coverage)) and marks each revision
+`past_time` when every receipt of it has a non-zero `as_of_ns`: the run read it as
+recorded at another time, so it was not necessarily the current revision when the run
+read it. One more keyed statement decides whether receipts were being kept when the run
+began:
+
+```sql
+SELECT 1 AS kept FROM loom.read_receipts
+WHERE org = {org:String} AND namespace = {ns:String} AND ts <= {start:DateTime}
+LIMIT 1
+```
+
+With no receipt stamped at or before the run's start, the coverage lists
+`before_retained_history` for the receipts. An answer with no served item, or with an
+item in state `not_recorded`, lists `not_recorded`, and a cut answer lists `cut`.
+`complete` is true only with no gap, so a run with no receipt never reads as a run that
+was served nothing.
+
+- **One request in place of a run.** A call that names `request_id` and no `run_id`
+  reads the receipts of that request in the namespace: the same statement with
+  `request_id = {req:String}` for the label, no run row, no window and no other
+  namespace. The bloom filter `request_id_bloom_idx` prunes it. The index is added
+  without a mutation, so a part written before it is read without it until a merge
+  rewrites the part.
+- **`keys` reaches any item.** A call that names up to 200 item keys adds
+  `item_key IN {keys:Array(String)}` to the statement, so an item a cut answer left out
+  is read by its name.
+- **The text is read only when asked.** With `include_content` the op keeps the first
+  200 items and reads, for each revision, what the history holds of it: a memory from
+  `loom.memory_versions`, a document's passages from `loom.chunks` at the ingestion the
+  receipt names (`doc_version`, `chunk_idx`), a skill's body from the skill's rows at
+  the revision the receipt names. A call with `include_content` names no other
+  namespace.
+- **`match` says how the history names a memory revision**, by the first that holds:
+  `hash`, a version with the content hash the read held; `version`, the version the
+  receipt names; `nearest_version`, the newest version at or below it, only when every
+  version of the key at or below it lies under one identity tuple and the history never
+  held the version named; `none` otherwise. A receipt names the namespace and the key
+  and not the writer, so two writers' rows under one key are not told apart by a
+  version the history does not hold, and no text is returned for them.
+- **The removal rules of a read by key at a past time apply**
+  ([what a past-time read never returns](../features/memory/past-time-reads.md#what-a-past-time-read-never-returns)).
+  A key with no head row now, a head an erasure stamped in place, a row a pending
+  erasure may cover and a key past the memory retention window answer `match: "none"`
+  with no `served`, as a revision the history never held does; the window alone is
+  listed as a gap, `retention_window`. A redacted version is its marker (`redacted_at`,
+  `redaction_reason`, no `value`). A value that matches a refusal has
+  `withheld: "refused"`. A key that ever held a `high` version has `withheld: "high"`
+  on `served` and on `now`: `memory.get` with `version` reads it, checks the role and
+  writes the sensitive-read audit row. The text of a key its writer deleted since is
+  returned, marked `since: "deleted"`. A failed fence read refuses the call with 503.
+- **A document's passages are those of the ingestion the run read.** A passage is
+  returned only while its document is live, readable by the caller and under no
+  erasure fence; a read of the whole document is marked `whole_document`, and
+  `knowledge.get` with `revision` returns its text. The title and tags are today's.
+- **A skill's body is the revision's**, when the revision is still readable: one a
+  `delete` act removed since, or whose files no longer hash to the receipt's hash,
+  returns nothing.
+- **`now` stands beside it**: whether today's read serves the item, its version, and
+  its value when the item changed since.
+- **The read writes nothing**: no receipt, no credit and no audit row of its own.
+
+`run.list` with `served_key` (and `served_kind`, `memory` by default) keeps the runs
+that hold a receipt of the item in the namespace, at most 1,000 run ids, and carries a
+`coverage` block:
+
+```sql
+SELECT run_id, max(ts) AS last_served
+FROM loom.read_receipts
+WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String}
+  AND item_key = {key:String} AND run_id != '-'
+GROUP BY run_id
+ORDER BY last_served DESC
+LIMIT {lim:UInt32}
+```
+
+It reads one range of the primary key.
 
 ### The op that reads an item's revisions
 
@@ -978,6 +1062,14 @@ resolve, and logs each such answer (rule 159). While both builds serve, such a
 read has a receipt or none by the replica that answered it, and a missing receipt means
 "not recorded". The older build reads and erases the rows this build wrote as any
 receipt, no gate holds the rollout, and a rollback has nothing to undo.
+
+An older build inserts a receipt without `as_of_ns` (rule 160), so a read about a past
+time it serves leaves an unmarked receipt and `past_time` reads false for it. Through an
+older replica `run.reliance` ignores `include_content` and `keys`, names them in
+`ignored_args` and answers with no `coverage`; it refuses `request_id` without `run_id`
+with 422; and `run.list` ignores `served_key` and answers the unfiltered page. A client
+treats an answer without `coverage` as not answered when it sent one of those fields. No
+gate holds the rollout, and after a rollback the column stays and reads as 0.
 
 An older build's `run.reliance` reads the run's own id alone (rule 89). While both
 builds serve, the answer for a run that names a session's run holds the session's reads

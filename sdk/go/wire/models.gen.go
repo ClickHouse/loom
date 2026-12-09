@@ -13806,6 +13806,8 @@ type RunListInput struct {
 	Q              *string            `json:"q,omitempty"`
 	MemoryActivity *string            `json:"memory_activity,omitempty"`
 	Grade          *string            `json:"grade,omitempty"`
+	ServedKey      *string            `json:"served_key,omitempty"`
+	ServedKind     *string            `json:"served_kind,omitempty"`
 	Fields         Optional[[]string] `json:"fields,omitempty"`
 }
 
@@ -13817,6 +13819,7 @@ type RunListOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Runs        []RunRow           `json:"runs"`
 	Total       Optional[int64]    `json:"total,omitempty"`
+	Coverage    Optional[Coverage] `json:"coverage,omitempty"`
 }
 
 // RunReflection is a model used by Loom operations.
@@ -13833,20 +13836,33 @@ type RunReflection struct {
 
 // RunRelianceInput is the request to run.reliance.
 type RunRelianceInput struct {
-	Org        string    `json:"org"`
-	Namespace  string    `json:"namespace"`
-	RunID      string    `json:"run_id"`
-	Namespaces *[]string `json:"namespaces,omitempty"`
+	Org            string    `json:"org"`
+	Namespace      string    `json:"namespace"`
+	RunID          *string   `json:"run_id,omitempty"`
+	RequestID      *string   `json:"request_id,omitempty"`
+	Namespaces     *[]string `json:"namespaces,omitempty"`
+	IncludeContent *bool     `json:"include_content,omitempty"`
+	Keys           *[]string `json:"keys,omitempty"`
 }
 
 // RunRelianceItem is a model used by Loom operations.
 type RunRelianceItem struct {
-	Namespace    *string                `json:"namespace,omitempty"`
-	Kind         string                 `json:"kind"`
-	Key          string                 `json:"key"`
-	State        string                 `json:"state"`
-	Revisions    *[]RunRelianceRevision `json:"revisions,omitempty"`
-	LastServedAt *string                `json:"last_served_at,omitempty"`
+	Namespace    *string                  `json:"namespace,omitempty"`
+	Kind         string                   `json:"kind"`
+	Key          string                   `json:"key"`
+	State        string                   `json:"state"`
+	Revisions    *[]RunRelianceRevision   `json:"revisions,omitempty"`
+	LastServedAt *string                  `json:"last_served_at,omitempty"`
+	Now          Optional[RunRelianceNow] `json:"now,omitempty"`
+}
+
+// RunRelianceNow is a model used by Loom operations.
+type RunRelianceNow struct {
+	Found      *bool            `json:"found,omitempty"`
+	Version    *string          `json:"version,omitempty"`
+	RecordedAt Optional[string] `json:"recorded_at,omitempty"`
+	Value      json.RawMessage  `json:"value,omitempty"`
+	Withheld   *string          `json:"withheld,omitempty"`
 }
 
 // RunRelianceOutput is the response from run.reliance.
@@ -13858,11 +13874,41 @@ type RunRelianceOutput struct {
 	Found       bool               `json:"found"`
 	Items       *[]RunRelianceItem `json:"items,omitempty"`
 	Truncated   *bool              `json:"truncated,omitempty"`
+	Coverage    Optional[Coverage] `json:"coverage,omitempty"`
+}
+
+// RunReliancePassage is a model used by Loom operations.
+type RunReliancePassage struct {
+	ChunkIdx int64  `json:"chunk_idx"`
+	Text     string `json:"text"`
 }
 
 // RunRelianceRevision is a model used by Loom operations.
 type RunRelianceRevision struct {
-	Versions *[]string `json:"versions,omitempty"`
+	Versions *[]string                   `json:"versions,omitempty"`
+	PastTime *bool                       `json:"past_time,omitempty"`
+	Match    Optional[string]            `json:"match,omitempty"`
+	Served   Optional[RunRelianceServed] `json:"served,omitempty"`
+}
+
+// RunRelianceServed is a model used by Loom operations.
+type RunRelianceServed struct {
+	Value           json.RawMessage       `json:"value,omitempty"`
+	Passages        *[]RunReliancePassage `json:"passages,omitempty"`
+	WholeDocument   *bool                 `json:"whole_document,omitempty"`
+	Withheld        *string               `json:"withheld,omitempty"`
+	RedactedAt      Optional[string]      `json:"redacted_at,omitempty"`
+	RedactionReason *string               `json:"redaction_reason,omitempty"`
+	Version         *string               `json:"version,omitempty"`
+	RecordedAt      Optional[string]      `json:"recorded_at,omitempty"`
+	Actor           *string               `json:"actor,omitempty"`
+	SourceClass     *string               `json:"source_class,omitempty"`
+	Status          *string               `json:"status,omitempty"`
+	ValidFrom       Optional[string]      `json:"valid_from,omitempty"`
+	ValidTo         Optional[string]      `json:"valid_to,omitempty"`
+	ValidBasis      Optional[string]      `json:"valid_basis,omitempty"`
+	Since           Optional[string]      `json:"since,omitempty"`
+	SupersededAt    Optional[string]      `json:"superseded_at,omitempty"`
 }
 
 // RunRetractCreditInput is the request to run.retract_credit.
