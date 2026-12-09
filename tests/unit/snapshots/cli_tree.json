@@ -1627,6 +1627,7 @@
             "limit",
             "max_usd",
             "suffix",
+            "prefix",
             "concurrency"
            ]
           }
@@ -1737,6 +1738,21 @@
            "type": null,
            "required": false,
            "help": "only files with this suffix (e.g. .cpp — implementation files move conceptual retrieval; headers dominate PageRank)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--prefix"
+           ],
+           "dest": "prefix",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only files under this path prefix, ranked within it (e.g. src/auth/ with --top-pct 100 describes the whole area)",
            "metavar": null
           },
           {
@@ -20272,6 +20288,11 @@
         "thread_id",
         "file",
         "discover",
+        "list",
+        "title",
+        "since",
+        "until",
+        "select",
         "dry_run"
        ]
       }
@@ -20396,7 +20417,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Path to the transcript file. Format: Claude Code or Codex .jsonl, markdown with `# user` / `# assistant` H1 sections, OR JSON array of {role, content} objects.",
+       "help": "Path to the transcript file: Claude Code or Codex .jsonl, markdown (`# user` / `# assistant`), JSON array of {role, content} objects, or a Claude/ChatGPT export .zip.",
        "metavar": null
       },
       {
@@ -20412,6 +20433,81 @@
        "type": null,
        "required": false,
        "help": "List local Claude Code and Codex sessions by project without writing anything.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--list"
+       ],
+       "dest": "list",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "For .zip exports: detect the format, list conversations by title, date and message count, and exit without writing.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--title"
+       ],
+       "dest": "title",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "For .zip exports: filter conversations whose title contains this text.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--since"
+       ],
+       "dest": "since",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "For .zip exports: filter conversations on or after this date (YYYY-MM-DD).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--until"
+       ],
+       "dest": "until",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "For .zip exports: filter conversations on or before this date (YYYY-MM-DD).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--select"
+       ],
+       "dest": "select",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "For .zip exports: conversations to import (all, 1,3-5, or conversation IDs).",
        "metavar": null
       },
       {
@@ -21506,7 +21602,7 @@
     },
     {
      "dest": "ingest-transcript",
-     "help": "Pipe a chat-history file (markdown / JSON) into Loom's conversation table as one thread. Generic ingest for tools without an MCP integration (Aider, Continue.dev, JetBrains AI, anything else): export the chat → run this command → the thread shows in the dashboard's Conversations.",
+     "help": "Ingest a chat-history file (markdown / JSON into one thread, or Claude / ChatGPT account export .zip archives into per-conversation threads). Generic ingest for tools without an MCP integration (Aider, Continue.dev, JetBrains AI, anything else): export the chat → run this command → the thread shows in the dashboard's Conversations.",
      "metavar": "ingest-transcript"
     },
     {

@@ -5,11 +5,13 @@ A reference is `<kind>:<identifier>`. A run is one of the namespace's runs, read
 (`reflection:<run_id>`), read under the record's identity tuple as `memory.get` would
 serve it. A gap is in the namespace's latest gap build, and only its admins read one,
 while `knowledge.gaps.list` shows them a build: a gap's samples are other people's
-questions. A report is read by its filer and the namespace's admins, a memory as
-`memory.get_by_id` would serve it in this namespace, and a document as the namespace's
-own document at that address; a per-reader copy of a connected source is not a
-reference. Nothing a reference points at is served or copied: a read answers the
-revision, the content hash and the person the record belongs to.
+questions. A check result (`schema_check:<result id>`) is one of the report's own
+target, read in the report's namespace. A report is read by its filer and the
+namespace's admins, a memory as `memory.get_by_id` would serve it in this namespace,
+and a document as the namespace's own document at that address; a per-reader copy of
+a connected source is not a reference. Nothing a reference points at is served or
+copied: a read answers the revision, the content hash and the person the record
+belongs to.
 
 A correction's stage inspects references: each is read the same way and kept as read,
 missing or unreadable (`inspect_each`). A reader of the correction learns which of them
@@ -22,11 +24,13 @@ import asyncio
 from typing import Any, NamedTuple
 
 from server.core.background import gather_or_cancel
+from server.core.ch import own_write_reads
 from server.knowledge.app import gaps
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import gaps as gaps_store
 from server.knowledge.store import reports as reports_store
+from server.knowledge.store import schema_checks as schema_checks_store
 from server.observability import degradations
 
 
@@ -178,6 +182,19 @@ def _owner(user_id: str) -> str:
     return "" if user_id == "-" else user_id
 
 
+def _checked_target(report: dict[str, Any]) -> tuple[str, str, str] | None:
+    """The item of a report a schema check can be attached to, as the check's rows key
+    it (target_kind, target_key, agent): the shared memory row the report is about, or
+    the namespace's own document, stored under agent '-'. None for a report with no
+    target, one about a user's or a session's memory, and one about a mirrored copy."""
+    kind, key = report["target_kind"], report["target_key"]
+    if kind == "memory" and (report["user_id"], report["session_id"]) == ("-", "-"):
+        return ("memory", key, report["agent"])
+    if kind == "document" and not report["target_copy"]:
+        return ("document", key, "-")
+    return None
+
+
 async def _read(
     scope: dict[str, Any], ref: str, *, admin: bool, person: str | None
 ) -> RefRead | None:
@@ -210,6 +227,13 @@ async def _read(
             and await gaps_store.gap_for_draft(org, namespace, ident) is not None
         )
         return RefRead(0, "", "") if listed else None
+    if kind == "schema_check":
+        target = _checked_target(scope)
+        if target is None:
+            return None
+        with own_write_reads():  # a report may cite a result another replica just stored
+            stored = await schema_checks_store.result_exists(org, namespace, *target, ident)
+        return RefRead(0, "", "") if stored else None
     if kind == "report":
         return await _read_report(org, namespace, ident, admin=admin, person=person)
     if kind == "memory":

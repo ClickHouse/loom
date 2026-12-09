@@ -24,6 +24,12 @@ Then it writes from each build and reads from the other, and checks:
   `knowledge.schema_checks.set` as 404 (each skipped where N-1 carries the migration
   N waits for, and such an N-1 serves `knowledge.schema_checks.list`); N serves
   `knowledge.schema_checks.list` and `knowledge.schema_checks.get` beside either base;
+- a report filed through N that cites a schema check's result as evidence
+  (`schema_check:<result id>`) is served by N with the reference, and N takes more
+  evidence on it; a base build that does not know the reference kind serves the report
+  without the reference and refuses more evidence on it with a 422, and a base build
+  that knows the kind serves the reference (skipped where the base build has no report
+  table);
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -456,6 +462,7 @@ class Scenario:
         self.past_time_skills_across()
         self.memory_changes_across()
         self.schema_checks_wait_for_the_fleet()
+        self.check_evidence_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
@@ -740,6 +747,62 @@ class Scenario:
             "N refuses a source for schema checks only with a 503 and a 30-second retry "
             "while N-1 serves",
         )
+
+    def check_evidence_across(self) -> None:
+        """A report that cites a schema check's result as evidence, filed through N
+        about a shared memory. The result row is written here: the gate's servers reach
+        no source. A base build that does not know the reference kind serves the report
+        without the reference and refuses more evidence on it, since it validates the
+        stored list with the new one; N serves the reference and takes more evidence. A
+        base build that knows the kind serves the reference as N does. Skipped where
+        N-1 has no report table: N files no report while such a replica serves."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if not any(migrations.glob("*_knowledge_reports.sql")):
+            print("  skip  knowledge.reports.submit: N-1 has no report table")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        key, result_id = "recipes/checked", str(uuid.uuid4())
+        self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": "orders by day"})
+        target = {"org": self.org, "ns": scope["namespace"], "agent": self.ident["agent"]}
+        sql(
+            self.ch_port,
+            "INSERT INTO loom.knowledge_schema_checks (org, namespace, agent, target_kind,"
+            " target_key, at, event, event_id, definition_id, outcome, actor, source_class)"
+            " SELECT {org:String}, {ns:String}, {agent:String}, 'memory', {key:String},"
+            " now64(3), 'result', {id:UUID}, generateUUIDv4(), 'drift', 'process:gate',"
+            " 'derived'",
+            {**target, "key": key, "id": result_id},
+        )
+        cited = f"schema_check:{result_id}"
+        about = {"kind": "outdated", "target_kind": "memory", "target_key": key}
+        words = {"problem": "The recipe names a column its table lost.", "evidence": [cited]}
+        filed = self.call("N", "knowledge.reports.submit", {**self.ident, **about, **words})
+        report = {**scope, "report_id": filed["report_id"]}
+
+        def served(build: str) -> list[str] | None:
+            got = self.call(build, "knowledge.reports.get", report)
+            return list(got["report"]["evidence"]) if got.get("found") else None
+
+        self.check(served("N") == [cited], "N serves a report's reference to a check result")
+        rules = self.builds["N-1"].tree / "server" / "knowledge" / "domain" / "reports.py"
+        if '"schema_check"' in rules.read_text():
+            print("  skip  knowledge.reports.evidence: N-1 knows a check result as evidence")
+            self.check(served("N-1") == [cited], "N-1 serves the reference beside N")
+            return
+        self.check(
+            served("N-1") == [], "N-1 serves the report without the reference it does not know"
+        )
+        begun = self.call("N", "run.begin", {**self.ident, "goal": "count orders by day"})
+        more = {**report, "evidence": [f"run:{begun['run_id']}"]}
+        self.check(
+            self.refusal("N-1", "knowledge.reports.evidence", more)[0] == 422,
+            "N-1 refuses more evidence on a report that cites a check result",
+        )
+        self.check(
+            self.refusal("N", "knowledge.reports.evidence", more)[0] == 200,
+            "N takes more evidence on a report that cites a check result",
+        )
+        self.check(served("N") == [cited, *more["evidence"]], "N serves the reference and the run")
 
     def live_selection_across(self) -> None:
         """A `knowledge.search` naming one absent source: a build that knows the field

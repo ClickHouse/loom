@@ -633,6 +633,10 @@
               "body",
               "options"
             ],
+            "import_": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"
@@ -2018,6 +2022,10 @@
               "options"
             ],
             "delete": [
+              "body",
+              "options"
+            ],
+            "fork": [
               "body",
               "options"
             ],
