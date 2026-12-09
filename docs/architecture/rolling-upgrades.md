@@ -2782,9 +2782,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      again too. An open erasure requeued after a Postgres restore runs both captures again:
      the restore can undo refusal rows they recorded while ClickHouse's checkpoint still
      lists them, and the scope's intake is still blocked, so the rerun refuses no later
-     write. N-1 does not know the step, so a saga N-1 resumes leaves it out, and one N
-     resumes after N-1's `pg_memory.delete` runs it, past that step's wait. N still holds
-     the `memory_refusal/` Keeper fence through a delivery's own send, since N-1's refusal
+     write. The rerun reads only what ClickHouse still holds, so a refusal the restore
+     undid is lost once the saga has run the ClickHouse steps after the captures
+     (`memory_versions.delete` among them), and so is every refusal a completed erasure
+     recorded after the restore's point, since its Postgres-restore replay runs no
+     capture. That holds for both captures' refusals, with or without the Keeper fence.
+     N-1 does not know the step, so a saga N-1 resumes leaves it out, and one N resumes
+     after N-1's `pg_memory.delete` runs it, past that step's wait. N still holds the
+     `memory_refusal/` Keeper fence through a delivery's own send, since N-1's refusal
      step waits only for those fences and N-1 does not run the capture.
      `tests/unit/test_pg_authority.py` checks the step's place,
      `tests/unit/test_memory_refusals.py` that it reads only those two tables, takes no

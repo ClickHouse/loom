@@ -26,7 +26,7 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   Postgres ones the ledger records as committed (when the restored row shows it ended,
   completed or abandoned, the ledger row is marked so instead); after a Postgres
   restore its ledger row, and its checkpoint with the Postgres steps the restore undid
-  reopened.
+  and both refusal captures reopened.
 - An abandoned erasure (out of attempts) is not run: the operator's `loom
   erasure-re-verify` owns it.
 
@@ -52,8 +52,8 @@ from server.erasure.app.saga import (
     request_row_template,
 )
 from server.erasure.app.saga_steps import (
-    CLICKHOUSE_AUTHORITY_SKIPS,
     NAMESPACE_STEPS,
+    PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
     USER_STEPS,
     ErasureStepError,
@@ -101,7 +101,7 @@ def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     backends and the census are never among them)."""
     steps = USER_STEPS if scope_type == "user_id" else NAMESPACE_STEPS
     if restored == "clickhouse":
-        return [(n, step) for n, step in steps if n not in CLICKHOUSE_AUTHORITY_SKIPS]
+        return [(n, step) for n, step in steps if n not in PG_AUTHORITY_STEPS]
     return [(n, step) for n, step in steps if n in PG_STEPS]
 
 
@@ -259,7 +259,8 @@ async def requeue(entry: Mapping[str, Any], restored: Restored, point: datetime)
         kept = await pg_ledger.pg_steps(input.org, str(entry["id"]))
         done = set(entry.get("steps_completed") or [])
         # The captures run again: the scope's intake is still blocked, so a rerun refuses
-        # no later write, and it records the refusals the restore undid.
+        # no later write. It reads only what ClickHouse still holds, so a refusal the
+        # restore undid whose rows a later step removed stays lost (rule 151).
         steps = sorted((done - PG_STEPS - _CAPTURES) | kept)
         row["attempts"] = int(entry.get("attempts") or 1)
     else:

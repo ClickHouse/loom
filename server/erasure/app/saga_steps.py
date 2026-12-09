@@ -518,25 +518,16 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
 # The Postgres authority's own steps, each marking itself in `erasure_ledger.pg_steps`.
 PG_ONLY_STEPS = frozenset({"pg_memory.delete", "pg_knowledge.delete"})
 
-# The steps `authority_steps` drops under the ClickHouse authority: those, and the capture
-# of what the Postgres authority's removed deliveries landed, since ClickHouse has none.
-CLICKHOUSE_AUTHORITY_SKIPS = PG_ONLY_STEPS | {"memory.refusals.delivered"}
+# The steps only a Postgres-authority saga runs: those, and the capture of what the
+# deliveries `pg_memory.delete` removed landed.
+PG_AUTHORITY_STEPS = PG_ONLY_STEPS | {"memory.refusals.delivered"}
 
 
 def authority_steps[StepT: tuple[str, Any]](steps: tuple[StepT, ...]) -> list[StepT]:
     """The steps a saga runs: the Postgres authority's steps only under that authority."""
     from server.core import pg
 
-    return [s for s in steps if pg.enabled() or s[0] not in CLICKHOUSE_AUTHORITY_SKIPS]
-
-
-def skippable(completed: set[str]) -> set[str]:
-    """The checkpointed steps a resumed saga skips: `completed`, less the capture after
-    `pg_memory.delete`'s wait when that step runs again, since only the capture finds what
-    lands during the rerun's wait."""
-    if "pg_memory.delete" in completed:
-        return set(completed)
-    return completed - {"memory.refusals.delivered"}
+    return [s for s in steps if pg.enabled() or s[0] not in PG_AUTHORITY_STEPS]
 
 
 # The loom-side steps of a user erasure over (org, user_id), in saga order.
