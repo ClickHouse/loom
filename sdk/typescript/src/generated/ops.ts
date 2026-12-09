@@ -498,7 +498,7 @@ export interface GuidanceFreshness {
 }
 
 export interface DefinitionDisputeDetail {
-  state: "suspected" | "alternatives" | "allowed";
+  state: "suspected" | "alternatives" | "allowed" | "confirmed";
   names: string[];
   applies_to: Record<string, string>;
   others: OtherClaim[];
@@ -2347,7 +2347,7 @@ export interface ConflictsResolveInput {
   org: string;
   namespace: string;
   memory_id: string;
-  decision: "revise" | "contract" | "allow";
+  decision: "revise" | "contract" | "allow" | "confirm";
   peer_id?: string | null;
   reason?: string;
   resolved_by?: string;
@@ -2357,7 +2357,7 @@ export interface ConflictsResolveInput {
 
 export interface ConflictsResolveOutput {
   resolved: boolean;
-  decision: "revise" | "contract" | "allow";
+  decision: "revise" | "contract" | "allow" | "confirm";
   affected_memory_ids: string[];
   resolved_at?: string | null;
   total?: number | null;
@@ -8156,8 +8156,9 @@ export interface MemoryDefinitionsDisputesInput {
 export interface DefinitionDispute {
   names: string[];
   claims: DefinitionClaim[];
-  state?: "suspected" | "alternatives" | "allowed";
+  state?: "suspected" | "alternatives" | "allowed" | "confirmed";
   exceptions?: DefinitionException[];
+  confirmations?: DefinitionConfirmation[];
 }
 
 export interface DefinitionClaim {
@@ -8176,6 +8177,15 @@ export interface DefinitionException {
   memory_key_b: string;
   allowed_at: string; // date-time
   allowed_by: string;
+  reason: string;
+  current: boolean;
+}
+
+export interface DefinitionConfirmation {
+  memory_key_a: string;
+  memory_key_b: string;
+  confirmed_at: string; // date-time
+  confirmed_by: string;
   reason: string;
   current: boolean;
 }

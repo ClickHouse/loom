@@ -2636,7 +2636,30 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      gate holds the rollout. `tests/unit/test_auth_routes.py`,
      `frontend/src/lib/role.test.ts` and `frontend/src/lib/role.pages.test.tsx` check
      N's side, and the mixed-version gate does not check this rule.
-144. **A bounded correction** (`memory.amend`, and the `amend:` prefix on a
+144. **A confirmed disagreement between two definitions** (`decision: "confirm"` on
+     `conflicts.resolve`, `confirmations` on `memory.definitions.disputes`, migration
+     `163_conflict_allowlist_confirmed.sql`): N stores the content hash of each
+     definition in `loom.conflict_allowlist.confirmed_sha256_a` and
+     `confirmed_sha256_b` with both content hash columns `''`, serves the name as
+     `confirmed` while both hashes are the definitions' own, and leaves such a row out
+     of the pair read a write makes and out of `conflicts.allowlist_list`. N-1 refuses
+     `decision: "confirm"` as an unknown value (422). It reads no confirmed hash: its
+     dispute read serves the name as `suspected`, and its write check and its exception
+     list read a confirmation as a pair without hashes, so the two keys are exempt by
+     key there and the pair is listed. So N's `confirm` answers 503 `OVERLOADED` until
+     every live replica of every deployment on the store runs migration 163, and while
+     the fleet cannot be read. The columns are `String DEFAULT ''`, and a pair either
+     build writes without naming them confirms nothing: N-1's `allow` of the same two
+     definitions replaces a confirmation with a decision that both apply, as N's does,
+     and an `allow` of either build that resolves a conflict between rows under the
+     same two keys replaces it with an exception by key. After a rollback a confirmed
+     disagreement reads `suspected`, and N-1 treats its row as a pair without hashes
+     until `conflicts.allowlist_remove` withdraws it; the stored confirmations apply
+     again once N serves, and nothing is turned off first.
+     `tests/unit/test_definition_confirm.py` checks the gate, the constant against the
+     migration's file name and the read a build one release behind makes; the
+     mixed-version gate does not check this rule.
+145. **A bounded correction** (`memory.amend`, and the `amend:` prefix on a
      correction's `source_trace`; no migration): N-1 answers the operation with 404,
      serves only heads and never reads the prefix. A correction and the copy of the
      head above it are ordinary version rows, so N-1 reads, revises, deletes and
@@ -2674,7 +2697,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   and a base build that does not read the two fields names them in `ignored_args`;
 - `memory.amend` on this build writes a correction and the head's copy two stamps
   above it; a base build that has no such op answers 404 and serves the amended key's
-  current text (rule 144);
+  current text (rule 145);
 - while a base build without the migration serves, this build refuses
   `knowledge.schema_checks.set`, `knowledge.schema_checks.run`, and
   `knowledge.query_history.add` with `query_log` false, with a 503 and a 30-second

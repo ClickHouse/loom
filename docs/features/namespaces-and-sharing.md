@@ -758,7 +758,8 @@ definitions hold while their texts differ, as
 derives them, and in its order. A dispute is listed in every state except the two that
 record that its definitions both stand: `alternatives` (each declares another team or
 product) and `allowed` (an admin recorded that both apply). A `suspected` dispute is
-listed, and so is one in a state a later server answers.
+listed, as is a `confirmed` one (an admin recorded that its definitions disagree) and
+one in a state a later server answers.
 
 Each one is an entry: `target_kind` is `definition`, `target_key` the dispute's first
 name (folded, and what `memory.definitions.disputes` takes as `term`), `state` the

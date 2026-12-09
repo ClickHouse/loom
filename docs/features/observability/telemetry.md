@@ -449,20 +449,23 @@ first exchange, up to `--max-agents` ([bots and CI](../../operations/sso.md#bots
 ### Session protection
 
 A request to an op that reads session content, sent without the session-protection
-declaration, waits for one proof against ClickHouse before it is admitted, and
-requests that wait at the same time share that proof
-([the session rule](../../architecture/document-sources.md#the-session-rule)). With
+declaration, takes its process's kept `enabled` answer when the proof that decided it was
+started for a request less than 5 seconds earlier ([the session
+rule](../../architecture/document-sources.md#the-session-rule)); otherwise it waits for a
+proof, which requests that wait at the same time share. With
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request waits for no proof and
-records nothing. A process with it on runs `ensure` at startup, on its heartbeat and for
-the requests to such an op, declared or not, which share it the same way.
+records nothing. A process with it on runs `ensure` at startup and on its heartbeat. A
+request to such an op, declared or not, takes the kept `ensure` answer on the same terms;
+otherwise it runs `ensure`.
 
-| Metric                                  | Type      | Meaning                                                                                                   |
-| --------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------- |
-| `loom.knowledge.session_proof.duration` | histogram | seconds one proof spent in each stage it reached, by `stage`, `outcome` and `proof`; one sample per stage |
-| `loom.knowledge.session_proof.members`  | histogram | requests one proof answered, by `outcome` and `proof`; one sample per proof                               |
+| Metric                                  | Type      | Meaning                                                                                                              |
+| --------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------- |
+| `loom.knowledge.session_proof.duration` | histogram | seconds one proof spent in each stage it reached, by `stage`, `outcome` and `proof`; one sample per stage            |
+| `loom.knowledge.session_proof.members`  | histogram | requests the proof was started for that still waited when it decided, by `outcome` and `proof`; one sample per proof |
+| `loom.knowledge.session_proof.kept`     | counter   | requests that took the kept answer, by `outcome` (that answer) and `proof`                                           |
 
 - `stage`: `gate_wait` (the wait for one of the process's four proof slots, which only
-  proofs hold), `channel_open` (taking the coordination session's connection: a kept
+  proofs hold), `channel_open` (taking the coordination session's connection: an idle
   one, or a new one, on which the driver sends its start-up statements and the proof
   none) and `statements` (everything after, from the statement that creates the session
   to a refused proof's cleanup of its own key).
@@ -471,15 +474,17 @@ the requests to such an op, declared or not, which share it the same way.
   deadline or met a store too busy to run a statement) and `unavailable` (every other
   refusal). A request answered `unreadable` or `unavailable` waits for one more proof
   while it has time left, and answers 503 or 409 by the last proof it waited for. A
-  cancelled proof reached no decision and records nothing.
+  cancelled proof reached no decision and records nothing. `kept` counts only `absent`
+  and `set`: a refusal is never kept.
 - `proof`: `enabled` (the check requests wait for) or `ensure` (a process writing the
   latch and confirming it, which enters two sessions and adds them up).
 
-`members` counts the requests still waiting when the proof decided. A request that
-stopped waiting first, at its own 5-second deadline or because its client disconnected,
-is not counted, so a proof that outlived every request records 0. The proofs a process
-runs are the count of this histogram; its sum over that count is the requests a proof
-serves.
+`members` counts the requests the proof was started for that still waited when it
+decided. A request that stopped waiting first, at its own 5-second deadline or because
+its client disconnected, is not counted, so a proof that outlived every request records
+a 0. The proofs a process runs are the count of this histogram. A request that takes the
+kept answer is in no sample, so a drop in `members` is not a drop in traffic. Those
+requests are counted by `loom.knowledge.session_proof.kept`.
 
 The 5-second deadline bounds a proof's `channel_open` and `statements`, the cleanup
 aside. The wait for a proof's first slot is outside it: a group of requests waits for a
