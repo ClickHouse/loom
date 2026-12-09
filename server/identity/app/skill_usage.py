@@ -183,11 +183,12 @@ async def _fork_codes(org: str, namespace: str, reported: Mapping[str, SkillStat
     for name, original in compared.items():
         served = serves.get((original["namespace"], original["name"]))
         state = reported[name]
-        codes[name] = usage.fork_code(
+        if code := usage.fork_code(
             original["content_sha256"],
             state.revisions[_compared(state)].content_sha256,
             served.content_sha256 if served else "",
-        )
+        ):
+            codes[name] = code
     return _ForkCodes(codes, unreadable, len(forks) - unreadable - len(compared))
 
 
