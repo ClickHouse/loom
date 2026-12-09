@@ -604,7 +604,6 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     require_code_intel()
     _require_self_service()
     _require_platform_admin()
-    await _require_sandbox()
     _require_same_org(input.org)
     from server.code.domain.index.repos import repo_for_namespace
     from server.code.store.index import CodeRepo
@@ -613,6 +612,15 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     src: Any = repo_for_namespace(input.org, input.namespace)
     if src is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+    # Before the sandbox is asked for: with it or without, no branch of this entry is
+    # fetched here.
+    if code_repos.externally_indexed(src):
+        raise ValidationError(
+            f"{input.namespace} {code_repos.INDEXED_ELSEWHERE}: this deployment cannot "
+            "fetch a branch of it",
+            code="INDEXED_ELSEWHERE",
+        )
+    await _require_sandbox()
     # The branch inherits the entry's git proxy identity: as for naming one in an add.
     _require_git_proxy_admin(
         src.git_proxy_identity,

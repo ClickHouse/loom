@@ -325,6 +325,9 @@ class NamespaceGetOutput(BaseModel):
     # Rows older than this many days are deleted, except memory, document and chunk rows
     # under the Postgres authority; 0 inherits the global retention.
     retention_days: int | None = None
+    # Effective conversation TTL in days: namespace `retention_days` when non-zero,
+    # otherwise deployment `retention_conversations_days` (0 = forever).
+    effective_retention_conversations_days: int | None = None
     # Rows older than this many days move to the warm tier; 0 inherits the global tiering.
     warm_days: int | None = None
     # `private` (members only) or `public` (readable org-wide, listed by `namespace.browse`).
@@ -540,6 +543,11 @@ class _MineEntry(BaseModel):
     # role shown is the creator's. Restricted namespaces are never inherited
     # and never appear this way.
     inherited: bool = False
+    # True when the caller took the namespace up, so a session's context pack reads its
+    # guide and pinned memories; False when the caller reaches it and did not. None where
+    # nothing is judged: the kind is not `memory`, the status is not `active`, or the
+    # take-up state could not be read.
+    in_sessions: bool | None = None
 
 
 class NamespaceListMineOutput(BaseModel):

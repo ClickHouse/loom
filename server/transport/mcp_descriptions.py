@@ -418,12 +418,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "default answer to 'what are my workspaces' / 'where can I save "
         "this'. Each row has an `is_new` flag — true when someone "
         "granted access and the caller hasn't visited yet; surface "
-        "those as newly shared."
+        "those as newly shared. `in_sessions` says whether the caller "
+        "took the namespace up, which is when its guide and pinned "
+        "memories reach the caller's sessions."
     ),
     "namespace.mark_seen": (
-        "Record a visit to a namespace, clearing its new mark. Call "
-        "after surfacing rows from namespace.list_mine that had "
-        "is_new=true, so the badge clears on the next list."
+        "Record a visit to a namespace, clearing its new mark. The "
+        "visit takes the namespace up: its guide and pinned memories "
+        "then reach the caller's sessions. Call after surfacing rows "
+        "from namespace.list_mine that had is_new=true, so the badge "
+        "clears on the next list."
     ),
     "namespace.taxonomy": (
         "Inspect the live vocabulary of a namespace — top tags, top "

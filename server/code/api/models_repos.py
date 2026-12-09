@@ -109,6 +109,9 @@ class CodeRepoSummary(ProjectedRow):
     source: str = "config"
     stage: str = ""
     stage_detail: str = ""
+    # Who builds the index: `local` (this deployment) or `external` (another Loom instance
+    # ships it; this deployment keeps no mirror of the repository).
+    indexer: str = "local"
     # The same coverage triple as code.index_status.
     chunks_total: int = 0
     chunks_embedded: int = 0

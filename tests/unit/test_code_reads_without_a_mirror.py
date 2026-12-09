@@ -142,12 +142,12 @@ async def test_a_merged_prs_brief_is_built_from_the_ledger_alone_and_says_why(
 
     monkeypatch.setattr(rbb, "build_brief", build_brief)
     repo = Repo()
-    payload, source = await h._build_on_miss(  # type: ignore[arg-type]
+    brief = await h._build_on_miss(  # type: ignore[arg-type]
         repo, ORG, NS, pr_number=7, merge_sha="", store=True
     )
     [inp] = built
-    assert source == "built" and payload is not None
-    assert payload["stored"] is False and repo.inserted == []
+    assert brief.source == "built" and brief.payload is not None
+    assert brief.payload["stored"] is False and repo.inserted == []
     assert (inp.changed_paths, inp.diff, inp.parent_sha) == (["src/a.cpp"], "", "")
     assert inp.drift_failed == f"git_diff:{gap.split(':', 1)[0]}"
     assert degradations.current() == [

@@ -143,6 +143,9 @@ class CodeIndexStatusOutput(BaseModel):
     namespace: str
     provider: str = ""
     profile: str = "generic"
+    # Who builds the index: `local` (this deployment) or `external` (another Loom instance
+    # ships it; this deployment keeps no mirror of the repository).
+    indexer: str = "local"
     # Compiler tiers inferred from the indexed tree, even before a compiler
     # worker has produced its first watermark.
     compiler_candidates: list[str] = Field(default_factory=list)

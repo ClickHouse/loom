@@ -1337,10 +1337,21 @@ async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     namespaces, the `delete` rows and last deciding acts a pack's listing folds, one
     skill's acts, and the text of one revision; and what `skill.delete` issues: the
     check for its unfinished removal and the removal of one revision's rows and of a
-    whole skill's; and the acts of one namespace's skills that `skill.usage` folds."""
+    whole skill's; and what `skill.usage` reads: the acts of one namespace's skills,
+    the `origin` of the rows that decide its forks' lineage, and the `delete` rows and
+    last deciding acts of the forks' originals, by namespace and name."""
     from server.identity.store import skills as skills_repo
 
     await skills_repo.usage_acts(ORG, NS, ch=ch)
+    await skills_repo.origins(ORG, NS, [("deploy-notes", 1), ("runbook", 3)], ch=ch)
+    await skills_repo.last_acts_but(
+        ORG,
+        [NS, "n2"],
+        ("save", "reject", "delete"),
+        every=("delete",),
+        names=["deploy-notes", "runbook"],
+        ch=ch,
+    )
     await skills_repo.namespace_acts(ORG, [NS, "n2"], ch=ch)
     await skills_repo.last_acts_but(
         ORG, [NS, "n2"], ("save", "reject", "delete"), every=("delete",), ch=ch
@@ -1578,9 +1589,10 @@ async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `server.memory.store.copy_rules`: a rule by its id, the live count the
-    cap reads and the list; then an evaluation's three reads, the source memories a rule
-    selects (one condition, then all eight, then under a narrowed scope), the
-    destination's rows at their keys and the copies the rule's runs proposed."""
+    cap reads and the list; the schedule worker's read of the rules that are due; then an
+    evaluation's three reads, the source memories a rule selects (one condition, then all
+    eight, then under a narrowed scope), the destination's rows at their keys and the
+    copies the rule's runs proposed."""
     from server.memory.domain.copy_rules import CopyRuleConditions
     from server.memory.store import copy_rules as store
     from server.memory.store.reads import rows_at_keys
@@ -1588,6 +1600,7 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.find(ORG, NS, "runbooks", ch=ch)
     await store.live_count(ORG, NS, ch=ch)
     await store.list_live(ORG, NS, 100, ch=ch)
+    await store.due(_DT, 51, ch=ch)
     every = {
         "memory_type": "semantic",
         "key_prefix": "runbook/",
