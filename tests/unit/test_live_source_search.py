@@ -104,7 +104,7 @@ def native(monkeypatch, request):
 
     async def ensure(*, ch=None, recent=False):
         private("latch")
-        # The request gate takes a kept answer, never a write of its own.
+        # The request gate accepts a recent answer and passes no client.
         assert ch is None and recent
 
     class Authority:
