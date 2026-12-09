@@ -147,7 +147,8 @@ const field = (n: number, label: string) => within(row(n)).getByLabelText(label)
 /** Open the dialog from the panel's control and wait for its form or its empty state. */
 async function open(user: User, control: string) {
   await user.click(button(control));
-  const dialog = await screen.findByRole("dialog");
+  // The dialog's module loads on the first open: past the default bound on a loaded runner.
+  const dialog = await screen.findByRole("dialog", undefined, { timeout: 5_000 });
   await waitFor(() => expect(within(dialog).queryByText("Loading sources")).toBeNull());
   return dialog;
 }
@@ -204,6 +205,11 @@ describe("the schema check controls and dialog", () => {
     // The new row copies the last row's database and table.
     expect(typed(2)).toEqual(["sales", "orders", "", ""]);
     await user.type(field(2, "Column"), "placed_at");
+    // The hint under the rows is what each Type field is described by.
+    for (const n of [1, 2])
+      expect(field(n, "Type")).toHaveAccessibleDescription(
+        expect.stringContaining("Leave the type empty to check only that the column exists."),
+      );
     expect(await axeViolations(container.ownerDocument.body)).toEqual([]);
     attached = item("never_run");
     saves = [{ changed: true, item: attached }];
@@ -225,6 +231,8 @@ describe("the schema check controls and dialog", () => {
     // The panel read the check again.
     expect(await screen.findByRole("button", { name: "Change check" })).toBeVisible();
     expect(bodies(GET)).toHaveLength(2);
+    // The read replaced the button the dialog returned focus to: the section keeps the focus.
+    await waitFor(() => expect(button("Run check")).toHaveFocus());
     // Typed fields, two selects and an axe pass: past the default bound on a loaded runner.
   }, 15_000);
 
@@ -309,6 +317,31 @@ describe("the schema check controls and dialog", () => {
     expect(typed(1)).toEqual(["sales", "orders", "amount", "Float"]);
   });
 
+  // Fails when a refusal of the request's shape, which carries its field apart from its
+  // message, shows the message alone.
+  it("a 422 of the request's shape says the field the server names", async () => {
+    const user = userEvent.setup();
+    attached = item("never_run");
+    await show();
+    await open(user, "Change check");
+    const shape = (errors: unknown[]) => refusal(422, "VALIDATION_FAILED", "Input validation failed", { errors });
+    saves = [shape([{ type: "too_long", loc: ["objects"], msg: "List should have at most 200 items" }])];
+    await user.click(button("Save changes"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("objects: List should have at most 200 items.");
+    expect(field(1, "Database")).not.toHaveAttribute("aria-invalid");
+    expect(typed(2)).toEqual(["sales", "orders", "placed_at", ""]);
+
+    // One that names a row lands beside it.
+    saves = [shape([{ type: "string_type", loc: ["objects", 1, "type"], msg: "Input should be a valid string" }])];
+    await user.click(button("Save changes"));
+    await waitFor(() =>
+      expect(field(2, "Database")).toHaveAccessibleDescription(
+        expect.stringContaining("objects.1.type: Input should be a valid string."),
+      ),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   // Fails when a control is hidden from a role that cannot use it, or acts for that role.
   it("a caller who is not an admin sees the controls unavailable with the admin role named", async () => {
     const user = userEvent.setup();
@@ -355,6 +388,8 @@ describe("the schema check controls and dialog", () => {
     expect(await screen.findByText("No schema check is attached.")).toBeVisible();
     expect(bodies(SET)).toEqual([{ ...ADDRESS, objects: [] }]);
     expect(toast).toHaveBeenCalledWith("Check detached", "ok");
+    // Detach went with the check: the control the section has now takes the focus.
+    await waitFor(() => expect(button("Attach check")).toHaveFocus());
   });
 
   // Fails when a refused detach reads as done.
@@ -387,6 +422,16 @@ describe("the schema check controls and dialog", () => {
     expect(within(dialog).queryByRole("group")).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Attach check" })).toBeNull();
     expect(bodies(SOURCES)).toEqual([{ ...PLACE, limit: 1000 }]);
+
+    // A plain click opens the Library in place, without a document load.
+    const real = useStore.getState().navigate;
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const followed = fireEvent.click(within(dialog).getByRole("link", { name: "Open the Library" }));
+    useStore.setState({ navigate: real });
+    expect(followed).toBe(false);
+    expect(navigate).toHaveBeenCalledWith("knowledge", { query: {}, namespace: "team" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   // Fails when a source that drafts nothing looks like one that does.
@@ -436,6 +481,8 @@ describe("the schema check controls and dialog", () => {
     // The panel read the check again: its state is never run.
     await waitFor(() => expect(screen.queryByRole("button", { name: /^Keep these objects/ })).toBeNull());
     expect(bodies(GET)).toHaveLength(2);
+    // Keep went with the state it was offered in: a control of the section takes the focus.
+    await waitFor(() => expect(button("Run check")).toHaveFocus());
   });
 
   // Fails when a refused Keep reads as done or hides why.
@@ -454,7 +501,8 @@ describe("the schema check controls and dialog", () => {
     expect(bodies(GET)).toHaveLength(1);
   });
 
-  // Fails when two presses on Keep send two writes, or Detach is sent over a Keep that is out.
+  // Fails when two presses on Keep send two writes, or Detach or the dialog's save can be
+  // sent over a Keep that is out.
   it("one write of the check is out at a time", async () => {
     const user = userEvent.setup();
     attached = item("out_of_date", { of_current_content: false });
@@ -470,8 +518,14 @@ describe("the schema check controls and dialog", () => {
     expect(bodies(SET)).toHaveLength(1);
     await user.click(button("Detach"));
     expect(confirmAction).not.toHaveBeenCalled();
+    expect(button("Change check")).toHaveAttribute("aria-busy", "true");
+    await user.click(button("Change check"));
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(bodies(SET)).toHaveLength(1);
 
+    // Focus a person moved out of the section while the write was out is not taken back.
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    elsewhere.focus();
     attached = item("never_run");
     await act(async () => {
       answer({ changed: true, item: attached });
@@ -479,6 +533,9 @@ describe("the schema check controls and dialog", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Check attached to the current content", "ok"));
     // Detach is taken again once the write answered.
     await waitFor(() => expect(bodies(GET)).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Keep these objects/ })).toBeNull());
+    expect(elsewhere).toHaveFocus();
+    elsewhere.remove();
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     await user.click(button("Detach"));
     expect(confirmAction).toHaveBeenCalledTimes(1);
@@ -584,6 +641,26 @@ describe("the schema check controls and dialog", () => {
     expect(toast).not.toHaveBeenCalled();
   }, 15_000);
 
+  // Fails when a save refused after its dialog was closed is dropped without a word.
+  it("a save refused after the dialog was closed says so", async () => {
+    const user = userEvent.setup();
+    attached = item("passed");
+    await show();
+    await open(user, "Change check");
+    let refuse: (e: Error) => void = () => undefined;
+    saves = [() => new Promise((_, reject) => (refuse = reject))];
+    await user.click(button("Save changes"));
+    await user.click(button("Cancel"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const refused = refusal(503, "BACKEND_UNAVAILABLE", "the store is busy; retry", { retry_after_s: 2 });
+    await act(async () => {
+      refuse(refused);
+    });
+    expect(toastError).toHaveBeenCalledWith("Couldn't change the check", refused);
+    expect(toast).not.toHaveBeenCalled();
+    expect(bodies(GET)).toHaveLength(1);
+  });
+
   // Fails when a target that takes no check, or a server without the op, shows a raw 404.
   it("a 404 says why the item takes no check", async () => {
     const user = userEvent.setup();
@@ -617,11 +694,13 @@ describe("the schema check controls and dialog", () => {
 
 describe("rowOfRefusal", () => {
   // Fails when the row of a refusal is read off by one, or a refusal of no row is given one.
-  it("reads the row the server names, in both forms, and none otherwise", () => {
+  it("reads the row the server names, and none otherwise", () => {
     expect(rowOfRefusal("objects[1].column: sales.orders.amount is declared twice")).toBe(1);
     expect(rowOfRefusal("objects[0].table: a name is a letter or an underscore")).toBe(0);
-    expect(rowOfRefusal("objects.12.type: Input should be a valid string [string_type]")).toBe(12);
-    expect(rowOfRefusal("objects: List should have at most 200 items")).toBeNull();
+    expect(rowOfRefusal("objects[12].type: at most 200 characters")).toBe(12);
+    // A request-validation refusal names its row apart from its message.
+    expect(rowOfRefusal("objects.12.type: Input should be a valid string")).toBeNull();
+    expect(rowOfRefusal("Input validation failed")).toBeNull();
     expect(rowOfRefusal("source: old is not a registered source of team")).toBeNull();
     expect(rowOfRefusal("the objects[1] of another")).toBeNull();
   });

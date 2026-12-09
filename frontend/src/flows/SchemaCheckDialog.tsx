@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type MouseEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -7,16 +7,19 @@ import type { Identity } from "../api";
 import { listQueryHistory, type QueryHistorySource } from "../api/queryHistory";
 import { setSchemaCheck, type SchemaCheckItem } from "../api/schemaChecks";
 import type { ItemTarget } from "../api/stewardship";
-import { toast } from "../components/Toast";
+import { IconButton } from "../components/IconButton";
+import { toast, toastError } from "../components/Toast";
 import { Alert, Loading, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { ApiError } from "../lib/errors";
-import { errorLine } from "../lib/errorWords";
+import { asSentence, errorLine } from "../lib/errorWords";
+import { isModifiedClick } from "../lib/graphLink";
+import { isRecord } from "../lib/guards";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isOpAbsent } from "../lib/opAbsent";
 import { ABSENT, CONTENT_CHANGED, rowOfRefusal } from "../lib/schemaChecks";
-import { navigationHref } from "../lib/state";
+import { navigationHref, useStore } from "../lib/state";
 
 interface Row {
   /** Stable across edits: a row keeps its fields when another is removed. */
@@ -164,7 +167,11 @@ export function SchemaCheckDialog({
       // Closed while the call was out: the panel has read again, and nothing is left to close.
       if (mounted.current) onClose();
     } catch (e) {
-      if (!mounted.current) return;
+      // Closed while the call was out: the form that would show the refusal is gone.
+      if (!mounted.current) {
+        toastError(item ? "Couldn't change the check" : "Couldn't attach the check", e);
+        return;
+      }
       setRefusal(refused(e, target.kind, sent));
     } finally {
       sending.current = false;
@@ -203,7 +210,17 @@ export function SchemaCheckDialog({
         <>
           <p className="m-0 text-sm text-text-muted">
             No source is registered for this namespace. Register one under Query history in the Library.{" "}
-            <Link href={navigationHref("knowledge", {}, place.namespace)} size="sm">
+            <Link
+              href={navigationHref("knowledge", {}, place.namespace)}
+              size="sm"
+              // A plain click opens the Library here; a modified one is the browser's.
+              onClick={(e: MouseEvent) => {
+                if (isModifiedClick(e)) return;
+                e.preventDefault();
+                onClose();
+                useStore.getState().navigate("knowledge", { query: {}, namespace: place.namespace });
+              }}
+            >
               Open the Library
             </Link>
           </p>
@@ -297,12 +314,11 @@ export function SchemaCheckDialog({
                     onChange={(v) => edit(r.id, { type: v })}
                     placeholder="Any type"
                     className="font-mono"
+                    aria-describedby={`${id}type-hint`}
                   />
-                  <Button
-                    type="empty"
-                    htmlType="button"
-                    iconLeft="trash"
-                    aria-label={`Remove row ${i + 1}`}
+                  <IconButton
+                    icon="trash"
+                    label={`Remove row ${i + 1}`}
                     className="sm:mt-6"
                     onClick={() => {
                       setRows((rs) => rs.filter((x) => x.id !== r.id));
@@ -312,7 +328,7 @@ export function SchemaCheckDialog({
                 </fieldset>
               );
             })}
-            <p className="m-0 text-xs text-text-muted">
+            <p id={`${id}type-hint`} className="m-0 text-xs text-text-muted">
               Leave the type empty to check only that the column exists. Give a type family (String, UInt, Int, Float,
               DateTime, UUID, JSON, Array(X)) or an exact type.
             </p>
@@ -343,6 +359,21 @@ function refused(e: unknown, kind: ItemTarget["kind"], sent: Row[]): Refusal {
   if (e instanceof ApiError && e.status === 404 && e.code === "RESOURCE_NOT_FOUND")
     return { rowId: null, text: NOT_LIVE[kind], state: "danger" };
   if (isOpAbsent(e)) return { rowId: null, text: ABSENT, state: "danger" };
-  const row = e instanceof ApiError && e.status === 422 ? rowOfRefusal(e.serverMessage) : null;
-  return { rowId: row === null ? null : (sent[row]?.id ?? null), text: errorLine(e), state: "danger" };
+  const beside = (row: number | null, text: string): Refusal => ({
+    rowId: row === null ? null : (sent[row]?.id ?? null),
+    text,
+    state: "danger",
+  });
+  if (!(e instanceof ApiError) || e.status !== 422) return beside(null, errorLine(e));
+  // A refusal of the request's shape carries its field apart from its message, as a path:
+  // `["objects", 1, "type"]` is a row's, `["objects"]` the list's.
+  const first: unknown = Array.isArray(e.detail.errors) ? e.detail.errors[0] : null;
+  if (isRecord(first) && Array.isArray(first.loc)) {
+    const [field, row] = first.loc;
+    return beside(
+      field === "objects" && typeof row === "number" ? row : null,
+      asSentence(`${first.loc.join(".")}: ${String(first.msg)}`),
+    );
+  }
+  return beside(rowOfRefusal(e.serverMessage), errorLine(e));
 }

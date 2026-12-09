@@ -135,9 +135,10 @@ reason, or the drawer moves to another memory. See
 
 The drawer of a memory the whole namespace shares has **Schema check** under its other
 sections, with the state, the findings, **Run check**, **History** and the admin's
-controls that a document's preview shows in the Library. It reads when it is opened, so opening a memory reads no
-check, and one user's or one session's memory and a sensitive memory have no such
-section. See [schema checks](../architecture/schema-checks.md#in-the-dashboard).
+controls that a document's preview shows in the Library. It reads when it is opened, so
+opening a memory reads no check, and one user's or one session's memory and a sensitive
+memory have no such section. See
+[schema checks](../architecture/schema-checks.md#in-the-dashboard).
 
 In the Library, the list is sorted by **Latest upload** (newest write first) or **Newest
 at the source** (newest first by the date of each document at its source, or its write

@@ -87,10 +87,10 @@ export const CONTENT_CHANGED = `${NOT_SAVED} Close this dialog, reload the item 
 export const KEEP_REFUSED = `${NOT_SAVED} Reload the item and attach the check to what it says now.`;
 
 /** The zero-based row a refused save names, or null when it names none. The server words a
- *  row's refusal `objects[1].column: …`; a request-validation error names it `objects.1.column`. */
+ *  row's refusal `objects[1].column: …`. */
 export function rowOfRefusal(message: string): number | null {
-  const named = /^objects(?:\[(\d+)\]|\.(\d+))/.exec(message);
-  return named ? Number(named[1] ?? named[2]) : null;
+  const named = /^objects\[(\d+)\]/.exec(message);
+  return named ? Number(named[1]) : null;
 }
 
 /** What Detach asks before it sends, in every place that offers it. */

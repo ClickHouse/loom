@@ -3,8 +3,8 @@
 A schema check records which databases, tables, columns and types of a registered
 ClickHouse source a shared memory or a document depends on. A namespace admin writes the
 list; no model reads or extends it. A run compares the list with the source and stores
-what it saw. The group has four experimental operations; the dashboard calls `get` and
-`run` ([in the dashboard](#in-the-dashboard)):
+what it saw. The group has four experimental operations; the dashboard calls `set`,
+`get` and `run` ([in the dashboard](#in-the-dashboard)):
 
 | Operation                      | Role   | What it does                                                    |
 | ------------------------------ | ------ | --------------------------------------------------------------- |
