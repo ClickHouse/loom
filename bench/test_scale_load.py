@@ -356,13 +356,20 @@ def test_parts_refuses_a_pace_or_size_of_zero(
         with pytest.raises(SystemExit):
             scale_load.main(["parts", "--publishers", "2", "--out", "p.json", flag, value])
         assert f"{value} is out of range" in capsys.readouterr().err
-    # a value that is not a number is named by the type it should have been
-    with pytest.raises(SystemExit):
-        scale_load.main(["parts", "--publishers", "1.5", "--out", "p.json"])
-    assert "invalid int value: '1.5'" in capsys.readouterr().err
-    with pytest.raises(SystemExit):
-        scale_load.main(["fleet", "--base-url", "http://a", "--namespaces", "1.5"])
-    assert "invalid int value: '1.5'" in capsys.readouterr().err
+
+
+def test_a_non_integer_count_is_named_by_its_type(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(scale_load, "publish_parts", lambda a: pytest.fail("ran"))
+    monkeypatch.setattr(scale_load, "fleet", lambda a: pytest.fail("ran"))
+    for argv in (
+        ["parts", "--publishers", "1.5", "--out", "p.json"],
+        ["fleet", "--base-url", "http://a", "--namespaces", "1.5"],
+    ):
+        with pytest.raises(SystemExit):
+            scale_load.main(argv)
+        assert "invalid int value: '1.5'" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["fleet", "parts"])
@@ -466,14 +473,14 @@ def test_the_backlog_peak_and_merges_count_the_runs_start() -> None:
 
 class _Stores:
     """The ClickHouse `fleet` and `parts` read and write, recording what they send in order:
-    the org's keys (none, then `keys_after`), parts (3 active, then 7), merges, limits,
-    part_log and the client's close."""
+    the org's keys (none, then 5), parts (3 active, then 7), limits, part_log and the
+    client's close; it answers no merge running."""
 
     closed = False
 
-    def __init__(self, events: list[Any], keys_after: int = 5) -> None:
+    def __init__(self, events: list[Any]) -> None:
         self.events = events
-        self.published = iter([0, keys_after])
+        self.published = iter([0, 5])
         self.active = iter([3, 7])
 
     def close(self) -> None:
