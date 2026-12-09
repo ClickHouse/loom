@@ -91,7 +91,7 @@ from server.memory.store.pg_memory import (
     AdmissionMoved,
     HeadMoved,
     PeerErased,
-    heads_unchanged,
+    write_recheck,
 )
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -744,10 +744,10 @@ async def _commit_batch(
     state: _BulkWriteState, retire: dict[str, tuple[Any, int]]
 ) -> pg_memory.Committed:
     """The batch's commit to the Postgres authority: its verdicts' generations and every
-    key's protection as the batch read it are checked again inside (AdmissionMoved,
-    HeadMoved); a row owes ClickHouse its search document only when the batch built one at
-    its own version (an earlier row of a key written twice owes none unless it was
-    embedded too).
+    key's head as the batch read it are checked again inside (AdmissionMoved, HeadMoved,
+    `_batch_recheck`); a row owes ClickHouse its search document only when the batch
+    built one at its own version (an earlier row of a key written twice owes none unless
+    it was embedded too).
 
     `retire`: keys whose replaced vectors the locked head cannot show (a winner left
     without its type's vector, a key the batch embedded earlier, a failed lookup); they
@@ -758,7 +758,6 @@ async def _commit_batch(
     # The publication clears a revision's search document only for the version it was
     # built from, so only that version owes one.
     embedded = {(identity_key(r), int(r["version"])) for r in state.embedding_rows}
-    read = {identity_key(r): state.existing_rows.get(r["memory_key"]) for r in state.memory_rows}
     targets = [
         pg_memory.MEMORY_ROW
         | pg_memory.AUDIT_ROW
@@ -766,7 +765,7 @@ async def _commit_batch(
         | (pg_memory.OLD_VECTORS if _owes_retirement(r, retire) else 0)
         for r in state.memory_rows
     ]
-    recheck = _fresh_append_head if state.strict_append else heads_unchanged(read)
+    recheck = _fresh_append_head if state.strict_append else _batch_recheck(state)
     entries = await _reach_of(state)
     if not entries:
         # No verdict to keep: only the heads and the policy the guards ran under, so a
@@ -1364,6 +1363,23 @@ async def _bulk_follow_row_supersessions(
 def _require_append_authority() -> None:
     if not pg.enabled():
         raise ValidationError("memory.append_batch requires the Postgres memory authority")
+
+
+def _batch_recheck(state: _BulkWriteState) -> Callable[[Any, dict[str, Any] | None], None]:
+    """Each key's head at commit against the head the batch read, a deleted head included,
+    each row held as memory.set holds it (`pg_memory.write_recheck`). A key the batch
+    writes twice is held by both rows."""
+    held: dict[Any, list[Callable[[dict[str, Any] | None], None]]] = {}
+    for row in state.memory_rows:
+        memory_key = str(row["memory_key"])
+        read = state.existing_rows.get(memory_key) or state.deleted_heads.get(memory_key)
+        held.setdefault(identity_key(row), []).append(write_recheck(read, row))
+
+    def recheck(key: Any, head: dict[str, Any] | None) -> None:
+        for check in held[key]:
+            check(head)
+
+    return recheck
 
 
 def _fresh_append_head(_key: Any, head: dict[str, Any] | None) -> None:

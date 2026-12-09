@@ -98,20 +98,29 @@ async def wait_searchable(
     *,
     deadline: float | None = None,
     owed: int = pg_memory.SEARCHED,
+    key: KeyInNamespace | None = None,
+    but_version: int | None = None,
 ) -> None:
-    """Return once every revision at or below `through` has the `owed` targets (by default
-    both search tables) in ClickHouse; ProjectionBehindError after
-    LOOM_PG_PROJECTION_WAIT_MS, or at `deadline` (monotonic) when the caller shares one
-    budget over several. A writer's lease is LOOM_PG_REQUEST_LEASE_SECONDS: past it,
-    what a writer that stopped left unpublished is published here."""
+    """Return once every revision at or below `through` (of `key` alone when given, other
+    than its revisions at `but_version`) has the `owed` targets (by default both search
+    tables) in ClickHouse; ProjectionBehindError after LOOM_PG_PROJECTION_WAIT_MS, or at
+    `deadline` (monotonic) when the caller shares one budget over several. A writer's lease
+    is LOOM_PG_REQUEST_LEASE_SECONDS: past it, what a writer that stopped left unpublished
+    is published here."""
     from server.memory.app.pg_delivery import deliver_namespace
 
     if deadline is None:
         deadline = time.monotonic() + settings.pg_projection_wait_ms / 1000
     pause = 0.005
-    while await pg_memory.search_backlog(org, namespace, through, owed):
-        await deliver_namespace(org, namespace)
-        if not await pg_memory.search_backlog(org, namespace, through, owed):
+
+    async def behind() -> bool:
+        return await pg_memory.search_backlog(
+            org, namespace, through, owed, key, but_version=but_version
+        )
+
+    while await behind():
+        await deliver_namespace(org, namespace, key)
+        if not await behind():
             return
         if time.monotonic() >= deadline:
             raise ProjectionBehindError(
@@ -119,6 +128,20 @@ async def wait_searchable(
             )
         await asyncio.sleep(pause)
         pause = min(pause * 2, 0.05)
+
+
+async def wait_key_published(
+    org: str, namespace: str, key: KeyInNamespace, *, but_version: int | None = None
+) -> None:
+    """Return once ClickHouse holds the memory row of every revision of `key` committed
+    so far, other keys' revisions and its revisions at `but_version` aside
+    (`wait_searchable`)."""
+    owed = pg_memory.MEMORY_ROW
+    behind = await pg_memory.unsearchable_through(org, [namespace], owed)
+    if namespace in behind:
+        await wait_searchable(
+            org, namespace, behind[namespace], owed=owed, key=key, but_version=but_version
+        )
 
 
 async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:

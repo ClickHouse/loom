@@ -1181,7 +1181,7 @@ async def test_an_admission_waits_for_its_backlog_at_most_the_projection_wait(
     from server.memory.app import pg_delivery
     from server.settings import settings
 
-    async def _backlog(*_: object) -> int:
+    async def _backlog(*_: object, **__: object) -> int:
         return 1
 
     async def _deliver(*_: object) -> int:
@@ -1192,6 +1192,94 @@ async def test_an_admission_waits_for_its_backlog_at_most_the_projection_wait(
     monkeypatch.setattr(settings, "pg_projection_wait_ms", 20)
     with pytest.raises(pg_admission.ProjectionBehindError):
         await pg_admission.wait_searchable("o", "n", 3)
+
+
+@pytest.mark.asyncio
+async def test_a_backlog_read_for_one_key_binds_that_keys_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key's backlog read binds the key in its own order and matches each identity
+    column against that column's parameter."""
+    seen: list[Any] = []
+
+    async def fetchval(sql: str, *args: Any) -> bool:
+        seen.append((sql, args))
+        return True
+
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    key = ("the-agent", "the-user", "the-session", "the-key")
+    assert await pg_memory.search_backlog("o", "n", 7, pg_memory.MEMORY_ROW, key)
+    [(sql, args)] = seen
+    assert args == ("o", "n", 7, pg_memory.MEMORY_ROW, *key)
+    assert f"{pg_memory._meta('agent', 'r')} = $5" in sql
+    assert "r.user_id = $6" in sql
+    assert f"{pg_memory._meta('session_id', 'r')} = $7" in sql
+    assert f"{pg_memory._meta('memory_key', 'r')} = $8" in sql
+
+
+@pytest.mark.asyncio
+async def test_a_backlog_read_for_one_key_can_leave_out_one_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The version left out binds after the key, and only revisions at other versions
+    count."""
+    seen: list[Any] = []
+
+    async def fetchval(sql: str, *args: Any) -> bool:
+        seen.append((sql, args))
+        return False
+
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    key = ("the-agent", "the-user", "the-session", "the-key")
+    assert not await pg_memory.search_backlog(
+        "o", "n", 7, pg_memory.MEMORY_ROW, key, but_version=42
+    )
+    [(sql, args)] = seen
+    assert args == ("o", "n", 7, pg_memory.MEMORY_ROW, *key, 42)
+    assert f"{pg_memory._meta('memory_key', 'r')} = $8 AND r.version <> $9)" in sql
+
+
+@pytest.mark.asyncio
+async def test_a_wait_for_one_key_helps_only_that_keys_deliveries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key's wait publishes lapsed deliveries of that key alone: the help claim binds
+    the key after the scope, so other keys' backlog cannot spend the wait."""
+    from server.memory.app import pg_delivery
+
+    key = ("the-agent", "the-user", "the-session", "the-key")
+    helped: list[object] = []
+    backlog = iter([True, False])
+
+    async def _backlog(*args: object, but_version: int | None) -> bool:
+        assert args[-1] == key
+        return next(backlog)
+
+    async def _deliver(org: str, namespace: str, of_key: object = None) -> int:
+        helped.append(of_key)
+        return 1
+
+    monkeypatch.setattr(pg_memory, "search_backlog", _backlog)
+    monkeypatch.setattr(pg_delivery, "deliver_namespace", _deliver)
+    await pg_admission.wait_searchable("o", "n", 3, owed=pg_memory.MEMORY_ROW, key=key)
+    assert helped == [key]
+
+    seen: list[Any] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        seen.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    assert await pg_memory.claim_due(4, scope=("o", "n"), key=key) == []
+    [(sql, args)] = seen
+    assert args[3:] == ("o", "n", *key)
+    assert f"{pg_memory._meta('agent', 'r')} = $6" in sql
+    assert "r.user_id = $7" in sql
+    assert f"{pg_memory._meta('session_id', 'r')} = $8" in sql
+    assert f"{pg_memory._meta('memory_key', 'r')} = $9" in sql
+    with pytest.raises(ValueError):
+        await pg_memory.claim_due(4, key=key)
 
 
 @pytest.mark.asyncio
@@ -1245,10 +1333,132 @@ def test_a_delete_committed_during_a_write_refuses_its_commit(deleted: dict[str,
     (HeadMoved), and the write starts over with a version drawn after it."""
     read = {"version": 7, "tombstoned_at": None, "pinned": False, "status": "active"}
     head = {**read, "version": 9, **deleted}
-    key = ("o", "n", "a", "-", "-", "k")
+    recheck = pg_memory.write_recheck(read, {"pinned": 0, "content_sha256": "b"})
     with pytest.raises(pg_memory.HeadMoved):
-        pg_memory.heads_unchanged({key: read})(key, head)
-    pg_memory.heads_unchanged({key: read})(key, {**read, "version": 9})  # a newer value
+        recheck(head)
+    recheck({**read, "version": 9})  # a newer value
+
+
+def _version_row(**over: Any) -> dict[str, Any]:
+    from server.memory.store.rows import build_memory_version_row
+
+    return build_memory_version_row(_memory_head(), **over)
+
+
+def test_a_tombstone_over_a_key_a_write_found_empty_sends_it_back() -> None:
+    """A write draws its version above the head it read, a tombstone included. A write and
+    a delete_version of it, both landed after that read, leave a newer tombstone that would
+    hide the write: a plain write and a compare-and-set start over, and only the tombstone
+    it read, or still no row, lets it commit. A conditional write that read no head is held
+    only to no live head."""
+    gone = datetime(2026, 1, 1)
+    deleted = _version_row(version=5, tombstoned_at=gone)
+    newer = _version_row(version=9, tombstoned_at=gone, source_trace="delete_version:8")
+    row = {"pinned": 0, "content_sha256": "b"}
+    for read in (None, _hydrate(deleted)):
+        for compare in (False, True):
+            with pytest.raises(pg_memory.HeadMoved):
+                pg_memory.write_recheck(read, row, compare=compare)(newer)
+            pg_memory.write_recheck(read, row, compare=compare)(None if read is None else deleted)
+    key = ("o", "n", "a", "u", "s", "k")
+    pg_memory.heads_unchanged({key: None})(key, newer)
+    with pytest.raises(pg_memory.HeadMoved):
+        pg_memory.heads_unchanged({key: None})(key, _version_row(version=9))
+    with pytest.raises(pg_memory.HeadMoved):
+        pg_memory.heads_unchanged({key: _hydrate(deleted)})(key, newer)
+
+
+def test_a_restatement_of_a_pinned_row_is_held_to_its_value_and_pin() -> None:
+    """A restatement writes the bytes it read and keeps the pin: another restatement since
+    lets it commit, while an update that kept the pin or an unpin sends it back."""
+    read = _version_row(version=7, pinned=1)
+    recheck = pg_memory.write_recheck(_hydrate(read), {**read, "version": 8})
+    recheck({**read, "version": 9, "reinforcement_count": 2})
+    for moved in ({"value": "Mondays only."}, {"pinned": 0}):
+        with pytest.raises(pg_memory.HeadMoved):
+            recheck({**read, "version": 9, **moved})
+
+
+@pytest.mark.asyncio
+async def test_a_set_holds_a_pin_exactly_a_pinned_restatement_to_its_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """memory.set's commit: a pin is held to the very head it read, a restatement of a
+    pinned row (which keeps the pin) only to its value and pin, and any write to the
+    tombstone it read."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import set_commit
+
+    admissions: list[Any] = []
+
+    async def commit(_rows: Any, *, admission: Any, **_kw: Any) -> None:
+        admissions.append(admission)
+
+    monkeypatch.setattr(set_commit.pg_publish, "commit", commit)
+
+    async def recheck(read: Any, *, pinned: bool) -> Any:
+        row = _version_row(version=8, pinned=int(pinned))
+        w = set_commit._SetWrite(
+            input=MemorySetInput(
+                org="o",
+                namespace="ns",
+                agent="claude-code",
+                memory_key="deploy_window",
+                value="Tue and Thu only; never Friday.",
+                pinned=pinned,
+            ),
+            version=8,
+            retyped_from="",
+            existing=None if read is None or read.tombstoned_at else read,
+            expires_at=None,
+            head=read,
+            memory_row=row,
+        )
+        await set_commit.commit_set_rows(w, [row], 0)
+        return lambda head: admissions[-1].recheck(identity_key(row), head)
+
+    plain = _version_row(version=7)
+    pins = await recheck(_hydrate(plain), pinned=True)
+    with pytest.raises(pg_memory.HeadMoved):  # same value, newer, unpinned
+        pins({**plain, "version": 9})
+    pinned = {**plain, "pinned": 1}
+    restates = await recheck(_hydrate(pinned), pinned=True)
+    restates({**pinned, "version": 9, "reinforcement_count": 2})
+    gone = _version_row(version=9, tombstoned_at=datetime(2026, 1, 1))
+    for read in (None, _hydrate(_version_row(version=5, tombstoned_at=datetime(2026, 1, 1)))):
+        with pytest.raises(pg_memory.HeadMoved):
+            (await recheck(read, pinned=False))(gone)
+
+
+def test_a_batch_holds_each_key_as_memory_set_does() -> None:
+    """memory.bulk_set rechecks a key it pins against the very head it read, a pinned row
+    it restates against that row's value and pin, and a key it found deleted against that
+    tombstone."""
+    from server.memory.app.bulk_rows import _BulkWriteState
+    from server.memory.app.bulk_set import _batch_recheck
+
+    def batch(read: dict[str, Any], row: dict[str, Any]) -> Any:
+        state = _BulkWriteState(memory_rows=[row])
+        if read.get("tombstoned_at") is None:
+            state.existing_rows = {"deploy_window": _hydrate(read)}
+        else:
+            state.deleted_heads = {"deploy_window": _hydrate(read)}
+        return lambda head: _batch_recheck(state)(identity_key(row), head)
+
+    plain = _version_row(version=7, content_sha256="a")
+    pins = batch(plain, _version_row(version=8, content_sha256="b", pinned=1))
+    with pytest.raises(pg_memory.HeadMoved):  # a newer plain value would leave it unpinned
+        pins({**plain, "version": 9})
+    pinned = {**plain, "pinned": 1}
+    restates = batch(pinned, {**pinned, "version": 8})
+    restates({**pinned, "version": 9, "reinforcement_count": 2})
+    with pytest.raises(pg_memory.HeadMoved):
+        restates({**pinned, "version": 9, "value": "Mondays only.", "content_sha256": "c"})
+    deleted = _version_row(version=7, tombstoned_at=datetime(2026, 1, 1))
+    over = batch(deleted, _version_row(version=8, content_sha256="b"))
+    over(deleted)
+    with pytest.raises(pg_memory.HeadMoved):
+        over({**deleted, "version": 9})
 
 
 @pytest.mark.asyncio
@@ -2493,15 +2703,15 @@ async def test_an_admission_publishes_at_most_its_help_rows_of_another_writers_b
     from server.settings import settings
 
     monkeypatch.setattr(settings, "pg_admission_help_rows", 7)
-    asked: list[tuple[int, object]] = []
+    asked: list[tuple[int, object, object]] = []
 
-    async def _claim(limit: int, *, scope: object = None) -> list[object]:
-        asked.append((limit, scope))
+    async def _claim(limit: int, *, scope: object = None, key: object = None) -> list[object]:
+        asked.append((limit, scope, key))
         return []
 
     monkeypatch.setattr(pg_memory, "claim_due", _claim)
     assert await pg_delivery.deliver_namespace("o", "n") == 0
-    assert asked == [(7, ("o", "n"))]
+    assert asked == [(7, ("o", "n"), None)]
 
 
 @pytest.mark.asyncio
@@ -2981,12 +3191,15 @@ def test_a_write_that_read_a_version_before_its_redaction_starts_over() -> None:
 
     read = build_memory_version_row(_row(version=7))
     redacted = {**read, "redacted_at": datetime(2026, 1, 1)}
-    for exact in (False, True):  # compare-and-set too: a redaction keeps the version
-        then = _hydrate(read)
-        recheck = pg_memory.heads_unchanged({("k",): then}, exact=exact)
-        recheck(("k",), {**read, "version": 7})
+    then = _hydrate(read)
+    # A compare-and-set too: a redaction keeps the version.
+    for recheck in (
+        pg_memory.write_recheck(then, read),
+        pg_memory.write_recheck(then, read, compare=True),
+    ):
+        recheck({**read, "version": 7})
         with pytest.raises(pg_memory.HeadMoved):
-            recheck(("k",), redacted)
+            recheck(redacted)
 
 
 class _PgConn:
@@ -7518,7 +7731,14 @@ async def test_a_bulk_batch_writing_a_key_twice_owes_a_document_only_for_its_emb
 
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(bulk_set, "_reach_of", _no_reach)
-    key = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
+    key = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "pinned": 0,
+    }
     first, last = key | {"memory_key": "k", "version": 1}, key | {"memory_key": "k", "version": 2}
     state = SimpleNamespace(
         strict_append=False,
@@ -7527,6 +7747,7 @@ async def test_a_bulk_batch_writing_a_key_twice_owes_a_document_only_for_its_emb
             r | {"embedding": [0.1]} for r in ([first, last] if both_embedded else [last])
         ],
         existing_rows={},
+        deleted_heads={},
         generations={},
         retry=SimpleNamespace(start=lambda: None),
     )

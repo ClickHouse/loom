@@ -50,7 +50,7 @@ from server.memory.api.models_crud import (
     MemoryUnpinInput,
     MemoryUnpinOutput,
 )
-from server.memory.app import past_time, webhooks
+from server.memory.app import past_time, pg_admission, webhooks
 from server.memory.app.get_output import (
     duplicate_of_shown,
     item_fields,
@@ -72,7 +72,13 @@ from server.memory.store import key_write_lock
 from server.memory.store.delete_checks import checked_state_sha256
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
-from server.memory.store.rows import Identity, next_version, version_over
+from server.memory.store.rows import (
+    Identity,
+    key_in_namespace,
+    next_version,
+    row_field,
+    version_over,
+)
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
@@ -835,8 +841,10 @@ async def handle_memory_delete_version(
     under it has moved on. Conditional writes of the key wait for the key lock. A plain
     write takes none: one that committed after the version check is put back above the
     tombstone here, and one still in flight lands above it: on ClickHouse it lifts itself
-    (`write_fence`), under Postgres its commit is refused and starts over above it. Either
-    way the write after the named version stays."""
+    (`write_fence`); under Postgres a tombstone it did not read refuses its commit and it
+    starts over above it (`pg_memory.write_recheck`), and the check reads the key's history
+    once ClickHouse holds every row of the key committed (`_history_in_clickhouse`).
+    Either way the write after the named version stays."""
     import server.memory.store as memory_repo
 
     if input.agent == "*":
@@ -919,16 +927,25 @@ async def _delete_version_locked(
         await _write_tombstone_row(
             existing, version=version, trace=delete_version_trace(input.version), refuse_value=True
         )
-        return await finish_delete_check(existing, check)
     except AdmissionContendedError:
-        # Admission refused before sending or recording a refusal. Reconcile the
-        # newer head rather than treating it as an uncertain tombstone insert.
+        # The tombstone was refused before it was sent: reconcile the newer head rather
+        # than treat it as an uncertain insert.
         try:
             answer = await rerun_delete_check(check)
             return answer or MemoryDeleteVersionOutput(tombstoned=False, found=False)
         except Exception as e:  # a recorded check must remain owed on an uncertain result
             raise _check_deferred(e) from e
     except Exception as e:  # a retry finishes it, or the worker once the check is recorded
+        raise _check_deferred(e) from e
+    try:
+        return await finish_delete_check(existing, check)
+    except AdmissionContendedError:
+        pass  # a write since refused the check's copy-back: the check runs once more
+    except Exception as e:  # a retry or the worker finishes the recorded check
+        raise _check_deferred(e) from e
+    try:
+        return await finish_delete_check(existing, check)
+    except Exception as e:  # a retry or the worker finishes the recorded check
         raise _check_deferred(e) from e
 
 
@@ -981,6 +998,9 @@ async def finish_delete_check(
 
     checked = int(check["checked"])
     tombstone = int(check["tombstone"]) if tombstone is None else tombstone
+    # Not for the delete's own tombstone: `_after_checked` sets it aside, and one whose
+    # flush went unanswered stays owed under its writer's lease past this wait's budget.
+    await _history_in_clickhouse(existing, but_version=tombstone)
     moved_on = await _key_moved_on(existing, checked=checked, tombstone=tombstone)
     if moved_on is not None:
         answer = moved_on
@@ -1017,6 +1037,9 @@ async def rerun_delete_check(check: dict[str, Any]) -> MemoryDeleteVersionOutput
 
     checked, tombstone = int(check["checked"]), int(check["tombstone"])
     ident = (check["agent"], check["user_id"], check["session_id"])
+    # Before the first history read: the removed version or the tombstone may still be
+    # unpublished, and either one missing would close the check or misread it.
+    await _history_in_clickhouse(check)
     rows = await memory_repo.fetch_version_rows(
         check["org"],
         check["namespace"],
@@ -1052,6 +1075,21 @@ async def rerun_delete_check(check: dict[str, Any]) -> MemoryDeleteVersionOutput
     return await finish_delete_check(removed, check, tombstone=tombstone)
 
 
+async def _history_in_clickhouse(row: Any, *, but_version: int | None = None) -> None:
+    """Under Postgres, wait until ClickHouse holds every memory row of the key of `row`
+    committed so far, so a check reads the key's whole history (`_after_checked`): a write
+    answers at its commit, before its flush. Other keys' rows, and the key's rows at
+    `but_version`, are not waited for. A wait that runs out raises, and the check stays
+    owed."""
+    if pg.enabled():
+        await pg_admission.wait_key_published(
+            row_field(row, "org"),
+            row_field(row, "namespace"),
+            key_in_namespace(row),
+            but_version=but_version,
+        )
+
+
 async def _recover_missing_tombstone(
     removed: Any, check: dict[str, Any], tombstone: int
 ) -> int | MemoryDeleteVersionOutput:
@@ -1072,20 +1110,7 @@ async def _recover_missing_tombstone(
             # Close this terminal check so it cannot starve newer recovery jobs.
             await memory_repo.record_delete_check(check, done=True)
             return MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
-        current = await memory_repo.get_by_key(
-            Identity(
-                org=removed.org,
-                namespace=removed.namespace,
-                agent=removed.agent,
-                user_id=removed.user_id,
-                session_id=removed.session_id,
-            ),
-            removed.memory_key,
-            fresh=True,
-            strong=True,
-            include_tombstoned=True,
-            scope=WHOLE_NAMESPACE,
-        )
+        current = await _strong_head(removed)
         # A same-version collision is invisible to the history's version range.
         if not unchanged(removed, current):
             await memory_repo.record_delete_check(check, done=True)
@@ -1114,10 +1139,11 @@ async def _key_moved_on(
     split `_after_checked` makes) is set aside, and the newest version left decides. A live
     row means `version_changed`; another remover's tombstone (a delete, a sweep, a dedup or
     a conflict resolution) means it removed the key, not this one (`found=False`). Either
-    one below this delete's newest tombstone is written again above it, a tombstone stamped
-    as this delete's own so the key's head is the row it removed; a head that already
-    carries that row is left. A write still in flight lands above it (`write_fence`, whose
-    module docstring says how under each authority)."""
+    one below this delete's newest tombstone is written again above it (under Postgres only
+    over this delete's own tombstone, `_write_above`), a tombstone stamped as this delete's
+    own so the key's head is the row it removed; a head that already carries that row is
+    left. A write still in flight lands above it (`write_fence`, whose module docstring
+    says how under each authority)."""
     same_delete, others = await _after_checked(existing, checked=checked, tombstone=tombstone)
     if not others:
         return None
@@ -1256,8 +1282,8 @@ async def _after_checked(
 ) -> tuple[list[int], list[int]]:
     """The key's committed versions above `checked` under the identity of `existing`, read
     with sequential consistency, other than the delete's own `tombstone`: the other
-    tombstones of this same delete (aimed at `checked`: a late or retried insert of it, or
-    a copy it wrote back), and the rest."""
+    tombstones of this same delete (aimed at `checked`: a late or retried insert of it, or a
+    copy it wrote back), and the rest. A check reads it after `_history_in_clickhouse`."""
     import server.memory.store as memory_repo
 
     key = {
@@ -1310,17 +1336,54 @@ def _above_lift_band(tombstone: int) -> int:
 
 async def _write_above(row: Any, *, tombstone: int, source_trace: str | None = None) -> None:
     """`row` written again above `tombstone` (`_above_lift_band`), `source_trace` replacing
-    its own when given."""
+    its own when given. Under Postgres a write below the head never becomes the head, so
+    `row` is copied only when the head is the tombstone itself, and only over that very
+    head: a write landing since refuses the copy (`ADMISSION_CONTENDED`). The delete's own
+    call runs its check again and answers 503 only after a second refusal; a retry or the
+    worker leaves the check owed."""
+    import server.memory.store as memory_repo
+
+    if not pg.enabled():
+        await insert_memory_versions([_copy_above(row, tombstone, source_trace)], ch=get_client())
+        return
+    head = await _strong_head(row)
+    if head is None or head.version != tombstone or head.tombstoned_at is None:
+        return  # the head is not this delete's tombstone
+    back = _copy_above(row, tombstone, source_trace)
+    await memory_repo.insert_versions_over_heads([back], [head], ch=get_client())
+
+
+def _copy_above(row: Any, tombstone: int, source_trace: str | None) -> dict[str, Any]:
+    """The version row of `row` at a new version above `tombstone`."""
     import server.memory.store as memory_repo
 
     changes = {} if source_trace is None else {"source_trace": source_trace}
-    back = memory_repo.build_memory_version_row(
+    return memory_repo.build_memory_version_row(
         row,
         version=_above_lift_band(tombstone),
         updated_at=memory_repo.written_now(),
         **changes,
     )
-    await insert_memory_versions([back], ch=get_client())
+
+
+async def _strong_head(row: Any) -> Any:
+    """The key's head under the identity of `row`, a tombstone included, read strongly."""
+    import server.memory.store as memory_repo
+
+    return await memory_repo.get_by_key(
+        Identity(
+            org=row.org,
+            namespace=row.namespace,
+            agent=row.agent,
+            user_id=row.user_id,
+            session_id=row.session_id,
+        ),
+        row.memory_key,
+        fresh=True,
+        strong=True,
+        include_tombstoned=True,
+        scope=WHOLE_NAMESPACE,
+    )
 
 
 async def _write_tombstone_row(

@@ -239,6 +239,10 @@ memory.set, memory.pin, memory.delete, Undo and erasure requests):
   as an Undo and a conditional write do, so a pin racing a retirement lands after it,
   and its row and vector are both served. Like an Undo, a pin answers 409 while another
   write holds the key and 503 while the lease store (Keeper) does not answer; retry it.
+  Under the Postgres authority a `memory.set` with `if_match_sha256`, and a pin that
+  changes the value or adds the pin, also commit only over the very head they read, so
+  one that another write overtook starts over; a pin that restates a pinned row commits
+  over the same value and pin ([storage authority](storage-authority.md#the-write-path)).
 - Every retirement has a `memory.auto_supersede` record and can be undone.
 - With the default thresholds, nothing is retired below 0.98, flagged below 0.95, or
   cleared below 0.90.
@@ -1486,7 +1490,16 @@ removed the key (`found=false`); one below this tombstone is written back above 
 stamped as this delete's own tombstone, unless this delete's tombstone already carries
 every column of that row a copy would carry, the remover's own stamps aside (that remover
 took the very row it checked), so a restore brings back the row it removed and a write
-after it lifts over the copy as over this tombstone.
+after it lifts over the copy as over this tombstone. Under the Postgres authority the delete
+reads the key's history once ClickHouse holds every row of the key committed (a write that
+creates the key answers at its commit, before ClickHouse has its row). The delete's own call
+does not wait for its own tombstone, which the check sets aside; a retry and the background
+worker do, since they look for it. Other keys' rows are neither waited for nor published by
+the wait, which publishes only the key's own rows whose delivery lease ran out. A wait that
+runs out answers 503 and leaves the check owed. A write below the head never becomes the
+head there, so a row is copied back only when the head is this delete's tombstone, and only
+over that very head: a write since refuses the copy. The delete's own call runs its check
+again and answers 503 only after a second refusal; a retry or the worker leaves it owed.
 
 Only when the key did not move on does the delete stand and retire the removed version's
 vectors and chunks: every chunk row its value's passages can hold (`passage_identities`:
