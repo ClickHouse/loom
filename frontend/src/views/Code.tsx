@@ -979,12 +979,10 @@ function BranchesDialog({
   if (!group) return null;
   const rows = group.branches;
   // Read through a role held with no grant of one's own (an inheriting service account's
-  // creator's): ticked, and not one a leave could end.
+  // or a delegated token's creator's): ticked, and not one a leave could end.
   const inherited = rows.filter((b) => branchState(b) === "member" && !leavable(b));
   const plan = {
-    join: rows.filter(
-      (b) => want.has(b.namespace) && !leavable(b) && (branchState(b) === "open" || branchState(b) === "approval"),
-    ),
+    join: rows.filter((b) => want.has(b.namespace) && (branchState(b) === "open" || branchState(b) === "approval")),
     leave: rows.filter((b) => !want.has(b.namespace) && leavable(b)),
     withdraw: rows.filter((b) => !want.has(b.namespace) && branchState(b) === "pending"),
   };
@@ -1035,7 +1033,7 @@ function BranchesDialog({
             const on = want.has(b.namespace);
             const changed =
               ((st === "member" || st === "pending" || leavable(b)) && !on) ||
-              ((st === "open" || st === "approval") && on && !leavable(b));
+              ((st === "open" || st === "approval") && on);
             return (
               <div key={b.namespace} className="flex items-center gap-3 px-3 py-2 text-sm">
                 <div className="min-w-0 flex-1">

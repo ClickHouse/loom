@@ -836,14 +836,14 @@ async def handle_namespace_browse(
     index is joined, not inherited, so it must be findable even where an operator left the
     row private). A `closed` row is listed only with `include_closed`, and then only to a
     caller with a grant or request there (a delegated token's creator), a flat admin or a
-    caller with auth off, as `code.repos` lists one; a restricted namespace (by its
-    directory row or its repository config) is not listed (its existence is part of what
-    is kept), except a restricted repository (a `code` directory row) whose rule resolves
-    to approval, which a person may find and ask for. Each row carries the resolved join
-    policy and the caller's standing on it (a delegated token's creator's), so a client can
-    render Join / Request / Pending without a second call. Member counts come from a LEFT
-    JOIN against `namespace_grants FINAL`, so an empty namespace shows `0` rather than
-    omitting the row.
+    caller with auth off, as `code.repos` lists one by the creator's rows; a restricted
+    namespace (by its directory row or its repository config) is not listed (its existence
+    is part of what is kept), except a restricted repository (a `code` directory row) whose
+    rule resolves to approval, which a person may find and ask for. Each row carries the
+    resolved join policy and the caller's standing on it (a delegated token's creator's), so
+    a client can render Join / Request / Pending without a second call. Member counts come
+    from a LEFT JOIN against `namespace_grants FINAL`, so an empty namespace shows `0`
+    rather than omitting the row.
     """
     where = [
         "n.org = {org:String}",
@@ -871,8 +871,8 @@ async def handle_namespace_browse(
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
 
     auth = current_auth()
-    # A member under any spelling, and a delegated token as its creator, as the join and
-    # `code.repos` count one.
+    # A member under any spelling, and a delegated token as its creator. `code.repos` also
+    # reads a delegated token's own rows, for its standing (what a leave ends); this does not.
     who = (auth.creator if auth is not None else "") or resolve_subject(None)
     mine: dict[str, tuple[_Standing, str]] = await _my_standing(input.org, who) if who else {}
     # To a caller with no grant or request there, `namespace.join` answers a closed row as

@@ -294,7 +294,7 @@ async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
     answered as a name that does not exist, as `code.repos` and the join answer it: a
     restricted one is when it has no active directory row, or, unless it is a repository
     whose rule resolves to approval (`join_policy.listed_when_restricted`), when the caller
-    (a delegated token, its creator) holds no grant or request there
+    (a delegated token, neither its creator nor itself) holds no grant or request there
     (`namespace_membership.holds_live_row`); a closed one is when the caller holds none
     there either and the token's claim does not name it (`authz.names_namespace`: such a
     token knows the name, and the gate's refusal, which names it too, tells it nothing
@@ -341,9 +341,12 @@ async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
         return False, False
     if not restricted and names_namespace(auth, org, namespace):
         return False, False
-    subject = str(getattr(auth, "creator", "") or getattr(auth, "subject", "") or "")
+    subjects = [str(getattr(auth, k, "") or "") for k in ("creator", "subject")]
     try:
-        return not await holds_live_row(org, namespace, subject), False
+        for subject in filter(None, subjects):
+            if await holds_live_row(org, namespace, subject):
+                return False, False
+        return True, False
     except Exception as e:  # noqa: BLE001 — an unread standing keeps the name, as the listing does
         log.warning(
             "standing on %s/%s unread: %s", log_value(org), log_value(namespace), log_value(e)

@@ -531,8 +531,9 @@ function RecordFacetLine({
   // beside a role read through its creator, which Withdraw ends.
   const leaving = r.namespaces.filter((n) => n.ns.member_role !== "");
   const waiting = r.joined.filter((n) => n.ns.member_role === "" && n.ns.pending_role !== "");
-  // "tracker" names the scope read; any other is named.
-  const word = (n: RecordNamespace) => (r.joined.length > 1 || n.state !== "member" ? n.label : RECORD_NOUN);
+  // "tracker" names the one scope read when it is the line's one button; else each is named.
+  const named = r.joined.length > 1 || leaving.length + waiting.length > 1;
+  const word = (n: RecordNamespace) => (named || n.state !== "member" ? n.label : RECORD_NOUN);
   return (
     <>
       <div className="text-xs text-text-muted tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">

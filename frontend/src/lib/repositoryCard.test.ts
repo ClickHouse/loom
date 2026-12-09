@@ -233,10 +233,27 @@ describe("primaryAction: exactly one primary button", () => {
 describe("a delegated token's own grant its gate ignores", () => {
   // code.repos: the token's own row (`my_status`), and no role its gate admits (`my_role`).
   const own = branch({ my_status: "member", my_role: "", join_policy: "open" });
-  it("is not read, and a leave still ends it", () => {
-    expect([branchState(own), leavable(own)]).toEqual(["open", true]);
+  it("is not read, offers no join that would change nothing, and a leave still ends it", () => {
+    expect([branchState(own), leavable(own)]).toEqual(["closed", true]);
     const [c] = buildCards([own], []);
-    expect(c.code).toMatchObject({ joinedCount: 0 });
+    expect(c.code).toMatchObject({ joinedCount: 0, joinable: [] });
+  });
+});
+
+describe("a restricted branch the token does not name (`token_scope`)", () => {
+  const unnamed = branch({
+    join_policy: "approval",
+    classification: "restricted",
+    readable: false,
+    unreadable_reason: "token_scope",
+  });
+  it("offers no join or request, which the token's claim would still refuse", () => {
+    expect(branchState(unnamed)).toBe("closed");
+    expect(buildCards([unnamed], [])[0].code).toMatchObject({ joinable: [] });
+  });
+  it("keeps a role or a request the caller holds", () => {
+    expect(branchState({ ...unnamed, my_status: "member", my_role: "admin" })).toBe("member");
+    expect(branchState({ ...unnamed, my_status: "pending" })).toBe("pending");
   });
 });
 

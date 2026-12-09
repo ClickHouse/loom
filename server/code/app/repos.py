@@ -407,7 +407,8 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     the maintainers and, on a cache miss, the caller's aliases in each org the token
     reaches (a few orgs at a time), since the directory ties a person's spellings per org
     and the gate reads them in the entry's org; then the caller's grants under those
-    spellings. For an `sa:` subject of a token with no creator claim, up to two more in
+    spellings: a delegated token's creator's and its own, in one statement, told apart by
+    spelling. For an `sa:` subject of a token with no creator claim, up to two more in
     each org the token reaches, read the same way: its account row (cached once found),
     and where that account inherits, its creator's cached grant map. A failed policies or
     maintainers read lists only what the caller reads; a failed grants or grant-map read
@@ -502,8 +503,8 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
             )
             # A row may count for both: a token minted for its creator's own subject.
             theirs, mine = set(subs), set(own_subs)
-            creators = [g for g in grants if not _spelled(g, mine) or _spelled(g, theirs)]
-            _fold_grants(creators, roles, standing)
+            gate_rows = [g for g in grants if not _spelled(g, mine) or _spelled(g, theirs)]
+            _fold_grants(gate_rows, roles, standing)
             _fold_grants([g for g in grants if _spelled(g, mine)], own_roles, own_standing)
             # A delegated token reads as its creator already, whose gate reads no further
             # inheritance (`authz._check_delegated`).

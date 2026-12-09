@@ -594,7 +594,11 @@ describe("RepositoryCard: the branch table", () => {
     const user = userEvent.setup();
     const { code, card } = mount([branch({ my_status: "member", my_role: "", join_policy: "open" })], []);
     const menu = await openBranchMenu(user, "master");
-    expect(within(menu).queryByRole("menuitem", { name: "Open" })).toBeNull();
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((m) => m.textContent),
+    ).toEqual(["Leave"]);
     await user.click(within(menu).getByRole("menuitem", { name: "Leave" }));
     expect(code.onLeave).toHaveBeenCalledWith(must(card.code, "code").branches[0]);
   });
@@ -614,6 +618,32 @@ describe("RepositoryCard: the branch table", () => {
     expect(code.onCancel).toHaveBeenCalledWith(master);
     const all = await openActionMenu(user);
     expect(within(all).queryByRole("menuitem", { name: "Request maintainer access" })).toBeNull();
+  });
+
+  it("a restricted branch a delegated token does not name offers no request to its maintainers", () => {
+    const unnamed = {
+      join_policy: "approval" as const,
+      classification: "restricted" as const,
+      readable: false,
+      unreadable_reason: "token_scope" as const,
+    };
+    mount([branch(unnamed), branch({ ...unnamed, namespace: "b", branch: "25.8" })], []);
+    expect(screen.queryByRole("button", { name: "Actions for ClickHouse/ClickHouse @ master" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^More actions|^Join|^Request/ })).toBeNull();
+  });
+
+  it("Leave all counts every branch held by a grant of the caller's own, read or not", async () => {
+    const user = userEvent.setup();
+    const { code, card } = mount(
+      [
+        branch({ my_status: "member", my_role: "viewer" }),
+        branch({ namespace: "b", branch: "25.8", my_status: "member", my_role: "" }),
+      ],
+      [],
+    );
+    await openActionMenu(user);
+    await user.click(screen.getByRole("menuitem", { name: "Leave all 2 branches" }));
+    expect(code.onLeaveAll).toHaveBeenCalledWith(must(card.code, "code").branches);
   });
 
   it("Leave all counts the branches held, not one read through an inheriting account's creator", async () => {

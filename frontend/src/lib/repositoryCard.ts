@@ -49,14 +49,18 @@ export function verbForState(st: TrackerNamespaceState): Verb | null {
 /** Where the caller stands on a branch — the one rule tracker namespaces share
  * (`lib/joinActions.ts`). The role its gate admits makes a member (`my_role`): an
  * inheriting service account's creator's role too, which a join leaves as it is and a
- * leave cannot end (`leavable`). A delegated token's own grant its gate ignores makes
- * none, and a leave still ends it. Beside that role, a request of its own may wait
- * (`waiting`). */
-export function branchState(r: Pick<CodeRepoSummary, "my_status" | "my_role" | "join_policy">): JoinState {
+ * leave cannot end (`leavable`). Beside that role, a request of its own may wait
+ * (`waiting`). With neither, a branch no join or request admits it to reads as closed: a
+ * delegated token's own grant its gate ignores (a leave still ends it), and a restricted
+ * branch the token does not name (`token_scope`). */
+export function branchState(
+  r: Pick<CodeRepoSummary, "my_status" | "my_role" | "join_policy" | "unreadable_reason">,
+): JoinState {
+  const stuck = leavable(r) || r.unreadable_reason === "token_scope";
   return joinState({
     member: !!r.my_role,
     pending: r.my_status === "pending",
-    join_policy: r.join_policy,
+    join_policy: stuck ? "closed" : r.join_policy,
   });
 }
 

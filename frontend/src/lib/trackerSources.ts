@@ -32,9 +32,9 @@ export interface TrackerSourceNamespace {
   /** The caller's own grant and request, which Leave and Withdraw end. */
   member_role: TrackerMemberRole;
   pending_role: TrackerPendingRole;
-  /** The role the caller reads the namespace with, as its gate admits it: its own
-   *  grant's, else an inheriting service account's creator's off a restricted namespace;
-   *  a delegated token's, its creator's within the token's claim (on a restricted namespace,
+  /** The role the caller holds the namespace with: its own grant's, else an inheriting
+   *  service account's creator's off a restricted namespace; a delegated token's, as its
+   *  gate admits it, its creator's within the token's claim (on a restricted namespace,
    *  also at most its own grant, and none without one; `authz.delegated_role`).
    *  Absent from a server that predates it, which reads as `member_role`. */
   held_role?: TrackerMemberRole;

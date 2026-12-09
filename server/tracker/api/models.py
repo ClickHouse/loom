@@ -594,14 +594,15 @@ class TrackerSourceListOutput(BaseModel):
     #   breaker: {state, consecutive_failures},
     #   freshness: {issues, prs, last_refresh_at} (a standard namespace's view; {} when
     #              the source could not be read in time or has none),
-    #   namespaces: [{namespace, kind: "qa", visibility, repos[], classification,
+    #   namespaces: [{namespace, kind: "tracker", visibility, repos[], classification,
     #                 join_policy (effective: open|approval|closed), registered,
     #                 member_role, pending_role (the caller's own grant and request,
     #                 which Leave and Withdraw end),
-    #                 held_role (the role the caller reads it with, as the gate admits
-    #                 it: its own grant's, else an inheriting service account's
-    #                 creator's off a restricted namespace; a delegated token's, its
-    #                 creator's within the token's claim; "" for none)}]}]
+    #                 held_role (the role the caller holds it with: its own grant's,
+    #                 else an inheriting service account's creator's off a restricted
+    #                 namespace; a delegated token's, as its gate admits it, its
+    #                 creator's within the token's claim and, on a restricted namespace,
+    #                 at most its own grant; "" for none)}]}]
     sources: list[dict[str, Any]] = Field(default_factory=list)
     # Whether tracker.source.add/rotate/remove answer on this
     # deployment (LOOM_TRACKER_SELF_SERVICE_ENABLED) — the page offers the

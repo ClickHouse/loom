@@ -337,12 +337,12 @@ def _held(
     grant: dict[str, str] | None,
     creator_grants: GrantMap | None,
 ) -> str:
-    """`_namespace_view`'s `held_role`: the role the caller reads the namespace with, as
-    its gate admits it. A delegated token's is its creator's live grant within the token's
-    own claim (`authz.delegated_role`), which no grant of the token's own raises outside a
-    restricted namespace. Any other caller's is its own active grant, else, off a restricted
-    namespace, an inheriting service account's creator's (`authz._lookup_grant`). "" for
-    none."""
+    """`_namespace_view`'s `held_role`: the role the caller holds the namespace with. A
+    delegated token's is the role its gate admits it at (`authz.delegated_role`): its
+    creator's live grant within the token's own claim, and on a restricted namespace also at
+    most the token's own grant. Any other caller's is its own active grant, else, off a
+    restricted namespace, an inheriting service account's creator's (`authz._lookup_grant`);
+    a restricted namespace's gate also needs the token to name it. "" for none."""
     from server.auth.authz import delegated_role, grant_role
     from server.identity.app.namespace_classification import is_restricted_cached
 
