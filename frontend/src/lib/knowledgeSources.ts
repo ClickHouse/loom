@@ -936,6 +936,7 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
     s.whoami?.org,
     s.whoami?.subject,
     s.whoami?.roles,
+    s.whoami?.wielded_roles,
     s.whoami?.is_service_account,
   ]);
 }

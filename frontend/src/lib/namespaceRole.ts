@@ -12,8 +12,8 @@ import { isPersonalCollection } from "./namespace";
  * Sources, in order:
  * - auth off (`authenticated: false` for the synthesised local identity):
  *   the operator is the user — admin everywhere;
- * - an ADMIN / ORG_ADMIN / PLATFORM_ADMIN claim: admin everywhere (the
- *   server honours the claim before any grant row);
+ * - an ADMIN / ORG_ADMIN / PLATFORM_ADMIN claim the token wields (`wieldedRoles`):
+ *   admin everywhere (the server honours the claim before any grant row);
  * - an active grant row from `namespace.list_mine`: its role;
  * - a claim-only row (`role: "jwt"`, no grant to join through): the token's flat
  *   VIEWER / WRITER claim, which the server honours there
