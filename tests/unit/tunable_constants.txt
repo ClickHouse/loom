@@ -468,7 +468,7 @@ server/memory/store/usage.py::_USAGE_FLUSH_INTERVAL_S
 server/memory/workers/entity_extractor.py::_PARSE_FAIL_STREAKS_CAP
 server/memory/workers/usage_fold.py::ACTED_EXPOSURE_LOOKBACK_SECONDS
 server/memory/workers/usage_fold.py::ACTED_WRITE_LAG_SECONDS
-server/memory/workers/usage_fold.py::UPDATE_CHUNK_ROWS
+server/memory/workers/usage_fold.py::WRITE_CHUNK_ROWS
 server/memory/workers/usage_fold.py::_UINT32_MAX
 server/observability/budget_shape.py::_SHAPE_MAX
 server/observability/capture_consent.py::_MAX_ENTRIES

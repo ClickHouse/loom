@@ -296,10 +296,6 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/redaction.py": {("delete_by_key", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/term_freq.py": {("rebuild", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/webhooks.py": {("mark_dead", "INSERT INTO", "{ATTEMPTS}"): 1},
-    "server/memory/workers/usage_fold.py": {
-        ("_apply_update", "UPDATE", "{table}"): 1,
-        ("_apply_update", "ALTER TABLE", "{table}"): 1,
-    },
     "server/storage/retention_overrides.py": {
         ("compute_alters", "ALTER TABLE", "{target.table}"): 1,
         ("current_ttl_matches", "ALTER TABLE", "{table}"): 1,

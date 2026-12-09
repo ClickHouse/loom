@@ -94,7 +94,7 @@ async def test_tune_drafts_from_the_rows_and_changes_nothing(
         # instructions never reach: no extraction rule is drafted for them.
         assert "extraction_instructions.request" not in by_target
 
-        assert "org admin" in out["extraction_policy_unavailable"]
+        assert "an admin of the namespace" in out["extraction_policy_unavailable"]
 
         category = by_target["namespace.category"]
         assert category["proposed"] == "billing" and category["evidence"]["supporting_count"] == 10

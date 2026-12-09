@@ -247,14 +247,23 @@ the replay of the agent's deferred extraction, adds no op, last-seen time or cos
 
 **Usage** is what agents did with a memory: recalled it, cited it as evidence, used it in
 a run, or used it in a run that ended badly. Events land in `loom.memory_usage_events`;
-`loom.memory_usage_totals` (`SummingMergeTree`) sums them per memory. The `usage_fold`
-worker (every 300 s, `LOOM_USAGE_FOLD_ENABLED`, on) folds the totals onto the columns
-ranking and promotion read:
+`loom.memory_usage_totals` (`SummingMergeTree`) sums them per memory. A memory keeps its
+id across revisions, so its totals cover every version.
 
-- `loom.memory_reinforcement.reinforcement_count` and `last_reinforced_at`, read by the
-  search leg's reinforcement boost;
-- `loom.memory.evidence_count`, `recall_count` and `last_recalled_at`, read by the list
-  score and the auto-promote gate.
+`evidence_count`, `recall_count` and `last_recalled_at` on a `loom.memory` row are the
+counts of its write: the defaults, what a revision carried, or what a bulk import seeded.
+Every read of them (`memory.get`, `memory.list`, `memory.stack`, `memory.search`'s
+evidence count, snapshots and instance exports, the retention census) takes each as the
+greater of the row's and its totals':
+evidence is 1 for the first write plus each evidence event, recall the recall credits, and
+the last recall the later time (`server/core/usage_counters.py`). Nothing rewrites the row
+for them.
+
+The `usage_fold` worker (every 300 s, `LOOM_USAGE_FOLD_ENABLED`, on) folds the totals onto
+`loom.memory_reinforcement.reinforcement_count` and `last_reinforced_at`, which the search
+leg's reinforcement boost reads, and under the Postgres authority onto the same three
+counters in `loom.memory_usage_counters`, beside the heads
+([usage counters](../../architecture/storage-authority.md#usage-counters)).
 
 Each target is an **absolute** value recomputed from the totals, never an increment, so
 re-runs, overlapping passes and restarts do not double-count. Reliance counts more than
@@ -269,8 +278,8 @@ posted it; the server's own events carry neither. `run.retract_credit` cancels a
 labels with compensating events of negated `event_count`, so the totals sum them away and
 the next fold writes the reinforcement back from what is left, keeping as its last
 activity the later of the last recall, the newest credit that still counts, and the
-memory's own last write. `evidence_count` and `recall_count` on `loom.memory` only ever
-grow, so a retraction lowers the search boost and leaves the list score. See
+memory's own last write. A retracted evidence label lowers the evidence count a read
+serves back towards the row's own, as it lowers the search boost. See
 [taking back a run's credit](../runs.md#taking-back-a-runs-credit).
 
 `recall_count` counts **recall credits** only: a `memory.search` from a reader that closes

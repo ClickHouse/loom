@@ -75,6 +75,9 @@ let status: VectorSearchStatus | null;
 const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   const answer = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code });
   if (path === "/v1/namespace.get") return answer({ found: true, ...info });
+  // The dialog's extraction rules, refused: that panel shows nothing.
+  if (path === "/v1/extraction_policy.get")
+    return answer({ detail: { code: "AUTH_INSUFFICIENT", message: "refused" } }, 403);
   if (path === "/v1/knowledge.vector_search_status")
     return status ? answer(status) : answer({ detail: { code: "NOT_FOUND", message: "unknown operation" } }, 404);
   if (path !== "/v1/knowledge.vector_search_set") throw new Error(`unexpected call: ${path}`);

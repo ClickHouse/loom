@@ -13,6 +13,7 @@ from typing import Any
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, dry_run_orgs, reads, run_connected, writes
 from server.core.error_summary import error_summary
+from server.core.usage_counters import RECALL_COUNT, usage_join
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
 
 
@@ -158,9 +159,10 @@ async def _gc_candidates(
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT namespace, count() AS rows, max(created_at) AS last_write,
-               countIf(recall_count > 0) AS recalled_rows,
+               countIf({RECALL_COUNT} > 0) AS recalled_rows,
                countIf(tombstoned_at IS NULL) AS live_rows
         FROM loom.memory FINAL
+        {usage_join("org")}
         WHERE org = {{org:String}} {live_pred} AND ({name_pred})
           {registered_pred} {exclude_pred}
         GROUP BY namespace
