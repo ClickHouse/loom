@@ -26,7 +26,7 @@ export interface KnowledgeSourceSync {
    *  had not been verified within the deployment's bound; "" = never. */
   copies_expired_at?: string;
   /** Only on an assigned source: true while it is not paused, its last turn ended ok or
-   *  importing, and nobody verified it for more than a day; its copies are still served.
+   *  importing, and nobody verified it for more than a day; its copies are still stored.
    *  Absent from an older server. */
   silent?: boolean;
   /** Only on an assigned source: when its next turn is due; "" while it waits for a person. */

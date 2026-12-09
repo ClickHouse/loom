@@ -336,6 +336,11 @@ The search reads the version history of the addressed namespace and nothing else
    check, the retention window, the rule of the two clocks and the refusal check. A
    candidate they turn down is not a hit, and the coverage counts it as a read of that
    key does.
+4. **The block** caps the rows of one key and keeps the key's newest row, as a search
+   with no time field does ([paging](./search-and-ask.md#paging)). The cap reads the
+   candidates the rule kept, before any text is read, so about a world time the newest
+   row is the one valid then. `candidates_total` counts those candidates, plus the
+   fused candidates the guards did not judge.
 
 Each hit carries, beside the fields of a hit of today's search:
 

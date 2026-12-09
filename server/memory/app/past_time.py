@@ -1356,6 +1356,9 @@ class RankedRead:
     left_out: tuple[KeyAnswer, ...]
     history: HistoryStart
     window: Window | None
+    # The candidates the rule kept, served or not, less each chosen one the guards then
+    # dropped: a search's pool at the time asked.
+    pool: int
 
     def coverage(
         self, instants: Instants, namespace: str, *, searched: Sequence[Kind], cut: bool
@@ -1385,6 +1388,11 @@ def _by_meaning(answer: KeyAnswer, rows: Sequence[MemoryRow]) -> bool:
     )
 
 
+# Names the keys a search serves, in the order it serves them, from the candidates the
+# rule kept: each key with the version judged, read without its text, in rank order.
+Choose = Callable[[Sequence[tuple[KeyId, MemoryRow]]], Sequence[KeyId]]
+
+
 async def read_ranked(
     org: str,
     namespace: str,
@@ -1395,6 +1403,7 @@ async def read_ranked(
     stated_dates_only: bool,
     rule: ReadRule,
     matches: Callable[[MemoryRow], bool],
+    choose: Choose | None = None,
 ) -> RankedRead:
     """The first `limit` of `ranked`, a search's candidates in rank order, each a key
     with the content hash of the version a leg matched, that the guards of a read of
@@ -1404,9 +1413,12 @@ async def read_ranked(
     The candidates' versions are read without text and judged by `rule`. A candidate is
     kept when the rule answers `value` with a version of the matched hash, a search may
     return it by meaning (`_by_meaning`) and `matches`, the search's content filters,
-    accepts that version. The text is read for the kept candidates alone, before the
-    fence and the probe judge them. A candidate a gap or an unstated date left out is
-    counted, without its row.
+    accepts that version. `choose` names, of the kept candidates, the keys to serve and
+    their order, of which the first `limit` are chosen; without it they are the kept
+    candidates in rank order. The text is read for the chosen candidates alone, before
+    the fence and the probe judge them: a kept candidate that is not chosen costs no
+    statement. A candidate a gap or an unstated date left out is counted, without its
+    row.
 
     The caller has waited at the Postgres authority's barrier. The statements run under
     the ceilings of a caller-shaped read. A store or a ledger that fails fails the
@@ -1445,7 +1457,7 @@ async def read_ranked(
             and matches(row)
         )
 
-    chosen: list[KeyId] = []
+    candidates: list[tuple[KeyId, MemoryRow]] = []
     counted: list[KeyId] = []
     for key in matched:
         answer = judge(
@@ -1460,11 +1472,12 @@ async def read_ranked(
             now=now,
             rule=rule,
         )
-        if kept(key, answer):
-            if len(chosen) < limit:
-                chosen.append(key)
+        row = answer.row
+        if row is not None and kept(key, answer):
+            candidates.append((key, row))
         elif not answer.dropped and (answer.gaps or answer.decision.date_not_stated):
             counted.append(key)
+    chosen = list(choose(candidates) if choose else [key for key, _ in candidates])[:limit]
     content = _Content(
         {key: key for key in (*chosen, *counted)}, versions, bounds, heads, registration
     )
@@ -1485,7 +1498,8 @@ async def read_ranked(
         for key in counted
         if not (answer := answers[key]).dropped
     )
-    return RankedRead(served, left_out, history, window)
+    pool = len(candidates) - (len(chosen) - len(served))
+    return RankedRead(served, left_out, history, window, pool)
 
 
 @dataclass(frozen=True, slots=True)

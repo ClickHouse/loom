@@ -81,7 +81,7 @@ class KnowledgeSourceSync(BaseModel):
         default=False,
         description="Only for a source assigned to a worker subject: true while it is not "
         "paused, its last turn ended ok or importing, and nobody verified it for more than "
-        "a day; its copies are still served.",
+        "a day; its copies are still stored.",
     )
     # When an assigned source's next turn is due, ISO UTC; '' while it waits for a
     # person or is paused, and for every other source.
