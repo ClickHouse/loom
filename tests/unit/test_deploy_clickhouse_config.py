@@ -4,10 +4,13 @@ parses, and none grants or carries more than Loom needs."""
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+import yaml
 
 CFG = Path(__file__).resolve().parents[2] / "deploy" / "clickhouse-config"
 
@@ -117,7 +120,6 @@ def test_the_text_log_keeps_information_and_above() -> None:
 
 
 def test_the_helm_dev_clickhouse_keeps_the_same_system_logs() -> None:
-    """ClickHouse reads the file only when it starts, so a change to it rolls the pod."""
     templates = CFG.parent / "helm" / "loom" / "templates"
     config = (templates / "dev-clickhouse-config.yaml").read_text(encoding="utf-8")
     pod = (templates / "dev-clickhouse.yaml").read_text(encoding="utf-8")
@@ -125,8 +127,39 @@ def test_the_helm_dev_clickhouse_keeps_the_same_system_logs() -> None:
     assert block, "the dev ClickHouse ConfigMap has no system_logs.xml"
     assert "mountPath: /etc/clickhouse-server/config.d/system_logs.xml" in pod
     assert "subPath: system_logs.xml" in pod
-    assert '(include (print $.Template.BasePath "/dev-clickhouse-config.yaml") .)' in pod
     assert _canonical_system_logs(block.group(1)) == _canonical_system_logs()
+
+
+def _dev_clickhouse_checksum(chart: Path) -> str:
+    args = ["helm", "template", "loom", str(chart), "-f", str(chart / "values-kind.yaml")]
+    args += [
+        "--set",
+        "secrets.jwtSecret=" + "x" * 32,
+        "--show-only",
+        "templates/dev-clickhouse.yaml",
+    ]
+    out = subprocess.run(args, capture_output=True, text=True, timeout=60, check=True).stdout
+    (pod,) = [doc for doc in yaml.safe_load_all(out) if doc and doc["kind"] == "StatefulSet"]
+    return str(pod["spec"]["template"]["metadata"]["annotations"]["checksum/config"])
+
+
+@pytest.mark.skipif(not shutil.which("helm"), reason="needs helm (the CI helm job runs it)")
+def test_the_helm_dev_clickhouse_rolls_when_its_configuration_changes(tmp_path: Path) -> None:
+    """ClickHouse reads its configuration only when it starts, and a subPath mount
+    never sees an update: a change to the ConfigMap's data rolls the pod, and a
+    release that changes nothing in it does not."""
+    chart = tmp_path / "loom"
+    shutil.copytree(CFG.parent / "helm" / "loom", chart)
+    before = _dev_clickhouse_checksum(chart)
+    meta = chart / "Chart.yaml"
+    text = meta.read_text(encoding="utf-8")
+    version = re.sub(r"^(version|appVersion): .*$", r"\1: 0.0.1", text, flags=re.M)
+    meta.write_text(version, encoding="utf-8")
+    assert _dev_clickhouse_checksum(chart) == before
+    config = chart / "templates" / "dev-clickhouse-config.yaml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace("INTERVAL 30 DAY", "INTERVAL 31 DAY", 1), encoding="utf-8")
+    assert _dev_clickhouse_checksum(chart) != before
 
 
 def test_the_deployment_guide_shows_the_same_system_logs() -> None:

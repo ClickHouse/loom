@@ -2,8 +2,8 @@
 {{- $name := include "loom.chHost" . }}
 {{- /* Single-node ClickHouse with embedded Keeper for test clusters, on the
 configuration of dev-clickhouse-config.yaml. ClickHouse reads it only when it
-starts, and a subPath mount never sees an update, so the pod rolls when it
-changes. */}}
+starts, and a subPath mount never sees an update, so the pod rolls when its data
+changes (not its labels, which name the chart version). */}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -40,7 +40,7 @@ spec:
         app.kubernetes.io/name: {{ $name }}
         app.kubernetes.io/instance: {{ .Release.Name }}
       annotations:
-        checksum/config: {{ list .Values.devClickhouse (include (print $.Template.BasePath "/dev-clickhouse-config.yaml") .) | toJson | sha256sum }}
+        checksum/config: {{ list .Values.devClickhouse (include (print $.Template.BasePath "/dev-clickhouse-config.yaml") . | fromYaml).data | toJson | sha256sum }}
     spec:
       containers:
         - name: clickhouse
