@@ -4,16 +4,10 @@ Requests that wait at the same time share one proof. A request joins the group w
 proof has not started, and a proof starts when it takes one of the client's proof slots:
 every statement of a proof is sent after each request that joined its group arrived.
 
-The window: for each kind of proof, `enabled` or `ensure`, the client keeps the last
-decided answer, absent or set, with the arrival of the latest request its proof was
-started for, the heartbeat's `ensure` included. A proof whose latest request arrived no
-later does not replace it, except that a set replaces a kept absence, from the set
-proof's own arrival, and an absence never replaces a set still inside its window. A
-request takes the kept answer of its kind at once when it arrived less than
-`KEPT_SECONDS` after that request, and otherwise waits for a proof as above. An `ensure`
-proof answers only set, so `ensure` never takes an absence, and it writes unless the
-caller accepts a kept `set` with `reuse_kept=True`, as the request gate does. A refusal
-is never kept.
+For each kind of proof, `enabled` or `ensure`, a decided answer is kept for
+`KEPT_SECONDS` from the arrival of the latest request its proof was started for (`_keep`
+says which answer stays). A refusal is never kept (docs/architecture/document-sources.md,
+The session rule).
 
 A proof that reads the latch absent sends five statements in one coordination session:
 the head (both engines, the Keeper client and the latch; it creates the session and names
@@ -33,9 +27,9 @@ import uuid
 from collections.abc import Callable
 from functools import partial
 from time import monotonic
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
-from server.core.ch import CHClient, CoordinationSessionLost, KeptAnswer, get_client, query_tag
+from server.core.ch import CHClient, CoordinationSessionLost, get_client, query_tag
 from server.core.ch_errors import error_code, is_shared_memory_limit, is_too_many_queries
 from server.core.ch_names import database, qualify
 from server.core.errors import OverloadedError
@@ -87,6 +81,13 @@ KEPT_SECONDS = 5.0  # not a setting: it bounds a privacy window, not a load knob
 
 _PROOF_SECONDS_BOUNDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0)
 _PROOF_MEMBERS_BOUNDS = (0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000)
+
+
+class KeptAnswer(NamedTuple):
+    """A decided answer and the arrival its window counts from."""
+
+    arrival: float
+    answer: Literal["absent", "set"]
 
 
 class LatchUnavailable(RuntimeError):
@@ -326,7 +327,7 @@ class _Group:
     """The requests one proof was started for, kept in the client's `proof_waiting` until
     that proof takes a slot. `answer` is the proof's outcome as the histograms name it, or
     `lost` for a proof task that ended without one. `last_arrival` is the monotonic
-    arrival of the latest request that joined: a decided answer is kept from then."""
+    arrival of the latest request that joined, which `_keep` counts a window from."""
 
     def __init__(self) -> None:
         self.answer: asyncio.Future[str] = asyncio.get_running_loop().create_future()
@@ -358,7 +359,7 @@ async def _member(ch: CHClient, proof: str, *, reuse_kept: bool) -> str:
         _log_unavailable(_ProofProgress(proof + ".join"), CoordinationSessionLost(), None)
         raise LatchUnavailable()
     arrived = monotonic()
-    kept = ch.kept_answers.get(proof)
+    kept: KeptAnswer | None = ch.kept_answers.get(proof)
     if reuse_kept and kept is not None and arrived - kept.arrival < KEPT_SECONDS:
         _count_kept(proof, kept.answer)
         return kept.answer
@@ -443,15 +444,17 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
     first = "enabled.gate" if proof == "enabled" else "ensure.coordination_before"
     progress = _ProofProgress(first)
     decided: Literal["absent", "set"] | None = None
+    outcome: str
     try:
         if proof == "enabled":
             decided = "set" if await _enabled(ch, progress, begun) else "absent"
         else:
             await _ensure(ch, progress, begun)
             decided = "set"
-        outcome: str = decided
     except LatchUnavailable as refusal:
         outcome = _outcome(refusal)
+    else:
+        outcome = decided
     # Closed before it answers: a group that holds an answer is never joined.
     begun()
     members = group.members
@@ -462,11 +465,16 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
 
 
 def _keep(ch: CHClient, proof: str, arrival: float, answer: Literal["absent", "set"]) -> None:
-    """Keeps a decided answer for the window from `arrival`. A proof that began earlier
-    can decide later: it does not replace an answer kept for later requests, except a
-    `set` over an absence, kept from its own earlier arrival so no window grows. In either
-    order a set wins while it is in its window, so the process fails closed."""
-    kept = ch.kept_answers.get(proof)
+    """Keeps a decided answer for the window from `arrival`, that of the latest request
+    its proof was started for. A proof that began earlier can decide later, so:
+
+    - a set always replaces an absence, kept from the set's own arrival;
+    - an absence replaces a set only once the set's window has closed at the absence's
+      arrival;
+    - otherwise the later arrival wins.
+
+    A set inside its window wins in either order, so the process fails closed."""
+    kept: KeptAnswer | None = ch.kept_answers.get(proof)
     if kept is None:
         replace = True
     elif answer != kept.answer:

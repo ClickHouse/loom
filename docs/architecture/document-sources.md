@@ -1591,14 +1591,19 @@ answer.
 
 For each kind of proof, `enabled` or `ensure`, a process keeps the last answer a proof
 decided, absent or set, the heartbeat's `ensure` included, with the arrival of the latest
-request that proof was started for. A proof that decides later but whose latest request
-arrived no later than the kept one does not replace it, except that a `set` replaces a
-kept absence, from the set proof's own arrival. An absence never replaces a `set` that is
-still inside its window, in either order, so the process fails closed. A request that
-arrives within 5 seconds of that arrival takes the kept answer at once; any other request
-waits for a proof as above, so a stalled proof delays only the requests it was started
-for. An `ensure` proof answers only `set`, so `ensure` never takes an absence. A refused
-proof is not kept.
+request that proof was started for. A proof can decide after one that began later, so
+which answer stays follows three cases:
+
+- a `set` always replaces an absence, kept from the set's own arrival;
+- an absence replaces a `set` only once the set's window has closed at the absence's
+  arrival;
+- otherwise the later arrival wins.
+
+A `set` inside its window wins in either order, so the process fails closed. A request
+that arrives within 5 seconds of the kept arrival takes the kept answer at once; any
+other request waits for a proof as above, so a stalled proof delays only the requests it
+was started for. An `ensure` proof answers only `set`, so `ensure` never takes an
+absence. A refused proof is not kept.
 
 With this window, the requests of a process start proofs only while no kept answer covers
 them. After each expiry they start at most one `enabled` proof in each of the four slots

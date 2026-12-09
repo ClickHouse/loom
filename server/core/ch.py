@@ -22,7 +22,7 @@ from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import FrameType
-from typing import Any, Literal, NamedTuple, cast
+from typing import Any, cast
 
 import clickhouse_connect
 from clickhouse_connect.driver.asyncclient import AsyncClient
@@ -199,13 +199,6 @@ def _apply_statement_ceilings(out: dict[str, Any], cls: str) -> None:
 _analyst_var: ContextVar[tuple[str, str, dict[str, Any]] | None] = ContextVar(
     "ch_analyst", default=None
 )
-
-
-class KeptAnswer(NamedTuple):
-    """A decided latch answer and the arrival its window counts from."""
-
-    arrival: float
-    answer: Literal["absent", "set"]
 
 
 class CoordinationSessionLost(RuntimeError):
@@ -1063,8 +1056,8 @@ class CHClient:
     proof_waiting: dict[str, Any]
     proof_tasks: set[asyncio.Task[None]]
     # For each kind of proof, the decided answer kept for later requests
-    # (`mirror_latch`'s window).
-    kept_answers: dict[str, KeptAnswer]
+    # (`mirror_latch.KeptAnswer`).
+    kept_answers: dict[str, Any]
     _reconnect_lock: asyncio.Lock
     _coordination_idle: list[_CoordinationTransport]
     _disconnecting: bool
@@ -1207,8 +1200,8 @@ class CHClient:
         self._ensure_state()
         self._disconnecting = True
         idle, self._coordination_idle = self._coordination_idle, []
-        # A later connect() may reach another server or database. _reconnect does not
-        # clear the kept answers: it reconnects to the same server.
+        # Tests and the CLI may connect again to another server or database, so the kept
+        # answers go. _reconnect keeps them: a serving process's settings do not change.
         self.kept_answers.clear()
         proofs = list(self.proof_tasks)
         for proof in proofs:
