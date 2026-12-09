@@ -241,3 +241,19 @@ async def test_the_gate_matches_a_grant_whatever_the_case_of_its_subject(monkeyp
     sql = client.query_one.await_args.args[0]
     assert "lower(subject) IN {subs:Array(String)}" in sql
     assert client.query_one.await_args.kwargs["params"]["subs"] == ["jdoe", "avery@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_grant_read_is_no_grant_at_the_gate_and_raises_for_a_writer(
+    monkeypatch,
+) -> None:
+    """The gate takes a failed read for no grant (fail closed); a caller that writes on the
+    answer gets the failure (`read_grant_role`)."""
+    from server.auth import authz
+
+    client = AsyncMock()
+    client.query_one.side_effect = ConnectionError("ClickHouse unreachable")
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await authz.grant_role_for("acme", "team", "jdoe") is None
+    with pytest.raises(ConnectionError):
+        await authz.read_grant_role("acme", "team", ["jdoe"])
