@@ -44,9 +44,11 @@
 //   `npm --prefix web run build`), a runner's `run`
 //   (`uv run --extra dev pytest`; `vitest run` is that program's own), an
 //   interpreter or a word of `OTHER_COMMAND`
-//   (`uv run python scripts/build.py`, `npx tsx build.ts`). A runner with a
-//   redirect after it is the runner (`make > build.log`), as one with
-//   nothing after it (`make`).
+//   (`uv run python scripts/build.py`, `npx tsx build.ts`). A word carries
+//   where it is the program itself or follows a word that carries: after
+//   any other program it is a folder or a filter (`mypy python --strict`
+//   is `mypy python`). A runner with a redirect after it is the runner
+//   (`make > build.log`), as one with nothing after it (`make`).
 // - of unknown cost: a wrapper, a shell or an interpreter given a script
 //   file, a program that acts outside the checkout, a wait. The call's time
 //   may be that command's, so the call is not noted.
@@ -177,11 +179,17 @@ function lead(words) {
   const head = named.length;
   while (named.length - head < MAX_SUBS && SUB.test(rest[0] || "")) named.push(rest.shift());
   // A last word that only carries another command, with a word after it: a
-  // runner's redirect is none.
-  const last = named.at(-1);
+  // runner's redirect is none. A word carries where it is the program itself
+  // or follows a word that carries (`led`).
+  const [before, last] = [named.at(-2), named.at(-1)];
   const runner = RUNNERS.has(last);
-  const carries =
-    runner || (last === "run" && RUNNERS.has(named.at(-2))) || OTHER_COMMAND.has(last) || INTERPRETER.test(last);
+  const run = last === "run" && RUNNERS.has(before);
+  const led =
+    named.length === head ||
+    RUNNERS.has(before) ||
+    OTHER_COMMAND.has(before) ||
+    (before === "run" && RUNNERS.has(named.at(-3)));
+  const carries = run || (led && (runner || OTHER_COMMAND.has(last) || INTERPRETER.test(last)));
   if (carries && rest.length && !(runner && REDIRECT.test(rest[0]))) return null;
   const name = named.join(" ");
   const plain = name.length <= MAX_LEAD && !named.some((word) => KEYWORDS.has(word)) && redactSecrets(name) === name;

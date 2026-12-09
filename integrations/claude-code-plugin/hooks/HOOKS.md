@@ -2163,9 +2163,11 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     command (a runner, a runner's `run`, an interpreter or a word of
     `OTHER_COMMAND`), with a word after it, is no name
     (`make -j8 check`, `make V=1 check`, `uv run --extra dev pytest`,
-    `uv run python scripts/build.py`, `npx tsx build.ts`; `vitest run` is
-    that program's own subcommand, and a runner with only a redirect
-    after it is the runner). The quick
+    `uv run python scripts/build.py`, `npx tsx build.ts`). Such a word
+    carries only where it is the program itself or follows a word that
+    carries: `vitest run` is that program's own subcommand and
+    `mypy python --strict` is `mypy python`. A runner with only a
+    redirect after it is the runner. The quick
     programs are a closed list (`QUICK`, `READ_PROGRAMS`): any other
     program is timed, and the words after it, quoted or not, are read as
     its bare words. Any other command is of unknown cost: a

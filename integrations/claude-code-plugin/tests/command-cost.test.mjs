@@ -83,6 +83,16 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     ["npx vitest run --coverage", ["npx vitest run"]],
     ["cargo nextest run --workspace", ["cargo nextest run"]],
     ["pre-commit run --all-files", ["pre-commit run"]],
+    ["coverage run -m pytest", ["coverage run"]],
+    // After a program that carries nothing, such a word is a folder or a filter.
+    ["mypy python --strict", ["mypy python"]],
+    ["ruff check node --fix", ["ruff check node"]],
+    ["cargo test timeout --release", ["cargo test timeout"]],
+    ["pytest go -q", ["pytest go"]],
+    // A bare word after a carrying word reads as its subcommand.
+    ["npx tsx build", ["npx tsx build"]],
+    // A redirect between a runner and its target leaves the runner.
+    ["make 2>err.log check", ["make"]],
     // A bare runner before a redirect to a file is still the runner.
     ["make > build.log 2>&1", ["make"]],
     // A builtin or a reader beside the program adds nothing, whatever its operands.
@@ -136,6 +146,8 @@ test("a call with a command of unknown cost, in the background or with no timed 
     "uv run --extra dev pytest",
     "npx tsx build.ts",
     "go run ./cmd/server",
+    "cargo run --release",
+    "pnpm exec node build.js",
     "swift scripts/build.swift",
     "uv run python <<'EOF'\nimport build\nEOF",
     "uv run bash < deploy.sh",

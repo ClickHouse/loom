@@ -2408,7 +2408,7 @@ Command conventions in this repository (counted in earlier sessions, from the fi
 
 What it does not do:
 
-- the line names no time. The hooks hold no duration of a shell call;
+- the line names no time. What a command takes is the [command cost](#command-cost) line's;
 - a command behind a `&&` or a `||` is noted as a run whether or not the shell ran it:
   the reader has the call's text, and no command's result. A session's first run of a
   program can so be one that did not run;
@@ -2488,8 +2488,10 @@ test run, or a build and an echo of its status. Each command of the call is one 
   it, is no name, and its call is not noted: `make -j8 check`, `make V=1 check`,
   `npm --prefix web run build`, `uv run --extra dev pytest`,
   `uv run python scripts/build.py`, `npx tsx build.ts`. It would say nothing of what
-  ran. `vitest run` is that program's own subcommand, and a name. A runner with only a
-  redirect after it is the runner (`make > build.log`). The
+  ran. Such a word carries only where it is the program itself or follows a word that
+  carries: `vitest run` is that program's own subcommand, and `mypy python --strict` is
+  `mypy python`, a folder. A runner with only a redirect after it is the runner
+  (`make > build.log`). The
   quick programs are a closed list, so any other program is timed, and the words after
   it, quoted or not, are read as its bare words.
 - **Of unknown cost**: a wrapper (`timeout`, `env`, `sudo`), a shell or an interpreter
