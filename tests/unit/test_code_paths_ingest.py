@@ -507,9 +507,9 @@ def test_a_lease_store_that_cannot_be_asked_starts_no_batch(
 
     locks.down = False
     assert _ingest(0).parts_received == 1
-    # a started batch takes its parts without the lease
+    # a started batch and a stored part need no lease: a replay is taken all the same
     locks.down = True
-    assert _ingest(1).complete is True and repo.batch_inserts == 1
+    assert _ingest(0).parts_received == 1 and repo.batch_inserts == 1
 
 
 @pytest.mark.parametrize("header", ["the same header", "another header"])
@@ -546,3 +546,70 @@ async def test_two_uploads_of_part_zero_of_one_batch_end_as_one_row(
         )
     assert (repo.batch_inserts, repo.part_inserts) == (1, 1)
     assert repo.batches == {(ORG, NS, BATCH): stored[0]}
+
+
+@pytest.mark.parametrize("content", ["other content", "the same content"])
+async def test_two_uploads_of_one_part_end_as_one_stored_part(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    """Both uploads found the part missing before either stored it. The one that takes
+    the part's lease second reads its hash again under it: the same content is a replay
+    and other content is refused, so the apply never finds two rows of one part."""
+    first, last = _payloads()
+    await h.handle_code_paths_ingest(_part(0, first))
+    read = repo.paths_part_hash
+    found: list[str] = []
+
+    async def read_before_the_other_upload_stores_it(
+        org: str, ns: str, batch_id: str, seq: int
+    ) -> str:
+        stored = await read(org, ns, batch_id, seq)
+        if seq == 1 and not found:  # the other upload runs whole after this one's first look
+            found.append(stored)
+            assert (await h.handle_code_paths_ingest(_part(1, last))).complete is True
+        return stored
+
+    monkeypatch.setattr(repo, "paths_part_hash", read_before_the_other_upload_stores_it)
+    if content == "the same content":
+        assert (await h.handle_code_paths_ingest(_part(1, last))).complete is True
+    else:
+        with pytest.raises(ValidationError) as conflict:
+            await h.handle_code_paths_ingest(_part(1, first))
+        assert conflict.value.to_detail()["code"] == "BATCH_CONFLICT"
+        assert conflict.value.message == (
+            f"part 1 of batch {BATCH} was uploaded with other content; start a new batch"
+        )
+    assert found == [""] and repo.part_inserts == 2  # part 0, and part 1 once
+    assert repo.parts[(ORG, NS, BATCH)][1] == (last, hashlib.sha256(last.encode()).hexdigest())
+
+
+def test_a_part_is_stored_under_its_own_lease(repo: _Repo, locks: FakeLockTable) -> None:
+    payloads = _payloads(3)
+    _ingest(0, payloads[0], header=kit.header(_cfg(), total_parts=3))
+    lease = h.part_lease_name(ORG, NS, BATCH, 1)
+    assert lease == f"code_paths_part:acme/code-x/{BATCH}/1"
+    # both spellings of a batch id name one part
+    assert h.part_lease_name(ORG, NS, uuid.UUID(BATCH).hex, 1) == lease
+    assert h.part_lease_name("a/b", "c d", BATCH, 0) == f"code_paths_part:a%2Fb/c%20d/{BATCH}/0"
+
+    locks.seed(lease, "other-replica:7:zz")
+    with pytest.raises(OverloadedError) as busy:
+        _ingest(1, payloads[1])
+    assert busy.value.status_code == 503 and busy.value.extra == {"retry_after_s": 1}
+    assert busy.value.message == "another upload of this part is being stored; retry"
+    assert repo.part_inserts == 1 and locks.holder(lease) == "other-replica:7:zz"
+    # the lease is the part's: another part of the batch is stored meanwhile
+    assert _ingest(2, payloads[2]).parts_received == 2
+
+    # a lease store that does not answer stores nothing either
+    del locks.keys[lease]
+    locks.down = True
+    with pytest.raises(OverloadedError) as unasked:
+        _ingest(1, payloads[1])
+    assert unasked.value.status_code == 503 and unasked.value.extra == {"retry_after_s": 1}
+    assert unasked.value.message == "the lease this part is stored under is not available; retry"
+    assert repo.part_inserts == 2
+
+    locks.down = False
+    assert _ingest(1, payloads[1]).complete is True
+    assert repo.part_inserts == 3 and locks.keys == {}

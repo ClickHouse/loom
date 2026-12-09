@@ -8,7 +8,8 @@ so the apply worker reads a batch that stands still and is the only writer of a 
 row after its first version.
 
 A namespace's batches are started one at a time, under a lease, each created a second
-or more after the one before: the apply takes them in that order.
+or more after the one before: the apply takes them in that order. A part is stored under
+a lease of its own, so two uploads of one part end as one stored part.
 
 The org and the namespace of every row written here are the ones the transport
 authorized the caller as a writer on. Nothing reads either from the header or a payload.
@@ -18,6 +19,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
@@ -53,10 +57,35 @@ PATHS_MIGRATION = 165
 MISSING_PARTS_SHOWN = 1000
 # The lease a batch is started under. A dead holder's lease expires.
 _START_LEASE_TTL_S = 30  # not a setting: the lease protocol between replicas
+# The lease a part is stored under. A statement under a lease is bounded by a share of
+# the lease's time, and a part is megabytes.
+_PART_LEASE_TTL_S = 60  # not a setting: the lease protocol between replicas
 
 
 def start_lease_name(org: str, ns: str) -> str:
     return f"code_paths_start:{quote(org, safe='')}/{quote(ns, safe='')}"
+
+
+def part_lease_name(org: str, ns: str, batch_id: str, seq: int) -> str:
+    """The lease of one part of one batch. The batch id is written one way, so both
+    spellings of a UUID that an upload may send name the same part."""
+    where = f"{quote(org, safe='')}/{quote(ns, safe='')}"
+    return f"code_paths_part:{where}/{uuid.UUID(batch_id)}/{seq}"
+
+
+@asynccontextmanager
+async def _leased(name: str, ttl_s: float, *, busy: str, unavailable: str) -> AsyncIterator[None]:
+    """Run the block under the lease `name`. A lease another upload holds answers
+    `busy`, and one the lease store cannot give answers `unavailable`, each with a
+    one-second retry: the block writes nothing without its lease."""
+    try:
+        async with leases.holding(name, ttl_s=ttl_s) as held:
+            if not held:
+                raise OverloadedError(busy, retry_after_s=1)
+            yield
+    except leases.LeaseUnavailable as e:
+        logger.warning("code.paths_ingest lease %s: %s", name, e.__cause__ or e)
+        raise OverloadedError(unavailable, retry_after_s=1) from e
 
 
 def _entry(org: str, ns: str) -> RepoConfig:
@@ -133,37 +162,28 @@ async def _start(
     row, else the row another upload of its part 0 wrote meanwhile. The apply orders a
     namespace's batches by creation time, to the second: two starts that read the
     newest time together would share one, and a delta could then apply before the batch
-    it follows. Nothing starts without the lease: one another upload holds, and one the
-    lease store cannot give, answer a one-second retry."""
-    name = start_lease_name(org, ns)
-    try:
-        async with leases.holding(name, ttl_s=_START_LEASE_TTL_S) as held:
-            if not held:
-                raise OverloadedError(
-                    "another shipment of this namespace is being started; retry",
-                    retry_after_s=1,
-                )
-            with sequential_reads():
-                batch = await repo.get_paths_batch(org, ns, batch_id)
-            if batch is None:
-                await repo.insert_paths_batch(
-                    org,
-                    ns,
-                    batch_id,
-                    header=header.canonical(),
-                    commit_sha=header.commit_sha,
-                    base_sha=header.base_sha,
-                    complete=header.complete,
-                    total_parts=header.total_parts,
-                    created_at=await _created_at(repo, org, ns),
-                )
-            return batch
-    except leases.LeaseUnavailable as e:
-        logger.warning("code.paths_ingest lease %s: %s", name, e.__cause__ or e)
-        raise OverloadedError(
-            "the lease a shipment of this namespace starts under is not available; retry",
-            retry_after_s=1,
-        ) from e
+    it follows. Nothing starts without the lease (`_leased`)."""
+    async with _leased(
+        start_lease_name(org, ns),
+        _START_LEASE_TTL_S,
+        busy="another shipment of this namespace is being started; retry",
+        unavailable="the lease a shipment of this namespace starts under is not available; retry",
+    ):
+        with sequential_reads():
+            batch = await repo.get_paths_batch(org, ns, batch_id)
+        if batch is None:
+            await repo.insert_paths_batch(
+                org,
+                ns,
+                batch_id,
+                header=header.canonical(),
+                commit_sha=header.commit_sha,
+                base_sha=header.base_sha,
+                complete=header.complete,
+                total_parts=header.total_parts,
+                created_at=await _created_at(repo, org, ns),
+            )
+        return batch
 
 
 async def _batch_of(
@@ -195,25 +215,45 @@ async def _batch_of(
     return total, str(batch["status"])
 
 
-async def _store_part(
-    repo: CodeRepo, org: str, ns: str, input: CodePathsIngestInput, status: str
-) -> None:
-    """Store the part unless it is stored: the same content again writes nothing, other
-    content is refused, and a batch the apply has settled takes no part it lacks."""
+async def _stored(
+    repo: CodeRepo, org: str, ns: str, input: CodePathsIngestInput, payload_hash: str
+) -> bool:
+    """Whether the part is stored with this content. Other content under its number is
+    refused: a stored part never changes."""
     batch_id, seq = input.batch_id, input.seq
-    payload_hash = hashlib.sha256(input.payload.encode("utf-8")).hexdigest()
     with sequential_reads():
         stored = await repo.paths_part_hash(org, ns, batch_id, seq)
-    if stored == payload_hash:
-        return
-    if stored:
+    if stored and stored != payload_hash:
         raise ValidationError(
             f"part {seq} of batch {batch_id} was uploaded with other content; start a new batch",
             code="BATCH_CONFLICT",
         )
+    return bool(stored)
+
+
+async def _store_part(
+    repo: CodeRepo, org: str, ns: str, input: CodePathsIngestInput, status: str
+) -> None:
+    """Store the part unless it is stored: the same content again writes nothing, other
+    content is refused, and a batch the apply has settled takes no part it lacks. A
+    missing part is stored under its own lease, where its hash is read once more: two
+    uploads of one part that both found it missing would both insert it, and the apply,
+    which reads the newer of two rows, could then read another part than the one its
+    saved cursor was counted in."""
+    batch_id, seq = input.batch_id, input.seq
+    payload_hash = hashlib.sha256(input.payload.encode("utf-8")).hexdigest()
+    if await _stored(repo, org, ns, input, payload_hash):
+        return
     if status != "pending":
         raise ValidationError(f"batch {batch_id} is already {status}", code="BATCH_CONFLICT")
-    await repo.insert_paths_part(org, ns, batch_id, seq, input.payload, payload_hash)
+    async with _leased(
+        part_lease_name(org, ns, batch_id, seq),
+        _PART_LEASE_TTL_S,
+        busy="another upload of this part is being stored; retry",
+        unavailable="the lease this part is stored under is not available; retry",
+    ):
+        if not await _stored(repo, org, ns, input, payload_hash):
+            await repo.insert_paths_part(org, ns, batch_id, seq, input.payload, payload_hash)
 
 
 async def handle_code_paths_ingest(input: CodePathsIngestInput) -> CodePathsIngestOutput:

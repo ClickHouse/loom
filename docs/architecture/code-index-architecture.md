@@ -598,6 +598,14 @@ a namespace's batches by that time, so they apply in the order they were started
 part 0 that finds the lease held, or the lease store not answering, starts nothing and
 is answered a one-second retry.
 
+A part that is not stored yet is stored under its own lease,
+`code_paths_part:<org>/<namespace>/<batch id>/<seq>`, where its stored hash is read once
+more: of two uploads of one part that both found it missing, the second is a replay or,
+with other content, refused. Without the lease both would land, and the apply, which
+reads the newer row of a part, could read another body than the one its saved cursor
+counts in. Other parts of the batch are stored beside it. A held lease and a lease store
+that does not answer store nothing and get the same one-second retry.
+
 The org and the namespace of every stored row are the ones the transport authorized
 the caller for. The header has no org field, and the namespace in its `shape` is only
 compared with the entry's. A part is refused before anything is stored when the
