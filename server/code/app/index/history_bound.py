@@ -40,13 +40,19 @@ logger = logging.getLogger("loom.code_index.history_bound")
 CHAIN_COMMITS = 200
 
 
-async def contains(git_dir: str, head: str, sha: str) -> bool:
+async def placement(git_dir: str, head: str, sha: str) -> bool | None:
     """Whether the indexed head `head` contains the commit `sha` (equal to it, or an
-    ancestor of it on the mirror at `git_dir`): the bound for a read that names a
-    commit, as `_head_bound` is for a read of the ledger. A namespace with no head
-    indexes nothing and bounds nothing. A commit the mirror cannot place under the
-    head (it lacks one of the two, or this host has no mirror) is not contained."""
-    return not head or bool(await commit_coverage.covered(git_dir, sha, head))
+    ancestor of it on the mirror at `git_dir`); None when the mirror cannot place `sha`
+    under the head (it lacks one of the two, git gave no answer, or this host has no
+    mirror). A namespace with no head indexes nothing and bounds nothing."""
+    return True if not head else await commit_coverage.covered(git_dir, sha, head)
+
+
+async def contains(git_dir: str, head: str, sha: str) -> bool:
+    """`placement` as the bound for a read that names a commit, as `_head_bound` is for
+    a read of the ledger: a commit the mirror cannot place under the head is not
+    contained."""
+    return bool(await placement(git_dir, head, sha))
 
 
 async def holds(

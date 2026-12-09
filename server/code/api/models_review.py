@@ -170,7 +170,6 @@ class CodeReviewBriefOutput(BaseModel):
     # On a miss, why no open brief exists: `no_git_mirror: ...`, `no_git_history: ...`,
     # `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`; on a served one, why its
     # overlay was off or how many changed files it did not fully read; else ''.
-    # `no_repo_entry` comes only when no diff was posted.
     overlay_note: str = ""
     # The tier served.
     tier: str = "standard"

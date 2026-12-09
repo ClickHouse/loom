@@ -33,7 +33,6 @@ from server.code.app.common import (
     schedule_code_trace,
 )
 from server.code.app.index import (
-    commit_coverage,
     history_bound,
     review_brief_build,
     review_brief_sources,
@@ -349,8 +348,7 @@ class _Hold(NamedTuple):
 
 
 # Rows this process is rebuilding, or whose last rebuild may store later: a read serves
-# the stored brief with the kept cause and notes. Running and placement holds last the
-# cache's TTL.
+# the stored brief with the kept cause and notes, for as long as the hold's `ttl_s`.
 _HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], _Hold] = TtlCache(
     STAGE_READ_TTL_S, maxsize=4096
 )
@@ -379,7 +377,8 @@ async def _rebuild(
         return _stale_served(stale, held.cause, held.notes)
     # held before the first await, so a read arriving meanwhile builds nothing; the hold
     # ends with the build, or is replaced by the one the build returns
-    _HELD_REBUILDS.put(held_key, _Hold(REBUILD_RUNNING, []))
+    running = _Hold(REBUILD_RUNNING, [])
+    _HELD_REBUILDS.put(held_key, running, ttl_s=running.ttl_s)
     try:
         served, hold = await _rebuild_under_hold(
             repo, org, ns, stale, sha, pr_number=pr_number, is_open=is_open
@@ -695,7 +694,7 @@ async def _build_open(
 
     cfg = repo_for_namespace(org, ns)
     if cfg is None:
-        return _Served(None, "missing")
+        return _Served(None, "missing", po.NO_REPO)
     img = po.posted(pr_number)
     git_dir, gap = await history_dir(cfg, clone=img is None)
     if img is not None:
@@ -833,9 +832,12 @@ async def _mirror_facts(
             )
         if facts:
             head = await repo.get_state(org, ns, "git_head")
-            inside = not head or await commit_coverage.covered(git_dir, facts["merge_sha"], head)
-            # this mirror lacks the indexed head yet: noted, so a later read builds it
-            if inside is None:
+            with degradations.scoped() as asked:
+                inside = await history_bound.placement(git_dir, head, facts["merge_sha"])
+            degradations.restore(asked)
+            # unplaced and unnoted: this mirror lacks the indexed head yet; noted, so the
+            # rebuild is held and a later read builds it (a failed git call noted itself)
+            if inside is None and not asked:
                 degradations.partial(
                     "git_mirror", "ancestry_unread", "merge not placed under the indexed head"
                 )

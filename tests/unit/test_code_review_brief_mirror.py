@@ -1323,6 +1323,34 @@ async def test_a_rebuild_whose_mirror_lacks_a_moved_head_marks_nothing(
 
 
 @pytest.mark.asyncio
+async def test_a_timed_out_ancestry_read_is_noted_once(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ancestry read against a moved head times out: the git error is the one note,
+    and the rebuild writes no marker."""
+    import server.code.app.index.gitrepo as gitrepo_mod
+
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+    moved = "f" * 40
+    heads = iter([SHA])
+
+    async def _moving_head(org: str, ns: str, key: str) -> str:
+        return next(heads, moved) if key == "git_head" else SHA
+
+    async def _is_ancestor(git_dir: str, ancestor: str, descendant: str, **kw: Any) -> Any:
+        if descendant == moved:
+            raise gitrepo_mod.GitError("git merge-base --is-ancestor timed out")
+        return True
+
+    monkeypatch.setattr(repo, "get_state", _moving_head)
+    monkeypatch.setattr(gitrepo_mod, "is_ancestor", _is_ancestor)
+    out, notes = await _read()
+    assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
+    assert notes == [STALE, "git_mirror: ancestry_unread (GitError)"] and repo.inserted == []
+
+
+@pytest.mark.asyncio
 async def test_a_rebuild_whose_mirror_lookup_fails_builds_again_later(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
