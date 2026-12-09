@@ -2,8 +2,8 @@
 whether a name is in use with or without one, and which registered bench
 namespaces have gone idle.
 
-The SQL lives here so the `namespace_gc` worker, `loom namespaces-gc` and
-`loom namespaces-adopt` read the same statements. The invariants census in
+The SQL lives here so the `namespace_gc` worker, `loom namespaces-gc --worker-pass`
+and `loom namespaces-adopt` read the same statements. The invariants census in
 `server.observability.otel_probes` counts unregistered names in its own pass, and an
 integration test holds it equal to `UNREGISTERED_LIVE_SQL`. The in-use lookup for a
 name registered as new lives here beside them.
@@ -19,8 +19,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.census import BenchGcCandidate, UnregisteredNamespace
 
 # Every (org, namespace) holding a live memory row and no loom.namespaces row
-# of any version. The registry is small (about a thousand rows); the memory
-# side is one GROUP BY over the live rows (0.1 s at 830k rows).
+# of any version. The memory side is one GROUP BY over the live rows (0.1 s at 830k rows).
 UNREGISTERED_LIVE_SQL = """
 SELECT m.org AS org, m.namespace AS namespace, count() AS live_rows,
        max(m.created_at) AS last_write
@@ -67,9 +66,9 @@ INNER JOIN (SELECT org, namespace, count() AS live_rows, max(created_at) AS last
             FROM loom.memory FINAL
             WHERE (org, namespace) IN (SELECT org, namespace FROM unmarked)
               AND tombstoned_at IS NULL
-            GROUP BY org, namespace) AS live
-  ON u.org = live.org AND u.namespace = live.namespace
-WHERE toDateTime64(live.last_created, 3) < now64(3) - INTERVAL {idle:UInt32} HOUR"""
+            GROUP BY org, namespace
+            HAVING max(created_at) < now() - INTERVAL {idle:UInt32} HOUR) AS live
+  ON u.org = live.org AND u.namespace = live.namespace"""
 
 
 async def unregistered_live(

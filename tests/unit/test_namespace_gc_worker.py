@@ -28,10 +28,6 @@ class _CH:
         self.calls.append((sql, params or {}))
         return list(self.rows)
 
-    async def query_one(self, sql: str, params: dict[str, Any] | None = None):
-        self.calls.append((sql, params or {}))
-        return {"live_ns_unregistered": 4723, "live_rows_unregistered": 536939}
-
 
 def _cand(org: str, ns: str, rows: int = 3) -> dict[str, Any]:
     return {"org": org, "namespace": ns, "owner_email": "b", "live_rows": rows, "last_write": None}
@@ -120,6 +116,10 @@ async def test_candidates_are_idle_bench_names_with_live_rows(
         _registered("dev", "lme-marked"),
         _memory("dev", "lme-marked", 2, days=4),
         _mark("dev", "lme-marked", hours_ago=30),
+        # a write mark 30 hours old, memory written today: both clocks must be past the window
+        _registered("dev", "lme-mixed"),
+        _memory("dev", "lme-mixed", 3, days=0),
+        _mark("dev", "lme-mixed", hours_ago=30),
         # registered inside the idle window
         _registered("dev", "lme-new", hours_ago=1),
         _memory("dev", "lme-new", 3),

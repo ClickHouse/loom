@@ -518,9 +518,8 @@ def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeyp
 
 
 async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
-    """The registry census, the bench-name and bench-gc
-    candidate reads and the first-write existence read, each with its real
-    parameter types."""
+    """The registry census, the bench-name and bench-gc candidate reads and the
+    first-write existence read, each with its real parameter types."""
     from server.identity.app import namespace_autoregister
     from server.identity.store import namespace_census
 

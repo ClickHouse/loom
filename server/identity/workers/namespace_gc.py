@@ -5,9 +5,8 @@ namespaces; `loom namespaces-gc` runs it by hand, and this worker runs it so an
 operator need not remember to. Every namespace's first write creates a registry
 row with `kind = 'bench'` when its name is under a bench
 prefix, so the candidate set is not a prefix guess: it is the registry
-rows of kind bench that still hold live memory and have had no write
-(`loom.namespace_write_marks`, falling back to the newest memory row) for
-`namespace_gc_idle_hours`.
+rows of kind bench that still hold live memory and have no write mark and no
+live memory row newer than `namespace_gc_idle_hours`.
 
 One pass submits at most `namespace_gc_sagas_per_pass` sagas of
 `namespace_gc_batch` namespaces each, oldest write first, and awaits each
