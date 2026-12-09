@@ -1360,6 +1360,30 @@ tags are the union of its sources'. A summary its writer tags `consolidated` and
 tag names a key of the row's own namespace, and a user erasure retires the row only
 through a key the user wrote there. A `definition` never joins a cluster.
 
+A `dry_run` answers each cluster with its members and a `cluster_hash`: an HMAC-SHA256,
+under a key derived from the deployment's root secret, over the organization, namespace,
+agent and user the cluster was read under, each member's id, key and content hash, and the
+summary's key and text (`server/memory/domain/consolidate_hash.py`).
+`memory.consolidate_apply` (`server/memory/app/consolidate_apply.py`) writes the clusters a
+request names and asks no model. It holds one claim for the namespace, agent and user,
+takes the clusters in the order sent and starts none after 30 seconds. For each it
+recomputes the hash from the request, reads the members again through the candidate
+statement narrowed to their ids and keys, and writes only while the hash verifies and
+every member is still a candidate with the key and content hash that were previewed. The
+merge guard runs again on the texts as read. The summary, its lineage, its vector, the members'
+tombstones and the run row are the ones a merging call writes, and the run names no model.
+Nothing is stored between the preview and the apply: the request carries the cluster and
+the hash binds it, so a rotated secret makes every earlier preview read as `changed`. A
+cluster whose summary is stored, at the previewed key or the cluster's own, with the
+previewed text and `source_trace` `memory.consolidate`, is `already_applied` once its
+other members are gone; members still as previewed are retired and no second summary is
+written. The members that are gone are read in one read (`memory_repo.heads_by_ids`), and
+one that is live and not as previewed makes the cluster `changed`. A member that is itself
+such a summary and is still as previewed, beside every other member as previewed, is taken
+as a first apply: the cluster is written, as a new version of that row. A call cut off
+before its tombstones leaves the same state, and its resend writes one more version of
+that row.
+
 A run that wrote a summary records, in its `loom.consolidation_runs` row, the ids of the
 rows it tombstoned (`source_memory_ids`), the id of the summary (`output_memory_id`) and,
 in `ran_at`, the time it stamped on those tombstones, to the second; `consolidations.list`

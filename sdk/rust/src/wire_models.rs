@@ -468,6 +468,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["agent", "run_id", "session_id", "user_id"],
     ),
     (
+        "memory.consolidate_apply",
+        true,
+        false,
+        &["namespace", "org"],
+        &["agent", "run_id", "session_id", "user_id"],
+    ),
+    (
         "consolidations.list",
         true,
         true,
@@ -42807,11 +42814,26 @@ impl MemoryClearInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ConsolidateMember {
+    pub memory_key: String,
+    pub memory_id: String,
+    pub content_sha256: String,
+    pub value: String,
+    #[serde(default = "default_consolidate_member_value_truncated")]
+    pub value_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryConsolidateResult {
     pub canonical_key: String,
     pub canonical_value: String,
     pub merged_keys: Vec<String>,
     pub cluster_size: Integer,
+    #[serde(default = "default_memory_consolidate_result_cluster_hash")]
+    pub cluster_hash: String,
+    #[serde(default = "default_memory_consolidate_result_members")]
+    pub members: Vec<ConsolidateMember>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42967,6 +42989,159 @@ impl MemoryConsolidateInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<MemoryConsolidateOutput>, crate::CallFailure> {
         client.call("memory.consolidate", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConsolidateApplyResult {
+    pub cluster_hash: String,
+    pub status: String,
+    #[serde(default = "default_consolidate_apply_result_reason")]
+    pub reason: String,
+    #[serde(default = "default_consolidate_apply_result_canonical_key")]
+    pub canonical_key: String,
+    #[serde(default = "default_consolidate_apply_result_retired_keys")]
+    pub retired_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryConsolidateApplyOutput {
+    #[serde(default = "default_memory_consolidate_apply_output_clusters")]
+    pub clusters: Vec<ConsolidateApplyResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConsolidateApplyMember {
+    pub memory_key: String,
+    pub memory_id: String,
+    pub content_sha256: String,
+}
+impl ConsolidateApplyMember {
+    pub fn new(
+        memory_key: impl Into<String>,
+        memory_id: impl Into<String>,
+        content_sha256: impl Into<String>,
+    ) -> Self {
+        Self {
+            memory_key: memory_key.into(),
+            memory_id: memory_id.into(),
+            content_sha256: content_sha256.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConsolidateApplyCluster {
+    pub cluster_hash: String,
+    pub canonical_key: String,
+    pub canonical_value: String,
+    pub members: Vec<ConsolidateApplyMember>,
+}
+impl ConsolidateApplyCluster {
+    pub fn new(
+        cluster_hash: impl Into<String>,
+        canonical_key: impl Into<String>,
+        canonical_value: impl Into<String>,
+        members: Vec<ConsolidateApplyMember>,
+    ) -> Self {
+        Self {
+            cluster_hash: cluster_hash.into(),
+            canonical_key: canonical_key.into(),
+            canonical_value: canonical_value.into(),
+            members,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryConsolidateApplyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    pub clusters: Vec<ConsolidateApplyCluster>,
+}
+impl MemoryConsolidateApplyInput {
+    pub fn new(clusters: Vec<ConsolidateApplyCluster>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            session_id: None,
+            run_id: None,
+            clusters,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryConsolidateApplyOutput>, crate::CallFailure> {
+        client
+            .call("memory.consolidate_apply", &self, options)
+            .await
     }
 }
 
@@ -81293,6 +81468,15 @@ fn default_memory_changes_output_next_cursor() -> Option<String> {
 fn default_memory_clear_output_locked_skipped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_memory_consolidate_result_cluster_hash() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_consolidate_member_value_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_consolidate_result_members() -> Vec<ConsolidateMember> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_consolidate_output_consolidated() -> Vec<MemoryConsolidateResult> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -81319,6 +81503,18 @@ fn default_memory_consolidate_output_tokens_in() -> Integer {
 }
 fn default_memory_consolidate_output_tokens_out() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_consolidate_apply_result_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_consolidate_apply_result_canonical_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_consolidate_apply_result_retired_keys() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_consolidate_apply_output_clusters() -> Vec<ConsolidateApplyResult> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_copy_rule_readable() -> bool {
     serde_json::from_str("true").expect("schema default")
