@@ -1629,7 +1629,7 @@ has a gold question set; it is never run in CI, whose embedder is fake
   instance: in between, uploads are refused with `INDEXER_MISMATCH` and the index stays
   at the last applied shipment. During this deployment's own rollout `code.paths_ingest`
   answers 503 with a 30-second retry until every replica runs a build that has the
-  staging tables ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158).
+  staging tables ([rolling upgrades](../architecture/rolling-upgrades.md), rule 160).
 - **Writes during an erasure.** While an erasure that may reach a code namespace is
   unfinished, the ingest pass, the compiler tiers, the summary, embed recovery, coverage
   import, graph stats and shipped-index apply workers skip it, and `code.refresh` and

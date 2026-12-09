@@ -214,7 +214,8 @@ def test_the_journal_files() -> None:
         "164_reinforcement_usage_counters.sql",
         "165_code_chunks_unpartitioned.sql",
         "166_org_registry_gate.sql",
-        "167_code_paths_staging.sql",
+        "167_shared_versions.sql",
+        "168_code_paths_staging.sql",
     ]
 
 

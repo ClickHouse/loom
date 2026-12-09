@@ -5918,16 +5918,44 @@ settings:
   # for the other authority refuses to start. [restart]
   # storage_authority: "clickhouse"
 
-  # Connections the Postgres pool keeps open per process. [restart]
-  # pg_pool_min_size: 2
-
-  # Most connections the Postgres pool opens per process; a request waits for one.
+  # Connections the Postgres pool keeps open per process; 0 = opened on first use.
   # [restart]
+  # pg_pool_min_size: 0
+
+  # Most connections the Postgres pool opens per process; at least 2, what one request
+  # holds at once (a search's validation reads two side by side). [restart]
   # pg_pool_max_size: 20
 
-  # Milliseconds a Postgres statement may run, and a request may wait for a pooled
-  # connection, before it fails. [restart]
+  # Milliseconds a Postgres statement may run, and a background task may wait for a
+  # pooled connection or a dedicated session, before it fails. [restart]
   # pg_statement_timeout_ms: 5000
+
+  # Milliseconds a request waits for a pooled Postgres connection or a dedicated session
+  # when every one is in use, before it answers 503 OVERLOADED. [live]
+  # pg_acquire_wait_ms: 250
+
+  # Postgres sessions a process opens outside the pool for request-bounded work (a
+  # document source write's lock, the capacity read) and a CLI command's work at once;
+  # more wait. [restart]
+  # pg_dedicated_max_sessions: 4
+
+  # Postgres sessions a process opens outside the pool for work with no statement
+  # timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy and
+  # its census count, the boot migration, a pre-copy pass's lock) at once; more wait.
+  # [restart]
+  # pg_dedicated_long_max_sessions: 1
+
+  # pg_pool_max_size of the workers child this process starts (server/workers/child.py):
+  # 0 = this process's own, else at least 2. [restart]
+  # workers_child_pg_pool_max_size: 0
+
+  # pg_dedicated_max_sessions of the workers child this process starts; 0 = this
+  # process's own. [restart]
+  # workers_child_pg_dedicated_max_sessions: 0
+
+  # pg_dedicated_long_max_sessions of the workers child this process starts; 0 = this
+  # process's own. [restart]
+  # workers_child_pg_dedicated_long_max_sessions: 0
 
   # What an acknowledged write must survive: synchronous = a standby in another failure
   # domain has flushed it (boot refuses a server with no synchronous standby); local =

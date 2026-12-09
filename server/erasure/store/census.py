@@ -36,6 +36,8 @@ from server.erasure.store.predicates import (
     NS_EQ,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    PROMOTED_FROM_USER,
+    PROMOTED_FROM_USER_SUMMARY,
     RECEIPT_READER_UP_TO,
     REMINDER_ACCOUNTS,
     REPORT_PERSON,
@@ -128,6 +130,20 @@ _CENSUS: tuple[Substrate, ...] = (
     # Counted in the namespace scope, where `shared.tombstone` takes every promoted row of
     # the namespace; a user erasure's `shared.tombstone` matches by provenance, uncounted.
     Substrate("loom.shared", LIVE, None, "shared.tombstone", None),
+    # Every version of a shared copy, which a read at a past record time serves from. In
+    # the user scope the count is of the rows the step deletes: the copies promoted from
+    # the user's own memories and those promoted from a summary of them. The summaries
+    # are read at census time from loom.memory's tombstoned rows, their history deleted:
+    # a summary rebuilt without the user, which only the deleted history named, is not
+    # counted, and under a purge the rows are gone and that half reads 0, as
+    # `USER_CHUNKS` does.
+    Substrate(
+        "loom.shared_versions",
+        "1",
+        f"({PROMOTED_FROM_USER} OR {PROMOTED_FROM_USER_SUMMARY})",
+        "shared_versions.delete",
+        "shared_versions.delete",
+    ),
     Substrate(
         "loom.memory_embeddings",
         LIVE,

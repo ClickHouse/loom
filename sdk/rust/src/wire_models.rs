@@ -4997,6 +4997,8 @@ pub enum MemorySearchHitSince {
     Current,
     #[serde(rename = "changed")]
     Changed,
+    #[serde(rename = "deleted")]
+    Deleted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -152,10 +152,13 @@ upgrade does not make older writers participate in those fences
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
-   deletes two things in each erasure's scope: orphan row links (rows of
+   deletes three things in each erasure's scope: orphan row links (rows of
    `entity_triple_rows` and `entity_edge_rows` whose memory has no live row and no row
-   written since the erasure's census) and read receipts that landed after that census
-   ([read receipts](../architecture/read-receipts.md#erasure)). Without `--resume` it
+   written since the erasure's census), read receipts that landed after that census
+   ([read receipts](../architecture/read-receipts.md#erasure)), and the rows of the
+   history of shared copies stamped before that census, which an old replica's erasure
+   left ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158). Without
+   `--resume` it
    counts them and exits 1 if any are left. Data written after the erasure stays. A run
    that stops on a store error has not checked the erasures after it
    ([maintenance](./maintenance.md#erasure)).
@@ -346,9 +349,10 @@ upgrade does not make older writers participate in those fences
     - with `LOOM_CELL` unset, `USAGE` on schema `loom`, `SELECT` on `loom.cell_first`,
       `loom.tenancy_mode` and `loom.authority`, `SELECT (updated_at)` on `loom.cell_self`
       and `SELECT (since)` on `loom.tenancy` (the column grants keep the fingerprints and
-      the orgs out of its reach), and a `CONNECTION LIMIT` at least `LOOM_PG_POOL_MAX_SIZE`
-      times the number of such commands that run at once, since each opens its own pool for
-      its writes (the state read retries a full limit briefly, then refuses);
+      the orgs out of its reach), and a `CONNECTION LIMIT` at least what one process can
+      open ([connection budget](postgres.md#connection-budget)) times the number of such
+      commands that run at once, since each opens its own pool and sessions for its writes
+      (the state read retries a full limit briefly, then refuses);
     - with `LOOM_CELL` set, the same with `SELECT` on `loom.cell_self` and `loom.tenancy`
       in full, and, to record a new org while the first cell is `recording`, `INSERT` on
       `loom.tenancy` and `UPDATE (since)` on `loom.tenancy_mode`; revoke both with
@@ -743,10 +747,10 @@ A build that does not read an entry's `indexer` treats an entry of
 remote, and indexes the entry from its indexed commit once it has one, or reports its
 fetch tier failing where it cannot reach the remote. Remove such an entry before the
 rollback to avoid the clone (rule 152).
-After a rollback to a build before `167_code_paths_staging.sql`, an index another Loom
+After a rollback to a build before `168_code_paths_staging.sql`, an index another Loom
 instance shipped stays at its last applied shipment: the pending batches are not applied
 and expire, both operations answer as unknown, and the older build's workers take the
-entry over as the paragraph above says (rule 158).
+entry over as the paragraph above says (rule 160).
 Turn `LOOM_PG_PAYLOAD_CLEAR_ENABLED` off before rolling back, and on again no sooner
 than one clearing horizon after the newer build serves alone again; once a clearing pass
 has run, run `loom reconcile` only with a build that carries

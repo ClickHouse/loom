@@ -51,6 +51,10 @@ _READABLE = sharing.readable
 # reads the org whole, as the org-wide rollups' rule has it (`reads_every_namespace`)
 ORG_WIDE = _token(roles=(Role.ORG_ADMIN,))
 
+# ops.incidents' own ClickHouse ping, and its answer while ClickHouse is up
+PING = "SELECT 1 AS one"
+UP = [{"one": 1}]
+
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch):
@@ -75,6 +79,7 @@ def _ch(monkeypatch: pytest.MonkeyPatch, *, workers=(), sli=(), sources=()) -> R
         .on("loom.worker_status", list(workers))
         .on("sli_minute", list(sli))
         .on("loom.code_index_state", list(sources))
+        .on(PING, UP)
     )
     return ch.install(monkeypatch)
 
@@ -226,21 +231,89 @@ async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypa
 
     readiness.register("migrations", lambda: readiness.result(False, "pending: 200_x.sql"))
     down = RecordingCH().on("loom.worker_status", _down).on("sli_minute", _down)
-    down.on("loom.code_index_state", _down).install(monkeypatch)
+    down.on("loom.code_index_state", _down).on(PING, _down).install(monkeypatch)
 
     out = await _incidents()
 
-    assert [(i.kind, i.subject) for i in out.incidents] == [("readiness", "migrations")]
+    assert [(i.kind, i.subject) for i in out.incidents] == [
+        ("readiness", "clickhouse"),
+        ("readiness", "migrations"),
+    ]
     assert out.requests == "unread"  # `ok` would not have covered the org's calls
     assert (out.sources.read, out.sources.failing, out.sources.sample) == ("unread", 0, [])
     notes = degradations.current()
     assert [n.split(" (")[0] for n in notes] == [
         "ops.incidents: workers_unread",
+        "ops.incidents: clickhouse_unread",
         "ops.incidents: requests_unread",
         "ops.incidents: sources_unread",
     ]
     assert "Connection refused" not in " ".join(notes)  # the kind, never the driver's text
     assert provider_health.status()["providers"] == {}  # Loom's own reads, not a provider
+
+
+@pytest.mark.asyncio
+async def test_a_clickhouse_outage_after_the_startup_gates_passed_is_an_incident(
+    monkeypatch,
+) -> None:
+    """The `clickhouse` readiness check only gates startup: once it passed, ops.incidents'
+    own ping lists the outage while /v1/health/ready keeps the replica in rotation."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server import boot, health
+    from server.core.schema import status
+
+    async def _current(**_: Any) -> dict[str, Any]:
+        return {"pending": []}
+
+    monkeypatch.setattr(status, "schema_status", _current)
+    monkeypatch.setattr(boot, "SKIPPED_PENDING_MIGRATIONS", ())
+    monkeypatch.setattr(boot, "SKIPPED_PG_MIGRATIONS", ())
+    down = False
+
+    def _answer(sql, params):
+        if down:
+            raise server_error("Connection refused", code=210)
+        return UP
+
+    ch = RecordingCH().on("", _answer).install(monkeypatch)
+    boot.register_readiness_checks(ch)
+    gates = {n: e for n, e in readiness._CHECKS.items() if e.startup}
+    assert sorted(gates) == ["clickhouse", "migrations"]
+    monkeypatch.setattr(readiness, "_CHECKS", gates)
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(readiness, "time", clock)  # incidents' ping cache keeps the real clock
+    await readiness.run_startup_gates()
+    down = True  # the gates read this same client
+    clock.advance(10)  # past the gates' TTL: a 200 below comes from the passed gate
+
+    out = await _incidents()
+
+    got = [(i.kind, i.subject, i.severity) for i in out.incidents]
+    assert (out.status, got) == ("degraded", [("readiness", "clickhouse", "error")])
+    assert "ops.incidents: clickhouse_unread" in [n.split(" (")[0] for n in degradations.current()]
+    app = FastAPI()
+    health.attach(app)
+    assert TestClient(app).get("/v1/health/ready").status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_gate_not_yet_passed_and_a_failed_ping_list_clickhouse_once(
+    monkeypatch,
+) -> None:
+    def _down(sql, params):
+        raise server_error("Connection refused", code=210)
+
+    readiness.register(
+        "clickhouse", lambda: readiness.result(False, "NetworkError"), ttl_s=2.0, startup=True
+    )
+    RecordingCH().on("", _down).install(monkeypatch)
+
+    out = await _incidents()
+
+    assert [(i.kind, i.subject) for i in out.incidents] == [("readiness", "clickhouse")]
+    assert out.incidents[0].detail == "NetworkError"  # the gate's own reason
 
 
 @pytest.mark.asyncio
@@ -251,7 +324,7 @@ async def test_polls_within_the_ttl_share_one_read_and_a_cached_failure_is_still
         raise server_error("Connection refused", code=210)
 
     ch = RecordingCH().on("loom.worker_status", _down).on("sli_minute", [])
-    ch.on("loom.code_index_state", []).install(monkeypatch)
+    ch.on("loom.code_index_state", []).on(PING, UP).install(monkeypatch)
 
     await _incidents()
     degradations.begin()  # the next poll is another request
@@ -259,6 +332,7 @@ async def test_polls_within_the_ttl_share_one_read_and_a_cached_failure_is_still
     await _incidents(org="other", auth=_token(org="other", roles=(Role.ORG_ADMIN,)))
 
     assert len(ch.statements("loom.worker_status")) == 1
+    assert len(ch.statements(PING)) == 1
     assert [s.params["org"] for s in ch.statements("sli_minute")] == ["acme", "other"]
     assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: workers_unread"]
 
@@ -276,11 +350,12 @@ async def test_polls_that_arrive_while_a_read_is_in_flight_wait_for_it(monkeypat
     async def _slow(source: str) -> Any:
         calls.append(source)
         await asyncio.sleep(0.05)
-        return (0, []) if source == "sources" else []
+        return True if source == "ping" else (0, []) if source == "sources" else []
 
     monkeypatch.setattr(status_store, "failing_streaks", lambda *a, **k: _slow("workers"))
     monkeypatch.setattr(ops_store, "request_errors_by_class", lambda *a, **k: _slow("requests"))
     monkeypatch.setattr(sources_store, "failing_sources", lambda *a, **k: _slow("sources"))
+    monkeypatch.setattr(ops_store, "ping", lambda *a, **k: _slow("ping"))
     set_current_auth(ORG_WIDE)
     try:
         polls = [handle_ops_incidents(OpsIncidentsInput(org="acme")) for _ in range(8)]
@@ -288,7 +363,7 @@ async def test_polls_that_arrive_while_a_read_is_in_flight_wait_for_it(monkeypat
     finally:
         set_current_auth(None)
 
-    assert sorted(calls) == ["requests", "sources", "workers"]
+    assert sorted(calls) == ["ping", "requests", "sources", "workers"]
     assert [o.status for o in outs] == ["ok"] * 8
 
 
@@ -467,12 +542,13 @@ async def test_each_read_carries_the_readiness_bound_to_clickhouse(monkeypatch) 
         .on("loom.worker_status", _at("workers", []))
         .on("sli_minute", _at("requests", []))
     )
-    ch.on("loom.code_index_state", _at("sources", _FAILING)).install(monkeypatch)
+    ch.on("loom.code_index_state", _at("sources", _FAILING)).on(PING, _at("ping", UP))
+    ch.install(monkeypatch)
 
     await _incidents()
 
     bound = settings.readiness_check_timeout_s
-    assert seen == {"workers": bound, "requests": bound, "sources": bound}
+    assert seen == {"workers": bound, "requests": bound, "sources": bound, "ping": bound}
 
 
 @pytest.mark.asyncio
@@ -493,7 +569,7 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
         return _FAILING
 
     ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", [])
-    ch.on("loom.code_index_state", _sources).install(monkeypatch)
+    ch.on("loom.code_index_state", _sources).on(PING, UP).install(monkeypatch)
 
     for step in (0, 6, 50, 11, 6, 53, 1):
         clock.advance(step)
@@ -621,7 +697,7 @@ async def test_an_unread_sources_read_answers_unread_and_is_named_in_degraded(
         raise server_error("Connection refused", code=210)
 
     ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", [])
-    ch.on("loom.code_index_state", _down).install(monkeypatch)
+    ch.on("loom.code_index_state", _down).on(PING, UP).install(monkeypatch)
 
     out = await _incidents()
 

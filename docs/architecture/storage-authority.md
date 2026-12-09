@@ -1781,12 +1781,14 @@ finds another migrating waits on the advisory lock for as long as that takes.
 ## Deployment profiles
 
 The Postgres connection is one DSN (`LOOM_PG_DSN`; a deployment of several
-[cells](cells.md) has one per cell) and the pool sizes (`LOOM_PG_POOL_MIN_SIZE`,
-`LOOM_PG_POOL_MAX_SIZE`). `max_connections` must cover every Loom process's pool and the
-connections Loom opens outside it, among them one for each document source lease held,
-which keeps its source lock there. Postgres 16 or newer, core features only; no
-extension is required. Every connection sets `synchronous_commit = on`. At boot Loom
-reads `synchronous_standby_names` and `pg_stat_replication`:
+[cells](cells.md) has one per cell), the pool sizes (`LOOM_PG_POOL_MIN_SIZE`,
+`LOOM_PG_POOL_MAX_SIZE`) and the caps on the sessions Loom opens outside the pool
+(`LOOM_PG_DEDICATED_MAX_SESSIONS`, `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS`).
+`max_connections` must cover what every Loom process can open
+([connection budget](../operations/postgres.md#connection-budget)). Postgres 16 or
+newer, core features only; no extension is required. Every connection sets
+`synchronous_commit = on`. At boot Loom reads `synchronous_standby_names` and
+`pg_stat_replication`:
 
 | `LOOM_PG_DURABILITY`    | No synchronous standby configured | A standby configured, none attached |
 | ----------------------- | --------------------------------- | ----------------------------------- |

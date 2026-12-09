@@ -98,6 +98,14 @@ INGESTIONS_PROJECTION = "ingestions.projection"
 # The one `ingestions.projection` line the dashboard does not note: the comparison's bound.
 JOBS_BOUNDED = f"{INGESTIONS_PROJECTION}: at most "
 
+# The Postgres errors a report reads past, and what it says of each: a full pool of this
+# process says no more about the namespace than an outage does.
+_PG_NOT_NOW = (pg.PostgresUnavailableError, pg.PgPoolBusyError)
+_NOT_ANSWERED = {
+    pg.PostgresUnavailableError.code: "the Postgres authority did not answer",
+    pg.PgPoolBusyError.code: "every Postgres connection of this process stayed in use",
+}
+
 SOURCE_OP = "knowledge.inspect"
 # namespace.audit's checks on memory rows that may belong in documents.
 MEMORY_FINDING_CODES = ("oversized_values", "episodic_blobs")
@@ -508,7 +516,7 @@ class _Inspect:
         # authority committed: unpublished commits, an outage, a dropped listed row or a
         # listing that could not be checked.
         self.documents_whole = True
-        self.authority_down = False
+        self.pg_not_answered = ""
         self._withheld: copy_freshness.Withheld | None = None
 
     async def withheld(self) -> copy_freshness.Withheld:
@@ -529,14 +537,13 @@ class _Inspect:
 
     async def guarded[T](self, section: str, read: Callable[[], Awaitable[T]], default: T) -> T:
         """One section's read; a failure lands in `skipped` and the default stands. A
-        store that is down or overloaded fails the call; a Postgres authority that does
-        not answer is a section's failure (`pg.PostgresUnavailableError` is not in
-        BACKEND_NOT_NOW)."""
+        store that is down or overloaded fails the call; a Postgres authority that cannot
+        answer (`_PG_NOT_NOW`) is a section's failure."""
         try:
             return await read()
-        except BACKEND_NOT_NOW:
-            raise
-        except Exception as exc:  # noqa: BLE001 — a read-only report; one section must not sink the rest
+        except Exception as exc:  # a read-only report; one section must not sink the rest
+            if isinstance(exc, BACKEND_NOT_NOW) and not isinstance(exc, _PG_NOT_NOW):
+                raise
             degradations.partial(
                 "knowledge", "inspect_section_skipped", f"{section}: {type(exc).__name__}"
             )
@@ -547,14 +554,14 @@ class _Inspect:
     async def unpublished(self) -> None:
         """Under Postgres, the namespace's document commits ClickHouse does not have yet:
         the document sections read ClickHouse, so they may miss them, and `skipped` says
-        how many. A Postgres that does not answer is said the same way."""
+        how many. A Postgres that cannot answer is said the same way."""
         if not pg.enabled():
             return
         i = self.inp
         try:
             owed, parked = await pg_documents.unpublished(i.org, i.namespace)
-        except pg.PostgresUnavailableError:
-            self.down()
+        except _PG_NOT_NOW as e:
+            self.down(e.code)
             return
         if owed or parked:
             self.documents_whole = False
@@ -571,16 +578,16 @@ class _Inspect:
         an older state, and `skipped` says how many, or that nothing was compared."""
         if not pg.enabled():
             return
-        if self.authority_down:
-            self.jobs_not_compared("POSTGRES_UNAVAILABLE")
+        if self.pg_not_answered:
+            self.jobs_not_compared(self.pg_not_answered)
             return
         i = self.inp
         # Not `guarded`: an outage is `down()`, said once and not asked again.
         try:
             behind, more = await ingest_jobs.unprojected(i.org, i.namespace)
-        except pg.PostgresUnavailableError:
-            self.down()
-            self.jobs_not_compared("POSTGRES_UNAVAILABLE")
+        except _PG_NOT_NOW as e:
+            self.down(e.code)
+            self.jobs_not_compared(e.code)
             return
         except BACKEND_NOT_NOW:
             raise
@@ -609,15 +616,15 @@ class _Inspect:
             "state"
         )
 
-    def down(self) -> None:
-        """The Postgres authority did not answer: said, and not asked again in this call
-        (every later Postgres read of the report reads `authority_down`)."""
+    def down(self, code: str) -> None:
+        """The Postgres authority could not answer (`code`): said, and not asked again in
+        this call (every later Postgres read of the report reads `pg_not_answered`)."""
         self.documents_whole = False
-        self.authority_down = True
+        self.pg_not_answered = code
         self.skipped.append(
-            f"{DOCUMENTS_PROJECTION}: POSTGRES_UNAVAILABLE: the Postgres authority did "
-            "not answer; the document sections and the memory sections read what ClickHouse "
-            "holds, which may miss committed writes"
+            f"{DOCUMENTS_PROJECTION}: {code}: {_NOT_ANSWERED[code]}; the document sections "
+            "and the memory sections read what ClickHouse holds, which may miss committed "
+            "writes"
         )
 
     async def documents(self) -> DocumentTotals:
@@ -954,8 +961,8 @@ class _Inspect:
         """Under Postgres, the listed ClickHouse rows `knowledge.get` still serves at the
         version read, live: a document rewritten or deleted since in the authority is not
         listed, and `skipped` counts it. A failed read lists ClickHouse's rows as read."""
-        if not pg.enabled() or self.authority_down:
-            # Down already: one more read would wait out the pool again.
+        if not pg.enabled() or self.pg_not_answered:
+            # Down already: said once, not asked again.
             return rows
         i = self.inp
         uris = [str(r["source_uri"]) for r in rows]
@@ -964,8 +971,8 @@ class _Inspect:
         # and a version-only copy of that rule could drift from it.
         try:
             got = await documents_repo.get_many_by_uris(i.org, i.namespace, uris)
-        except pg.PostgresUnavailableError:
-            self.down()
+        except _PG_NOT_NOW as e:
+            self.down(e.code)
             return rows
         except BACKEND_NOT_NOW:
             raise
@@ -1195,7 +1202,7 @@ async def _ordinary_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOut
         input.org,
         [input.namespace],
         lambda reason: run.skipped.append(f"{pg_validation.PROJECTION}: {reason}"),
-        down=run.authority_down,
+        down=bool(run.pg_not_answered),
     )
     async with published:
         decisions = await run.decisions(listed)

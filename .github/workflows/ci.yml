@@ -1056,6 +1056,7 @@ jobs:
           tests/integration/test_run_begin_claims.py
           tests/integration/test_run_retract_credit.py
           tests/integration/test_mcp_session_run_scope.py
+          tests/integration/test_read_receipts_narrowed_token.py
           tests/integration/test_projection_failures_restricted.py
           tests/integration/test_mirror_checked_search_http.py
           tests/integration/test_mirror_checked_list_http.py
@@ -1184,6 +1185,14 @@ jobs:
       # Stock Postgres with one synchronous standby (dev/ci_start_postgres.sh).
       LOOM_STORAGE_AUTHORITY: postgres
       LOOM_PG_DSN: postgres://loom:loomdev@localhost:5432/loom
+      # The smallest pool and session caps boot accepts, so a request path that holds both
+      # pooled connections while it waits for a third (a nested hold) waits out the 5 s and
+      # fails its test. Reads that only queue side by side pass: the long wait keeps the
+      # other tests' requests from being refused.
+      LOOM_PG_POOL_MAX_SIZE: "2"
+      LOOM_PG_DEDICATED_MAX_SESSIONS: "1"
+      LOOM_PG_DEDICATED_LONG_MAX_SESSIONS: "1"
+      LOOM_PG_ACQUIRE_WAIT_MS: "5000"
       # The cells router's directory: a database of its own on the same server.
       LOOM_ROUTER_PG_DSN: postgres://loom:loomdev@localhost:5432/loom_router
       # An org's own Postgres with pg_clickhouse, reading the SQL surface
@@ -1246,6 +1255,7 @@ jobs:
         run: >-
           pytest -q
           tests/integration/test_pg_authority.py
+          tests/integration/test_pg_connection_budget.py
           tests/integration/test_mcp_worker_pg_fence.py
           tests/integration/test_mcp_worker_pg_erasure.py
           tests/integration/test_mcp_worker_pg_member_page.py

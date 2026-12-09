@@ -82,6 +82,9 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/memory/store/redaction.py", "memory_code_links", "UPDATE"): 1,
         # a shared copy promoted from the key that holds the redacted text
         ("server/memory/store/redaction.py", "shared", "UPDATE"): 1,
+        # ... and the same version in the history of shared copies, which the view
+        # fills from inserts alone
+        ("server/memory/store/redaction.py", "shared_versions", "UPDATE"): 1,
         # Historical definition redaction scrubs every private candidate version,
         # including status copies; a replacement row leaves the copied text in history.
         ("server/memory/store/learnings.py", "learnings_queue", "UPDATE"): 1,

@@ -908,10 +908,19 @@ async def test_the_pool_opens_with_the_configured_sizes_and_timeouts(
     from server.settings import settings
 
     seen: dict[str, object] = {}
+    checkouts: list[float] = []
+
+    class _Pool:
+        async def acquire(self, **kw: float) -> object:
+            checkouts.append(kw["timeout"])
+            return object()
+
+        async def release(self, conn: object, **_: float) -> None:
+            return None
 
     async def _create_pool(dsn: str, **kw: object) -> object:
         seen.update(kw, dsn=dsn)
-        return object()
+        return _Pool()
 
     monkeypatch.setattr(asyncpg, "create_pool", _create_pool)
     monkeypatch.setattr(settings, "pg_dsn", "postgres://u@h/d")
@@ -920,10 +929,13 @@ async def test_the_pool_opens_with_the_configured_sizes_and_timeouts(
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 1500)
     await pg.open_pool()
     pg._pools.clear()
+    pg._pool_places_by_loop.clear()
     assert (seen["min_size"], seen["max_size"]) == (3, 7)
     server_settings = seen["server_settings"]
     assert server_settings["statement_timeout"] == "1500"
     assert server_settings["synchronous_commit"] == "on"
+    # A pool that opens nothing up front still proves Postgres answers before boot goes on.
+    assert checkouts == [1.5]
 
 
 @pytest.mark.asyncio
@@ -3268,10 +3280,11 @@ async def test_a_connection_is_closed_only_when_it_is_lost(
 
 
 @pytest.mark.asyncio
-async def test_a_wait_that_got_no_connection_still_counts_its_time(
+async def test_a_connect_that_fails_still_counts_its_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An exhausted pool answers POSTGRES_UNAVAILABLE; the request's bag keeps the wait."""
+    """A pooled connect that fails answers POSTGRES_UNAVAILABLE; the request's bag keeps
+    the wait."""
     from server.core import pg, request_work
 
     class _Pool:
@@ -4607,7 +4620,7 @@ async def test_a_skipped_postgres_file_keeps_the_replica_not_ready(
         readiness, "register", lambda name, check, **_: checks.update({name: check})
     )
 
-    async def _current() -> dict[str, Any]:
+    async def _current(**_: Any) -> dict[str, Any]:
         return {"pending": []}
 
     monkeypatch.setattr(status, "schema_status", _current)
@@ -6332,18 +6345,23 @@ async def test_a_report_whose_caller_found_postgres_down_does_not_wait_again(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unpublished", ["behind", "down"])
+@pytest.mark.parametrize("unpublished", ["behind", "down", "busy"])
 async def test_a_report_without_a_skip_fails_on_an_unpublished_projection(
     monkeypatch: pytest.MonkeyPatch, unpublished: str
 ) -> None:
-    """Past the wait, or with Postgres down, a caller with nowhere to say so (the
-    inventory) gets the 503; one with a `skip` reads on and is told why."""
+    """Past the wait, with Postgres down or with this process's pool full, a caller with
+    nowhere to say so (the inventory) gets the 503; one with a `skip` reads on and is told
+    why."""
     from server.core import pg
     from server.core.ch import sequential_reads_active
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
 
-    error = ProjectionBehindError() if unpublished == "behind" else pg.PostgresUnavailableError()
+    error = {
+        "behind": ProjectionBehindError(),
+        "down": pg.PostgresUnavailableError(),
+        "busy": pg.PgPoolBusyError("busy"),
+    }[unpublished]
 
     async def admit(*_: object) -> bool:
         raise error
