@@ -194,16 +194,12 @@ def test_a_free_local_server_keeps_the_nonzero_check_for_an_explicit_price(confi
     assert service.configuration_error() == "model_price_unknown"
 
 
-def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, monkeypatch):
-    # The ledger books a known $0 under `local`; the span says the same, even when the
-    # local server serves its model under a name the price table holds.
+def _span_attributes(monkeypatch) -> dict:
+    """Record what the answer's generation span is given."""
     import contextlib
 
     from server.observability import genai
 
-    monkeypatch.setattr(settings, "assistant_provider", "local")
-    monkeypatch.setattr(settings, "assistant_model", "gpt-4o-mini")
-    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
     attrs: dict = {}
 
     class Span:
@@ -214,6 +210,19 @@ def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, mo
     def span(**kw):
         yield genai._Generation(Span(), kw["model"])
 
+    monkeypatch.setattr(genai, "generation_span", span)
+    return attrs
+
+
+@pytest.mark.parametrize("served", ("qwen3:8b", "gpt-4o-mini"))
+def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, monkeypatch, served):
+    # The ledger books a known $0 under `local`; the span says the same, whether the
+    # price table holds the served name or not.
+    monkeypatch.setattr(settings, "assistant_provider", "local")
+    monkeypatch.setattr(settings, "assistant_model", served)
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
+    attrs = _span_attributes(monkeypatch)
+
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
@@ -222,7 +231,6 @@ def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, mo
             yield turn.text
 
     monkeypatch.setattr(models, "model_for", lambda provider, model: Replay())
-    monkeypatch.setattr(genai, "generation_span", span)
 
     async def scenario():
         acc = cost_accumulator.begin_op()
@@ -241,6 +249,7 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
     monkeypatch.setattr(settings, "assistant_model", "routed-model-alias")
     monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
     assert service.configuration_error() == ""
+    attrs = _span_attributes(monkeypatch)
     requested = []
 
     class Replay:
@@ -276,3 +285,8 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
         assert not acc.cost_estimated
 
     asyncio.run(scenario())
+    expected = cost_accumulator.turn_cost_usd(
+        "claude-haiku-4-5", input_tokens=100, output_tokens=10
+    )
+    assert attrs["gen_ai.usage.cost"] == pytest.approx(expected)
+    assert "loom.llm.cost_unknown" not in attrs
