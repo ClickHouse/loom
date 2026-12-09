@@ -2974,6 +2974,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      means "not recorded". N-1 reads and erases the rows N wrote as any receipt. No gate
      holds the rollout, and a rollback needs no step. `tests/unit/test_read_receipts.py`
      checks N's side, and the mixed-version gate does not check this rule.
+
 160. **The cost rollup resumes from `ingested_at`** (`ingested_hwm` on
      `loom.agent_cost_rollup_daily`, its per-month sentinel rows and the query of
      `agent_cost_rollup_refresh`, migration 168): N-1's `cost.summary` reads the rollup
@@ -2988,16 +2989,6 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      so N-1's `cost.summary` keeps that lag until N serves again; nothing else needs a
      step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's tail over the
      new rollup, and the mixed-version gate does not check this rule.
-161. **A whole-namespace search past the scope ceiling** (`SCOPE_TOO_LARGE`, no
-     migration): N refuses a `memory.search` or `memory.search_trace` that reads a
-     whole namespace whose kept count passes `LOOM_SEARCH_SCOPE_CEILING_ROWS`
-     ([search cost per tenant](failure-and-recovery.md#search-cost-per-tenant)). N-1
-     serves it, so while both serve the same request is served or refused by the
-     replica it reaches. The refusal is a cost bound, not an access rule, so nothing
-     depends on every replica refusing. N-1 has no such setting and the default needs
-     nothing configured; no gate holds the rollout, and a rollback needs no step.
-     `tests/unit/test_search_scope_bounds.py` checks N's side, and the mixed-version
-     gate does not check this rule.
 
 161. **A consolidation preview that is applied** (`memory.consolidate_apply`, and
      `cluster_hash` and `members` on each `consolidated` entry of a `memory.consolidate`
@@ -3012,6 +3003,17 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      nothing behind. The summaries, tombstones and run rows an apply wrote are the rows a
      merging call writes, which N-1 reads. `tests/unit/test_consolidate_apply_handler.py`
      checks N's side, and the mixed-version gate does not check this rule.
+
+162. **A whole-namespace search past the scope ceiling** (`SCOPE_TOO_LARGE`, no
+     migration): N refuses a `memory.search` or `memory.search_trace` that reads a
+     whole namespace whose kept count passes `LOOM_SEARCH_SCOPE_CEILING_ROWS`
+     ([search cost per tenant](failure-and-recovery.md#search-cost-per-tenant)). N-1
+     serves it, so while both serve the same request is served or refused by the
+     replica it reaches. The refusal is a cost bound, not an access rule, so nothing
+     depends on every replica refusing. N-1 has no such setting and the default needs
+     nothing configured; no gate holds the rollout, and a rollback needs no step.
+     `tests/unit/test_search_scope_bounds.py` checks N's side, and the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 
