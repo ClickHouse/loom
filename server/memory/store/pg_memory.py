@@ -73,6 +73,10 @@ DECISION_RECORD = 8  # a deleted decision's record to retire, once its delete is
 OLD_VECTORS = 16  # the vectors of the version a revision that is not embedded replaced
 SEARCHED = MEMORY_ROW | SEARCH_DOC  # the targets a search reads
 
+# A delivery still owed and not parked, on alias `d`: the predicate of the partial index
+# memory_deliveries_owed, which a read can use only when it spells this out.
+_OWED_DELIVERY = "NOT d.settled AND d.lease_until <> 'infinity'"
+
 # The lease token a delivery is written with: the committing writer's own.
 COMMIT_TOKEN = 1
 
@@ -331,8 +335,9 @@ async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
     rows = await pg.fetch(
         "SELECT g.org, g.scope, g.generation, "
         "(SELECT min(d.seq) - 1 FROM loom.memory_deliveries d "
-        f" WHERE d.org = g.org AND d.namespace = g.scope AND d.targets & {SEARCHED} <> 0 "
-        " AND d.lease_until <> 'infinity') AS published "
+        " WHERE d.org = g.org AND d.namespace = g.scope "
+        f" AND {_OWED_DELIVERY} AND d.targets & {SEARCHED} <> 0) "
+        "AS published "
         "FROM loom.scope_generations g "
         "WHERE (g.org, g.scope) IN (SELECT * FROM unnest($1::text[], $2::text[]))",
         [s[0] for s in scopes],
@@ -381,9 +386,9 @@ async def search_backlog(org: str, namespace: str, through: int, owed: int = SEA
         return False  # Postgres holds no such scope, so nothing of it is owed
     return bool(
         await pg.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries "
-            "WHERE org = $1 AND namespace = $2 AND seq <= $3 AND targets & $4 <> 0 "
-            "AND lease_until <> 'infinity')",
+            "SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries d "
+            "WHERE d.org = $1 AND d.namespace = $2 AND d.seq <= $3 "
+            f"AND {_OWED_DELIVERY} AND d.targets & $4 <> 0)",
             org,
             namespace,
             through,
@@ -444,12 +449,15 @@ async def unsearchable_through(
     scoped = ""
     if namespaces is not None:
         args.append([n for n in namespaces if not pg.unstorable(n)])
-        scoped = " AND d.namespace = ANY($3::text[])"
+        scoped = " AND g.scope = ANY($3::text[])"
+    # The namespace list filters scope_generations, so each listed namespace is one probe
+    # of memory_deliveries_owed that stops at its first row owing one of `owed`.
     rows = await pg.fetch(
         "SELECT g.scope, g.generation FROM loom.scope_generations g "
-        "WHERE g.org = $1 AND g.scope IN ("
-        "  SELECT d.namespace FROM loom.memory_deliveries d WHERE d.org = $1 "
-        f"  AND d.targets & $2 <> 0 AND d.lease_until <> 'infinity'{scoped})",
+        f"WHERE g.org = $1{scoped} AND EXISTS ("
+        "  SELECT 1 FROM loom.memory_deliveries d "
+        "  WHERE d.org = g.org AND d.namespace = g.scope "
+        f"  AND {_OWED_DELIVERY} AND d.targets & $2 <> 0)",
         *args,
     )
     return {r["scope"]: int(r["generation"]) for r in rows}
@@ -1063,17 +1071,20 @@ async def claim_due(limit: int, *, scope: tuple[str, str] | None = None) -> list
     (storage-authority.md, "Delivery"). `scope`: only those of one (org, namespace), in
     journal order."""
     started = time.monotonic()
-    # Any delivery still owing a target; one out of attempts is parked here or comes back
-    # for its stub (`pg_delivery._last_attempt`).
-    where = "lease_until < now() AND NOT settled"
-    order = "lease_until"
     args: list[Any] = [
         limit,
         float(settings.pg_delivery_lease_seconds),
         settings.pg_delivery_max_attempts,
     ]
-    if scope is not None:
-        where += " AND org = $4 AND namespace = $5"
+    if scope is None:
+        # Any delivery still owing a target; one out of attempts is parked here or comes
+        # back for its stub (`pg_delivery._last_attempt`).
+        where = "d.lease_until < now() AND NOT d.settled"
+        order = "lease_until"
+    else:
+        # `lease_until < now()` already leaves parked rows out, but only the spelled-out
+        # predicate lets the planner read the namespace through memory_deliveries_owed.
+        where = f"d.lease_until < now() AND {_OWED_DELIVERY} AND d.org = $4 AND d.namespace = $5"
         order = "seq"
         args += list(scope)
     rows = await pg.fetch(
@@ -2280,8 +2291,8 @@ async def unpublished_keepers(
         f"{_meta('session_id', 'r')} AS session_id, {_meta('memory_key', 'r')} AS memory_key, "
         "r.memory_id::text AS memory_id "
         "FROM loom.memory_deliveries d JOIN loom.memory_revisions r USING (org, namespace, seq) "
-        "WHERE d.org = $1 AND d.namespace = $2 AND d.targets & $6 <> 0 "
-        "AND d.lease_until <> 'infinity' "
+        "WHERE d.org = $1 AND d.namespace = $2 "
+        f"AND {_OWED_DELIVERY} AND d.targets & $6 <> 0 "
         f"AND r.user_id = $4 AND {_meta('agent', 'r')} = $3 AND r.content_sha256 = ANY($5::text[])"
         f"{scoped}",
         *args,

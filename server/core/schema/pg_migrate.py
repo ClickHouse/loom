@@ -105,8 +105,8 @@ async def migrate(
     directory); the defaults are the memory authority's.
 
     On a connection of its own, with no client command timeout and no statement
-    timeout: DDL on a large table runs as long as it takes. A lock it waits for is
-    bounded (`lock_timeout`), so an `ALTER` queued behind a long transaction never
+    timeout: DDL on a large table runs as long as it takes. A lock an ordinary file waits
+    for is bounded (`lock_timeout`), so an `ALTER` queued behind a long transaction never
     holds every read and write of the table behind it; the file is retried. For schema
     `loom` it marks the session and runs `cell_triggers.ensure` before the lock goes."""
     files, indexes = _validated(mig_dir, schema)
@@ -307,18 +307,11 @@ async def _migrate(
 
 
 async def _apply(conn: Any, name: str, sql: str, digest: str, *, schema: str = "loom") -> None:
-    import asyncpg
-
     record = f"INSERT INTO {schema}.pg_migrations (filename, checksum) VALUES ($1, $2)"
-    attempts = 5  # tries before the boot fails on a table lock held past `lock_timeout`
-    for attempt in range(1, attempts + 1):
-        try:
-            async with conn.transaction():
-                await conn.execute(sql)
-                await conn.execute(record, name, digest)
-            return
-        except asyncpg.exceptions.LockNotAvailableError:
-            if attempt == attempts:
-                raise
-            log.warning("Postgres migration %s waited too long for a lock; retrying", name)
-            await sleep(attempt)
+
+    async def _attempt() -> None:
+        async with conn.transaction():
+            await conn.execute(sql)
+            await conn.execute(record, name, digest)
+
+    await pg.retry_lock_waits(f"Postgres migration {name}", _attempt)
