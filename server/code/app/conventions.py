@@ -155,7 +155,7 @@ async def _placed(
     try:
         tip = await gitrepo.branch_tip(git_dir, branch)
         return await history_bound.placed(repo, org, ns, git_dir, tip, src.head_sha, src.pr_number)
-    except Exception as e:  # noqa: BLE001 — a head the store cannot place is unknown, not a failed call
+    except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is unknown, not a failed call
         degradations.partial("code_index", "head_unplaced", e)
         logger.warning("conventions: head %s not placed: %s", src.head_sha[:12], e)
         return None

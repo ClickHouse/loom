@@ -219,7 +219,7 @@ Which merged PRs last touched these lines, between release A and B?
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `verdict` | `str` | candidates \| no_candidates \| unknown \| introduced_unknown (stage introduced: blame saw no in-window line; the list is the file-touching fallback) |
-| `causes` | `list[str]` | window_unresolved \| path_not_indexed \| range_past_end \| blame_failed \| ledger_failed \| tracker_unavailable |
+| `causes` | `list[str]` | window_unresolved \| path_not_indexed \| range_past_end \| blame_timed_out \| blame_failed \| ledger_failed \| tracker_unavailable |
 | `epistemic` | `str` | exact when the blame leg ran (line attribution), lower_bound when only the ledger answered (file-level) or the introduced stage is blameless |
 | `stage` | `Literal['introduced', 'last_touched']` | the order `candidates` is in |
 | `note` | `str` | What the answer can and cannot claim (last touched, not introduced), plus lines blame could not map to a PR. |

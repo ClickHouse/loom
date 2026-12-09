@@ -521,8 +521,8 @@ class CodeBlameRangeOutput(BaseModel):
     # candidates | no_candidates | unknown | introduced_unknown (stage introduced:
     # blame saw no in-window line; the list is the file-touching fallback)
     verdict: str = "unknown"
-    # window_unresolved | path_not_indexed | range_past_end | blame_failed | ledger_failed |
-    # tracker_unavailable
+    # window_unresolved | path_not_indexed | range_past_end | blame_timed_out | blame_failed |
+    # ledger_failed | tracker_unavailable
     causes: list[str] = Field(default_factory=list)
     # exact when the blame leg ran (line attribution), lower_bound when only
     # the ledger answered (file-level) or the introduced stage is blameless

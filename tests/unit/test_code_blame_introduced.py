@@ -617,11 +617,11 @@ async def test_blameless_range_falls_back_to_the_file_record(wired) -> None:
     assert out.verdict == "introduced_unknown" and out.lines["noise_only"]
     assert [c["pr_number"] for c in out.candidates] == [200, 400, 300, 100]
 
-    # the blame leg failed: the ledger floor, blame_failed named, introduced unknown
+    # the blame leg timed out: the ledger floor, blame_timed_out named, introduced unknown
     git.blame_error = GitTimedOut("git blame timed out after 5.0s")
     h.reset_cache_for_tests()
     out = await h.handle_code_blame_range(_input())
-    assert out.verdict == "introduced_unknown" and out.causes == ["blame_failed"]
+    assert out.verdict == "introduced_unknown" and out.causes == ["blame_timed_out"]
     assert [c["pr_number"] for c in out.candidates] == [400, 300, 100]
 
     # the functions read failed: no symbol, the stage still runs on the ledger

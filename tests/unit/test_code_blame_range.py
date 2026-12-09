@@ -222,7 +222,7 @@ def test_verdicts_name_what_was_missing() -> None:
         ledger_ok=True,
         path_indexed=True,
         blame_error="timeout",
-    ) == ("unknown", ["blame_failed"])
+    ) == ("unknown", ["blame_timed_out"])
     assert br.verdict_of(
         candidates=[],
         window_ok=True,
@@ -648,7 +648,7 @@ async def test_blame_failure_falls_back_to_the_ledger_floor_and_names_the_cause(
             )
         )
         assert degradations.current() == []  # a timeout is a limit, not a failed read
-    assert out.verdict == "candidates" and out.causes == ["blame_failed"]
+    assert out.verdict == "candidates" and out.causes == ["blame_timed_out"]
     assert out.epistemic == "lower_bound" and out.candidates[0]["evidence"] == "ledger"
     assert out.legs["blame"]["status"] == "timeout" and out.latest_pr == 0
 

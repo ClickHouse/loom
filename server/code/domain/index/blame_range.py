@@ -615,9 +615,13 @@ def merge_legs(
     return out[:limit]
 
 
-# The blame errors that are git's answer that the lines are not there, as their causes;
-# any other blame error is `blame_failed`.
-_BLAME_ANSWERS = {"no_such_path": "path_not_indexed", "range_past_end": "range_past_end"}
+# The blame errors with a cause of their own: git's answer that the lines are not there,
+# and a blame past its time limit; any other blame error is `blame_failed`.
+_BLAME_ANSWERS = {
+    "no_such_path": "path_not_indexed",
+    "range_past_end": "range_past_end",
+    "timeout": "blame_timed_out",
+}
 
 
 def verdict_of(
@@ -632,8 +636,8 @@ def verdict_of(
     """`candidates` when either leg named one; `no_candidates` when both
     legs ran and found nothing in the window; `unknown` with the cause when
     the window did not resolve, the path is not in the tree / index, the
-    range starts past the file's end, or the blame failed with nothing to
-    fall back on."""
+    range starts past the file's end, or the blame timed out or failed with
+    nothing to fall back on."""
     if not window_ok:
         return UNKNOWN, ["window_unresolved"]
     causes: list[str] = []

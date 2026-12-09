@@ -236,8 +236,8 @@ async def _resolve_ref(
     return "", ""
 
 
-async def _branch_points(git_dir: str, unread: str) -> list[tuple[str, int, str]]:
-    """The release cuts, oldest first; a failed read notes `git_mirror: <unread>`."""
+async def _branch_points(git_dir: str, effect: str) -> list[tuple[str, int, str]]:
+    """The release cuts, oldest first; a failed read notes `git_mirror: <effect>`."""
     key = (git_dir, "branch_points")
     hit = _CACHE.get(key)
     if hit is not None:
@@ -251,7 +251,7 @@ async def _branch_points(git_dir: str, unread: str) -> list[tuple[str, int, str]
         )
     except gitrepo.GitError as e:
         logger.info("blame_range: branch points unread: %s", e)
-        degradations.partial("git_mirror", unread, e)
+        degradations.partial("git_mirror", effect, e)
         return []
     points = br.parse_branch_points(text)
     _CACHE.put(key, points)
