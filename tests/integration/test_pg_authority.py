@@ -366,10 +366,11 @@ async def test_releasing_a_pooled_connection_sends_nothing(
 @pytest.mark.usefixtures("pg_authority")
 async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_conn: Any) -> None:
     """memory.set reads the head, the policy generations and the namespace's watermark,
-    then commits; an Idempotency-Key adds its claim. Each counted write waits for the last
-    one's publication, so its commit finds no gap to read. A connection's first run of a
-    statement can add the driver's type lookups, and the server's processes and pooled
-    connections are not all warm, so the count pinned is the fewest a write took."""
+    then commits; an Idempotency-Key adds its claim, and a revision that projects entities
+    adds the head read of each of its two graph fences. Each counted write waits for the
+    last one's publication, so its commit finds no gap to read. A connection's first run
+    of a statement can add the driver's type lookups, and the server's processes and
+    pooled connections are not all warm, so the count pinned is the fewest a write took."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     # The namespace's first write also checks its registration.
     assert (await call("memory.set", _set(ns, "first", "the first fact"))).status_code == 200
@@ -385,7 +386,7 @@ async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_c
         assert r.status_code == 200, r.text
         counts[keyed].append(_pg_statements(r))
     assert min(counts[False]) == 19, counts
-    assert min(counts[True]) == 25, counts
+    assert min(counts[True]) == 27, counts
     got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
     assert got.json()["value"] == "the deploy window is day 9", got.text
     assert got.json()["pinned"] is True, got.text
