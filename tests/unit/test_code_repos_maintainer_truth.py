@@ -712,6 +712,8 @@ async def test_an_org_wide_token_reads_the_callers_spellings_in_each_org(monkeyp
     async def _spellings(org: str, subject: str, **_k: Any) -> list[str]:
         return tied.get(org, [subject])
 
+    # The other org's email stored on this org's entry is not the caller's spelling here.
+    stored = [(other, "code-there", "Avery@Other.Example"), (ORG, MASTER, "avery@other.example")]
     seen: dict[str, Any] = {}
 
     class _CH:
@@ -719,7 +721,11 @@ async def test_an_org_wide_token_reads_the_callers_spellings_in_each_org(monkeyp
             if "FROM loom.namespaces FINAL" in sql or "GROUP BY org, namespace" in sql:
                 return []
             seen["subs"] = params["subs"]
-            return [{"org": other, "namespace": "code-there", "status": "active", "role": "viewer"}]
+            return [
+                {"org": o, "namespace": ns, "status": "active", "role": "viewer"}
+                for o, ns, sub in stored
+                if (o, sub.lower()) in params["subs"]
+            ]
 
     monkeypatch.setattr(aliases, "subject_aliases", _spellings)
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
@@ -731,6 +737,36 @@ async def test_an_org_wide_token_reads_the_callers_spellings_in_each_org(monkeyp
         (other, "avery@other.example"),
     ]
     assert state.standing == {(other, "code-there"): "member"}
+
+
+@pytest.mark.asyncio
+async def test_a_platform_admin_keeps_its_grants_in_an_org_it_acts_in(monkeypatch) -> None:
+    """A platform admin may act in every org (`authz.may_act_in_org`), and the gate reads
+    its grant in the entry's org, so the listing reads its spellings there too: the
+    repository it maintains in another org keeps its role."""
+    import server.code.domain.index.repos as repos
+    import server.core.ch as ch_mod
+    from server.auth import aliases
+
+    monkeypatch.setattr(repos, "configured_repos", lambda: [_cfg(MASTER)])
+
+    async def _alone(org: str, subject: str, **_k: Any) -> list[str]:
+        return [subject]
+
+    class _CH:
+        async def query_all(self, sql, params=None):
+            if "FROM loom.namespaces FINAL" in sql or "GROUP BY org, namespace" in sql:
+                return []
+            if (ORG, ME) not in params["subs"]:
+                return []
+            return [{"org": ORG, "namespace": MASTER, "status": "active", "role": "admin"}]
+
+    monkeypatch.setattr(aliases, "subject_aliases", _alone)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    admin = replace(_login_token(), org="dev", roles=(Role.PLATFORM_ADMIN,))
+    state = await repos_mod._repo_directory_state(admin)
+    assert state.roles == {(ORG, MASTER): "admin"}
+    assert state.standing == {(ORG, MASTER): "member"}
 
 
 @pytest.mark.asyncio
