@@ -1590,6 +1590,9 @@ async def test_a_reader_of_another_namespace_sees_none_of_the_fields(
 # The assigned sources of the list the stress case reads, and how often it reads it.
 WITHHELD_SOURCES = 200
 WITHHELD_LISTS = 3
+# The copies of the one served source beside them: more than ten granules of the
+# documents' sort key, which a count of the withheld sources has no reason to read.
+SERVED_COPIES = 1000
 
 
 @pytest.mark.asyncio
@@ -1601,10 +1604,13 @@ async def test_a_list_of_two_hundred_withheld_sources_runs_one_count_statement(
     connected: Any,  # noqa: F811
 ) -> None:
     """Fails when the list of a namespace of 200 withheld sources reads their copies
-    with more than one statement over the documents a call, when a source lacks its
-    count or its two times, when the count of sources is not 200, or when the fastest
-    of three calls takes a second. The statements that group the copies by their source
-    are counted in `system.query_log` by the op's query tag and the org their text names."""
+    with more than one statement over the documents a call, when that statement reads
+    as many rows as the served source beside them holds copies (it read the served
+    copies, not the withheld sources' own key ranges), when a source lacks its count or
+    its two times, when the served source carries a count, when the count of sources is
+    not 200, or when the fastest of three calls takes a second. The statements that
+    group the copies by their source are read from `system.query_log` by the op's query
+    tag and the org their text names."""
     import dataclasses
     from functools import partial
 
@@ -1627,6 +1633,12 @@ async def test_a_list_of_two_hundred_withheld_sources_runs_one_count_statement(
     for row in rows:
         if row.name in held:
             _copies(ch_client, org, row.source_id, held[row.name])
+    served = dataclasses.replace(_stamp_source(org, HOME), name="served")
+    fresh = datetime.now(UTC).replace(microsecond=0).isoformat()
+    verified = {"status": "ok", "verified_at": fresh, "turn_ended_at": fresh}
+    await store.write_state(org, HOME, served.name, state_value="", detail=verified)
+    await store.insert_assigned_source(served)
+    _copies(ch_client, org, served.source_id, SERVED_COPIES)
     reader = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
 
     async with httpx.AsyncClient(base_url=base, timeout=60) as client:
@@ -1652,9 +1664,10 @@ async def test_a_list_of_two_hundred_withheld_sources_runs_one_count_statement(
     assert min(took for took, _answer in answers) < 1.0, [took for took, _answer in answers]
     _took, answer = answers[-1]
     assert answer["copy_counts"]["withheld_sources"] == WITHHELD_SOURCES
-    assert [s["name"] for s in answer["sources"]] == [row.name for row in rows]
+    assert [s["name"] for s in answer["sources"]] == [served.name, *(row.name for row in rows)]
     assert {s["name"]: s["sync"]["copies_withheld"] for s in answer["sources"]} == {
-        row.name: held.get(row.name, 0) for row in rows
+        served.name: None,
+        **{row.name: held.get(row.name, 0) for row in rows},
     }
     assert all(
         s["sync"]["copies_withheld_at"] and s["sync"]["copies_delete_at"] for s in answer["sources"]
@@ -1662,7 +1675,7 @@ async def test_a_list_of_two_hundred_withheld_sources_runs_one_count_statement(
 
     await connected.execute("SYSTEM FLUSH LOGS query_log")
     logged = await connected.query_one(
-        "SELECT count() AS statements FROM system.query_log "
+        "SELECT count() AS statements, max(read_rows) AS read_rows FROM system.query_log "
         "WHERE type = 'QueryFinish' AND event_date >= yesterday() "
         "AND event_time_microseconds >= toDateTime64({began:String}, 6) "
         "AND startsWith(log_comment, 'knowledge.source.list') "
@@ -1671,3 +1684,4 @@ async def test_a_list_of_two_hundred_withheld_sources_runs_one_count_statement(
         params={"org": org, "began": began_at},
     )
     assert int(logged["statements"]) == WITHHELD_LISTS, logged
+    assert int(logged["read_rows"]) < SERVED_COPIES, logged

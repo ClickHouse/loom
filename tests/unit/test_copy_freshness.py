@@ -625,10 +625,12 @@ def test_the_times_of_a_source_without_a_verified_time_count_from_its_creation()
         )
 
 
-async def test_the_grouped_count_is_one_statement_whatever_the_number_of_sources() -> None:
+async def test_the_grouped_count_names_each_asked_source_s_own_key_range() -> None:
     """Fails when the count of the copies of many sources runs a statement a source or
-    a statement for no source, binds a list of ids longer than the form field
-    ClickHouse accepts, or reads outside the key range the asked sources share."""
+    a statement for no source, holds the sources by anything but each one's own start
+    of the sort key (a comparison of the id inside the address gives no key range, so
+    the copies of a source nobody asked for are read), or names more sources in one
+    statement than `_COUNT_SOURCES`."""
     from server.knowledge.store import sources as source_store
 
     copies = "FROM loom.documents"
@@ -646,15 +648,27 @@ async def test_the_grouped_count_is_one_statement_whatever_the_number_of_sources
         "actor": "worker:knowledge-source-sync",
         "limit": 2,
         "copy_start": 12,
-        "ids": [ONE, TWO],
+        "range0": f"source-doc:{ONE}:",
+        "range1": f"source-doc:{TWO}:",
     }
+    assert (
+        "AND (startsWith(source_uri, {range0:String}) "
+        "OR startsWith(source_uri, {range1:String})) GROUP BY"
+    ) in statement.sql
+    assert " IN " not in statement.sql
     await source_store.count_copies_by_source(ORG, "docs", [TWO], ch=ch)
-    assert ch.statements(copies)[-1].params["prefix"] == f"source-doc:{TWO}:"
+    alone = ch.statements(copies)[-1].params
+    assert alone["prefix"] == alone["range0"] == f"source-doc:{TWO}:"
 
-    many = [_numbered(n) for n in range(4000)]
+    many = [_numbered(n) for n in range(source_store._COUNT_SOURCES * 2 + 1)]
     await source_store.count_copies_by_source(ORG, "docs", many, ch=ch)
-    wide = ch.statements(copies)[-1]
-    lists = [value for name, value in wide.params.items() if name.startswith("ids")]
-    assert len(lists) > 1 and all(ch_params.fits(some) for some in lists)
-    assert sorted(i for some in lists for i in some) == sorted(many)
-    assert wide.sql.count(" IN {ids") == len(lists) and len(ch.statements(copies)) == 3
+    cut = ch.statements(copies)[2:]
+    named = [[value for name, value in s.params.items() if name.startswith("range")] for s in cut]
+    assert [len(some) for some in named] == [
+        source_store._COUNT_SOURCES,
+        source_store._COUNT_SOURCES,
+        1,
+    ]
+    assert [s.params["limit"] for s in cut] == [len(some) for some in named]
+    assert sorted(r for some in named for r in some) == sorted(f"source-doc:{i}:" for i in many)
+    assert [s.sql.count("startsWith(source_uri, {range") for s in cut] == [len(n) for n in named]

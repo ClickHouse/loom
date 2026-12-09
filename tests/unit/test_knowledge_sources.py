@@ -346,8 +346,11 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assert set(sync) == set(domain.SYNC_FIELDS) | assigned_only and sync["pending_extract"] == 1
     assert not any(sync[field] for field in assigned_only)
     # A source that is not assigned is in none of the list's counts.
-    assert not any(listed.copy_counts.model_dump().values())
-    assert len(listed.copy_counts.model_dump()) == 3
+    assert listed.copy_counts.model_dump() == {
+        "expired_sources_week": 0,
+        "silent_sources": 0,
+        "withheld_sources": 0,
+    }
     body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.documents[0].source_uri == "https://x/1"

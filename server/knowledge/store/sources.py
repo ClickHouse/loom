@@ -1365,36 +1365,49 @@ async def count_assigned_copies(
     return int((row or {}).get("n") or 0)
 
 
+# The sources one count statement names. Each is a bound parameter, which travels as a
+# form field, and ClickHouse refuses a request of more than `http_max_fields` fields,
+# 1,000 by default: half of that, for a server configured lower.
+_COUNT_SOURCES = 500  # not a setting: follows ClickHouse's default limit of form fields
+
+
 async def count_copies_by_source(
     org: str, namespace: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """How many live copies each assigned source of `source_ids` owns
-    (`assigned_copies`), by source id: one statement, grouped by the source id each copy
-    address names. A source that owns none is absent. The statement reads the key range
-    the sources' addresses share, one source's own range when one is asked, and its ids
-    take a further parameter for each list past one form field (`ch_params`)."""
+    (`assigned_copies`), by source id, grouped by the source id each copy address
+    names. A source that owns none is absent.
+
+    Each asked source is held by its own start of the sort key, so the statement reads
+    the asked sources' key ranges and no other source's copies; a comparison of the id
+    inside the address would give no key range and read every copy of the namespace.
+    Its planning grows with the sources asked, not with the copies the namespace holds.
+    One statement for up to `_COUNT_SOURCES` sources, and one more for each further
+    such list."""
     ids = sorted(set(source_ids))
-    if not ids:
-        return {}
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        # The longest start, character by character, that the asked addresses share.
-        "prefix": os.path.commonprefix([assigned_prefix(source_id) for source_id in ids]),
-        "actor": SYNC_WORKER_ACTOR,
-        "limit": len(ids),
-    }
-    source = copy_source_sql(params)
-    asked: list[str] = []
-    for n, some in enumerate(ch_params.chunks(ids)):
-        params[f"ids{n or ''}"] = some
-        asked.append(f"{source} IN {{ids{n or ''}:Array(String)}}")
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT {source} AS copy_source, count() AS n {_ASSIGNED_COPIES} "
-        f"AND ({' OR '.join(asked)}) GROUP BY copy_source LIMIT {{limit:UInt32}}",
-        params=params,
-    )
-    return {str(r["copy_source"]): int(r["n"]) for r in rows}
+    client = ch or _default_client()
+    counts: dict[str, int] = {}
+    for at in range(0, len(ids), _COUNT_SOURCES):
+        ranges = [assigned_prefix(source_id) for source_id in ids[at : at + _COUNT_SOURCES]]
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": namespace,
+            # The longest start, character by character, that the asked addresses share.
+            "prefix": os.path.commonprefix(ranges),
+            "actor": SYNC_WORKER_ACTOR,
+            "limit": len(ranges),
+        }
+        params.update({f"range{n}": start for n, start in enumerate(ranges)})
+        asked = " OR ".join(
+            f"startsWith(source_uri, {{range{n}:String}})" for n in range(len(ranges))
+        )
+        rows = await client.query_all(
+            f"SELECT {copy_source_sql(params)} AS copy_source, count() AS n {_ASSIGNED_COPIES} "
+            f"AND ({asked}) GROUP BY copy_source LIMIT {{limit:UInt32}}",
+            params=params,
+        )
+        counts.update({str(r["copy_source"]): int(r["n"]) for r in rows})
+    return counts
 
 
 __all__ = [
