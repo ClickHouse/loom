@@ -584,3 +584,108 @@ async def test_retire_keeps_no_mirror_for_an_externally_indexed_entry(
     assert retire.mirror_still_used(cfg.git_dir, ORG, "code-other", [cfg]) is False
     assert await retire.remove_mirror_if_orphaned(cfg, [cfg]) is False
     assert os.listdir(tmp_path) == ["x.git"]
+
+
+async def test_an_externally_indexed_entry_is_stale_by_its_shipments_lag_not_by_age(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """This deployment fetches nothing for the entry, and a quiet repository ships
+    nothing: the last shipment may be a day old with the index at the tip. Its freshness
+    is how far the remote tip was ahead when that shipment was built, which the
+    `index_shipment` row keeps; no host counts commits for it."""
+    import dataclasses
+    from datetime import UTC, datetime, timedelta
+
+    from server.code.app import common, index_status, memory_links, prose_candidates
+
+    tip = "e" * 40
+    day_old = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)
+    shipped = {"commit": HEAD, "remote_head": tip, "ahead": 2, "complete": False}
+    state: dict[str, Any] = {
+        "git_head": {"value": HEAD, "detail": "snapshot", "updated_at": day_old},
+        "clone_head": {"value": tip, "detail": "main", "updated_at": day_old},
+        "index_shipment": {
+            "value": "batch-1",
+            "detail": json.dumps(shipped),
+            "updated_at": day_old,
+        },
+    }
+
+    class Repo:
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            return state
+
+        async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
+            return dict.fromkeys(pairs, state)
+
+        async def table_counts(self, org: str, ns: str, **kw: Any) -> dict[str, int]:
+            return {}
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return set()
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return []
+
+    async def nothing(*args: Any, **kw: Any) -> Any:
+        return {}
+
+    async def calibrated(org: str, ns: str) -> list[str]:
+        return []
+
+    for module in (index_status, memory_links):
+        monkeypatch.setattr(module, "CodeRepo", Repo)
+    monkeypatch.setattr(index_status, "_worker_passes_from_ledger", nothing)
+    monkeypatch.setattr(index_status, "_calibration_warnings", calibrated)
+    monkeypatch.setattr(settings, "code_stale_after_commits", 5)
+    cfg = _entry()
+
+    # the rule: a mirror nobody fetched for a day is overdue, an entry with none never is
+    assert common.mirror_fetch_overdue(day_old) is True
+    assert common.mirror_fetch_overdue(day_old, external=True) is False
+    assert common.fetch_freshness(day_old, external=True) == (f"{day_old.isoformat()}+00:00", False)
+
+    # the lag is the shipment's, while the row is of this commit and this tip
+    marks = {"git_head": HEAD}
+    assert index_status.published_lags(state, marks, tip) == {"git_head": 2}
+    assert index_status.published_lags(state, marks, "f" * 40) == {"git_head": -1}
+    assert index_status.published_lags(state, {"git_head": tip}, tip) == {"git_head": -1}
+    assert index_status.published_lags({}, marks, tip) == {"git_head": -1}
+
+    def as_of(ahead: int) -> Any:
+        state["index_shipment"]["detail"] = json.dumps({**shipped, "ahead": ahead})
+        common.invalidate_index_as_of(ORG, NS)
+        return common.index_as_of(Repo(), ORG, NS)  # type: ignore[arg-type]
+
+    block = await as_of(2)
+    assert (block["commit"], block["lag_commits"], block["stale"]) == (HEAD, 2, False)
+    assert block["status"] == "behind" and "stale_reason" not in block
+    block = await as_of(6)  # further behind than `code_stale_after_commits`
+    assert (block["lag_commits"], block["stale"], block["status"]) == (6, True, "stale")
+    assert "stale_reason" not in block and "fetched_at" not in block
+    block = await as_of(-1)  # the indexer could not count: unknown, not stale
+    assert (block["lag_commits"], block["stale"], block["status"]) == (-1, False, "unknown")
+    common.invalidate_index_as_of(ORG, NS)
+
+    state["index_shipment"]["detail"] = json.dumps(shipped)
+    index_status.reset_repo_status_cache()
+    try:
+        status = await index_status._repo_status(cfg, state=state)
+    finally:
+        index_status.reset_repo_status_cache()
+    assert (status.clone_head, status.fast_tier_lag, status.fetch_overdue) == (tip, 2, False)
+    assert status.clone_fetched_at == f"{day_old.isoformat()}+00:00"
+    assert status.state["index_shipment"] == {
+        "value": "batch-1",
+        "detail": json.dumps(shipped),
+        "updated_at": str(day_old),
+    }
+    assert status.quality_warnings == []
+
+    # an index at the remote tip of its last shipment is caught up, however old that is
+    assert await memory_links.caught_up_heads(ORG, [NS]) == {}
+    state["clone_head"]["value"] = HEAD
+    assert await memory_links.caught_up_heads(ORG, [NS]) == {NS: HEAD}
+    # and settled; the same rows of an entry this deployment indexes itself are overdue
+    assert prose_candidates._settled_head(state, cfg) == HEAD
+    assert prose_candidates._settled_head(state, dataclasses.replace(cfg, indexer="local")) == ""

@@ -94,7 +94,8 @@ async def caught_up_heads(org: str, namespaces: Sequence[str]) -> dict[str, str]
     caught_up = {}
     for (_, ns), state in states.items():
         cfg = repo_for_namespace(org, ns)
-        if cfg is None or mirror_fetch_overdue((state.get("clone_head") or {}).get("updated_at")):
+        fetched = (state.get("clone_head") or {}).get("updated_at")
+        if cfg is None or mirror_fetch_overdue(fetched, external=externally_indexed(cfg)):
             continue
         tip = published_clone_head(state, cfg.git_branch)
         if tip and (state.get("git_head") or {}).get("value") == tip:

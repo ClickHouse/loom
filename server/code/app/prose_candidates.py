@@ -16,7 +16,7 @@ from server.code.app.common import (
 )
 from server.code.app.index.pass_stream import SLICE_KEY
 from server.code.app.index_status import published_clone_head
-from server.code.domain.index.repos import RepoConfig, repo_for_namespace
+from server.code.domain.index.repos import RepoConfig, externally_indexed, repo_for_namespace
 from server.code.domain.index.state import STAGE_KEY, IndexState
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
@@ -148,7 +148,7 @@ def _settled_head(state: IndexState, cfg: RepoConfig) -> str:
         published_clone_head(state, cfg.git_branch) != head
         or (state.get(SLICE_KEY) or {}).get("value")
         or (state.get(STAGE_KEY) or {}).get("value", "") not in ("", "ready")
-        or mirror_fetch_overdue(clone.get("updated_at"))
+        or mirror_fetch_overdue(clone.get("updated_at"), external=externally_indexed(cfg))
         or failing_tiers(state, cfg, ingest_lag=0)
     ):
         return ""

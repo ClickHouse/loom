@@ -36,7 +36,8 @@ from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index.compiler_tiers import state_value
-from server.code.domain.index.state import IndexState, shown_detail
+from server.code.domain.index.repos import externally_indexed
+from server.code.domain.index.state import SHIPMENT_KEY, IndexState, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.background import create_deferred_task
 from server.observability import degradations
@@ -303,7 +304,18 @@ def tier_health_rows(state: IndexState, lags: dict[str, int]) -> list[CodeTierHe
 def published_lags(state: IndexState, marks: dict[str, str], clone_head: str) -> dict[str, int]:
     """The lags another process published in its status snapshot, for each watermark
     whose commit (and the clone tip) are still the ones it counted from: what a host
-    without the mirror reports. -1 for the rest."""
+    without the mirror reports. -1 for the rest. A `git_head` lag the snapshot leaves
+    unknown is the one the entry's last shipment carried, when that shipment is of this
+    commit and this tip (`_shipped_lag`): no host counts commits for an entry another
+    Loom instance indexes."""
+    out = _snapshot_lags(state, marks, clone_head)
+    if marks.get("git_head") and out["git_head"] < 0:
+        out["git_head"] = _shipped_lag(state, marks["git_head"], clone_head)
+    return out
+
+
+def _snapshot_lags(state: IndexState, marks: dict[str, str], clone_head: str) -> dict[str, int]:
+    """`published_lags` from the status snapshot alone."""
     out = dict.fromkeys(marks, -1)
     row = state.get(STATUS_SNAPSHOT_KEY)
     if not isinstance(row, dict) or not row.get("value"):
@@ -321,6 +333,22 @@ def published_lags(state: IndexState, marks: dict[str, str], clone_head: str) ->
         if marks.get(key) and tier.get("commit") == marks[key]:
             out[key] = int(tier.get("lag", -1))
     return out
+
+
+def _shipped_lag(state: IndexState, git_head: str, clone_head: str) -> int:
+    """How far the remote tip was ahead of the indexed commit when the entry's last
+    shipment was built, as the `index_shipment` row keeps it: its `ahead`, while the row
+    is of the commit asked about and of the tip `clone_head`. -1 for any other commit or
+    tip, with no shipment, and when the indexer could not count."""
+    try:
+        shipped = json.loads(_s((state.get(SHIPMENT_KEY) or {}).get("detail")) or "{}")
+        if not isinstance(shipped, dict) or not clone_head:
+            return -1
+        if (shipped.get("commit"), shipped.get("remote_head")) != (git_head, clone_head):
+            return -1
+        return max(-1, int(shipped.get("ahead", -1)))
+    except (ValueError, TypeError):
+        return -1
 
 
 async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeIndexStatusOutput:
@@ -360,6 +388,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
     clone_fetched_at, fetch_overdue = fetch_freshness(
         (state.get("clone_head") or {}).get("updated_at"),
         indexed_at=(state.get("git_head") or {}).get("updated_at"),
+        external=externally_indexed(cfg),
     )
 
     # keyed by state key; -1 = unset watermark or unreadable clone
@@ -501,7 +530,6 @@ async def _index_quality(
 ) -> tuple[list[str], list[str]]:
     from server.code.app.index.producer_inference import tree_producers, worker_owns
     from server.code.domain.index.compiler_tiers import TIERS
-    from server.code.domain.index.repos import externally_indexed
 
     try:
         candidates = await tree_producers(repo, cfg.org, cfg.namespace)

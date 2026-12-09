@@ -178,16 +178,21 @@ class CodeIndexStatusOutput(BaseModel):
     # Freshness. clone_head is the bare clone's branch tip as of the last
     # poller fetch (<= interval old); *_lag = first-parent commits between a
     # watermark and that tip, -1 when a watermark is unset or the clone is
-    # unreadable. 0 everywhere == converged.
+    # unreadable. 0 everywhere == converged. For an entry another Loom instance
+    # indexes it is the remote tip that instance saw at its last shipment.
     clone_head: str = ""
     # When the ingest pass last fetched this entry's mirror (the `clone_head`
     # row's updated_at, ISO-8601 UTC; '' with no fetch on record). The lags below
-    # are counted against the local mirror and read 0 for as long as it stalls.
+    # are counted against the local mirror and read 0 for as long as it stalls. For
+    # an entry another Loom instance indexes: when its last shipment was applied.
     clone_fetched_at: str = ""
     # True when the last fetch, or with none on record the `git_head` write, is
-    # older than `code_fetch_stale_after_seconds`.
+    # older than `code_fetch_stale_after_seconds`. Always false for an entry another
+    # Loom instance indexes: this deployment fetches nothing for it.
     fetch_overdue: bool = False
     # First-parent commits between `git_head` and `clone_head`; -1 when either is unknown.
+    # For an entry another Loom instance indexes: how far the remote tip was ahead when
+    # the last shipment was built.
     fast_tier_lag: int = -1
     # First-parent commits between `scip_commit` and `clone_head`; -1 when either is unknown.
     scip_lag: int = -1

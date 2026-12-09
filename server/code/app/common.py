@@ -268,7 +268,7 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
         if not commit:
             return {}
         from server.code.app.index.mirrors import present_dir
-        from server.code.domain.index.repos import repo_for_namespace
+        from server.code.domain.index.repos import externally_indexed, repo_for_namespace
 
         cfg = repo_for_namespace(org, ns)
         updated = head.get("updated_at")
@@ -282,7 +282,9 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
         else:
             lag = _published_lag(state, cfg, commit)
         fetched = (state.get("clone_head") or {}).get("updated_at")
-        unfetched = mirror_fetch_overdue(fetched, indexed_at=updated)
+        unfetched = mirror_fetch_overdue(
+            fetched, indexed_at=updated, external=externally_indexed(cfg)
+        )
         stale = lag > settings.code_stale_after_commits or unfetched
         # Freshness on the span wherever as_of is emitted (search, ask, grep):
         # "was the index stale when it served this" joins latency and quality.
@@ -340,12 +342,14 @@ def failing_tiers(
 
 
 def fetch_freshness(
-    fetched_at: Any, now: datetime | None = None, *, indexed_at: Any = None
+    fetched_at: Any, now: datetime | None = None, *, indexed_at: Any = None, external: bool = False
 ) -> tuple[str, bool]:
     """The mirror's last fetch as ISO-8601 UTC ('' when the `clone_head` row is missing)
     and whether it is overdue by `mirror_fetch_overdue`'s rule: what `code.index_status`
-    and `code.repos` carry so a client's freshness verdict sees a stalled mirror."""
-    overdue = mirror_fetch_overdue(fetched_at, now, indexed_at=indexed_at)
+    and `code.repos` carry so a client's freshness verdict sees a stalled mirror. For an
+    entry another Loom instance indexes (`external`) the time is when its last shipment
+    was applied, and it is never overdue."""
+    overdue = mirror_fetch_overdue(fetched_at, now, indexed_at=indexed_at, external=external)
     if not isinstance(fetched_at, datetime):
         return "", overdue
     ts = fetched_at if fetched_at.tzinfo else fetched_at.replace(tzinfo=UTC)
@@ -353,7 +357,7 @@ def fetch_freshness(
 
 
 def mirror_fetch_overdue(
-    fetched_at: Any, now: datetime | None = None, *, indexed_at: Any = None
+    fetched_at: Any, now: datetime | None = None, *, indexed_at: Any = None, external: bool = False
 ) -> bool:
     """The entry's mirror has not fetched for longer than
     `code_fetch_stale_after_seconds`. `fetched_at` is the `clone_head` row's `updated_at`
@@ -361,7 +365,14 @@ def mirror_fetch_overdue(
     without it has an index no pass ever fetched for (a backfill with no poller and no
     `code.refresh`): `indexed_at`, the `git_head` row's `updated_at`, stands in as the
     last moment the mirror is known to have matched its remote. With neither there is no
-    index to be stale."""
+    index to be stale.
+
+    Never for an entry another Loom instance indexes (`external`): this deployment keeps
+    no mirror of it and fetches nothing, and a quiet repository ships nothing. Such an
+    index is stale by how far the remote tip was ahead at its last shipment, not by that
+    shipment's age."""
+    if external:
+        return False
     limit = int(settings.code_fetch_stale_after_seconds)
     at = fetched_at if isinstance(fetched_at, datetime) else indexed_at
     if limit <= 0 or not isinstance(at, datetime):
