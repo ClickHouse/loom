@@ -1307,6 +1307,7 @@ jobs:
           tests/integration/test_memory_expiry.py
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
+          tests/integration/test_served_status_fixture.py
           tests/integration/test_memory_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py

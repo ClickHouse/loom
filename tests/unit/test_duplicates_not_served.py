@@ -183,6 +183,27 @@ async def test_duplicate_is_replaced_by_its_canonical_in_its_slot(truth: SimpleN
 
 
 @pytest.mark.asyncio
+async def test_a_seated_canonical_carries_its_own_content_hash(truth: SimpleNamespace) -> None:
+    """The served-window check keeps a hit only when the head holds the body it served:
+    a canonical seated with the duplicate's hash read as a replaced body and was dropped,
+    so a moved key whose destination text differs answered with nothing."""
+    from server.memory.app.search import guidance
+
+    dup_sha, canon_sha = "a" * 64, "b" * 64
+    truth.status = {"dup_a": _dup("c-1")}
+    truth.canon = {"c-1": dict(_canon("canon_a"), content_sha256=canon_sha)}
+    dup = _hit("dup_a", rank=0.9)
+    dup._row_content_sha256 = dup_sha
+    ctx = _ctx([dup])
+    await sd.hide_pool_duplicates(ctx)
+    [seated] = ctx.all_hits
+    assert seated._row_content_sha256 == canon_sha
+    head = {"version": 7, "content_sha256": canon_sha}
+    assert guidance._head_holds_hit(7, seated.version, canon_sha, seated._row_content_sha256)
+    assert guidance._served_the_head(seated, head)
+
+
+@pytest.mark.asyncio
 async def test_duplicate_whose_canonical_is_already_in_the_pool_is_dropped(
     truth: SimpleNamespace,
 ) -> None:

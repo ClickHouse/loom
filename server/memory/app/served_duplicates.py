@@ -83,6 +83,8 @@ def _substitute(h: Any, row: CanonicalRow, ns: str) -> Any:
     try:
         out._row_tags = row.tags
         out._row_identity = (row.agent, row.user_id, row.session_id)
+        # the served-window check compares the head's hash with the body the hit served
+        out._row_content_sha256 = row.content_sha256
     except Exception:  # noqa: BLE001 — a foreign hit type stays as it is
         pass
     return out
