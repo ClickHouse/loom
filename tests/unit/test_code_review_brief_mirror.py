@@ -1487,10 +1487,10 @@ def _wire_open_build(demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> N
 async def test_an_open_read_without_a_merge_base_notes_it_and_writes_no_marker(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
-    """An open PR's head the mirror finds no merge base for (a git call that failed,
-    unrelated histories) builds nothing and notes it: a rebuild writes no marker and is
-    held, served with the same notes and no git call until the hold lapses, and a read with
-    no stored brief answers with the same note and `overlay_note`."""
+    """An open PR's head the mirror finds no merge base for (unrelated histories) builds
+    nothing and notes it: a rebuild writes no marker and is held, served with the same
+    notes and no git call until the hold lapses, and a read with no stored brief answers
+    with the same note and `overlay_note`."""
     import server.code.app.index.gitrepo as gitrepo_mod
 
     repo = demo["repo"]

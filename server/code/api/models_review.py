@@ -179,9 +179,9 @@ class CodeReviewBriefOutput(BaseModel):
     overlay_added: int = 0
     # With no brief: why (`head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror
     # gap such as `no_git_mirror: ...` or `no_git_history: ...`, or `error` for a failed
-    # head or merge-base read, which `degraded` names), or '' when the head was read and no
-    # brief was built from it. With a brief: '', why its overlay was off (the same reasons),
-    # or how many changed files the overlay did not fully read.
+    # head, branch-tip or merge-base read, which `degraded` names), or '' when the head was
+    # read and no brief was built from it. With a brief: '', why its overlay was off (the
+    # same reasons), or how many changed files the overlay did not fully read.
     overlay_note: str = ""
     # The tier served.
     tier: str = "standard"

@@ -1,6 +1,6 @@
-"""A failed `ref_tips` or `merge_base` read raises GitError, which its callers note; git's
-own answer for absence (no line for a missing ref, exit 1 for unrelated histories) is an
-empty answer."""
+"""A failed git read raises GitError, which its callers note; git's own answer of absence
+(no line for a missing ref, a quiet exit 1, `rev-parse` exit 1, a missing path) is an empty
+answer."""
 
 from __future__ import annotations
 
