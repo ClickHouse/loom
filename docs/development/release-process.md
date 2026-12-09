@@ -372,13 +372,13 @@ shown on the release page never points at a missing image.
 After `release-check` verifies the signed files and rehearses a clean install and upgrade,
 the same tag run publishes:
 
-| Publisher      | Publishes                                                   | How                                                                                                                                                               |
-| -------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pypi`         | `clickhouse-loom` to PyPI                                   | Publishes the verified wheel and sdist with OIDC once `pypi-lite` published a final's Lite, since a final's SDK runs it. Skips files already accepted.            |
-| `pypi-lite`    | `clickhouse-loom-server` and `clickhouse-loom-lite` to PyPI | Publishes the wheels `lite` (`lite.yml`, called at the tag) built, scanned and smoke-tested, with OIDC. Runs only on finals.                                      |
-| `npm`          | `@clickhouse/loom` to npm                                   | Publishes the verified tarball with OIDC and provenance. Uses `latest` for the highest final, `next` for a candidate and `release-X.Y` for an older line's patch. |
-| `crates-io`    | `clickhouse-loom` to crates.io                              | Publishes the independent version in `sdk/rust/Cargo.toml` with OIDC and the verified dependency lock. Skips versions already published and runs only on finals.  |
-| `mcp-registry` | `server.json` to the MCP Registry                           | Uses GitHub OIDC and a pinned publisher. Skips listed versions and runs only on finals.                                                                           |
+| Publisher      | Publishes                                                   | How                                                                                                                                                                                               |
+| -------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pypi`         | `clickhouse-loom` to PyPI                                   | Publishes the verified wheel and sdist with OIDC once `pypi-lite` published a final's Lite, since a final's SDK runs it, or at once while no Lite can be published. Skips files already accepted. |
+| `pypi-lite`    | `clickhouse-loom-server` and `clickhouse-loom-lite` to PyPI | Publishes the wheels `lite` (`lite.yml`, called at the tag) built, scanned and smoke-tested, with OIDC. Runs only on finals, and only once the chdb-core release Lite pins is on PyPI.            |
+| `npm`          | `@clickhouse/loom` to npm                                   | Publishes the verified tarball with OIDC and provenance. Uses `latest` for the highest final, `next` for a candidate and `release-X.Y` for an older line's patch.                                 |
+| `crates-io`    | `clickhouse-loom` to crates.io                              | Publishes the independent version in `sdk/rust/Cargo.toml` with OIDC and the verified dependency lock. Skips versions already published and runs only on finals.                                  |
+| `mcp-registry` | `server.json` to the MCP Registry                           | Uses GitHub OIDC and a pinned publisher. Skips listed versions and runs only on finals.                                                                                                           |
 
 The `sdk-check` job installs the SDKs from their registries. A manual dispatch on a tag
 runs the same workflow for recovery.

@@ -101,11 +101,16 @@ def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships(
 
     workflow = yaml.safe_load((paths.REPO_ROOT / ".github/workflows/lite.yml").read_text())
     jobs = workflow["jobs"]
-    # One error when the engine is not on PyPI, not one install failure per cell; a
-    # warning on a pull request, which cannot publish it, and then no smoke.
+    # One line when the engine is not on PyPI, not one install failure per cell, and
+    # then no smoke.
     (engine,) = [s for s in jobs["engine"]["steps"] if s.get("id") == "engine"]
     assert engine["run"] == 'python3 scripts/gates/lite_engine.py "$MODE"'
-    assert "pull_request' && '--report'" in engine["env"]["MODE"]
+    # A warning everywhere but a manual run of lite.yml itself, whose integration job
+    # needs the engine: a release before it is published publishes no Lite instead.
+    assert engine["env"]["MODE"] == (
+        "${{ (github.event_name != 'workflow_dispatch' || inputs.release) && '--report' || '' }}"
+    )
+    assert jobs["integration"]["needs"] == "engine"
     assert jobs["smoke"]["if"] == "${{ needs.engine.outputs.published == 'true' }}"
     assert "engine" in jobs["smoke"]["needs"]
     triggers = workflow[True]  # YAML reads the key `on` as True

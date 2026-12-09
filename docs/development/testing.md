@@ -247,7 +247,8 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
 ### Against Loom Lite
 
 `make test-integration-lite` runs the suite against [Loom Lite](../architecture/loom-lite.md)
-from source, with chdb-core installed (`ARGS` replaces the pytest arguments):
+from source, with the chdb-core release Lite pins installed (`server.core.chdb.MIN_CHDB_CORE`;
+a build of it before it is on PyPI). `ARGS` replaces the pytest arguments:
 
 ```bash
 make test-integration-lite

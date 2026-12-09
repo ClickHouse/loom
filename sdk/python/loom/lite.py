@@ -132,8 +132,8 @@ def start(
             if _named(data):  # another start on this directory won
                 continue
             raise RuntimeError(
-                f"Loom Lite exited with {proc.returncode} without serving {data} "
-                f"(another Loom on port {port}?); see {log}"
+                f"Loom Lite exited with {proc.returncode} without serving {data}; {log} says "
+                f"why (Lite could not be installed, or port {port} is taken)"
             )
         time.sleep(_POLL_S)
     waiting = f" (failing: {', '.join(failing)})" if failing else ""

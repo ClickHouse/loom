@@ -22,10 +22,11 @@ name: release
 # A re-run after a partial publish is safe: the stack bundle keeps the
 # ClickHouse release it was first published with, the release is updated in
 # place, PyPI skips files it already has (pypi-lite reads lite's kept wheels),
-# npm, crates.io and the MCP Registry skip a version they already have, a re-run of failed jobs tags the same build again,
-# and a run on a tag whose images are published builds and tags none. A tag
-# run whose file signing failed is the exception: re-run its failed jobs
-# before any dispatch (docs/development/release-process.md).
+# npm, crates.io and the MCP Registry skip a version they already have, a
+# re-run of failed jobs tags the same build again, and a run on a tag whose
+# images are published builds and tags none. A tag run whose file signing
+# failed is the exception: re-run its failed jobs before any dispatch
+# (docs/development/release-process.md).
 
 on:
   push:
@@ -177,7 +178,8 @@ jobs:
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
           MODE: ${{ inputs.dry_run && 'report' || 'strict' }}
         run: bash scripts/release/preflight.sh "$MODE"
-      # A warning only: lite's own engine check holds Lite's wheels and the SDK that runs it.
+      # A warning only, as lite's own: until the release Lite pins is on PyPI, no Lite is
+      # published.
       - name: Is the chDB engine Loom Lite pins on PyPI
         run: python3 scripts/gates/lite_engine.py --report
       # A repeat run reuses published images. An uncached rebuild would move
@@ -1011,8 +1013,11 @@ jobs:
   pypi-lite:
     name: PyPI (clickhouse-loom-server, clickhouse-loom-lite)
     # After the release is out, as the SDK: a tag whose run fails before then publishes
-    # nothing. A final only: a candidate's version is not the one the wheels carry.
-    if: ${{ !cancelled() && needs.release-check.result == 'success' && needs.lite.result == 'success' && needs.version.outputs.prerelease != 'true' }}
+    # nothing. A final only: a candidate's version is not the one the wheels carry. And
+    # only once the chdb-core release Lite pins is on PyPI, so every Lite published installs.
+    if: >-
+      ${{ !cancelled() && needs.release-check.result == 'success' && needs.lite.result == 'success'
+      && needs.version.outputs.prerelease != 'true' && needs.lite.outputs.engine_published == 'true' }}
     needs: [version, release-check, lite]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1045,10 +1050,13 @@ jobs:
     # published, docker and docker-tag upstream are skipped, and this still runs.
     # A final's SDK runs Loom Lite through uvx at its own version, so it waits until
     # pypi-lite published that Lite; a candidate's runs the newest final and does not.
+    # Before the chdb-core release Lite pins is on PyPI no Lite is published: the SDK
+    # goes out without waiting.
     if: >-
       ${{ !cancelled() && needs.release-check.result == 'success'
-      && (needs.pypi-lite.result == 'success' || needs.version.outputs.prerelease == 'true') }}
-    needs: [version, release-check, pypi-lite]
+      && (needs.pypi-lite.result == 'success' || needs.version.outputs.prerelease == 'true'
+      || needs.lite.outputs.engine_published != 'true') }}
+    needs: [version, release-check, lite, pypi-lite]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:

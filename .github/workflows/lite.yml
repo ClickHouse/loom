@@ -54,6 +54,11 @@ on:
       dry_run:
         type: boolean
         default: false
+    outputs:
+      # Whether the chdb-core release Lite pins is on PyPI: until it is, a release
+      # publishes no Lite and does not hold the Python SDK for it.
+      engine_published:
+        value: ${{ jobs.engine.outputs.published }}
   schedule:
     - cron: "41 3 * * *"
   workflow_dispatch:
@@ -62,7 +67,8 @@ permissions:
   contents: read
 
 concurrency:
-  # A release run apart from the push and nightly runs on its ref.
+  # A release run apart from the push and nightly runs on its ref, and a release dry run
+  # apart from the real run on the same tag: GitHub replaces a pending run in a group.
   group: lite-${{ github.ref }}${{ inputs.release && '-release' || '' }}${{ inputs.dry_run && '-dry-run' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -83,13 +89,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
-      # Until it is published no install of Lite resolves and the smoke does not run:
-      # one error on main, a tag or the nightly run, a warning on a pull request, which
-      # cannot change it.
+      # Until it is published no install of Lite resolves: the smoke does not run, a
+      # release publishes no Lite, and this warns. A manual run, for the integration
+      # suite on Lite, fails on it.
       - name: Is that chdb-core release on PyPI
         id: engine
         env:
-          MODE: ${{ github.event_name == 'pull_request' && '--report' || '' }}
+          MODE: ${{ (github.event_name != 'workflow_dispatch' || inputs.release) && '--report' || '' }}
         run: python3 scripts/gates/lite_engine.py "$MODE"
       - name: Which smoke cells run
         id: cells
@@ -248,6 +254,7 @@ jobs:
   # fail on Lite would make it red on every pull request.
   integration:
     name: pytest integration on Lite
+    needs: engine
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60

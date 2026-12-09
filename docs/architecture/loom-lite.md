@@ -12,7 +12,9 @@ repositories, and the dashboard, with no Docker and no database to run. A team r
 full server.
 
 `loom lite` starts it, and the `clickhouse-loom-lite` package installs it with
-everything it runs ([Loom Lite](../getting-started/lite.md)). `LOOM_STORAGE=chdb` selects
+everything it runs. That package is published once the chdb-core release it pins
+(`server.core.chdb.MIN_CHDB_CORE`) is on PyPI: no install of Lite resolves before then,
+and from a checkout `loom lite` needs that chdb-core installed. `LOOM_STORAGE=chdb` selects
 the engine, and `LOOM_CHDB_PATH` (`~/.loom/lite` by default) names the directory that
 holds its data.
 
@@ -124,14 +126,13 @@ them once, from it:
   removed even when the stop is cut short. A Ctrl-C while it waits for another start on
   the directory exits with 130.
 - The workers run in the serving process (`LOOM_BACKGROUND_WORKERS=on`).
-- The plugins, SDKs and MCP clients connect over HTTP and MCP as they do to a server.
-  An application that embeds Loom does the same: `loom.lite.start(path)` returns the
-  URL of the Lite serving `path` (by default `LOOM_CHDB_PATH` from the environment, else
+- The plugins, SDKs and MCP clients connect over HTTP and MCP as they do to a server. An
+  application that embeds Loom does the same: `loom.lite.start(path)` returns the URL of
+  the Lite serving `path` (by default `LOOM_CHDB_PATH` from the environment, else
   `~/.loom/lite`) once it is ready, by the same `lite.json`, `instance` and
   `/v1/health/ready` checks, and starts `clickhouse-loom-lite` when none is named there
   (else `uvx --python ">=3.12,<3.14"` at the SDK's version, or `@latest` for a candidate
-  SDK), so Lite's pinned
-  dependencies never share the application's environment.
+  SDK), so Lite's pinned dependencies never share the application's environment.
 
 The settings refuse what would open the directory from a second process:
 `LOOM_WEB_WORKERS` above 1, and workers in a child process
@@ -262,22 +263,22 @@ x86_64 and arm64 with glibc 2.28 or later, so an install needs no compiler there
 macOS is not among them: `cryptography` and `onnxruntime` publish macOS wheels for Apple
 silicon only. Nor is musl (Alpine), for which `chdb-core` has none, or an older glibc,
 below `pyarrow`'s. The `lite` workflow first checks that the chdb-core release Lite pins
-is on PyPI (`scripts/gates/lite_engine.py`), since no install resolves before it is: on
-main, a tag and the nightly run it fails there with one error, and on a pull request it
-warns and the smoke does not run. It builds both wheels, checks what the server wheel
-carries, scans the pinned set for a critical CVE with a fix, installs binaries only on
-each platform with Python 3.12 and 3.13, and runs `scripts/gates/lite_smoke.py`. It
-publishes nothing itself: the release workflow calls it at the tag (`lite`), and
-`pypi-lite` publishes both wheels of a final release with trusted publishing once the
-release is out. It runs on a pull request that touches anything the server wheel ships
-or the Python SDK the smoke drives, on every cell when Lite's own files change and on
-one cell (Linux x86_64, Python 3.12) otherwise, and on every cell on main and nightly.
-In the release workflow the preflight reports the same engine check as a warning, and
-the job that publishes a final's Python SDK waits until `pypi-lite` published that Lite,
-so no tag publishes an SDK whose `uvx` fallback names a Lite that is not on PyPI, while
-the images and the other packages do not wait on it. A candidate publishes no Lite, so
-an SDK at a candidate version runs the newest (`@latest`, `loom.lite.command`) and does
-not wait on it.
+is on PyPI (`scripts/gates/lite_engine.py`), since no install resolves before it is:
+until then it warns, the smoke does not run, and a release publishes no Lite and does
+not hold the Python SDK for it; a manual run, for the integration suite on Lite, fails.
+It builds both wheels, checks what the server wheel carries, scans the pinned set for a
+critical CVE with a fix, installs binaries only on each platform with Python 3.12 and
+3.13, and runs `scripts/gates/lite_smoke.py`. It publishes nothing itself: the release
+workflow calls it at the tag (`lite`), and `pypi-lite` publishes both wheels of a final
+release with trusted publishing once the release is out. It runs on a pull request that
+touches anything the server wheel ships or the Python SDK the smoke drives, on every
+cell when Lite's own files change and on one cell (Linux x86_64, Python 3.12) otherwise,
+and on every cell on main and nightly. In the release workflow the preflight reports the
+same engine check as a warning, and the job that publishes a final's Python SDK waits
+until `pypi-lite` published that Lite, so no tag publishes an SDK whose `uvx` fallback
+names a Lite that is not on PyPI, while the images and the other packages do not wait on
+it. A candidate publishes no Lite, so an SDK at a candidate version runs the newest
+(`@latest`, `loom.lite.command`) and does not wait on it.
 
 ## The one user
 
