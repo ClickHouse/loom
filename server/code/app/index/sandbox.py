@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import fcntl
 import json
 import logging
 import os
@@ -101,28 +102,36 @@ _SEATBELT_SYSTEM = (
     "/private/var/select",
 )
 _XCODE_SELECT_LINK = "/private/var/db/xcode_select_link"
-# Among rules on one operation the last that matches applies. Reads: nothing but the
-# root directory itself and /dev's sinks and random sources, then what
-# `_SEATBELT_SYSTEM` and the job's paths add; any file's metadata (stat, readlink)
-# stays readable, so a path resolves. No other device: the uid's terminals
-# (/dev/ttys*) would show what the operator types. Writes: only /dev's sinks and the
-# job's writable paths. No network but what the profile adds for
-# a network job (`_seatbelt_profile`), no Mach service (the user database, DNS, the
-# keychain), no signal to and no process information of a process outside the job,
-# and no other process's arguments or environment (kern.procargs). No shared memory,
-# POSIX or System V, which any process of the uid could open by name or key (Linux's
-# own ipc namespace), and no device driver (IOKit). A hard link, clone or rename of a
-# file needs the write or read access these rules already refuse outside the job.
+# `(deny default)` refuses what no rule names, but not every operation: on macOS 26
+# process information, System V shared memory and I/O Registry properties stay
+# allowed under it, so every refusal a job relies on is named as well. Among rules on
+# one operation the last that matches applies. A job forks, runs programs, reads
+# sysctls (node, go and rustc abort without) but not another process's arguments or
+# environment (kern.procargs), and opens POSIX named semaphores (Python's
+# multiprocessing locks; a job can open one of the uid's whose name it knows). It
+# signals, inspects and takes the task ports (what a debugger or `ps` uses) of its own
+# processes alone. Reads: nothing but the root directory itself and /dev's sinks and
+# random sources, then what `_SEATBELT_SYSTEM` and the job's paths add; any file's
+# metadata (stat, readlink) stays readable, so a path resolves. No other device: the
+# uid's terminals (/dev/ttys*) would show what the operator types. Writes: only /dev's
+# sinks and the job's writable paths. No network but what the profile adds for a
+# network job (`_seatbelt_profile`), no Mach service (the user database, DNS, the
+# keychain), no shared memory, POSIX or System V, which any process of the uid could
+# open by name or key (Linux's own ipc namespace), no device driver and no I/O
+# Registry property (the host's serial number and hardware UUID). A hard link, clone
+# or rename of a file needs the write or read access these rules already refuse
+# outside the job.
 _SEATBELT_BASE = """(version 1)
-(allow default)
+(deny default)
+(allow process-fork process-exec sysctl-read ipc-posix-sem)
 (deny network*)
 (deny mach-lookup)
 (deny ipc-posix-shm* ipc-sysv*)
-(deny iokit-open)
-(deny signal)
-(allow signal (target same-sandbox))
-(deny process-info*)
-(allow process-info* (target same-sandbox))
+(deny iokit-open iokit-get-properties)
+(deny signal process-info* mach-priv-task-port mach-task-read mach-task-inspect
+  mach-task-name)
+(allow signal process-info* mach-priv-task-port mach-task-read mach-task-inspect
+  mach-task-name (target same-sandbox))
 (deny sysctl-read (sysctl-name-prefix "kern.procargs"))
 (deny file-read*)
 (allow file-read-metadata)
@@ -536,16 +545,48 @@ def _exposes_data(path: Path) -> bool:
     such as var/bin/scip-clang, may)."""
     from server.core.paths import REPO_ROOT
 
-    data = _data_paths()
-    no_dirs_under = _var_and_home()
-    for p in {path.absolute(), path.resolve()}:
-        if any(q.is_relative_to(p) for q in [*data, *no_dirs_under, REPO_ROOT]):
+    data = [q for d in _data_paths() for q in _spellings(d)]
+    no_dirs_under = [q for d in _var_and_home() for q in _spellings(d)]
+    for p in _spellings(path):
+        if any(q.is_relative_to(p) for q in [*data, *no_dirs_under, *_spellings(REPO_ROOT)]):
             return True
         if any(p.is_relative_to(q) for q in data):
             return True
         if p.is_dir() and any(p.is_relative_to(q) for q in no_dirs_under):
             return True
     return False
+
+
+def _spellings(path: Path) -> set[Path]:
+    """`path` as given, resolved and as the volume spells it, the forms a containment
+    check compares. APFS by default matches names case-insensitively, and so does
+    Seatbelt: a PATH entry spelled `/Users/x/LIBRARY` or `/USERS/x` is the server's
+    HOME or inside it, though no string comparison of the given spelling says so."""
+    return {path.absolute(), path.resolve(), _on_disk(path)}
+
+
+def _on_disk(path: Path) -> Path:
+    """`path` resolved, on macOS in the spelling the volume holds (fcntl F_GETPATH on
+    its longest existing part); elsewhere, or when that part cannot be opened, resolved
+    alone."""
+    resolved = path.resolve()
+    if sys.platform != "darwin":
+        return resolved
+    found, tail = resolved, []
+    while not found.exists() and found != found.parent:
+        tail.append(found.name)
+        found = found.parent
+    try:
+        fd = os.open(found, os.O_EVTONLY)  # no read permission needed
+    except OSError:
+        return resolved
+    try:
+        spelled = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))  # MAXPATHLEN
+    except OSError:
+        return resolved
+    finally:
+        os.close(fd)
+    return Path(os.fsdecode(spelled.split(b"\0", 1)[0])).joinpath(*reversed(tail))
 
 
 def _readonly_paths(env: Mapping[str, str], readonly: Sequence[Path]) -> list[Path]:
@@ -560,7 +601,7 @@ def _readonly_paths(env: Mapping[str, str], readonly: Sequence[Path]) -> list[Pa
     out: list[Path] = []
     for p in paths:
         p = p.absolute()
-        holds_home = home.is_relative_to(p)
+        holds_home = any(h.is_relative_to(q) for h in _spellings(home) for q in _spellings(p))
         system = any(p.is_relative_to(d) for d in _system_paths())
         if not (holds_home or system or p in out) and p.exists():
             out.append(p)
@@ -587,9 +628,9 @@ def _refuse_in_data(paths: Sequence[Path]) -> None:
     is or sits inside a data path would show that data, and no empty mount over
     it can help: such a host layout runs no sandboxed job. The job's own checkout
     and mirror sit there by design and are not passed here."""
-    data = [q for d in _data_paths() for q in {d, d.resolve()}]
+    data = [q for d in _data_paths() for q in _spellings(d)]
     for path in paths:
-        for p in {path.absolute(), path.resolve()}:
+        for p in _spellings(path):
             if any(p.is_relative_to(q) for q in data):
                 raise PermissionError(
                     f"sandbox: {path} is inside Loom's data; refusing to mount it"

@@ -1845,7 +1845,7 @@
         "code_sandbox_max_pids": {
           "default": 2048,
           "type": "integer",
-          "description": "Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's user namespace, so other jobs and the server do not count; Linux 5.14+, older kernels count the uid's tasks host-wide). macOS: processes beyond those the uid runs when the job starts, at most half of what its limit (kern.maxprocperuid) leaves; a job is refused when that is below 64 (or below this value, when it is lower)."
+          "description": "Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's user namespace, so other jobs and the server do not count; Linux 5.14+, older kernels count the uid's tasks host-wide). macOS: processes beyond those the uid runs when the job starts, at most half of what its limit (the server's soft RLIMIT_NPROC, no higher than kern.maxprocperuid) leaves; a job is refused when that is below 64 (or below this value, when it is lower)."
         },
         "code_sandbox_memory_mb": {
           "default": 16384,

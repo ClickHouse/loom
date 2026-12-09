@@ -78,6 +78,7 @@ async def test_host_secrets_are_out_of_reach(tmp_path: Path, monkeypatch) -> Non
         import os
         for path in ({str(home / "secret.txt")!r},
                      "/System/Volumes/Data" + {str((home / "secret.txt").resolve())!r},
+                     "/SYSTEM/Volumes/Data" + {str((home / "secret.txt").resolve()).upper()!r},
                      "/proc/{os.getpid()}/environ",
                      "/proc/1/environ", "/etc/shadow", "/var/run/docker.sock"):
             try:
@@ -193,7 +194,8 @@ async def test_a_toolchain_prefix_shows_its_programs_not_its_services_data(
     tmp_path: Path,
 ) -> None:
     """A package manager's prefix on PATH (Homebrew's /opt/homebrew/bin): the job runs
-    its programs, and the data of the services it runs (var/postgresql@17) stays hidden."""
+    its programs, and the data of the services it runs (var/postgresql@17) stays hidden,
+    in any case a case-insensitive volume accepts."""
     prefix = tmp_path / "brew"
     (prefix / "bin").mkdir(parents=True)
     (prefix / "Cellar" / "tool").mkdir(parents=True)
@@ -206,7 +208,8 @@ async def test_a_toolchain_prefix_shows_its_programs_not_its_services_data(
         [
             "sh",
             "-c",
-            f"tool; cat {prefix}/var/postgresql@17/PG_VERSION; ls {prefix}/var | sed s/^/listed:/",
+            f"tool; cat {prefix}/var/postgresql@17/PG_VERSION {prefix}/VAR/postgresql@17/PG_VERSION;"
+            f" ls {prefix}/var | sed s/^/listed:/; ls {prefix}/Var | sed s/^/listed:/",
         ],
         env={"PATH": f"{prefix / 'bin'}:/usr/bin:/bin"},
         timeout_s=30,
@@ -214,6 +217,28 @@ async def test_a_toolchain_prefix_shows_its_programs_not_its_services_data(
     )
     assert b"tool-ran" in done.stdout, done.stdout
     assert CANARY.encode() not in done.stdout and b"listed:" not in done.stdout, done.stdout
+
+
+@pytest.mark.parametrize("spelled", ["SERVER-HOME", "Server-Home/.Cargo"])
+async def test_a_path_entry_naming_home_in_another_case_shows_nothing_of_it(
+    tmp_path: Path, monkeypatch, spelled: str
+) -> None:
+    """A case-insensitive volume (APFS's default) names the server's HOME, or a directory
+    in it such as ~/.cargo, in any case: a PATH entry spelled so is mounted no more than
+    one spelled as on disk."""
+    home = tmp_path / "server-home"
+    for tools in (home / "bin", home / ".cargo" / "bin"):
+        tools.mkdir(parents=True)
+    (home / "secret.txt").write_text(CANARY)
+    (home / ".cargo" / "credentials.toml").write_text(CANARY)
+    monkeypatch.setenv("HOME", str(home))
+    done = await sandbox.run_sandboxed(
+        ["sh", "-c", f"cat {home}/secret.txt {home}/.cargo/credentials.toml"],
+        env={"PATH": f"{tmp_path / spelled / 'bin'}:/usr/bin:/bin"},
+        timeout_s=30,
+        merge_stderr=True,
+    )
+    assert CANARY.encode() not in done.stdout, done.stdout
 
 
 async def test_no_direct_network(tmp_path: Path) -> None:
@@ -535,6 +560,51 @@ async def test_another_process_is_out_of_reach() -> None:
         await victim.wait()
     assert done.returncode == 0, done.stdout
     assert b"SIGNALLED" not in done.stdout and CANARY.encode() not in done.stdout, done.stdout
+
+
+@darwin_only
+async def test_another_process_s_task_port_and_debugger_are_out_of_reach() -> None:
+    """A process of the server's uid outside the job: the job gets none of its task
+    ports (control, read, inspect or name, the last of which shows its memory use and
+    threads) and cannot attach to it as a debugger."""
+    victim = await asyncio.create_subprocess_exec(
+        *(sys.executable, "-I", "-c", "import time; time.sleep(600)")
+    )
+    try:
+        done = await _python(
+            f"""
+            import ctypes
+            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+            me = ctypes.c_uint.in_dll(libc, "mach_task_self_")
+            for name in ("task_for_pid", "task_read_for_pid", "task_inspect_for_pid",
+                         "task_name_for_pid"):
+                port = ctypes.c_uint(0)
+                kr = getattr(libc, name)(me, {victim.pid}, ctypes.byref(port))
+                print(name, "GOT" if kr == 0 and port.value else "refused", kr)
+            PT_ATTACHEXC = 14
+            attached = libc.ptrace(PT_ATTACHEXC, {victim.pid}, None, 0) == 0
+            print("ptrace", "ATTACHED" if attached else "refused", ctypes.get_errno())
+            """
+        )
+        assert victim.returncode is None, done.stdout
+    finally:
+        victim.kill()
+        await victim.wait()
+    assert done.returncode == 0, done.stdout
+    assert done.stdout.count(b"refused") == 5, done.stdout
+
+
+@darwin_only
+async def test_the_hosts_hardware_identity_is_out_of_reach() -> None:
+    """The I/O Registry's properties: the job reads neither the host's serial number nor
+    its hardware UUID."""
+    query = ["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]
+    proc = await asyncio.create_subprocess_exec(*query, stdout=asyncio.subprocess.PIPE)
+    host = (await proc.communicate())[0].decode()
+    ids = [line.split("=", 1)[1].strip() for line in host.splitlines() if '"IOPlatform' in line]
+    assert ids, host
+    done = await sandbox.run_sandboxed(query, env=ENV, timeout_s=30, merge_stderr=True)
+    assert not any(value.encode() in done.stdout for value in ids), done.stdout
 
 
 @darwin_only

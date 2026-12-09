@@ -2,7 +2,7 @@
 
   LIMITS PROFILE -- ARGV...
       set the job's rlimits from LIMITS (JSON: `cpu` seconds, `fsize` bytes and
-      `nproc`, processes beyond those the uid already runs, `nproc_limit`), then run
+      `nproc`, the job's process budget (`nproc_limit` caps it)), then run
       ARGV as a child confined to the Seatbelt PROFILE, which holds for every process
       it starts. When ARGV exits, every other process left in this process group is
       killed (no pid namespace ends them; the caller starts this as a session leader,
@@ -44,27 +44,39 @@ def _pids(kind: int, which: int) -> list[int]:
     return [pid for pid in pids[: size // ctypes.sizeof(ctypes.c_int)] if pid]
 
 
-def nproc_limit(running: int, hard: int, budget: int) -> int | None:
-    """RLIMIT_NPROC for a job of `budget` processes while the uid runs `running` of its
-    `hard` limit: the budget, but at most half of what the uid has left, so neither one
-    job nor jobs started on top of each other's processes run the uid out (the server
-    and the operator's session fork as it). None below min(budget, _MIN_PIDS)."""
-    own = min(budget, (hard - running) // 2)
+def _maxprocperuid() -> int:
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    value = ctypes.c_int()
+    size = ctypes.c_size_t(ctypes.sizeof(value))
+    if libc.sysctlbyname(b"kern.maxprocperuid", ctypes.byref(value), ctypes.byref(size), None, 0):
+        raise OSError(ctypes.get_errno(), "sysctl kern.maxprocperuid failed")
+    return value.value
+
+
+def nproc_limit(running: int, ceiling: int, budget: int) -> int | None:
+    """RLIMIT_NPROC for a job of `budget` processes while the uid runs `running` of the
+    `ceiling` it may reach: the budget, but at most half of what the uid has left, so
+    neither one job nor jobs started on top of each other's processes run the uid out
+    (the server and the operator's session fork as it). None below
+    min(budget, _MIN_PIDS)."""
+    own = min(budget, (ceiling - running) // 2)
     return running + own if own >= min(budget, _MIN_PIDS) else None
 
 
 def limit(limits: dict[str, int]) -> str:
     """'' once the job's rlimits are set, else why the job is refused. macOS counts
     RLIMIT_NPROC per uid on the whole host, so the job's own budget sits on top of what
-    the uid runs now (`nproc_limit`), as both its soft and hard limit. macOS refuses to
-    lower RLIMIT_DATA or RLIMIT_AS."""
+    the uid runs now (`nproc_limit`), as both its soft and hard limit. The uid's ceiling
+    is the soft limit, which fork checks, no higher than kern.maxprocperuid, the most a
+    user may set it to; the hard limit (9000 where launchd started the server) is never
+    reached. macOS refuses to lower RLIMIT_DATA or RLIMIT_AS."""
     resource.setrlimit(resource.RLIMIT_CPU, (limits["cpu"], limits["cpu"]))
     resource.setrlimit(resource.RLIMIT_FSIZE, (limits["fsize"], limits["fsize"]))
-    hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
+    ceiling = min(resource.getrlimit(resource.RLIMIT_NPROC)[0], _maxprocperuid())
     running = len(_pids(_PROC_UID_ONLY, os.getuid()))
-    nproc = nproc_limit(running, hard, limits["nproc"])
+    nproc = nproc_limit(running, ceiling, limits["nproc"])
     if nproc is None:
-        return f"the uid runs {running} of its {hard} processes, too few left for the job"
+        return f"the uid runs {running} of its {ceiling} processes, too few left for the job"
     resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
     return ""
 

@@ -55,15 +55,26 @@ def test_the_profile_refuses_the_network_unless_the_job_has_it(tmp_path: Path) -
     networked = sandbox._seatbelt_profile([tmp_path], [], (40123, str(sock)))
     assert '(remote ip "localhost:40123")' in networked
     assert f"(path-literal {sandbox._quoted(str(sock.resolve()))})" in networked
+
+
+def test_the_profile_denies_by_default_and_names_each_refusal(tmp_path: Path) -> None:
+    """`(deny default)` leaves process information, System V shared memory and I/O
+    Registry properties allowed on macOS 26, so the profile names every refusal; a job
+    reaches signals, information and task ports of its own processes alone."""
+    rules = sandbox._seatbelt_profile([tmp_path], [], (40123, str(tmp_path / "s")))
+    assert rules.startswith("(version 1)\n(deny default)\n") and "(allow default)" not in rules
+    ops = "signal process-info* mach-priv-task-port mach-task-read mach-task-inspect\n  mach-task-name"
     for refused in (
+        "(deny network*)",
         "(deny mach-lookup)",
-        "(deny signal)",
-        "(deny process-info*)",
         "(deny ipc-posix-shm* ipc-sysv*)",
-        "(deny iokit-open)",
+        "(deny iokit-open iokit-get-properties)",
+        f"(deny {ops})",
+        f"(allow {ops} (target same-sandbox))",
+        '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
     ):
-        assert refused in networked
-    assert '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))' in networked
+        assert refused in rules
+    assert rules.index(f"(deny {ops})") < rules.index(f"(allow {ops} (target same-sandbox))")
 
 
 def test_a_path_is_quoted_for_the_profile() -> None:
@@ -122,21 +133,48 @@ def test_only_the_macos_sandbox_refuses_an_ssh_remote(
     assert sandbox.remote_refusal(remote) == ""
 
 
-@pytest.mark.parametrize("hard", [2666, 6000])  # kern.maxprocperuid on smaller and larger Macs
-def test_jobs_at_the_default_budget_never_run_the_uid_out_of_processes(hard: int) -> None:
-    """macOS counts RLIMIT_NPROC per uid: each job forking to its limit takes at most half
-    of what the uid has left, so jobs started on top of each other's processes leave the
-    server room to fork, and the job that would get too little is refused."""
+@pytest.mark.parametrize(
+    ("soft", "hard", "per_uid"),
+    [
+        (6000, 9000, 6000),  # a server launchd starts (`launchctl limit maxproc`)
+        (6000, 6000, 6000),  # one started from a shell
+        (2666, 4000, 2666),  # a smaller Mac
+        (9000, 9000, 6000),  # a soft limit above kern.maxprocperuid
+    ],
+)
+def test_jobs_at_the_default_budget_never_run_the_uid_out_of_processes(
+    monkeypatch, soft: int, hard: int, per_uid: int
+) -> None:
+    """macOS's fork checks the uid's process count against the soft RLIMIT_NPROC, which
+    a user may set no higher than kern.maxprocperuid, not against the hard limit: each
+    job forking to its limit takes at most half of what the uid has left under that
+    ceiling, so jobs started on top of each other's processes leave the server room to
+    fork, and the job that would get too little is refused."""
     from server.settings import Settings
 
     budget = Settings.model_fields["code_sandbox_max_pids"].default
+    limits = {"cpu": 60, "fsize": 1 << 20, "nproc": budget}
     running = 600
-    first = seatbelt_exec.nproc_limit(running, hard, budget)
-    assert first is not None and first - running == min(budget, (hard - running) // 2)
-    while (limit := seatbelt_exec.nproc_limit(running, hard, budget)) is not None:
-        assert hard - limit >= limit - running  # the uid keeps as much as the job got
-        running = limit  # the job fork-bombed to its limit and is still running
-    assert hard - running >= seatbelt_exec._MIN_PIDS
+    ceiling = min(soft, per_uid)
+    set_to: list[tuple[int, int]] = []
+    monkeypatch.setattr(seatbelt_exec, "_pids", lambda kind, which: list(range(running)))
+    monkeypatch.setattr(seatbelt_exec, "_maxprocperuid", lambda: per_uid)
+    monkeypatch.setattr(seatbelt_exec.resource, "getrlimit", lambda which: (soft, hard))
+    monkeypatch.setattr(
+        seatbelt_exec.resource,
+        "setrlimit",
+        lambda which, pair: (
+            set_to.append(pair) if which == seatbelt_exec.resource.RLIMIT_NPROC else None
+        ),
+    )
+    assert seatbelt_exec.limit(limits) == ""
+    assert set_to[-1][0] - running == min(budget, (ceiling - running) // 2)
+    while seatbelt_exec.limit(limits) == "":
+        nproc, nproc_hard = set_to[-1]
+        assert nproc == nproc_hard
+        assert ceiling - nproc >= nproc - running  # the uid keeps as much as the job got
+        running = nproc  # the job fork-bombed to its limit and is still running
+    assert ceiling - running >= seatbelt_exec._MIN_PIDS
 
 
 def test_a_budget_below_the_floor_is_the_setting_itself() -> None:
@@ -157,6 +195,32 @@ def test_the_launcher_refuses_a_job_the_uid_has_no_processes_left_for() -> None:
     assert done.returncode == 126, done
     assert b"RAN" not in done.stdout
     assert b"too few left for the job" in done.stderr, done.stderr
+
+
+@darwin_only
+def test_the_launcher_budgets_from_the_soft_process_limit() -> None:
+    """A soft RLIMIT_NPROC below the hard one (as launchd gives a server): the job gets
+    half of what is left under the soft limit, never a limit above it."""
+    running = len(seatbelt_exec._pids(seatbelt_exec._PROC_UID_ONLY, os.getuid()))
+    soft = running + 400
+    limits = json.dumps({"cpu": 60, "fsize": 1 << 20, "nproc": 2048})
+    launcher = (
+        f"{sys.executable} -I {sandbox._SEATBELT_EXEC} '{limits}' '(version 1) (allow default)' --"
+    )
+    show = "import resource; print(*resource.getrlimit(resource.RLIMIT_NPROC))"
+    done = subprocess.run(
+        [
+            "/bin/sh",
+            "-c",
+            f'ulimit -S -u {soft} && exec {launcher} {sys.executable} -I -c "{show}"',
+        ],
+        capture_output=True,
+        timeout=20,
+        start_new_session=True,  # the launcher ends its process group when the job exits
+    )
+    assert done.returncode == 0, done
+    job_soft, job_hard = map(int, done.stdout.split())
+    assert job_soft == job_hard and job_soft <= running + 200 + 32, done.stdout
 
 
 def test_the_launcher_looks_a_program_up_before_it_confines(monkeypatch) -> None:
