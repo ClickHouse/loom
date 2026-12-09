@@ -25,13 +25,13 @@ import {
   NO_CHECK,
   okLine,
   RUN_OUT_OF_DATE,
-  RUN_REFUSED_OUT_OF_DATE,
   runAgainIn,
   STATE_NOTE,
   stateTone,
   stateWords,
 } from "../lib/schemaChecks";
 import { stewardName } from "../lib/stewardship";
+import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useOpReason } from "../lib/useOpReason";
 
 export interface SchemaCheckProps {
@@ -151,11 +151,8 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
   // Bumped to read the check again: Retry, and a run the server refused.
   const [attempt, setAttempt] = useState(0);
   const [running, setRunning] = useState(false);
-  // What a refused run said. `conflict` marks a 409, which the server answers for a check
-  // attached to earlier content and for a target with no content to check.
-  const [runLine, setRunLine] = useState<{ text: string; state: "warning" | "danger"; conflict?: boolean } | null>(
-    null,
-  );
+  // What a refused run said, in the server's words.
+  const [runLine, setRunLine] = useState<{ text: string; state: "warning" | "danger" } | null>(null);
   // When a refused run may be sent again, and the clock the countdown reads.
   const [waitUntil, setWaitUntil] = useState(0);
   const [now, setNow] = useState(() => Date.now());
@@ -163,6 +160,14 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
   const [olderBusy, setOlderBusy] = useState(false);
   const [olderFailure, setOlderFailure] = useState<string | null>(null);
   const historyId = useId();
+  const historyToggle = useRef<HTMLButtonElement>(null);
+  // The last page removes Load older, which held the focus: the History heading takes it.
+  const markOlder = useLastPageFocus({
+    loading: olderBusy,
+    more: view.kind === "check" && view.nextBefore !== null,
+    rows: () => [],
+    fallback: () => historyToggle.current,
+  });
   const mounted = useMounted();
   // Whether a read of the first page is out: a run that answers meanwhile is followed by a
   // read of its own, so the earlier read's answer never stands over the run's.
@@ -205,7 +210,11 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
     const tick = setInterval(() => {
       const at = Date.now();
       setNow(at);
-      if (at >= waitUntil) setWaitUntil(0);
+      // The line that said to wait goes with the wait.
+      if (at >= waitUntil) {
+        setWaitUntil(0);
+        setRunLine(null);
+      }
     }, 1000);
     return () => clearInterval(tick);
   }, [waitUntil]);
@@ -231,12 +240,14 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
         // The server says which of its reasons refused the run; the wait is counted here.
         const seconds = Math.ceil(Number(e.detail.retry_after_s) || e.retryAfter || DEFAULT_WAIT_S);
         setRunLine({ text: errorLine(e), state: "warning" });
-        setNow(Date.now());
-        setWaitUntil(Date.now() + seconds * 1000);
+        // One reading of the clock: the countdown starts at the seconds the answer named.
+        const at = Date.now();
+        setNow(at);
+        setWaitUntil(at + seconds * 1000);
         return;
       }
-      const conflict = e instanceof ApiError && e.status === 409;
-      setRunLine({ text: errorLine(e), state: conflict ? "warning" : "danger", conflict });
+      // A 409 names its remedy: the check is of earlier content, or its target holds none.
+      setRunLine({ text: errorLine(e), state: e instanceof ApiError && e.status === 409 ? "warning" : "danger" });
       setAttempt((n) => n + 1);
     } finally {
       if (mounted.current) setRunning(false);
@@ -244,6 +255,7 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
   };
 
   const onOlder = async (before: string) => {
+    markOlder([]);
     setOlderBusy(true);
     setOlderFailure(null);
     const asked = firstPages.current;
@@ -279,17 +291,7 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
       />
     );
 
-  // After a 409 the dashboard names the admin's step only beside the state it is the remedy
-  // for; beside any other state the line is the server's words.
-  const staleContent = runLine?.conflict && view.kind === "check" && view.item.state === "out_of_date";
-  const refusedLine = runLine && (
-    <Alert
-      role="alert"
-      state={runLine.state}
-      size="small"
-      text={staleContent ? RUN_REFUSED_OUT_OF_DATE : runLine.text}
-    />
-  );
+  const refusedLine = runLine && <Alert role="alert" state={runLine.state} size="small" text={runLine.text} />;
   if (view.kind === "none")
     return (
       <div className="pb-4 space-y-2 text-xs">
@@ -299,9 +301,11 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
     );
 
   const { item, results, nextBefore } = view;
-  // The newest result is the state's judgement only for the three states that have one.
-  const top = judged(item.state) ? results[0] : undefined;
-  const earlier = top ? results.slice(1) : results;
+  // The state's judgement is the result the server names as the newest, for the three states
+  // that have one. A build serves no result that holds a finding it does not know, so the
+  // first result served may be an older run.
+  const top = judged(item.state) ? results.find((r) => r.result_id === item.last_result?.result_id) : undefined;
+  const earlier = top ? results.filter((r) => r !== top) : results;
   const runReason =
     roleReason ?? (item.state === "out_of_date" ? RUN_OUT_OF_DATE : waitS > 0 ? runAgainIn(waitS) : null);
   return (
@@ -329,6 +333,7 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
       {refusedLine}
       <section>
         <button
+          ref={historyToggle}
           type="button"
           aria-expanded={historyOpen}
           aria-controls={historyId}

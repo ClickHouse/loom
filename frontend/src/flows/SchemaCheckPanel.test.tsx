@@ -1,6 +1,7 @@
 // The schema check panel of a document's preview and of the memory drawer: what it reads,
 // how it words the server's state, reason and findings, and when Run check is offered.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import {
@@ -80,9 +81,16 @@ const result = (id: string, over: Partial<SchemaCheckResult> = {}): SchemaCheckR
   ...over,
 });
 
+/** The answer of a run: its item names the result it stored, as the server's does. */
+const ran = (state: string, stored: SchemaCheckResult) => ({
+  item: item(state, { last_result: { result_id: stored.result_id } }),
+  result: stored,
+});
+
+/** A read whose item names its newest result, as the server's does. */
 const found = (state: string, results: SchemaCheckResult[], over: Partial<SchemaCheckRead> = {}): SchemaCheckRead => ({
   found: true,
-  item: item(state),
+  item: item(state, { last_result: results[0] ? { result_id: results[0].result_id } : null }),
   results,
   next_before: null,
   ...over,
@@ -288,15 +296,21 @@ describe("the schema check panel", () => {
   it("a 409 names the admin's step and reads the check again", async () => {
     show();
     await screen.findByText("Passed");
-    vi.mocked(runSchemaCheck).mockRejectedValue(refusal(409, "PRECONDITION_FAILED", "the check is of other content"));
+    vi.mocked(runSchemaCheck).mockRejectedValue(
+      refusal(
+        409,
+        "PRECONDITION_FAILED",
+        "the check is attached to earlier content; a namespace admin attaches it to the current content",
+      ),
+    );
     vi.mocked(getSchemaCheck).mockResolvedValue(found("out_of_date", [result("r-1", { of_current_content: false })]));
     fireEvent.click(runButton());
-    expect(
-      await screen.findByText(
-        "This check is attached to earlier content. A namespace admin attaches it to the current content.",
-      ),
-    ).toBeVisible();
+    // The line is the server's sentence, before and after the read that follows the refusal.
+    const line = /the check is attached to earlier content; a namespace admin attaches it to the current content/i;
+    expect(await screen.findByText(line)).toBeVisible();
     expect(await screen.findByText("Attached to earlier content")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(line);
+    expect(screen.queryByText(/^This check is attached to earlier content\. A namespace admin/)).toBeNull();
     expect(runSchemaCheck).toHaveBeenCalledWith(PLACE, TARGET);
     expect(getSchemaCheck).toHaveBeenCalledTimes(2);
   });
@@ -348,13 +362,16 @@ describe("the schema check panel", () => {
     vi.mocked(getSchemaCheck).mockResolvedValue(
       found("passed", [result("r-7", { outcome: "unable", reason: "source_removed" })]),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+    // A press, so the button holds the focus as it does for a keyboard user.
+    await userEvent.setup().click(screen.getByRole("button", { name: "Load older" }));
     await screen.findByText("Could not check: the source's registration was removed");
     expect(getSchemaCheck).toHaveBeenLastCalledWith(PLACE, TARGET, { before: "2026-03-01T09:00:00Z", limit: 20 });
     const rows = within(screen.getByRole("list", { name: "Earlier results" })).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveTextContent("Drift");
     expect(screen.queryByRole("button", { name: "Load older" })).toBeNull();
+    // The last page removed the button that held the focus: the section's heading takes it.
+    expect(screen.getByRole("button", { name: "History" })).toHaveFocus();
   });
 
   // Fails when a name or a type from the source is parsed as markup.
@@ -428,7 +445,7 @@ describe("the schema check panel", () => {
     // The content on screen changes: the second read is out while the run is sent.
     rerender(<SchemaCheckPanel place={PLACE} target={TARGET} read={{ ...READ, sha: "b".repeat(64) }} />);
     await waitFor(() => expect(getSchemaCheck).toHaveBeenCalledTimes(2));
-    vi.mocked(runSchemaCheck).mockResolvedValue({ item: item("passed"), result: result("r-1") });
+    vi.mocked(runSchemaCheck).mockResolvedValue(ran("passed", result("r-1")));
     await act(async () => {
       fireEvent.click(runButton());
     });
@@ -481,7 +498,7 @@ describe("the schema check panel", () => {
     vi.mocked(getSchemaCheck).mockResolvedValue(found("passed", [result("r-2"), result("r-1", { outcome: "drift" })]));
     show();
     await screen.findByText("Passed");
-    vi.mocked(runSchemaCheck).mockResolvedValue({ item: item("passed"), result: result("r-2") });
+    vi.mocked(runSchemaCheck).mockResolvedValue(ran("passed", result("r-2")));
     await act(async () => {
       fireEvent.click(runButton());
     });
@@ -489,6 +506,41 @@ describe("the schema check panel", () => {
     const rows = within(screen.getByRole("list", { name: "Earlier results" })).getAllByRole("listitem");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toHaveTextContent("Drift");
+  });
+
+  // Fails when the result beside the state is the first one served and not the one the
+  // state came from: a build serves no result that holds a finding it does not know.
+  it("shows beside the state only the result the server names as the newest", async () => {
+    vi.mocked(getSchemaCheck).mockResolvedValue(
+      found("drift", [result("r-1", { checked_by: "human:old@example.com" })], {
+        item: item("drift", { last_result: { result_id: "r-2" } }),
+      }),
+    );
+    show();
+    expect(await screen.findByText("Drift")).toBeVisible();
+    expect(screen.queryByText(/^Checked/)).toBeNull();
+    expect(screen.queryByText("All 3 objects are as declared.")).toBeNull();
+    // The older run is history.
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    const rows = within(screen.getByRole("list", { name: "Earlier results" })).getAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("by old@example.com");
+  });
+
+  // Fails when the wait and the clock it is counted from are read at two times.
+  it("the countdown starts at the seconds the server named when the clock turns meanwhile", async () => {
+    show();
+    await screen.findByText("Passed");
+    vi.mocked(runSchemaCheck).mockRejectedValueOnce(
+      refusal(503, "OVERLOADED", "this check ran a moment ago", { retry_after_s: 3 }),
+    );
+    let at = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (at += 1));
+    await act(async () => {
+      fireEvent.click(runButton());
+    });
+    clock.mockRestore();
+    expect(runButton()).toHaveAccessibleDescription("Run again in 3 seconds.");
   });
 
   // Stress: fails when a click during the wait or during a run sends a second run, when the
@@ -518,6 +570,8 @@ describe("the schema check panel", () => {
       await vi.advanceTimersByTimeAsync(2000);
     });
     expect(runButton()).not.toHaveAttribute("aria-disabled");
+    // The line that said to wait goes when the wait ends.
+    expect(screen.queryByText(/this check ran a moment ago/i)).toBeNull();
 
     let answer: (run: { item: SchemaCheckItem; result: SchemaCheckResult }) => void = () => {};
     vi.mocked(runSchemaCheck).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
@@ -527,7 +581,7 @@ describe("the schema check panel", () => {
     fireEvent.click(runButton());
     expect(runSchemaCheck).toHaveBeenCalledTimes(2);
     await act(async () => {
-      answer({ item: item("passed"), result: result("r-1") });
+      answer(ran("passed", result("r-1")));
     });
     vi.useRealTimers();
     expect(screen.getByText("Passed")).toBeVisible();

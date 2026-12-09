@@ -56,6 +56,9 @@ export interface SchemaCheckItem {
   defined_at: string;
   of_current_content: boolean;
   state: string;
+  /** The target's newest result, the one a judged `state` is the outcome of; null when
+   *  the target was never run. */
+  last_result?: { result_id: string } | null;
 }
 
 export interface SchemaCheckRead {

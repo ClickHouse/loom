@@ -173,7 +173,7 @@ The section reads when it is opened and stays open for the session once it is. I
 the check's state in words (passed, drift, could not check and why, never run, attached
 to earlier content, target missing), the source's name, when and by whom it was last
 checked, each object that is not as declared and how many are. A writer runs the check
-again with **Run check**, which every other role sees unavailable with the role it
+again with **Run check**, which a role below writer sees unavailable with the role it
 needs; **History** lists the earlier results. See
 [schema checks](../architecture/schema-checks.md#in-the-dashboard).
 

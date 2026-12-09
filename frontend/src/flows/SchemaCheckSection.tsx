@@ -4,7 +4,7 @@ import { Loading } from "../components/ui";
 import { checkSectionOpen, keepCheckSectionOpen } from "../lib/schemaChecks";
 import type { SchemaCheckProps } from "./SchemaCheckPanel";
 
-// The panel and its words load on the first open: a closed section costs neither.
+// The panel loads on the first open: a closed section costs the heading and the words.
 const SchemaCheckPanel = lazy(() => import("./SchemaCheckPanel").then((m) => ({ default: m.SchemaCheckPanel })));
 
 /**
@@ -36,7 +36,12 @@ export function SchemaCheckSection(props: SchemaCheckProps) {
             : "w-full flex items-center gap-1.5 text-xs font-medium text-text-muted hover:text-text transition-colors mb-2"
         }
       >
-        {!inPreview && chevron}
+        {!inPreview && (
+          <>
+            {chevron}
+            <Icon name="table" size="xs" aria-hidden="true" />
+          </>
+        )}
         <span>Schema check</span>
         {inPreview && chevron}
       </button>

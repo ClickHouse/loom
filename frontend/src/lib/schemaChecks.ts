@@ -72,8 +72,6 @@ export const ABSENT = "This server does not serve schema checks.";
 export const NO_CHECK = "No schema check is attached.";
 export const RUN_OUT_OF_DATE =
   "Attached to earlier content. A namespace admin attaches it to the current content first.";
-export const RUN_REFUSED_OUT_OF_DATE =
-  "This check is attached to earlier content. A namespace admin attaches it to the current content.";
 
 /** Why Run check waits after the server asked for a pause. */
 export const runAgainIn = (seconds: number) => `Run again in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`;
