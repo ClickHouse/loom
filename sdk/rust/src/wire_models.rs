@@ -134,6 +134,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &["agent", "run_id", "session_id", "user_id"],
     ),
+    ("memory.amend", false, false, &["namespace", "org"], &[]),
     ("memory.statuses", true, true, &["namespace", "org"], &[]),
     (
         "memory.auto_retirements",
@@ -38457,6 +38458,149 @@ impl MemoryAggregateInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<MemoryAggregateOutput>, crate::CallFailure> {
         client.call("memory.aggregate", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryAmendOutput {
+    pub amended: bool,
+    #[serde(default = "default_memory_amend_output_reason")]
+    pub reason: String,
+    #[serde(default = "default_memory_amend_output_memory_id")]
+    pub memory_id: String,
+    #[serde(default = "default_memory_amend_output_memory_key")]
+    pub memory_key: String,
+    #[serde(default = "default_memory_amend_output_correction_version")]
+    pub correction_version: Option<Integer>,
+    #[serde(default = "default_memory_amend_output_head_version")]
+    pub head_version: Option<Integer>,
+    #[serde(default = "default_memory_amend_output_content_sha256")]
+    pub content_sha256: String,
+    #[serde(default = "default_memory_amend_output_head_valid_from")]
+    pub head_valid_from: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryAmendInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub memory_key: String,
+    pub value: Value,
+    pub valid_from: String,
+    pub valid_to: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_trace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub if_match_sha256: Option<Option<String>>,
+}
+impl MemoryAmendInput {
+    pub fn new(
+        memory_key: impl Into<String>,
+        value: impl Into<Value>,
+        valid_from: impl Into<String>,
+        valid_to: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_key: memory_key.into(),
+            value: value.into(),
+            valid_from: valid_from.into(),
+            valid_to: valid_to.into(),
+            agent: None,
+            user_id: None,
+            session_id: None,
+            reason: None,
+            source_trace: None,
+            if_match_sha256: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+    pub fn source_trace(mut self, source_trace: impl Into<String>) -> Self {
+        self.source_trace = Some(source_trace.into());
+        self
+    }
+    pub fn if_match_sha256(mut self, if_match_sha256: impl Into<String>) -> Self {
+        self.if_match_sha256 = Some(Some(if_match_sha256.into()));
+        self
+    }
+    pub fn if_match_sha256_null(mut self) -> Self {
+        self.if_match_sha256 = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryAmendOutput>, crate::CallFailure> {
+        client.call("memory.amend", &self, options).await
     }
 }
 
@@ -80097,6 +80241,27 @@ fn default_memory_aggregate_output_rows() -> Vec<AggregateRow> {
 }
 fn default_memory_aggregate_output_sql_executed() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_amend_output_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_amend_output_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_amend_output_memory_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_amend_output_correction_version() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_amend_output_head_version() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_amend_output_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_amend_output_head_valid_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_bulk_set_result_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")

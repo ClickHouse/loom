@@ -140,9 +140,10 @@ served under (`target_key`, else the source's key). The refusal names that key a
 under, and writes nothing; the same promotion goes through once the results are recorded. Text the shared row already
 holds is not held, and `memory.demote` never is. When the suites cannot be read, a promotion of new text answers 503.
 
-`memory.copy_to` reads the source row by key and records the caller as the copy's actor, so it needs a signed-in
-caller: with `LOOM_AUTH_REQUIRED=true` and a token that reads the source and writes the target. The stock single-user
-stack refuses it. The Python SDK reaches it through `agent.client`:
+`memory.copy_to` reads the source row by key and records the caller as the copy's actor, so it needs a caller: with
+sign-in on, a token that reads the source and writes the target; with sign-in off, the one user of a single-user
+server only its own machine reaches ([the one user](../architecture/security.md#the-one-user)). Any other server with
+sign-in off refuses it. The Python SDK reaches it through `agent.client`:
 
 ```python
 from loom import Agent
@@ -202,7 +203,8 @@ A rule stores:
 - `owner`: the subject of the person who saved it.
 
 Only a signed-in person saves a rule. A service account is refused, and so is every
-caller on a deployment with sign-in off. A service account that administers the
+caller on a deployment with sign-in off, except the one user of a single-user server only
+its own machine reaches, who owns its rules as `you`. A service account that administers the
 namespace can list and delete rules. Another writer cannot replace or delete a rule they
 do not own, and a namespace holds at most 100 rules.
 
@@ -575,7 +577,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                                      | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                       |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, stale verifications, reviews, proposals, then skill drafts), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                  |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, open reports, stale verifications, reviews, proposals, then skill drafts), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                    |
 | [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                         |
 | `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, distinct agents, last activity.                                                                                                                                                                                                                                                                                                                                                                            |
 | `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                               |
@@ -686,11 +688,13 @@ content changed after the verification or whose stored content hash cannot confi
 and `proposal` (rows written with `proposed`). The `review` kind is the items under
 [stewardship](../architecture/stewardship.md) whose review waits for a person
 ([below](#reviews-in-the-worklist)), the `definition_dispute` kind the names whose
-definitions disagree ([below](#disputed-definitions-in-the-worklist)), and the
-`skill_draft` kind the skill drafts that wait for an admin
-([below](#skill-drafts-in-the-worklist)). The order of kinds is fixed and every answer
-keeps it: conflicts, disputed definitions, stale verifications, reviews, proposals, then
-skill drafts, so what is served wrong comes first, then what waits unserved. The
+definitions disagree ([below](#disputed-definitions-in-the-worklist)), the `report`
+kind the open [problem reports](../architecture/knowledge-reports.md)
+([below](#reports-in-the-worklist)), and the `skill_draft` kind the skill drafts that
+wait for an admin ([below](#skill-drafts-in-the-worklist)). The order of kinds is fixed
+and every answer keeps it: conflicts, disputed definitions, reports, stale
+verifications, reviews, proposals, then skill drafts, so what is served wrong comes
+first, then what waits unserved. The
 conflict and proposal totals are the two counts of the Review queue badge. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
 by default, at most 100), why its rows wait (`reason`), the operation and role that
@@ -722,7 +726,7 @@ read failed is named there with `cause: unavailable` and the error's `code`, the
 response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
-`skill_draft`, which is listed to a writer.
+`skill_draft`, which is listed to a writer, and `report`, which is listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit
 and read scope (two under the Postgres memory authority, where a call that waited for
@@ -796,6 +800,42 @@ deleted or expires. An edit to either definition of a pair recorded as both appl
 lists the name again. A name held only by a definition labelled `high` is never compared,
 so it is never listed.
 
+#### Reports in the worklist
+
+The `report` kind lists the namespace's
+[problem reports](../architecture/knowledge-reports.md) that still wait for an answer:
+those in the state `open`, `taken` or `needs_evidence`. It is listed to an admin of the
+namespace (`listing_role: admin`), the role that lists the report queue. A writer or a
+viewer gets the kind in `not_listed` with `cause: role`, and learns neither a report nor
+a count; a reporter still reads their own report with `knowledge.reports.get`.
+
+Each one is an entry: `ref` is the report's id, which `knowledge.reports.update` takes,
+`label` the report's kind (`missing`, `incorrect` or `outdated`), `state` the report's
+state, `agent` `-` and `revision` null. `waiting_since` is when the report was filed.
+The entries are ordered by that time, oldest first, so a report taken long ago does not
+fall behind one filed today. `total` is the namespace's open-report count and is exact.
+An entry carries no problem text, no suggested correction, no reporter and no assignee.
+
+What an entry names as its target depends on the report:
+
+- a report about a memory: `target_kind` `memory` and the memory's key;
+- a report about a document of the namespace itself that the namespace still holds and
+  serves, a deleted one included: `target_kind` `document` and the document's address;
+- a report about any other document, which is a mirrored copy, a document the
+  namespace no longer holds, or a copy of a source assigned to a worker subject whose
+  connection nobody verified
+  [within the bound](knowledge.md#how-long-an-unverified-sources-copies-are-served):
+  `target_kind` `document` and an empty `target_key`. A mirrored copy's address belongs
+  to the readers its source admits, and the worklist never names one, to an admin its
+  source admits included: the report's own page shows it;
+- a report that names no target (missing knowledge): `target_kind` `report` and an empty
+  `target_key`.
+
+A report leaves the kind when an admin resolves or dismisses it (`settle_op:
+knowledge.reports.update`, `settle_role: admin`), and is listed again when it is
+reopened. The dashboard's review dialog files a report with a stewardship review that
+asks for a correction, so such an item is an entry of the `review` kind and of this one.
+
 #### Skill drafts in the worklist
 
 The `skill_draft` kind lists the namespace's [skills](../architecture/skills.md) whose
@@ -855,6 +895,7 @@ loom call namespace.worklist namespace=<ns> kinds:='[]'    # the same totals, as
 loom call namespace.worklist namespace=<ns> kinds:='["review"]'  # the reviews that wait, as entries
 loom call namespace.worklist namespace=<ns> kinds:='["definition_dispute"]'  # the disputed names
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
+loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 ```
 
 `loom worklist` prints the kinds that were not listed with their cause and no number,

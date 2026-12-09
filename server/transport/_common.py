@@ -8,6 +8,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_auth
+from server.auth.single_user import single_user_subject
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
@@ -22,6 +23,17 @@ if TYPE_CHECKING:
 # transports, so unauthenticated traffic is one identity in every by-user view;
 # the transport is already carried by the `loom.transport` label.
 ANONYMOUS_ACTOR = "anonymous"
+
+
+def op_audit_actor(auth: Any) -> str:
+    """The actor of an op's own audit row: the token's subject; with no token, the one
+    user of a single-user server only this machine reaches (`you`,
+    `server.auth.single_user.single_user_subject`), as the audit rows of its decisions
+    and copies name it; else `ANONYMOUS_ACTOR`."""
+    if auth is not None:
+        subject: str = auth.subject
+        return subject
+    return single_user_subject() or ANONYMOUS_ACTOR
 
 
 IDENTITY_FIELDS: tuple[str, ...] = ("org", "namespace", "agent", "user_id", "session_id")

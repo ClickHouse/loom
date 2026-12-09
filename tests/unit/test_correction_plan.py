@@ -673,6 +673,7 @@ def test_an_item_resting_on_a_report_that_cannot_be_read_has_no_independent_revi
 ) -> None:
     """Fails when the filer of a report that is gone accepts a plan because the item's
     other report names someone else."""
+    from server.identity.app.reviewers import Reviewer
     from server.knowledge.app import corrections, report_refs
 
     async def readable(*_: Any, **__: Any) -> dict[str, dict[str, Any]]:
@@ -682,4 +683,9 @@ def test_an_item_resting_on_a_report_that_cannot_be_read_has_no_independent_revi
     item = _stored(_item(supports=["report:r1", "report:r2"]))
     row = {"org": "acme", "namespace": "kb", "opened_by": "human:host"}
     row["plan"] = rules.canonical([item])
-    assert asyncio.run(corrections.not_independent(row, {"ann"}, "ann")) == answer
+    assert (
+        asyncio.run(corrections.not_independent(row, Reviewer(frozenset({"ann"})), "ann")) == answer
+    )
+    # The single user has no second person to be independent of.
+    you = Reviewer(frozenset({"you"}), single_user=True)
+    assert asyncio.run(corrections.not_independent(row, you, None)) == ""

@@ -69,8 +69,12 @@ answer was lost is such a repeat. Once the newest attempt is finished, the next 
 creates the next attempt, up to 20; a twenty-first is refused with 409
 `PRECONDITION_FAILED` and `reason: "attempts_exhausted"`.
 
-The opener is the token's principal. A server without sign-in has no token that names a
-caller, so it opens no correction: the open answers 422 with `reason: "signed_out"`.
+The opener is the token's principal. On a single-user server that only its own machine
+reaches ([the one user](security.md#the-one-user)), a call without a token opens for the
+one user: as `human:you` over HTTP from this machine, and as the user's agent,
+`process:you`, over MCP or from anywhere else. Any other server without sign-in has no
+token that names a caller, so it opens no correction: the open answers 422 with
+`reason: "signed_out"`.
 
 ## Who reads a correction
 
@@ -440,6 +444,14 @@ this order. A caller who fails it gets 403 `AUTH_INSUFFICIENT` with `reason`:
 `partly_applied`. Otherwise `action_reasons.apply` is the reason above, or `state` for a
 plan that takes no decision.
 
+On a single-user server only its own machine reaches, the one user accepts over HTTP
+from this machine, as `human:you`, with no admin role read and with `actor` and `filer`
+waived: one person has no second person to be independent of, so the plan's opener, the
+filers of its reports and a report that cannot be read do not refuse it. Every other
+step below applies, and each audit row of the accept (the op's own, a definition's
+promotion and a report's resolution) says `single_user: true`
+([the one user](security.md#the-one-user)).
+
 ### The order of an accept
 
 1. **The fleet and the reviewer.** The fleet gate of every correction write, then the
@@ -758,8 +770,9 @@ rejecter's reason is stored as `decision_reason`. After it the next open of the 
 inputs is a new attempt.
 
 `decided_by` is the person behind the cancelling or rejecting token, folded onto one
-spelling, also when the opener cancels. A token no person stands behind (an agent's own account) stores
-its own subject, and a call with no token stores `-`. The answer is the
+spelling, also when the opener cancels. A token no person stands behind (an agent's own
+account) stores its own subject. A call with no token stores `you` on a single-user server
+(the person's own call and its agent's alike) and `-` on any other. The answer is the
 correction as `knowledge.corrections.get` serves it to the caller. The call is audited.
 
 A cancelled correction is not resumed: the next open of the same inputs by the same
@@ -808,7 +821,8 @@ store it is planned for.
 Each version carries the identity tuple, `opened_by`, and the `actor` and `source_class`
 the server stamped on the write; the version a redaction stores keeps those of the
 version before it. `people` holds the persons the row rests on: the person
-behind the opener's token and the filer of each report among the inputs, each folded onto
+behind the opener's token, or `you` for a call without one on a single-user server, and
+the filer of each report among the inputs, each folded onto
 one spelling, and, as stored, the user of each memory row or reflection among the inputs
 that is stored for one user and the row's own `user_id`. The version that stores a
 stage adds the same persons for the records the stage read. A user erasure compares each

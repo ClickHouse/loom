@@ -399,6 +399,19 @@ answer no word of a report and no address of a mirrored copy, and raise when the
 fails. Each reads the namespace's range of the sort key, closed reports included, so its
 cost follows the reports the namespace holds, not the reports that are open.
 
+The namespace worklist is one such reader
+([reports in the worklist](../features/namespaces-and-sharing.md#reports-in-the-worklist)):
+its `report` kind, listed to an admin, takes its total from `open_report_counts` and its
+entries from the queue's list statement, with the three open states, ordered by filing
+time, oldest first (`list_reports` with `oldest_first`), bounded by the call's limit
+(`server/knowledge/app/worklist.py`). It then reads which of the listed reports'
+documents the namespace itself holds, deleted ones included, and names the address of
+those alone: it prepares no mirror plan, serves no proof and names no mirrored copy. A
+copy of an assigned source nobody verified within the bound is left out before the read
+([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
+so its report lists with no address. An entry holds the report's id, kind, state and
+filing time and no word of the report.
+
 A resolution is four columns, written together by a resolve and cleared together by a
 reopen. `resolution_revision` holds the target's corrected revision for a report about a
 target, and the revision the server read at the reference for a report with no target.
