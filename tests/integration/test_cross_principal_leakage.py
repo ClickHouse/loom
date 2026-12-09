@@ -4542,6 +4542,211 @@ def test_a_viewers_skill_usage_names_no_draft_and_no_unpublished_revision(
 # and all.
 
 
+def _published_skill(base: str, org: str, namespace: str, name: str, body: str) -> dict[str, Any]:
+    """A skill of `namespace` saved by a service account and published by a person; the
+    save's answer."""
+    from server.auth.jwt import mint_token
+
+    at = {"org": org, "namespace": namespace}
+    writer = mint_token(subject="sa:w", org=org, namespaces=[namespace], roles=["writer"])
+    reviewer = mint_token(
+        subject="reviewer@example.test",
+        org=org,
+        namespaces=[namespace],
+        roles=["admin"],
+        is_service_account=False,
+    )
+    text = f"---\nname: {name}\ndescription: How a release is cut.\n---\n\n{body}\n"
+    saved = _post(base, writer, "skill.save", {**at, "files": [{"path": "SKILL.md", "text": text}]})
+    assert saved.status_code == 200 and saved.json()["written"] is True, saved.text[:300]
+    approved = {"revision": 1, "approved_sha256": saved.json()["content_sha256"]}
+    decided = _post(
+        base, reviewer, "skill.decide", {**at, "name": name, "decision": "publish", **approved}
+    )
+    assert decided.status_code == 200, decided.text[:300]
+    answer: dict[str, Any] = saved.json()
+    return answer
+
+
+def test_a_fork_of_an_unreadable_original_answers_one_missing_body(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """`skill.fork` of an original the caller cannot fork, five ways: a published skill
+    in a namespace the caller holds no role on, a name that does not exist, a skill with
+    a draft and no published revision, a published skill that was archived, and a
+    namespace of another kind. Each answers the same 404 body, byte for byte once the
+    namespace and name the request sent are put in place of the first case's, holds no
+    nonce of the original, and writes nothing. Positive control: a reader of the
+    original forks it."""
+    org = unique_org("skill-fork-leak")
+    closed, opened, target = (f"{label}-{uuid.uuid4().hex[:8]}" for label in ("shut", "open", "to"))
+    collection = f"col-{uuid.uuid4().hex[:8]}"
+    nonce = _canary()
+    names = {
+        label: f"{label}-{uuid.uuid4().hex[:8]}"
+        for label in ("unread", "absent", "draft", "archived", "kind")
+    }
+    # The forker writes the target and reads `opened` and the collection, never `closed`.
+    forker = mint_test_token(
+        org=org, namespaces=[target, opened, collection], roles=["writer"], subject="sa:forker"
+    )
+    owner = mint_test_token(
+        org=org, namespaces=["*"], roles=["writer", "admin", "org_admin"], subject="sa:owner"
+    )
+    hashes = [
+        _published_skill(control_plane_url, org, closed, names["unread"], f"Run {nonce}.")[
+            "content_sha256"
+        ]
+    ]
+    draft_md = f"---\nname: {names['draft']}\ndescription: {nonce}.\n---\n\nRun {nonce}.\n"
+    drafted = _post(
+        control_plane_url,
+        owner,
+        "skill.save",
+        {"org": org, "namespace": opened, "files": [{"path": "SKILL.md", "text": draft_md}]},
+    )
+    assert drafted.status_code == 200 and drafted.json()["written"] is True, drafted.text[:300]
+    hashes.append(drafted.json()["content_sha256"])
+    hashes.append(
+        _published_skill(control_plane_url, org, opened, names["archived"], f"Run {nonce}.")[
+            "content_sha256"
+        ]
+    )
+    archived = _post(
+        control_plane_url,
+        mint_test_token(
+            org=org,
+            namespaces=[opened],
+            roles=["admin"],
+            subject="reviewer@example.test",
+            is_service_account=False,
+        ),
+        "skill.decide",
+        {"org": org, "namespace": opened, "name": names["archived"], "decision": "archive"},
+    )
+    assert archived.status_code == 200, archived.text[:300]
+    created = _post(
+        control_plane_url, owner, "collection.create", {"org": org, "namespace": collection}
+    )
+    assert created.status_code == 200, created.text[:300]
+
+    def fork(token: str, from_namespace: str, name: str) -> httpx.Response:
+        body = {"org": org, "namespace": target, "from_namespace": from_namespace, "name": name}
+        return _post(control_plane_url, token, "skill.fork", body)
+
+    cases = {
+        "unread": (closed, names["unread"]),
+        "absent": (opened, names["absent"]),
+        "draft": (opened, names["draft"]),
+        "archived": (opened, names["archived"]),
+        "kind": (collection, names["kind"]),
+    }
+    first_ns, first_name = cases["unread"]
+    bodies = {}
+    for label, (from_namespace, name) in cases.items():
+        r = fork(forker, from_namespace, name)
+        assert r.status_code == 404, f"{label}: {r.status_code} {r.text[:300]}"
+        assert r.json()["detail"]["code"] == "RESOURCE_NOT_FOUND", label
+        assert nonce not in r.text and not any(sha in r.text for sha in hashes), label
+        bodies[label] = r.text.replace(from_namespace, first_ns).replace(name, first_name)
+    assert set(bodies.values()) == {bodies["unread"]}, bodies
+
+    # Positive control: the same token forks a published skill of a namespace it reads,
+    # and that row is the only one the target holds.
+    readable = f"notes-{uuid.uuid4().hex[:8]}"
+    _published_skill(control_plane_url, org, opened, readable, "Tag it.")
+    forked = fork(forker, opened, readable)
+    assert forked.status_code == 200 and forked.json()["written"] is True, forked.text[:300]
+    held = ch_client.query(
+        "SELECT name FROM loom.skills WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org, "ns": target},
+    )
+    assert [row[0] for row in held.result_rows] == [readable]
+
+
+def test_a_forks_original_is_named_only_to_its_readers(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A published fork whose original lives in a namespace named by a nonce. A reader
+    of both namespaces is answered the original by `skill.get`; a viewer and an
+    administrator of the target alone are told the skill is a fork and no namespace,
+    revision or hash of the original; and the audit row of the fork, which the target's
+    administrators read, names the target and never the original's namespace."""
+    from server.auth.jwt import mint_token
+
+    org = unique_org("skill-fork-lineage")
+    original, target = f"orig-{_canary()}".lower(), f"to-{uuid.uuid4().hex[:8]}"
+    name = f"notes-{uuid.uuid4().hex[:8]}"
+    _published_skill(control_plane_url, org, original, name, "Tag it.")
+    at = {"org": org, "namespace": target}
+    forker = mint_test_token(
+        org=org, namespaces=[target, original], roles=["writer"], subject="sa:forker"
+    )
+    admin = mint_token(
+        subject="reviewer@example.test",
+        org=org,
+        namespaces=[target],
+        roles=["admin"],
+        is_service_account=False,
+    )
+    viewer = mint_test_token(org=org, namespaces=[target], roles=["viewer"], subject="sa:v")
+    forked = _post(
+        control_plane_url, forker, "skill.fork", {**at, "from_namespace": original, "name": name}
+    )
+    assert forked.status_code == 200 and forked.json()["written"] is True, forked.text[:300]
+    lineage = forked.json()["forked_from"]
+    assert (lineage["namespace"], lineage["name"], lineage["revision"]) == (original, name, 1)
+    approved = {"revision": 1, "approved_sha256": forked.json()["content_sha256"]}
+    decided = _post(
+        control_plane_url,
+        admin,
+        "skill.decide",
+        {**at, "name": name, "decision": "publish", **approved},
+    )
+    assert decided.status_code == 200, decided.text[:300]
+
+    # Positive control: a reader of both namespaces is answered the original.
+    both = _post(control_plane_url, forker, "skill.get", {**at, "name": name, "history": True})
+    assert (both.json()["forked"], both.json()["forked_from"]) == (True, lineage), both.text[:300]
+    reads: list[dict[str, Any]] = [
+        {**at, "name": name},
+        {**at, "name": name, "revision": 1, "include_files": True},
+        {**at, "kind": "team", "state": "all"},
+    ]
+    for who, token in (("viewer", viewer), ("admin", admin)):
+        for body in reads:
+            op = "skill.get" if "name" in body else "skill.list"
+            r = _post(control_plane_url, token, op, body)
+            assert r.status_code == 200 and original not in r.text, f"{who} {op}: {r.text[:300]}"
+        got = _post(control_plane_url, token, "skill.get", {**at, "name": name}).json()
+        assert (got["found"], got["forked"], got["forked_from"]) == (True, True, None), who
+    history = _post(control_plane_url, admin, "skill.get", {**at, "name": name, "history": True})
+    assert history.status_code == 200 and original not in history.text, history.text[:300]
+
+    def audit_rows() -> list[dict[str, Any]]:
+        found = ch_client.query(
+            "SELECT namespace, subject FROM loom.audit_log WHERE org = {org:String} "
+            "AND event_type = 'skill.fork'",
+            parameters={"org": org},
+        )
+        return [{"namespace": ns, **json.loads(subject)} for ns, subject in found.result_rows]
+
+    [recorded] = wait_until(audit_rows, description="the fork's audit row")
+    assert recorded == {
+        "namespace": target,
+        "org": org,
+        "name": name,
+        "revision": 1,
+        "content_sha256": forked.json()["content_sha256"],
+        "written": True,
+        "conflict": False,
+        "forked": True,
+    }
+    listed = _post(control_plane_url, admin, "audit.list", {**at, "limit": 100})
+    assert listed.status_code == 200 and "skill.fork" in listed.text, listed.text[:300]
+    assert original not in listed.text
+
+
 def _past_time_calls(seed: _Seed, asked: str) -> list[tuple[str, dict[str, Any]]]:
     key = {"org": seed.org, "namespace": seed.ns_a, "agent": "a"}
     return [

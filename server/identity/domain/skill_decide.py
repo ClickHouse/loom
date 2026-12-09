@@ -19,6 +19,7 @@ from server.identity.domain.skill_state import (
     ARCHIVE,
     ARCHIVED,
     DRAFT,
+    FORKED_FROM,
     PUBLISH,
     PUBLISHED,
     REJECT,
@@ -33,8 +34,10 @@ Decision = Literal["publish", "reject", "archive"]
 # The states of the latest revision a publish may leave.
 _PUBLISHABLE = (DRAFT, REJECTED, WITHDRAWN)
 # The keys of a row's `origin` this build knows. A step that stores another key adds it
-# here with the check a publish makes of it, in the same change.
-ORIGIN_KEYS = frozenset({"source"})
+# here with the check a publish makes of it, in the same change. A publish makes no
+# check of `forked_from`: it records the skill a fork copied, and
+# `skill_state.lineage_of` is its one reader.
+ORIGIN_KEYS = frozenset({"source", FORKED_FROM})
 
 
 class Missing(Exception):
