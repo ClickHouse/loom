@@ -17,7 +17,7 @@ _BASE = {"active", "conflicted", "session-only", "point-write"}
 _VECTOR = [1.0] + [0.0] * 3071
 
 
-def _parent(ch, ns, key, status, *, user="reader", session="session", invalid_at=None):
+def _parent(ch, ns, key, status, *, user="reader", session="session"):
     columns = [
         "org",
         "namespace",
@@ -29,7 +29,6 @@ def _parent(ch, ns, key, status, *, user="reader", session="session", invalid_at
         "value",
         "status",
         "created_at",
-        "invalid_at",
     ]
     ch.insert(
         "loom.memory",
@@ -45,7 +44,6 @@ def _parent(ch, ns, key, status, *, user="reader", session="session", invalid_at
                 '"parent text"',
                 status,
                 datetime(2020, 1, 1),
-                invalid_at,
             ]
         ],
         column_names=columns,
@@ -180,25 +178,6 @@ def test_parent_status_opt_in_is_specific_to_the_requested_state(ch_client, pare
 
 def test_hard_tags_require_a_matching_parent_and_still_exclude_retired_text(ch_client, parents):
     assert _read(ch_client, parents, tags=["topic"]) == {"active", "conflicted"}
-
-
-def test_knowledge_time_keeps_only_parents_that_were_served_at_the_anchor(ch_client):
-    ns = "history-" + uuid.uuid4().hex
-    for index, (key, retirement) in enumerate(
-        [
-            ("retired-after", datetime(2020, 1, 3)),
-            ("retired-before", datetime(2020, 1, 1, 12)),
-        ]
-    ):
-        _parent(ch_client, ns, key, "superseded", invalid_at=retirement)
-        _chunk(ch_client, ns, key, index)
-    _parent(ch_client, ns, "active", "active")
-    _chunk(ch_client, ns, "active", 2)
-    assert _read(ch_client, ns) == {"active"}
-    assert _read(ch_client, ns, as_of=datetime(2020, 1, 2), as_of_basis="knowledge_time") == {
-        "active",
-        "retired-after",
-    }
 
 
 @pytest.mark.parametrize("user,session", [("", "session"), ("reader", ""), ("", "")])

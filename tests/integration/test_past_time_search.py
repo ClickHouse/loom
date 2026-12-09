@@ -300,6 +300,29 @@ async def test_filters_judge_the_version_of_then(client, me, ch_client) -> None:
     assert _keys(typed) == ["k"]
 
 
+async def test_status_is_judged_at_k_not_today(client, me, ch_client) -> None:
+    """A key retired after K is a hit at K and a key retired before K is not, whichever
+    field names the record time; after both retirements neither is a hit. Fails when
+    the search judges today's status, or serves a version in a status it does not
+    serve today."""
+    now = _now()
+    t0 = now - _h(6)
+    text = "the Osaka office badge policy"
+    _put(ch_client, me, "kept", f"{text} for visitors", t0)
+    for key, retired in (("retired-after", now - _h(1)), ("retired-before", now - _h(4))):
+        _put(ch_client, me, key, f"{text} for {key}", t0)
+        _put(ch_client, me, key, f"{text} for {key}", retired, created_at=t0, status="superseded")
+    k = now - _h(2)
+    for at in ({"known_as_of": k}, {"as_of": k, "as_of_basis": "knowledge_time"}):
+        out = await _search(client, me, text, **at)
+        assert sorted(_keys(out)) == ["kept", "retired-after"], (at, out["results"])
+        assert all(h["source"] == "fact" for h in out["results"])
+    asked = await _search(client, me, text, known_as_of=k, include_superseded=True)
+    assert sorted(_keys(asked)) == ["kept", "retired-after", "retired-before"]
+    later = await _search(client, me, text, known_as_of=now - _h(0.5))
+    assert _keys(later) == ["kept"], later["results"]
+
+
 async def test_unfiltered_search_leaves_out_the_types_it_leaves_out_today(
     client, me, ch_client
 ) -> None:

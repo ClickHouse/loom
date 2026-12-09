@@ -2318,9 +2318,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `known_as_of` on the three ops and `as_of` on `search.query`
      (`PAST_TIME_UNSUPPORTED`), and answers `as_of` on `memory.search` and
      `memory.ask` with a date filter on today's rows and no `coverage`, which every SDK
-     raises on. A page N-1 parked for such a date filter is answered by N as an expired
-     page. `past_time_search_across` in the mixed-version gate checks what each build
-     answers.
+     raises on. A base build older than rule 119 makes no such refusal: sent a time
+     field it has no argument for, on `memory.list` as on the three search ops, it
+     serves the call on today's rows, names the field in `ignored_args` and returns no
+     `coverage`, which every SDK raises on as well. A page N-1 parked for such a date
+     filter is answered by N as an expired page. `past_time_search_across` in the
+     mixed-version gate checks what each build answers: a base build with no search at
+     another time refuses a time field it has no argument for or names it in
+     `ignored_args`.
 
 130. **A correction's change plan** (`plan` on `knowledge.corrections.close` with the
      result `awaiting_review`, the plan fields of `knowledge.corrections.get`, a
