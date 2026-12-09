@@ -42,13 +42,13 @@ LOCK_FILE = "lite.lock"
 # The data directory's settings, read in place of a `.env` in the start directory.
 SETTINGS_FILE = "loom.env"
 _SECRET_MIN_BYTES = 32  # server.auth.keyring.MIN_HMAC_BYTES
-_HEALTH_POLL_S = 0.25
-_PROGRESS_S = 10.0
-_STOP_S = 30.0
-_RESTART_MAX_S = 60.0
+_HEALTH_POLL_S = 0.25  # not a setting: a poll interval of this command
+_PROGRESS_S = 10.0  # not a setting: how often this command says what it waits for
+_STOP_S = 30.0  # not a setting: this command's grace for the processes it started
+_RESTART_MAX_S = 60.0  # not a setting: the ceiling of this command's restart pause
 _EXTRACTOR_REFUSED = 78  # loom_extractor.__main__.EXIT_REFUSED_TO_START
 # How long a start waits for another start on the same directory to serve it.
-_OTHER_START_S = 600.0
+_OTHER_START_S = 600.0  # not a setting: a wait of one command-line run, not of serving
 
 
 def _running(url: str) -> dict[str, Any] | None:
