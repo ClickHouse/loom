@@ -1000,7 +1000,7 @@ async def test_a_summary_with_both_its_keys_taken_leaves_the_cluster(
     ids=["contended", "erased", "forgotten", "another 422"],
 )
 @pytest.mark.asyncio
-async def test_a_commit_the_merge_cannot_stand_behind_leaves_the_cluster(
+async def test_what_the_merge_raises_for_each_commit_refusal(
     monkeypatch: pytest.MonkeyPatch, error: Exception, expected: type[Exception]
 ) -> None:
     """A commit that finds a merged row moved or erased, or refuses a forgotten value,

@@ -10,7 +10,7 @@ import re
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Any, NoReturn
+from typing import Any
 
 from fastapi import HTTPException
 
@@ -19,7 +19,6 @@ from server.core import pg
 from server.core.error_summary import error_summary
 from server.core.errors import (
     ChecksRequiredError,
-    LoomServerError,
     ValidationError,
     stored_caller_text,
 )
@@ -628,18 +627,6 @@ async def _summary_target(
     raise _KeyTaken(canonical_key)
 
 
-def _raise_unmerged(error: LoomServerError, canonical_key: str) -> NoReturn:
-    """Raises the commit's refusal of the summary as the cluster's drop, and any other
-    error unchanged."""
-    if isinstance(error, AdmissionContendedError | MemoryErased):
-        raise _HeldSince(canonical_key) from error
-    if isinstance(error, ChecksRequiredError):
-        raise _ChecksRequired(canonical_key) from error
-    if isinstance(error, ValidationError) and error.extra.get("reason") == "forgotten":
-        raise _Forgotten() from error
-    raise error
-
-
 async def _write_canonical(
     ch: Any,
     input: MemoryConsolidateInput,
@@ -714,28 +701,7 @@ async def _write_canonical(
     async def _landed() -> None:
         if fence and not pg.enabled():  # under Postgres `fenced_once_committed` fences it
             await fence_committed(fence, op="consolidate.merge", ch=ch)
-        await _lineage()
-
-    async def _lineage() -> None:
-        # One belief-source link per merged row, so memory.provenance and erasure walk
-        # from the summary down.
-        from server.memory.app.evidence import link_belief_sources
-
-        try:
-            await link_belief_sources(
-                org=input.org,
-                namespace=input.namespace,
-                memory_links=[(canonical_key, str(canonical_row["memory_id"]))],
-                evidence_ids=[
-                    str(r["memory_id"])
-                    for r in cluster
-                    if str(r["memory_id"]) != str(canonical_row["memory_id"])
-                ],
-                support_type="derived_from",
-                ch=ch,
-            )
-        except Exception as e:  # noqa: BLE001 — lineage is additive
-            log.warning("consolidate: derived_from links failed (non-fatal): %s", error_summary(e))
+        await _link_lineage(ch, input, cluster, canonical_row)
 
     try:
         async with fenced_once_committed(lambda: fence, op="consolidate.merge", ch=ch) as answer:
@@ -751,13 +717,43 @@ async def _write_canonical(
                 policy=policy,
                 on_commit=answer.mark_committed,
             )
-    except LoomServerError as e:
-        _raise_unmerged(e, canonical_key)
+    except (AdmissionContendedError, MemoryErased) as e:
+        raise _HeldSince(canonical_key) from e
+    except ChecksRequiredError as e:
+        raise _ChecksRequired(canonical_key) from e
+    except ValidationError as e:
+        if e.extra.get("reason") != "forgotten":
+            raise
+        raise _Forgotten() from e
     except _VectorOwed as owed:  # the delivery worker builds it
         log.warning("consolidate: the summary's vector is left owed: %s", owed)
     if _canonical_member(cluster, canonical_key) is not None:
         await _link_carried(ch, input, str(canonical_row["memory_id"]))
     return canonical_row
+
+
+async def _link_lineage(
+    ch: Any,
+    input: MemoryConsolidateInput,
+    cluster: list[dict[str, Any]],
+    canonical_row: dict[str, Any],
+) -> None:
+    """One belief-source link per merged row, so memory.provenance and erasure walk from
+    the summary down."""
+    from server.memory.app.evidence import link_belief_sources
+
+    memory_id = str(canonical_row["memory_id"])
+    try:
+        await link_belief_sources(
+            org=input.org,
+            namespace=input.namespace,
+            memory_links=[(canonical_row["memory_key"], memory_id)],
+            evidence_ids=[str(r["memory_id"]) for r in cluster if str(r["memory_id"]) != memory_id],
+            support_type="derived_from",
+            ch=ch,
+        )
+    except Exception as e:  # noqa: BLE001 — lineage is additive
+        log.warning("consolidate: derived_from links failed (non-fatal): %s", error_summary(e))
 
 
 async def _link_carried(ch: Any, input: MemoryConsolidateInput, memory_id: str) -> None:
