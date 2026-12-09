@@ -354,12 +354,17 @@ async def test_a_cursor_names_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
     import base64
 
     # Names with a character no part of a cursor is written in (a MAC in hex, a time,
-    # a sealed token in URL-safe base64): finding one in it is never chance.
-    _Store(monkeypatch, [_key("bob@home", "k/1"), _key("carol@home", "k/2")])
+    # a sealed token in URL-safe base64), and long enough that no token holds their
+    # letters: finding one in it is never chance, however the position was escaped.
+    key, user = "k/quarterly-revenue-forecast", "bob@forecast-reading-desk"
+    _Store(monkeypatch, [_key(user, key), _key("carol@home", "k/2")])
     first = await changes.handle_memory_changes(_input(limit=1))
     assert first.next_cursor is not None
     text = base64.urlsafe_b64decode(first.next_cursor.encode()).decode()
-    assert "k/1" not in text and "bob@home" not in text and '"added"' not in text
+    for name in (key, user, key.partition("/")[2], user.partition("@")[2]):
+        assert name not in text
+    # With its quotes, as the position's JSON writes it: hex can spell the bare word.
+    assert '"added"' not in text
 
 
 async def test_bounds_are_checked_before_anything_is_read(
