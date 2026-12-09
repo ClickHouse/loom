@@ -227,6 +227,8 @@ async def test_a_preview_names_every_selected_row_in_key_order(preview: Any) -> 
         "revision": 3,
         "from_namespace": SOURCE,
         "conditions_sha256": copy_rules.hashlib.sha256(CONDITIONS.encode()).hexdigest(),
+        # The owner reads the source, so every count is served.
+        "source_counts": "served",
         "matched": 14,
         "would_apply": 3,
         "noop": 1,
@@ -248,6 +250,9 @@ async def test_a_preview_names_every_selected_row_in_key_order(preview: Any) -> 
         "applied": 0,
         "failed": 0,
         "pending": 0,
+        # A preview is no run: it records none and names no outcome.
+        "outcome": None,
+        "reason": None,
     }
     by_key = {(r.memory_key, r.agent): r for r in out.rows}
     # A row names its source memory, and the destination's copy where one is held.
