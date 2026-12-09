@@ -1000,20 +1000,11 @@ LATE_DELIVERY_S = 15 * 60.0
 PAYLOAD_CLEARED = "payload cleared, nothing to send"
 # The row a delivery of revision `r` sends: its own payload, or for a cleared revision
 # that is still its key's head, the head's row of the same version (read only then,
-# through the `memory_current_by_id` index). That row takes the usage fold's counters in
-# SQL, as the claim returns one row column (`_counted` does the same in Python).
-_SENT_ROW = """coalesce(r.row, (
-  SELECT c.row || coalesce((SELECT jsonb_strip_nulls(jsonb_build_object(
-    'evidence_count', greatest(coalesce((c.row->>'evidence_count')::bigint, 1), u.evidence_count),
-    'recall_count', greatest(coalesce((c.row->>'recall_count')::bigint, 0), u.recall_count),
-    'last_recalled_at', to_char(
-        greatest((c.row->>'last_recalled_at')::timestamp, u.last_recalled_at),
-        'YYYY-MM-DD"T"HH24:MI:SS')))
-    FROM loom.memory_usage_counters u
-    WHERE u.org = c.org AND u.namespace = c.namespace AND u.memory_id = c.memory_id),
-    '{}'::jsonb)
-  FROM loom.memory_current c WHERE c.org = r.org AND c.memory_id = r.memory_id
-  AND c.namespace = r.namespace AND c.seq = r.seq))"""
+# through the `memory_current_by_id` index).
+_SENT_ROW = (
+    "coalesce(r.row, (SELECT c.row FROM loom.memory_current c WHERE c.org = r.org "
+    "AND c.memory_id = r.memory_id AND c.namespace = r.namespace AND c.seq = r.seq))"
+)
 # The revisions `emptied` (org, namespace, seq) delivered late ($6: LATE_DELIVERY_S),
 # stamped at this statement's time.
 _STAMP_LATE = (

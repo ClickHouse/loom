@@ -348,3 +348,45 @@ def test_a_head_read_takes_the_greater_of_each_counter() -> None:
         2,
         late,
     )
+
+
+_KEY = ("o", "n", "a", "u", "s", "k")
+_MID = str(uuid.uuid4())
+
+# Each head read: its call, and how to take the one head the fake answers with.
+_COUNTED_READERS: dict[str, tuple[Any, Any]] = {
+    "head_by_key": (lambda f: pg_memory.head_by_key(_KEY, scope=WHOLE_NAMESPACE), lambda h: h),
+    "head_by_id": (
+        lambda f: pg_memory.head_by_id(_MID, scope=WHOLE_NAMESPACE, org="o", namespace="n"),
+        lambda h: h,
+    ),
+    "heads_by_ids": (lambda f: pg_memory.heads_by_ids("o", "n", [_MID]), lambda h: h[_MID]),
+    "heads_for_identity": (
+        lambda f: pg_memory.heads_for_identity(_KEY[:5], ["k"], scope=WHOLE_NAMESPACE),
+        lambda h: h["k"],
+    ),
+    "heads_by_keys": (lambda f: pg_memory.heads_by_keys([_KEY]), lambda h: h[_KEY]),
+    "heads_on_connection": (
+        lambda f: pg_memory.heads_on_connection(f, [_KEY]),
+        lambda h: h[_KEY],
+    ),
+    "heads_owing": (lambda f: pg_memory.heads_owing([_KEY]), lambda h: h[_KEY][0]),
+    "live_heads_in": (lambda f: pg_memory.live_heads_in("o", "n"), lambda h: h[0]),
+    "live_heads_of": (lambda f: pg_memory.live_heads_of("o", "n", "a", "u", "k"), lambda h: h[0]),
+    "live_key_heads": (
+        lambda f: pg_memory.live_key_heads("o", "n", ["k"], scope=WHOLE_NAMESPACE),
+        lambda h: h[0],
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", sorted(_COUNTED_READERS))
+async def test_each_head_read_serves_the_counter_row(fake: _PG, reader: str) -> None:
+    """A head read answers with the counter row's counts, not the stored row's."""
+    late = datetime(2026, 2, 1)
+    record = _record(_head(memory_id=_MID), 2, 5, late)
+    fake.rows = [{**record, "memory_key": "k", "memory_id": uuid.UUID(_MID), "owed": 0}]
+    read, pick = _COUNTED_READERS[reader]
+    head = pick(await read(fake))
+    assert (head["evidence_count"], head["recall_count"], head["last_recalled_at"]) == (2, 5, late)

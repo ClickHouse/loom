@@ -2601,10 +2601,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      raises them again. `memory.get`, `memory.list` and `memory.bulk_get` on either build
      lay ClickHouse's usage totals over the head. After a rollback, a head keeps the counts
      its row last held until N-1's fold next folds the memory, at its next usage event. An
-     N-1 erasure leaves the scope's counter rows: they hold no content, no head reads them,
-     and N's sweep of their ids' deletion evidence removes them (after N-1's sweep, the next
-     N erasure of the namespace does). `tests/integration/test_pg_authority.py` checks N's
-     side, and the mixed-version gate does not check this rule.
+     N-1 erasure leaves the scope's counter rows, which hold no content. N's sweep of their
+     ids' deletion evidence removes them; once N-1 has swept that evidence, they stay until
+     N erases the namespace, and a snapshot restore that brings one of those ids back serves
+     its old counts until then. `tests/integration/test_pg_authority.py` checks N's side,
+     and the mixed-version gate does not check this rule.
 
 ## What checks them
 

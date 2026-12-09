@@ -1052,7 +1052,7 @@ async def publication(
                         conn, [identity_key(r) for r in rows], lock=True
                     )
                     # A usage fold between the two reads changes only the counters, which
-                    # `unchanged` ignores.
+                    # `pg_memory.unchanged` ignores.
                     unchanged = {
                         identity_key(r)
                         for r in sources

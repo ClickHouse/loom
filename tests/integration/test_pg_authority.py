@@ -1274,48 +1274,6 @@ async def test_the_usage_fold_keeps_its_counters_beside_the_postgres_heads(
     )
 
 
-async def test_a_cleared_head_is_sent_with_the_counters_folded_since(
-    call: Any, pg_conn: Any, org: str
-) -> None:
-    """A head revision whose payload was cleared is sent from the head's row with the
-    counters folded since its commit, as a head read serves them: a republish after a
-    restore does not take ClickHouse's counts back to the commit's."""
-    from server.core import pg
-    from server.memory.store import pg_memory
-
-    ns = f"pg-{uuid.uuid4().hex[:8]}"
-    row = (await call("memory.set", _set(ns, "k", "a fact that gets recalled"))).json()
-    await _published(pg_conn, org)
-    (seq,) = await pg_conn.fetch(
-        "UPDATE loom.memory_revisions SET row = NULL WHERE org = $1 AND namespace = $2 "
-        "RETURNING seq",
-        org,
-        ns,
-    )
-    recalled = datetime(2026, 1, 2, 3, 4, 5)
-    try:
-        await pg_memory.fold_usage([(org, ns, row["memory_id"], 2, 5, recalled)])
-        assert await pg_memory.hold([(org, ns, int(seq["seq"]))], [1]) == 1
-        await pg_conn.execute(
-            "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 s' "
-            "WHERE org = $1 AND namespace = $2",
-            org,
-            ns,
-        )
-        (claimed,) = await pg_memory.claim_due(10, scope=(org, ns))
-    finally:
-        await pg.close_pool()
-        await pg_conn.execute(
-            "DELETE FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2", org, ns
-        )
-    sent = claimed.row
-    assert (sent["evidence_count"], sent["recall_count"], sent["last_recalled_at"]) == (
-        2,
-        5,
-        recalled,
-    )
-
-
 async def test_a_decided_proposal_keeps_the_counters_folded_onto_it(
     call: Any, pg_conn: Any, org: str, mint_test_token: Any
 ) -> None:

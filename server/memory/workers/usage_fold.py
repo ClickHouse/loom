@@ -351,7 +351,7 @@ def _targets(
         used_total = int(row.get("used_total") or 0)
         harm_total = int(row.get("harm_total") or 0)
         evidence, recall, recalled_at = _counters(row)
-        # ClickHouse's column is not nullable: the epoch stands for never recalled.
+        # The UPDATE's DateTime array carries no NULL: the epoch stands for never recalled.
         last_recalled = recalled_at or UNIX_EPOCH
         # Every key holding the id in that namespace (one restored into itself under
         # another agent holds two): the totals cannot tell them apart.

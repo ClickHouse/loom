@@ -633,7 +633,7 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.scope_generations": "a counter per (org, scope); no content.",
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
-        "content; deleted by erasure (`pg_memory.delete`) and, when a racing fold adds one "
+        "content; deleted by erasure (`_erase_once`) and, when a racing fold adds one "
         "back, by the sweep of the id's deletion evidence."
     ),
     "loom.memory_deliveries": (
