@@ -1786,29 +1786,35 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      such a build serves N's briefs as stored; the release after N deletes that write. N-1
      serves a brief of N's higher version as it is, answering its verdict (where N-1 has
      one) by its own rules, and never rewrites a row of its own version or higher, or one a
-     newer build marked. So a bump that adds a cause N-1 does not know ships N-1's reading
-     of that cause first (rule 3), or N-1 can settle a brief N leaves `unsettled`. A brief
-     N-1's ingest writes while both serve is of N-1's version, and N rebuilds it once. N
-     rebuilds nothing, and marks nothing, while `code.impact` may place no line of the files
-     the brief lists, or of any file when it lists none or may list only part
-     (`placement_pending`: the recorded symbol stage stamp is not N's, as while N-1 holds
-     the ingest, or N re-extracts after a parser change and has not healed those files), and
-     a brief N builds then whose build names `placement_pending` is not stored. On a
-     rebuild, that server process then serves the old brief for five minutes without
+     newer build marked under `rebuilt_for`. So a bump that adds a cause N-1 does not know
+     ships N-1's reading of that cause first (rule 3), or N-1 can settle a brief N leaves
+     `unsettled`. A brief N-1's ingest writes while both serve is of N-1's version, and N
+     rebuilds it once. N rebuilds nothing, and marks nothing, while `code.impact` may place
+     no line of the files the brief lists, or of any file when it lists none or may list
+     only part (`placement_pending`: the recorded symbol stage stamp is not N's, as while
+     N-1 holds the ingest, or N re-extracts after a parser change and has not healed those
+     files), and a brief N builds then whose build names `placement_pending` is not stored.
+     On a rebuild, that server process then serves the old brief for five minutes without
      building it; a later read once placement runs builds it. Which files N holds during its
-     re-extraction is rule 4's. A build that cannot store its brief writes the old one again
-     with `rebuilt_for` set to its version, with the replaced row's `version` column plus
-     one, so any build stored later replaces it, and neither build tries that row again
-     until a higher version serves, whatever made the build fail, with one exception in N; a
-     row whose marker could not be written is built again by the next read. The exception: N
-     writes no marker for a build refused with `OVERLOADED`, and that server process does
-     not build it again for 30 seconds; N builds again a marker whose notes name
-     `OVERLOADED`, such as one N-1 writes for a refused build while both serve; N-1 keeps
-     honoring N's markers, none of which name `OVERLOADED`. A rebuild's `version` is its
-     host's clock: on a host whose clock runs behind the stale row's writer by more than the
-     time since that write, the stored rebuild loses to the row, and reads build again until
-     the clock passes it. Both builds read the same rows, so a rollback leaves rebuilt
-     briefs as newer rows N-1 serves as they are
+     re-extraction is rule 4's. A build that finds nothing and notes nothing writes the old
+     brief again with `found_nothing_for` set to its version, with the replaced row's
+     `version` column plus one, so any build stored later replaces it, and no build that
+     reads `found_nothing_for`, of that version or lower, tries the row again; a row whose
+     marker could not be written is built again by the next read. A build that raises, notes
+     a failed read, or comes back unstored for a cause other than placement pending writes no
+     marker, and its server process serves the old brief for 30 seconds without building it;
+     while a build of the row runs, that process serves the old brief too. A build before
+     `found_nothing_for` marks a failed build under `rebuilt_for`, unless the build was
+     refused with `OVERLOADED`, and builds again a `rebuilt_for` marker whose notes name
+     `OVERLOADED`. N does not read `rebuilt_for`, so N builds a row such a build marked.
+     Such a build rebuilds a row N marked once and then marks it (or holds it, after a
+     refusal), unless it had marked it before N did: N's marker keeps `rebuilt_for` and its
+     notes, so that build reads the row as it marked it. The release after N deletes this
+     rule's `rebuilt_for` text: no build it runs beside writes that marker. A rebuild's
+     `version` is its host's clock: on a host whose clock runs behind the stale row's writer
+     by more than the time since that write, the stored rebuild loses to the row, and reads
+     build again until the clock passes it. Both builds read the same rows, so a rollback
+     leaves rebuilt briefs as newer rows N-1 serves as they are
      ([PR history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
      `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
      gate does not check this rule.

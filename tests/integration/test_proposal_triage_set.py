@@ -155,7 +155,8 @@ class _Queue:
 
     def __init__(self, http: httpx.Client, store: Any = None) -> None:
         self.http = http
-        # A client on the server's ClickHouse, for the cases that record a conflict.
+        # A client on the server's ClickHouse, for the cases that record a conflict or
+        # grade runs.
         self.store = store
         self.org = unique_org("triage-set")
         self.scope = {"org": self.org, "namespace": "facts"}
@@ -192,8 +193,23 @@ class _Queue:
         answer: dict[str, Any] = r.json()
         return answer
 
+    def _stored(self, key: str, agent: str) -> None:
+        """Wait until ClickHouse holds the proposal of `key`. Under the Postgres authority
+        a write is published after it answers, and what reads the row next reads
+        ClickHouse: a run's close keeps only the keys of `memories_used` it finds there,
+        and the conflict mark is recorded on the stored row."""
+        memory_id, _ = self.rows[(key, agent)]
+        row = {"org": self.org, "ns": self.scope["namespace"], "mid": memory_id}
+        wait_until(
+            lambda: self.store.query(_STORED, parameters=row).first_row[0] == 1,
+            max_wait=15,
+            description=f"the store to hold the proposal of {key}",
+        )
+
     def _grade(self, key: str, step: dict[str, Any], who: str, agent: str) -> None:
-        """Runs under no user that relied on `key`, graded together."""
+        """Runs under no user that relied on `key`, graded together, once the proposal
+        they rely on is stored: a run closed before would not count it."""
+        self._stored(key, agent)
         session = f"graded-{key}"
         for n in range(step["runs"]):
             asked = {"agent": agent, "goal": f"rely on {key}, run {n + 1}", "session_id": session}
@@ -211,13 +227,9 @@ class _Queue:
         body = {**self.scope, "agent": agent, "memory_key": step["conflict"]}
         fact = self.call("memory.set", {**body, "value": step["value"]}, who)
         assert fact["status"] == "active", (step, fact)
+        self._stored(key, agent)
         memory_id, _ = self.rows[(key, agent)]
         row = {"org": self.org, "ns": self.scope["namespace"], "mid": memory_id}
-        wait_until(
-            lambda: self.store.query(_STORED, parameters=row).first_row[0] == 1,
-            max_wait=15,
-            description=f"the store to hold the proposal of {key}",
-        )
         self.store.command(_RECORD_CONFLICT, parameters={**row, "peer": fact["memory_id"]})
         self.facts[key] = {
             "memory_id": fact["memory_id"],
@@ -411,7 +423,9 @@ def _run(queue: _Queue, *, one_key: bool) -> _Route:
 @pytest.fixture(scope="module")
 def routes(control_plane_url: str) -> dict[str, _Route]:
     """The set decided twice, each time in a fresh org: as batches, and one key per call."""
-    records = any("conflict" in step for case in _cases() for step in case["seed"])
+    records = any(
+        "conflict" in step or "graded" in step for case in _cases() for step in case["seed"]
+    )
     # Synchronous inserts, as the `ch_client` fixture makes them: the conflict is stored
     # before the listing is read.
     store = ch_client_from_env(settings=_SYNCHRONOUS) if records else None

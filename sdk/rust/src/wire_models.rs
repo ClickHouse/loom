@@ -56670,6 +56670,8 @@ pub struct NamespaceGetOutput {
     pub conflict_threshold: Option<f64>,
     #[serde(default = "default_namespace_get_output_retention_days")]
     pub retention_days: Option<Integer>,
+    #[serde(default = "default_namespace_get_output_effective_retention_conversations_days")]
+    pub effective_retention_conversations_days: Option<Integer>,
     #[serde(default = "default_namespace_get_output_warm_days")]
     pub warm_days: Option<Integer>,
     #[serde(default = "default_namespace_get_output_visibility")]
@@ -82949,6 +82951,9 @@ fn default_namespace_get_output_conflict_threshold() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_retention_days() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_effective_retention_conversations_days() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_warm_days() -> Option<Integer> {

@@ -663,6 +663,11 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
     # Fetch them out-of-band so the caller sees the full config in one
     # round-trip.
     from server.memory.app.namespace_types import list_type_configs
+    from server.settings import settings
+
+    ns_retention = int(row.get("retention_days") or 0)
+    conv_retention = max(0, settings.retention_conversations_days)
+    effective_conv_retention = ns_retention if ns_retention > 0 else conv_retention
 
     tag_registry, guides = await asyncio.gather(
         list_type_configs(input.org, input.namespace),
@@ -702,7 +707,8 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         conflict_threshold=(
             float(row["conflict_threshold"]) if row["conflict_threshold"] is not None else None
         ),
-        retention_days=int(row.get("retention_days") or 0),
+        retention_days=ns_retention,
+        effective_retention_conversations_days=effective_conv_retention,
         warm_days=int(row.get("warm_days") or 0),
         visibility=row.get("visibility") or "private",
         requires_approval=bool(row.get("requires_approval", False)),

@@ -792,7 +792,7 @@ async def test_review_brief_open_requires_pr_number_and_keys_by_head(monkeypatch
 
     async def build(repo, org, ns, *, pr_number, head_sha, store):
         assert head_sha == HEAD and store is False  # `eval-*` consumers never fill the cache
-        return payload
+        return h._Served(payload, "built")
 
     monkeypatch.setattr(h, "_open_head", head)
     monkeypatch.setattr(h, "_build_open", build)
@@ -837,7 +837,7 @@ async def test_review_brief_merged_read_is_byte_for_byte_what_it_was(monkeypatch
             return None
 
     async def miss(repo, org, ns, *, pr_number, merge_sha, store):
-        return None, "missing"
+        return h._Served(None, "missing")
 
     monkeypatch.setattr(h, "_build_on_miss", miss)
     with patch.object(h, "CodeRepo", return_value=_BriefRepo()):
@@ -891,7 +891,14 @@ def test_symbols_section_carries_via_added_only_for_overlay_seeds() -> None:
     from server.code.app.index import review_brief_build
 
     inp = rb.BriefInputs(
-        org=ORG, ns=NS, pr_number=1, merge_sha="", title="", changed_paths=[], diff=""
+        org=ORG,
+        ns=NS,
+        pr_number=1,
+        merge_sha="",
+        title="",
+        changed_paths=[],
+        diff="",
+        diff_unread=False,
     )
     impact = {
         "touched_symbols": [
