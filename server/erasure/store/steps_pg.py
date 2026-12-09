@@ -640,6 +640,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "no tenant data; swept a day after the process stops reading."
     ),
     "loom.scope_generations": "a counter per (org, scope); no content.",
+    "loom.graph_inflight": (
+        "a random token and a start time per graph projection in flight; no content; "
+        "deleted at the projection's end, or by the namespace's next begin once stale."
+    ),
+    "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
         "content; deleted by erasure (`_erase_once`) and, when a racing fold adds one "

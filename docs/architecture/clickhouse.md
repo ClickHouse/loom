@@ -70,13 +70,14 @@ the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 keys (`signing_keys`), admin runtime overrides of rate limits, latency budgets and live
 settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`), graph-walk
 marks (`graph_projections`: the projections in flight and each namespace's last graph
-write), each namespace's last write (`namespace_write_keys`) and the supervisor lease
-are in ClickHouse too, so a new Loom pointed at this ClickHouse (and its Postgres, under
-the Postgres memory authority), and the document bucket while rows name objects in it,
-gets every feature back. On the filesystem: the code plane's git mirrors under
-`var/code_repos`, a cache of the remotes ClickHouse records that a host without them
-re-clones. The root secret `LOOM_JWT_SECRET`, which seals the signing keys and stored
-credentials, is in the env. Process caches and file locks are listed in
+write, kept in Postgres beside it under the Postgres authority), each namespace's last
+write (`namespace_write_keys`) and the supervisor lease are in ClickHouse too, so a new
+Loom pointed at this ClickHouse (and its Postgres, under the Postgres memory authority),
+and the document bucket while rows name objects in it, gets every feature back. On the
+filesystem: the code plane's git mirrors under `var/code_repos`, a cache of the remotes
+ClickHouse records that a host without them re-clones. The root secret
+`LOOM_JWT_SECRET`, which seals the signing keys and stored credentials, is in the env.
+Process caches and file locks are listed in
 [system overview](system-overview.md#deployment-topology).
 
 ## Conventions every table follows
@@ -1635,7 +1636,10 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   graph write raises the namespace's write key with a version-checked UPDATE, one in
   flight per namespace per process. All are Keeper key operations. On a server without a
   Keeper the table is a MergeTree and every begin, end and write is a row under a 1-day
-  TTL.
+  TTL. Under the Postgres authority each begin, end and write also goes to Postgres
+  (`loom.graph_inflight`, `loom.graph_writes`) and a walk reads both stores, while a
+  build that knows only this table may serve beside it
+  ([rolling upgrades](rolling-upgrades.md), rule 160).
 - **Dead lease and slot keys.** The leader's hourly `keeper_sweep` worker deletes the
   `loom._migration_lock` keys (leases and claims) an hour past their expiry and the
   `loom.graph_projections` slot keys a day old: keys whose holder died before its own

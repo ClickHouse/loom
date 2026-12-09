@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core.ch import get_client
 from server.memory.api.models_facts import (
@@ -33,6 +33,9 @@ from server.memory.store.fact_graph import (
 )
 from server.observability import degradations
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.memory.app.graph_write_marks import LastWrite
 
 log = logging.getLogger(__name__)
 
@@ -336,10 +339,10 @@ async def handle_facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     return FactsRelatedOutput(entity=spellings[0], related=related)
 
 
-async def _after_own_projections(org: str, ns: str) -> tuple[datetime | None, datetime]:
+async def _after_own_projections(org: str, ns: str) -> LastWrite:
     """Wait (at most `memory_facts_projection_wait_s`) for the graph projections of
     (org, ns) in flight, so a walk sees the edges a write just made. Returns
-    `graph_write_marks.last_write`'s (last write, server clock)."""
+    `graph_write_marks.last_write`'s marks."""
     import time
 
     from server.memory.app import after_write
@@ -352,14 +355,22 @@ async def _after_own_projections(org: str, ns: str) -> tuple[datetime | None, da
     )
 
 
+def _within(written: datetime | None, now: datetime | None, window: timedelta) -> bool:
+    """Whether a store's last write is inside the window of that store's own clock."""
+    return written is not None and now is not None and now - written < window
+
+
 class _WalkMemo:
     """Walks remembered per seed and arguments, checked against the graph-write marks.
-    Entries are (expires at, read started at, walk), on the ClickHouse server's clock:
-    the marks are shared across processes and stamped by that clock too, and the
-    start is read before the walk is."""
+    Entries are (expires at, read started at, Postgres generation, walk). The expiry and
+    the start are the ClickHouse server's clock, as the KeeperMap's stamps are, and the
+    start is read before the walk is; the generation is None unless the marks are kept
+    in Postgres too. No stamp of one store is compared with the other's clock."""
 
     def __init__(self) -> None:
-        self.cache: dict[tuple[Any, ...], tuple[datetime, datetime, FactsTraverseOutput]] = {}
+        self.cache: dict[
+            tuple[Any, ...], tuple[datetime, datetime, int | None, FactsTraverseOutput]
+        ] = {}
 
     async def walk(self, input: FactsTraverseInput) -> FactsTraverseOutput:
 
@@ -369,18 +380,29 @@ class _WalkMemo:
 
         org, ns = input.org, input.namespace
         try:
-            # A write in the walk's own millisecond retires it (`>` below).
-            wrote, started = await _after_own_projections(org, ns)
+            marks = await _after_own_projections(org, ns)
         except Exception as e:  # noqa: BLE001 — a walk never fails on its memo's marks
             degradations.partial("facts.traverse", "graph_marks_unread", e)
             log.warning("facts.traverse: graph marks unread (%s); walking without the memo", e)
             return await _handle_facts_traverse_uncached(input)
+        started = marks.started
         key = _traverse_key(input)
         hit = self.cache.get(key)
-        if hit is not None and hit[0] > started and (wrote is None or hit[1] > wrote):
-            return hit[2].model_copy(deep=True)
+        if (
+            hit is not None
+            and not marks.write_now
+            and hit[0] > started
+            # A write in the walk's own millisecond retires it (`>`).
+            and (marks.written is None or hit[1] > marks.written)
+            and hit[2] == marks.generation
+        ):
+            return hit[3].model_copy(deep=True)
         window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
-        settling = wrote is not None and started - wrote < window
+        settling = (
+            marks.write_now
+            or _within(marks.written, started, window)
+            or _within(marks.pg_written, marks.pg_now, window)
+        )
         with degradations.unit():
             if settling and read_your_writes_enabled() and not sequential_reads_active():
                 with sequential_reads():
@@ -393,7 +415,7 @@ class _WalkMemo:
         if len(self.cache) > 512:
             self.cache.clear()
         expires = started + timedelta(seconds=settings.memory_facts_traverse_ttl_s)
-        self.cache[key] = (expires, started, out.model_copy(deep=True))
+        self.cache[key] = (expires, started, marks.generation, out.model_copy(deep=True))
         return out
 
 

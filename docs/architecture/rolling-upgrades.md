@@ -2974,6 +2974,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      means "not recorded". N-1 reads and erases the rows N wrote as any receipt. No gate
      holds the rollout, and a rollback needs no step. `tests/unit/test_read_receipts.py`
      checks N's side, and the mixed-version gate does not check this rule.
+160. **The entity graph's marks in Postgres** (`loom.graph_inflight` and
+     `loom.graph_writes`, Postgres migration `023_graph_marks.sql`): under the Postgres
+     authority, N records each graph projection in flight and each graph write in both
+     `loom.graph_projections`, the KeeperMap N-1 reads and writes alone, and the two
+     Postgres tables, and a walk reads both before it serves or keeps a remembered walk.
+     So each build waits on the other's projections and a write on either retires the
+     other's remembered walks. Each stamp is compared only with its own store's clock: a
+     KeeperMap write with the ClickHouse server's clock at the walk's first read, a
+     Postgres write with the Postgres clock, and a remembered walk is served only while
+     the Postgres write generation is the one it was read at. What must count as a write
+     at the walk (a write of this process not recorded yet, a projection still in flight
+     after the wait, or one waited out before) is a flag, never a stamp. A failure in
+     either store is non-fatal, as before: a begin that failed in one store counts as a
+     write in both before the `memory.set` answers. Under the ClickHouse authority N
+     writes and reads the KeeperMap alone, as N-1 does. The next release reads and writes
+     Postgres alone, and the release after it drops `loom.graph_projections` (rule 8). A
+     rollback needs no step: the KeeperMap stays written throughout N.
+     `tests/unit/test_traverse_reads_own_graph_writes.py` checks a write recorded in each
+     store alone and a projection in flight in each store alone, and
+     `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts on
+     one Postgres; the mixed-version gate does not check this rule.
 
 ## What checks them
 
