@@ -7,11 +7,11 @@ the coding-agent plugins and how a change that removes something is announced.
 
 ## Release lines
 
-| Line | What it gets                                                                                          |
-| ---- | ----------------------------------------------------------------------------------------------------- |
-| N    | the newest minor release (`X.Y`): every fix, as a patch release (`X.Y.(Z+1)`) when it cannot wait     |
-| N−1  | the minor release before it: security, data-loss and wrong-answer fixes with no migration, as patches |
-| N−2  | none: upgrade to N or N−1                                                                             |
+| Line | What it gets                                                                                      |
+| ---- | ------------------------------------------------------------------------------------------------- |
+| N    | the newest minor release (`X.Y`): every fix, as a patch release (`X.Y.(Z+1)`) when it cannot wait |
+| N−1  | the minor release before it: security, data-loss and wrong-answer fixes, as patches               |
+| N−2  | none: upgrade to N or N−1                                                                         |
 
 A minor release comes from `main` about every two weeks; a patch comes from the line's
 `release/X.Y` branch, with the fix merged to `main` first. A patch carries no migration: a fix
