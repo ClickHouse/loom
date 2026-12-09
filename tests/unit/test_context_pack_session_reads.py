@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from server.auth.context import current_auth, set_current_auth
 from server.auth.jwt import AuthInfo
@@ -143,6 +144,18 @@ def test_a_named_user_still_reads_only_that_users_rows(monkeypatch: pytest.Monke
     assert "fix/a" in body and "fix/b" in body
     assert "fix/c" not in body, "another user's row"
     assert "fix/d" not in body, "another namespace's row"
+
+
+def test_the_keys_a_caller_holds_go_to_the_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The search drops them before it cuts its hits (`_drop_excluded_keys`), so the pack
+    names them to it and trims nothing itself."""
+    seen = _install(monkeypatch)
+    _pack(exclude_keys=["repo:abc/test-cost/pytest"])
+    _pack()
+    assert [s.exclude_keys for s in seen] == [["repo:abc/test-cost/pytest"], []]
+    # The search's own bound, so the pack never hands it a list it refuses.
+    with pytest.raises(ValidationError):
+        _pack(exclude_keys=[f"k{i}" for i in range(201)])
 
 
 @pytest.mark.parametrize(

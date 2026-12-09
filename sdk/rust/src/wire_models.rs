@@ -2822,6 +2822,12 @@ pub struct ContextPackInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub exclude_keys: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub read_scope: Option<ContextPackInputReadScope>,
     #[serde(
         default,
@@ -2915,6 +2921,7 @@ impl ContextPackInput {
             procedure_explore_rate: None,
             token_budget: None,
             top_k: None,
+            exclude_keys: None,
             read_scope: None,
             mode: None,
             include_knowledge: None,
@@ -2976,6 +2983,13 @@ impl ContextPackInput {
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
         self.top_k = Some(top_k.into());
+        self
+    }
+    pub fn exclude_keys(
+        mut self,
+        exclude_keys: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.exclude_keys = Some(exclude_keys.into_iter().map(Into::into).collect());
         self
     }
     pub fn read_scope(mut self, read_scope: ContextPackInputReadScope) -> Self {
