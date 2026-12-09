@@ -146,6 +146,8 @@ class _Absent(_Refusing):
         (_Refusing({"code": "FORBIDDEN"}), 2),
         # A base build with neither op answers 404, which a caller reads as no answer.
         (_Absent({"detail": "Not Found"}), 0),
+        # A refusal whose text only mentions 404 is not that answer.
+        (_Refusing({"code": "FORBIDDEN", "message": "skill.get: 404 ms"}), 2),
     ],
 )
 def test_past_time_skills_across_checks_what_each_build_answers(

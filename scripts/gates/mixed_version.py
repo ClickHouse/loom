@@ -404,6 +404,12 @@ def mint(org: str, ns: str) -> str:
     return jwt.encode(claims, JWT_SECRET, algorithm="HS256", headers={"kid": "default"})
 
 
+def _no_such_op(refusal: AssertionError, op: str) -> bool:
+    """Whether a build refused `op` with 404, as a build with no such op does. Read from
+    the status `Server.call` writes first, not from the body or the log lines after it."""
+    return f"{op}: 404 " in str(refusal).partition("\n")[0].partition("{")[0]
+
+
 class Scenario:
     """The checks, each run in both directions between the two builds."""
 
@@ -521,7 +527,7 @@ class Scenario:
             try:
                 old = self.call("N-1", op, body)
             except AssertionError as refusal:
-                absent = " 404 " in str(refusal)
+                absent = _no_such_op(refusal, op)
                 self.check(
                     absent or "PAST_TIME_UNSUPPORTED" in str(refusal),
                     f"N-1 answers a {op} it does not have as 404"
@@ -623,7 +629,10 @@ class Scenario:
         try:
             old = self.call("N-1", "memory.changes", {**scope, "since": since})
         except AssertionError as refusal:
-            self.check(" 404 " in str(refusal), "N-1 answers a change list it does not have as 404")
+            self.check(
+                _no_such_op(refusal, "memory.changes"),
+                "N-1 answers a change list it does not have as 404",
+            )
         else:
             self.check(isinstance(old.get("coverage"), dict), "N-1 answers a change list as N does")
         period = {**self.ident, "memory_key": "facts/N-1", "since": since}
