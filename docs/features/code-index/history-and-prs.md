@@ -388,8 +388,8 @@ build that has this rule, of the same or a lower version, serves it with the sam
 without a build. That holds for every cause but an `OVERLOADED` refusal (below), including
 any other passing failure on one host (a timed-out read, a git call that failed): the cost
 stays at one build per stored row and version, and the old brief answers until a build of a
-higher version tries again. Only a row whose marker could not be written, or whose notes
-name `OVERLOADED`, is built again by a later read.
+higher version tries again. A row whose marker could not be written, whose notes name
+`OVERLOADED`, or whose build was refused (below) is built again by a later read.
 
 A build refused with `OVERLOADED` (no pool or share slot, ClickHouse short of memory, or a
 note naming `OVERLOADED`) is the exception: it writes no marker. For 30 seconds that server
