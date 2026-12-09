@@ -1,0 +1,413 @@
+"""code.paths_ingest and code.paths_status: one part of an index another Loom instance
+ships. A part is taken only for an entry that instance indexes, on a deployment that
+applies shipments and whose every replica knows the staging tables; part 0 carries the
+header and starts the batch; a stored header and a stored part never change; and every
+row is stored under the org and namespace of the call, never one a header names."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError as InputValidationError
+
+from server.code.api.models_paths import CodePathsIngestInput, CodePathsStatusInput
+from server.code.app import paths_ingest as h
+from server.code.app.index import erasing
+from server.code.domain.index import path_snapshot as fmt
+from server.code.domain.index import repos, tier_health
+from server.core import instances
+from server.core.errors import ErasureRunningError, NotFoundError, OverloadedError, ValidationError
+from server.settings import settings
+from tests.unit import code_paths_kit as kit
+
+ORG, NS = kit.ORG, kit.NS
+BATCH = str(uuid.UUID(int=7))
+Key = tuple[str, str, str]
+
+
+class _Repo:
+    """The staging tables and the state rows in memory, keyed as the tables are."""
+
+    def __init__(self) -> None:
+        self.batches: dict[Key, dict[str, Any]] = {}
+        self.parts: dict[Key, dict[int, tuple[str, str]]] = {}
+        self.part_inserts = 0
+        self.state: dict[tuple[str, str, str], tuple[str, str]] = {}
+
+    async def get_paths_batch(self, org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
+        return self.batches.get((org, ns, batch_id))
+
+    async def newest_paths_batch_at(self, org: str, ns: str) -> datetime | None:
+        made = [b["created_at"] for (o, n, _), b in self.batches.items() if (o, n) == (org, ns)]
+        return max(made, default=None)
+
+    async def insert_paths_batch(self, org: str, ns: str, batch_id: str, **kw: Any) -> None:
+        row = {"status": "pending", "error": "", "cursor": "", "paths_applied": 0}
+        self.batches[(org, ns, batch_id)] = {**row, "applied_at": None, **kw}
+
+    async def paths_part_hash(self, org: str, ns: str, batch_id: str, seq: int) -> str:
+        return self.parts.get((org, ns, batch_id), {}).get(seq, ("", ""))[1]
+
+    async def insert_paths_part(
+        self, org: str, ns: str, batch_id: str, seq: int, payload: str, payload_hash: str
+    ) -> None:
+        self.part_inserts += 1
+        self.parts.setdefault((org, ns, batch_id), {})[seq] = (payload, payload_hash)
+
+    async def paths_parts_received(self, org: str, ns: str, batch_id: str) -> list[int]:
+        return sorted(self.parts.get((org, ns, batch_id), {}))
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return self.state.get((org, ns, key), ("", ""))[0]
+
+    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        self.state[(org, ns, key)] = (value, detail)
+
+    def stored(self) -> bool:
+        return bool(self.batches or self.parts)
+
+
+_ENTRIES = [
+    {"org": ORG, "namespace": NS, "repo": "acme/x", "indexer": "external"},
+    {"org": ORG, "namespace": "code-here", "repo": "acme/here"},
+    {"org": ORG, "namespace": "code-y", "repo": "acme/y", "indexer": "external"},
+]
+
+
+@pytest.fixture
+def fleet(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The schema version of each live replica; the test may replace the list's items,
+    or put an exception first to make the read fail."""
+    versions: list[Any] = [h.PATHS_MIGRATION, h.PATHS_MIGRATION + 3]
+
+    async def read_live(ch: Any, **kw: Any) -> list[dict[str, Any]]:
+        assert kw == {"all_deployments": True}
+        if versions and isinstance(versions[0], Exception):
+            raise versions[0]
+        return [{"schema_version": v} for v in versions]
+
+    monkeypatch.setattr(instances, "read_live", read_live)
+    monkeypatch.setattr(h, "get_client", lambda: object())
+    return versions
+
+
+@pytest.fixture
+def repo(monkeypatch: pytest.MonkeyPatch, fleet: list[Any]) -> _Repo:
+    for name, value in {
+        "code_intel_enabled": True,
+        "code_self_service_enabled": False,  # the operator's entries alone
+        "code_repos_json": json.dumps(_ENTRIES),
+        "code_repo": "",
+        "code_paths_apply_enabled": True,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+
+    async def not_erased(org: str, ns: str) -> bool:
+        return False
+
+    monkeypatch.setattr(erasing, "being_erased", not_erased)
+    fake = _Repo()
+    monkeypatch.setattr(h, "CodeRepo", lambda: fake)
+    return fake
+
+
+def _cfg(org: str = ORG, ns: str = NS) -> Any:
+    cfg = repos.repo_for_namespace(org, ns)
+    assert cfg is not None
+    return cfg
+
+
+def _payloads(n: int = 2) -> list[str]:
+    """`n` parts of one small body."""
+    records = [
+        kit.snapshot(f"src/f{i}.py", (f"f{i}", f"def f{i}():\n    return {i}\n")) for i in range(40)
+    ]
+    body = b"".join(fmt.encode_lines(records))
+    size = len(body) // n + 1
+    payloads = [fmt._encoded(body[i : i + size]) for i in range(0, len(body), size)]
+    assert len(payloads) == n
+    return payloads
+
+
+def _ingest(seq: int = 0, payload: str | None = None, **kw: Any) -> Any:
+    """Upload one part of BATCH to acme/code-x: part 0 with a header that fits, of a
+    two-part batch, unless the arguments say otherwise."""
+    args: dict[str, Any] = {
+        "org": ORG,
+        "namespace": NS,
+        "batch_id": BATCH,
+        "seq": seq,
+        "payload": payload if payload is not None else _payloads()[min(seq, 1)],
+        **kw,
+    }
+    if seq == 0 and "header" not in args:
+        args["header"] = kit.header(_cfg(args["org"], args["namespace"]), total_parts=2)
+    return asyncio.run(h.handle_code_paths_ingest(CodePathsIngestInput(**args)))
+
+
+def _status(**kw: Any) -> Any:
+    args = {"org": ORG, "namespace": NS, "batch_id": BATCH, **kw}
+    return asyncio.run(h.handle_code_paths_status(CodePathsStatusInput(**args)))
+
+
+def _refused(code: str, **kw: Any) -> ValidationError:
+    with pytest.raises(ValidationError) as refused:
+        _ingest(**kw)
+    assert refused.value.to_detail()["code"] == code, refused.value.message
+    assert refused.value.status_code == 422
+    return refused.value
+
+
+def test_parts_land_with_their_hash_and_the_batch_completes_on_the_last(repo: _Repo) -> None:
+    first, last = _payloads()
+    head = kit.header(_cfg(), total_parts=2, paths=40)
+    out = _ingest(0, first, header=head)
+    assert (out.batch_id, out.parts_received, out.total_parts, out.complete) == (BATCH, 1, 2, False)
+    batch = repo.batches[(ORG, NS, BATCH)]
+    assert batch["header"] == head.canonical() and batch["status"] == "pending"
+    assert (batch["commit_sha"], batch["base_sha"]) == (kit.COMMIT, "")
+    assert (batch["complete"], batch["total_parts"]) == (True, 2)
+    assert repo.parts[(ORG, NS, BATCH)][0] == (first, hashlib.sha256(first.encode()).hexdigest())
+    out = _ingest(1, last)
+    assert (out.parts_received, out.complete) == (2, True)
+    assert sorted(repo.parts[(ORG, NS, BATCH)]) == [0, 1]
+
+
+def test_a_part_needs_an_externally_indexed_entry(repo: _Repo) -> None:
+    with pytest.raises(NotFoundError, match="acme/code-none has no repository entry") as missing:
+        _ingest(namespace="code-none", header=kit.header())
+    assert missing.value.status_code == 404 and "code.repos lists" in missing.value.message
+    here = _refused("INDEXED_HERE", namespace="code-here", header=kit.header())
+    assert here.message == "acme/code-here is indexed by this deployment; it takes no shipped index"
+    assert not repo.stored()
+
+
+def test_a_part_is_refused_while_the_apply_is_off_or_a_replica_is_behind(
+    repo: _Repo, fleet: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "code_paths_apply_enabled", False)
+    off = _refused("SHIPMENTS_OFF")
+    assert "LOOM_CODE_PATHS_APPLY_ENABLED" in off.message
+    monkeypatch.setattr(settings, "code_paths_apply_enabled", True)
+
+    # a live replica below the migration, no live replica, a fleet that cannot be read
+    for live in ([h.PATHS_MIGRATION, h.PATHS_MIGRATION - 1], [], [RuntimeError("no heartbeat")]):
+        fleet[:] = live
+        with pytest.raises(OverloadedError) as behind:
+            _ingest()
+        assert behind.value.status_code == 503 and behind.value.extra == {"retry_after_s": 30}
+        assert behind.value.message == (
+            "not every replica can take a shipped index yet; retry after the rollout"
+        )
+    assert not repo.stored() and not repo.state
+
+    fleet[:] = [h.PATHS_MIGRATION]
+    assert _ingest().parts_received == 1
+
+
+def test_the_gate_is_the_migration_that_creates_the_staging_tables() -> None:
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    (made,) = [
+        p.name
+        for p in migrations.glob("*.sql")
+        if "CREATE TABLE IF NOT EXISTS loom.code_paths_batches" in p.read_text()
+    ]
+    assert made == f"{h.PATHS_MIGRATION}_code_paths_staging.sql"
+    assert "CREATE TABLE IF NOT EXISTS loom.code_paths_parts" in (migrations / made).read_text()
+
+
+def test_a_part_is_refused_while_the_namespace_is_erased(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[tuple[str, str]] = []
+
+    async def erased(org: str, ns: str) -> bool:
+        asked.append((org, ns))
+        return True
+
+    monkeypatch.setattr(erasing, "being_erased", erased)
+    with pytest.raises(ErasureRunningError, match="acme/code-x is being erased"):
+        _ingest()
+    assert asked == [(ORG, NS)] and not repo.stored() and not repo.state
+
+
+def test_a_mismatched_header_is_refused_whole_and_recorded(repo: _Repo) -> None:
+    theirs = kit.header(_cfg(), total_parts=2).model_copy(update={"build": "0.0.1"})
+    refused = _refused("INDEXER_MISMATCH", header=theirs)
+    assert refused.message == (
+        "index shipment refused: the indexer's build is 0.0.1 and this deployment's is "
+        f"{kit.header().build}; run the indexer instance at this deployment's build with "
+        "the same entry settings, then ship a complete snapshot"
+    )
+    assert not repo.stored()
+    # the one refusal that writes a row: the entry's ingest tier says why the index stopped
+    (key,) = repo.state
+    assert key == (ORG, NS, "tier_health:ingest")
+    value, detail = repo.state[key]
+    health = tier_health.parse("ingest", value)
+    assert health is not None and health.failing and health.kind == detail == "shipment"
+    assert "the indexer's build is 0.0.1" in health.error
+    assert health.fix.startswith("A shipped index was refused or did not apply")
+
+    # the entry's own settings count too: a header built for another scope
+    other = kit.header(kit.entry(path_prefixes=("src/",)), total_parts=2)
+    scope = _refused("INDEXER_MISMATCH", header=other)
+    assert "the indexer's shape.path_prefixes is [\"src/\"] and this deployment's is []" in (
+        scope.message
+    )
+    assert not repo.stored()
+
+
+def test_part_zero_starts_the_batch_and_later_parts_need_it(repo: _Repo) -> None:
+    early = _refused("BATCH_NOT_STARTED", seq=1)
+    assert early.message == (
+        f"upload part 0 of batch {BATCH}, which carries its header, before part 1"
+    )
+    with pytest.raises(ValidationError, match="part 0 of a batch carries its header"):
+        _ingest(0, header=None)
+    assert not repo.stored()
+
+    _ingest(0)
+    with pytest.raises(ValidationError, match="only part 0 of a batch carries its header"):
+        _ingest(1, header=kit.header(_cfg(), total_parts=2))
+    with pytest.raises(ValidationError, match=r"seq 2 outside \[0, 2\)"):
+        _ingest(2)
+    assert sorted(repo.parts[(ORG, NS, BATCH)]) == [0]
+
+
+def test_a_replayed_part_changes_nothing_and_other_content_is_refused(repo: _Repo) -> None:
+    first, last = _payloads()
+    _ingest(0, first)
+    again = _ingest(0, first)  # the same part, with the same header
+    assert (again.parts_received, again.complete) == (1, False) and repo.part_inserts == 1
+    row = dict(repo.batches[(ORG, NS, BATCH)])
+
+    other = _refused("BATCH_CONFLICT", seq=0, payload=last)
+    assert other.message == (
+        f"part 0 of batch {BATCH} was uploaded with other content; start a new batch"
+    )
+    moved = kit.header(_cfg(), total_parts=2, remote_head=kit.TIP)
+    started = _refused("BATCH_CONFLICT", seq=0, payload=first, header=moved)
+    assert started.message == f"batch {BATCH} was started with another header; start a new batch"
+    assert repo.batches[(ORG, NS, BATCH)] == row and repo.part_inserts == 1
+
+    # a batch the apply has settled takes no part it lacks, and still takes a replay
+    for status in ("applied", "failed"):
+        repo.batches[(ORG, NS, BATCH)]["status"] = status
+        late = _refused("BATCH_CONFLICT", seq=1, payload=last)
+        assert late.message == f"batch {BATCH} is already {status}"
+        assert _ingest(0, first).parts_received == 1
+    assert repo.part_inserts == 1 and repo.batches[(ORG, NS, BATCH)]["status"] == "failed"
+
+
+def test_a_part_over_the_cap_or_not_gzip_is_refused(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for payload, why in (
+        ("not base64 !", "the part is not base64 text"),
+        ("e30=", "the part is not a gzip member"),  # base64 of `{}`
+    ):
+        with pytest.raises(ValidationError, match=why):
+            _ingest(0, payload)
+    monkeypatch.setattr(fmt, "MAX_PART_CHARS", 64)
+    with pytest.raises(ValidationError, match="a part is at most 64 characters"):
+        _ingest(0, _payloads()[0])
+    assert not repo.stored() and not repo.state
+
+
+def test_status_lists_the_missing_parts_and_the_indexed_commit(repo: _Repo) -> None:
+    with pytest.raises(NotFoundError, match="paths batch not found"):
+        _status()
+    with pytest.raises(ValidationError, match="batch_id is not a UUID"):
+        _status(batch_id="not-a-uuid")
+
+    payloads = _payloads(5)
+    _ingest(0, payloads[0], header=kit.header(_cfg(), total_parts=5, paths=40))
+    _ingest(3, payloads[3])
+    out = _status()
+    assert (out.status, out.parts_received, out.total_parts) == ("pending", 2, 5)
+    assert out.missing_parts == [1, 2, 4]
+    assert (out.paths, out.paths_applied, out.commit_sha) == (40, 0, kit.COMMIT)
+    assert (out.error, out.applied_at, out.git_head) == ("", "", "")
+
+    # the apply's progress and outcome, and the namespace's indexed commit
+    batch = repo.batches[(ORG, NS, BATCH)]
+    batch.update(status="failed", paths_applied=25, error="VALIDATION_FAILED: a bad line")
+    repo.state[(ORG, NS, "git_head")] = (kit.BASE, "snapshot")
+    out = _status()
+    assert (out.status, out.paths_applied, out.git_head) == ("failed", 25, kit.BASE)
+    assert out.error == "VALIDATION_FAILED: a bad line"
+    # an error in no shape Loom writes for a caller is not shown
+    batch.update(error="Code: 241. DB::Exception: memory limit at 203.0.113.7")
+    assert _status().error == "the apply failed; the error is in the server log"
+
+    # more missing parts than the answer lists: the first thousand
+    repo.batches[(ORG, NS, BATCH)]["total_parts"] = 1500
+    out = _status()
+    assert out.missing_parts[:3] == [1, 2, 4] and len(out.missing_parts) == h.MISSING_PARTS_SHOWN
+
+
+def test_the_stored_rows_carry_the_calls_org_and_namespace(repo: _Repo) -> None:
+    """A header names no org, and the namespace in its shape is compared with the
+    entry's, never used to place a row: the batch and its parts are stored under the org
+    and namespace the call was authorized on."""
+    first, last = _payloads()
+    head = kit.header(_cfg(ORG, "code-y"), total_parts=2)
+    assert "org" not in head.model_dump() and head.shape["namespace"] == '"code-y"'
+    _ingest(0, first, namespace="code-y", header=head)
+    assert set(repo.batches) == set(repo.parts) == {(ORG, "code-y", BATCH)}
+
+    # the same batch id under another namespace is another batch: not found, not started
+    with pytest.raises(NotFoundError):
+        _status()
+    _refused("BATCH_NOT_STARTED", seq=1, payload=last)
+    assert _status(namespace="code-y").parts_received == 1
+    # a header built for another namespace is refused there, not stored where it names
+    refused = _refused("INDEXER_MISMATCH", seq=0, payload=first, header=head)
+    assert 'shape.namespace is "code-y" and this deployment\'s is "code-x"' in refused.message
+    assert set(repo.batches) == {(ORG, "code-y", BATCH)}
+    # an org the deployment holds no such entry under takes nothing
+    with pytest.raises(NotFoundError, match="other-org/code-y has no repository entry"):
+        _ingest(0, first, org="other-org", namespace="code-y", header=head)
+    _ingest(0, first)
+    assert set(repo.batches) == {(ORG, "code-y", BATCH), (ORG, NS, BATCH)}
+    assert repo.parts[(ORG, NS, BATCH)].keys() == {0}
+
+    # an org or a namespace is no field of a header
+    for field in ("org", "namespace"):
+        with pytest.raises(InputValidationError) as extra:
+            CodePathsIngestInput(
+                batch_id=BATCH, seq=0, payload=first, header={**head.model_dump(), field: "x"}
+            )
+        assert [e["loc"] for e in extra.value.errors()] == [("header", field)]
+
+
+@pytest.mark.parametrize("batch_id", ["not-a-uuid-at-all", "g" * 32, "12345678"])
+def test_a_batch_id_that_is_not_a_uuid_is_refused_at_the_input(batch_id: str) -> None:
+    with pytest.raises(InputValidationError, match="must be a UUID"):
+        CodePathsIngestInput(batch_id=batch_id, seq=0, payload="H4sI")
+    assert CodePathsIngestInput.model_json_schema()["properties"]["batch_id"]["format"] == "uuid"
+
+
+@pytest.mark.parametrize("spelling", ["hex", "dashed"])
+def test_both_uuid_spellings_are_accepted_as_sent(repo: _Repo, spelling: str) -> None:
+    batch_id = uuid.UUID(int=9).hex if spelling == "hex" else str(uuid.UUID(int=9))
+    out = _ingest(0, batch_id=batch_id, header=kit.header(_cfg(), total_parts=1))
+    assert out.complete is True and out.batch_id == batch_id
+
+
+def test_a_batch_is_created_after_every_batch_its_namespace_holds(repo: _Repo) -> None:
+    """A namespace's batches apply oldest first: one started on a replica whose clock is
+    behind is still created after the batches the namespace holds."""
+    ahead = datetime(2999, 1, 1)
+    repo.batches[(ORG, NS, "earlier")] = {"created_at": ahead}
+    repo.batches[(ORG, "code-y", "elsewhere")] = {"created_at": datetime(3999, 1, 1)}
+    _ingest(0)
+    assert repo.batches[(ORG, NS, BATCH)]["created_at"] == datetime(2999, 1, 1, 0, 0, 1)

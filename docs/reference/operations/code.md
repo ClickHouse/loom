@@ -1119,6 +1119,60 @@ The conditions that stand on the call path from `from_symbol` to `to_symbol`: th
 | `visited_symbols` | `int` | Symbols the bounded call walk visited. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
+## `code.paths_ingest`
+
+Accept one part of an index that another Loom instance built and ships for an entry.
+
+`POST /v1/code.paths_ingest` · MCP `loom_code_paths_ingest` where `LOOM_MCP_CODE_UPLOAD_TOOLS` is set · role `writer` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `batch_id` | `str` | required | The UUID every part of one shipment is uploaded under. |
+| `seq` | `int` | required | This part's position in the batch, 0-based (`0 <= seq < header.total_parts`). |
+| `header` | `PathsHeader \| None` | `None` | What the shipment is: required on part 0, which starts the batch, and refused on every other part. |
+| `payload` | `str` | required | Base64 of one gzip member: a slice of the batch's JSON Lines body, at most 4,194,304 characters. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `batch_id` | `str` | The batch this part was stored under, as sent. |
+| `parts_received` | `int` | Distinct parts of the batch stored so far. |
+| `total_parts` | `int` | The batch's part count, from its header. |
+| `complete` | `bool` | True once every part is stored; the apply worker then picks the batch up. |
+
+## `code.paths_status`
+
+Report a shipped index's batch: the parts stored and missing, and how far it is applied.
+
+`POST /v1/code.paths_status` · MCP `loom_code_paths_status` where `LOOM_MCP_CODE_UPLOAD_TOOLS` is set · role `viewer` · read
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `batch_id` | `str` | required | The UUID the parts were uploaded under. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `batch_id` | `str` | The batch asked about. |
+| `status` | `str` | pending \| applied \| failed |
+| `parts_received` | `int` | Distinct parts of the batch stored so far. |
+| `total_parts` | `int` | The batch's part count, from its header. |
+| `missing_parts` | `list[int]` | The first 1000 part numbers not stored yet, ascending: what an uploader sends next. |
+| `paths` | `int` | Path records the batch holds, from its header. |
+| `paths_applied` | `int` | Path records applied so far. |
+| `error` | `str` | Why the apply failed, as Loom's own sentence or the failure's kind; '' unless `status` is failed. |
+| `commit_sha` | `str` | The commit the batch's rows are at. |
+| `applied_at` | `str` | When the apply worker applied the batch; '' until then. |
+| `git_head` | `str` | The namespace's indexed commit now; '' before its first applied shipment. |
+
 ## `code.pr_check`
 
 A PR draft asks whether a PR like it already exists.

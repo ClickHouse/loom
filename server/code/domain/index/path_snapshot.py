@@ -86,9 +86,11 @@ Disposition = Literal["unresolved", "ambiguous"]
 
 
 class PathsHeader(BaseModel):
-    """What one shipment is. It rides part 0 of the upload and is stored with the batch;
-    it never names an org, and the namespace it carries in `shape` is compared with the
-    entry's, never used to address a row."""
+    """What one shipment of an index is: its commit, the build and settings behind it.
+
+    It rides part 0 of the upload and is stored with the batch. It never names an org,
+    and the namespace it carries in `shape` is compared with the entry's, never used to
+    address a row."""
 
     model_config = ConfigDict(extra="forbid")
 

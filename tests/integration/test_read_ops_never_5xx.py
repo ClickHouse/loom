@@ -48,6 +48,7 @@ _FIXED = {
     "conversation.threads": {200},
     "procedure.locate": {404},
     "code.scip_status": {422, 409},
+    "code.paths_status": {422, 409},
 }
 
 
