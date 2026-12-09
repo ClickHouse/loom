@@ -49,9 +49,12 @@ The value is written as its environment variable would be and validated the same
 value out of range, or a setting that is not live, is refused and nothing is stored. The
 change is also judged with the settings in force under the rules that join settings at
 startup, and refused with the startup message when it breaks one:
-`assistant_provider=local` with no `assistant_model` is refused, so set the model first. A
-URL with userinfo is refused: a live value is stored and audited, so a credential stays in
-the environment. A listing, the audit and a refusal show a URL's userinfo as `***`
+`assistant_provider=local` with no `assistant_model` is refused, so set the model first.
+Another live setting those rules fill in from the change changes with it, stores nothing
+and goes back when the override is reset: `assistant_provider=vertex` routes the
+assistant's model (`gemini-3.1-flash-lite` runs as `vertex:gemini-3.1-flash-lite`), and the
+listing shows that model's source as `inferred`. A value that holds a URL with userinfo is
+refused: a live value is stored and audited, so a credential stays in the environment. A listing, the audit and a refusal show a URL's userinfo as `***`
 (`http://***@host/v1`), whichever source set it. The check uses the values in force in the
 process that runs it: a `loom settings set` from a CLI whose environment differs from the
 servers' is judged against the CLI's values, and each server judges the stored overrides

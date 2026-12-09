@@ -19,12 +19,14 @@ from server.core.errors import ValidationError, register_exception_handler
 from server.settings import settings
 
 LIVE = "memory_ask_recency_weight"
+LIVE_TEXT = "memory_search_fanout_kinds"
 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(so, "_applied", {})
     monkeypatch.setattr(so, "_started_with", {})
+    monkeypatch.setattr(so, "_derived", set())
     monkeypatch.setattr(so, "_warned", set())
     monkeypatch.setattr(so, "_assigned", {})
     monkeypatch.setattr(settings, LIVE, settings.__class__.model_fields[LIVE].default)
@@ -213,6 +215,59 @@ def test_adopt_settles_overrides_that_conflict_by_name_not_by_read_order(
 
 
 @pytest.fixture
+def vertex(no_assistant: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Vertex route, and a bare Gemini id as the environment's assistant model."""
+    monkeypatch.setattr(settings, "vertex_project", "test-project")
+    monkeypatch.setattr(settings, "vertex_location", "global")
+    monkeypatch.setattr(settings, "assistant_model", "gemini-3.1-flash-lite")
+
+
+async def test_a_live_provider_applies_the_model_its_validator_settles_on(
+    stored: dict, vertex: None
+) -> None:
+    """Startup rewrites a Vertex assistant's model to its routed name, which is what Ask AI
+    prices: a live provider change applies that name, and a reset puts both back."""
+    await so.change("assistant_provider", "vertex")
+    assert stored == {("assistant_provider",): "vertex"}
+    assert (settings.assistant_provider, settings.assistant_model) == (
+        "vertex",
+        "vertex:gemini-3.1-flash-lite",
+    )
+    assert so.row("assistant_model")["source"] == "inferred"
+    with pytest.raises(ValidationError, match="no override to reset"):
+        await so.change("assistant_model", clear=True)
+    # A model set live and reset again goes back to the name the provider settles on.
+    await so.change("assistant_model", "gemini-3.5-flash-lite")
+    assert settings.assistant_model == "vertex:gemini-3.5-flash-lite"
+    await so.change("assistant_model", clear=True)
+    assert settings.assistant_model == "vertex:gemini-3.1-flash-lite"
+    await so.change("assistant_provider", clear=True)
+    assert (settings.assistant_provider, settings.assistant_model) == (
+        "",
+        "gemini-3.1-flash-lite",
+    )
+    assert so._applied == {} and so._started_with == {} and stored == {}
+
+
+def test_adopt_applies_the_model_a_stored_provider_settles_on(vertex: None) -> None:
+    for _ in range(2):  # a second adopt finds the routed name in force and keeps it
+        so.adopt({so.KIND: {("assistant_provider",): "vertex"}})
+        assert (settings.assistant_provider, settings.assistant_model) == (
+            "vertex",
+            "vertex:gemini-3.1-flash-lite",
+        )
+    # Taken a round at a time when the set refuses as a whole (the URL never holds).
+    so.adopt({so.KIND: {("assistant_provider",): "vertex", ("local_llm_base_url",): "ftp://x"}})
+    assert settings.assistant_model == "vertex:gemini-3.1-flash-lite"
+    so.adopt({})
+    assert (settings.assistant_provider, settings.assistant_model) == (
+        "",
+        "gemini-3.1-flash-lite",
+    )
+    assert so._applied == {} and so._started_with == {}
+
+
+@pytest.fixture
 def settings_file(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """LOOM_SETTINGS_FILE pointed at a file after `settings` loaded."""
     path = tmp_path / "loom.yaml"
@@ -292,9 +347,44 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
         with pytest.raises(ValidationError, match="in the environment") as refused:
             await so.change("local_llm_base_url", url)
         assert "s3cret" not in refused.value.message
+    # Not only a leading one: a value that holds such a URL anywhere is refused too.
+    with pytest.raises(ValidationError, match="in the environment") as refused:
+        await so.change(LIVE_TEXT, "memory, see https://u:s3cret@models.example/v1")
+    assert "s3cret" not in refused.value.message
     assert stored == {} and settings.local_llm_base_url == "http://localhost:11434/v1"
     await so.change("local_llm_base_url", "http://127.0.0.1:8080/v1?user=a@b")
     assert settings.local_llm_base_url == "http://127.0.0.1:8080/v1?user=a@b"
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        ("http://user:s3cret@[::1]:8080/v1", "http://***@[::1]:8080/v1"),
+        ("http://us%40er:s3%2Fcret@host/v1", "http://***@host/v1"),
+        ("http://user:p@ss@host/v1", "http://***@host/v1"),
+        ("not 'https://a:b@h/x', nor ftp://c@d", "not 'https://***@h/x', nor ftp://***@d"),
+        ("http://host/v1?user=a@b", "http://host/v1?user=a@b"),
+        ("user@host, mailto:a@b", "user@host, mailto:a@b"),
+    ],
+)
+def test_a_url_userinfo_is_shown_as_stars(value: str, shown: str) -> None:
+    assert so._redacted(value) == shown
+
+
+@pytest.mark.parametrize("unit", ["a", "a://", "a://b:", "+", "a:/"])
+def test_redaction_takes_linear_time(unit: str) -> None:
+    """Text a caller sends is redacted: no shape of it costs more than linear time."""
+    import time
+
+    from tests.unit.code_fixtures import assert_linear
+
+    def cost(size: int) -> float:
+        text = unit * (size // len(unit))
+        started = time.process_time()
+        assert so._redacted(text) == text
+        return time.process_time() - started
+
+    assert_linear(cost, 25_000, 100_000, floor=0.05)
 
 
 async def test_a_change_may_expect_the_value_it_was_shown(
@@ -309,6 +399,12 @@ async def test_a_change_may_expect_the_value_it_was_shown(
         await so.change(name, "http://127.0.0.1:8080/v1", expected="http://***@other.example/v1")
     await so.change(name, "http://127.0.0.1:8080/v1", expected=shown)
     assert settings.local_llm_base_url == "http://127.0.0.1:8080/v1"
+    # Shown again once an override set the same host without userinfo, the masked value is
+    # stale: it was the environment's.
+    await so.change(name, "http://models.example/v1")
+    with pytest.raises(so.SettingMovedError):
+        await so.change(name, "http://127.0.0.1:8080/v1", expected=shown)
+    assert settings.local_llm_base_url == "http://models.example/v1"
 
 
 async def test_a_url_credential_from_the_environment_is_never_shown(

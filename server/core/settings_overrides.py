@@ -12,7 +12,9 @@ settings at startup, and refused when it breaks one. A build that no longer has 
 field, no longer reads it live, or whose field refuses the stored value, logs the row
 once and ignores it, as it does an override that does not hold beside the others
 stored (settings that refuse with no override at all judge none: each is taken as its
-field takes it). A listing, the audit and a refusal show a URL's userinfo as `***`. A
+field takes it). Another LIVE field a validator settles from an override (a Vertex
+provider routes the assistant's model) is applied with it, stores nothing, and goes back
+with it. A listing, the audit and a refusal show a URL's userinfo as `***`. A
 check judges the values in force in the process that runs it: a
 `loom settings set` from a CLI started with another environment than the servers' is
 judged against the CLI's, and each server judges the stored set again when it adopts it.
@@ -42,16 +44,20 @@ NOT_GIVEN: Any = object()
 
 # field -> the value this process held before its first override of it.
 _started_with: dict[str, Any] = {}
-# field -> the override in force in this process.
+# field -> the override in force in this process, or the value a validator settled from one.
 _applied: dict[str, Any] = {}
+# The fields of `_applied` a validator settled from another override; none is stored.
+_derived: set[str] = set()
 # Stored rows already reported as unusable, said once each.
 _warned: set[tuple[str, str]] = set()
 # Set by the first `adopt` in this process.
 _adopted = False
 # source -> the fields code outside this module set on `settings` (`register_source`).
 _assigned: dict[str, Callable[[], Iterable[str]]] = {}
-# A URL with userinfo, which httpx sends as Basic auth; group 1 is its scheme.
-_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@")
+# A URL with userinfo, which httpx sends as Basic auth; group 1 is its scheme. Bounded, so
+# a search over caller text is linear: each start reads at most 32 + 1024 characters.
+_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/?#\s]{0,1024}@")
+_LIVE = frozenset(n for n, f in Settings.model_fields.items() if is_live(f))
 
 
 class SettingMovedError(LoomServerError):
@@ -84,7 +90,7 @@ def check_field(name: str, value: Any) -> Any:
         raise ValidationError(
             f"{name} is read once at startup: set LOOM_{name.upper()} and restart instead"
         )
-    if isinstance(value, str) and _USERINFO.match(value.strip()):
+    if isinstance(value, str) and _redacted(value) != value:
         raise ValidationError(
             f"{name}: a live value is stored and audited, so it carries no credential: set "
             f"LOOM_{name.upper()} with the URL's userinfo in the environment instead"
@@ -110,9 +116,23 @@ def _redacted(value: Any) -> Any:
 def _whole(values: Mapping[str, Any]) -> dict[str, Any]:
     """`values` laid over the settings in force and validated as one object, reading no
     source again (`Settings.validated`): the values the validators settle on for the
-    names in `values`. Raises pydantic's ValidationError."""
+    names in `values` and for every other LIVE field they move off its value in force.
+    Raises pydantic's ValidationError."""
     whole = Settings.validated({**settings.model_dump(), **values})
-    return {n: getattr(whole, n) for n in values}
+    return {n: getattr(whole, n) for n in values} | {
+        n: getattr(whole, n)
+        for n in _LIVE - values.keys()
+        if getattr(whole, n) != getattr(settings, n)
+    }
+
+
+def _settled(origin: Mapping[str, Any], fields: Mapping[str, Any]) -> dict[str, Any]:
+    """The overrides `fields` laid over `origin` (`_whole`), and every other LIVE field the
+    validators then move off `origin` or the value in force."""
+    whole = _whole({**origin, **fields})
+    return {
+        n: v for n, v in whole.items() if n in fields or v != origin.get(n, getattr(settings, n))
+    }
 
 
 def _refusal(
@@ -184,12 +204,15 @@ async def change(
                 current=previous,
             )
     checked = _judged(name, value, clear, snapshot)
+    rows = dict(snapshot.get(KIND, {}))
     if clear:
         await ro.clear(KIND, (name,), ch=ch)
-        _restore(name)
+        del rows[(name,)]
     else:
-        await ro.put(KIND, (name,), to_json(Settings, name, checked), ch=ch)
-        _apply(name, checked)
+        rows[(name,)] = to_json(Settings, name, checked)
+        await ro.put(KIND, (name,), rows[(name,)], ch=ch)
+    # Applied here as every process adopts it, with the fields a validator settles from it.
+    adopt({KIND: rows})
     return before, row(name) if known else None
 
 
@@ -228,7 +251,7 @@ def adopted() -> bool:
 
 def adopt(snapshot: ro.Snapshot) -> None:
     """Take the deployment's setting overrides (a `runtime_overrides.load()` snapshot)."""
-    global _adopted
+    global _adopted, _derived
     stored = {
         (key[0] if len(key) == 1 else repr(key)): raw for key, raw in snapshot.get(KIND, {}).items()
     }
@@ -245,6 +268,7 @@ def adopt(snapshot: ro.Snapshot) -> None:
         _apply(name, value)
     for name in _applied.keys() - wanted.keys():
         _restore(name)
+    _derived = set(wanted.keys() - fields.keys())
     _adopted = True
 
 
@@ -252,17 +276,17 @@ def _together(
     origin: Mapping[str, Any], fields: Mapping[str, Any], stored: Mapping[str, Any]
 ) -> dict[str, Any]:
     """The overrides `fields` that hold together over `origin`, as the validators settle
-    them. When the whole set refuses, each is taken, in name order, once it holds beside
-    those taken already (a provider stored before the model it needs is taken after it);
-    one that never holds is logged and left out. Name order, not the table's read order,
-    settles two that hold alone but not together, the same on every refresh and replica.
+    them, with the other LIVE fields they settle from them (`_settled`). When the whole
+    set refuses, each is taken, in name order, once it holds beside those taken already (a
+    provider stored before the model it needs is taken after it); one that never holds is
+    logged and left out. Name order, not the table's read order, settles two that hold
+    alone but not together, the same on every refresh and replica.
     When `origin` refuses with no override at all, nothing can be judged: every override
     is taken as its field takes it, since one may restrict, and that is logged once."""
     if not fields:
         return {}
     try:
-        whole = _whole({**origin, **fields})
-        return {n: whole[n] for n in fields}
+        return _settled(origin, fields)
     except PydanticValidationError:
         pass
     try:
@@ -276,16 +300,17 @@ def _together(
             )
         return dict(fields)
     taken: dict[str, Any] = {}
+    settled: dict[str, Any] = {}
     pending = dict(sorted(fields.items()))
     while pending:
         refused: dict[str, PydanticValidationError] = {}
         for name, value in pending.items():
             try:
-                settled = _whole({**origin, **taken, name: value})
+                settled = _settled(origin, {**taken, name: value})
             except PydanticValidationError as e:
                 refused[name] = e
                 continue
-            taken = {n: settled[n] for n in (*taken, name)}
+            taken[name] = value
         if len(refused) == len(pending):
             for name, error in refused.items():
                 _ignored(
@@ -293,7 +318,7 @@ def _together(
                 )
             break
         pending = {n: fields[n] for n in refused}
-    return taken
+    return settled
 
 
 def _ignored(name: str, raw: Any, e: ValidationError) -> None:
@@ -337,7 +362,8 @@ def _sources() -> dict[str, str]:
     out = {}
     for name, field in Settings.model_fields.items():
         if name in _applied:
-            out[name] = "override"
+            # A field a validator settled from an override was filled in from other settings.
+            out[name] = "inferred" if name in _derived else "override"
         elif name in by_code:
             out[name] = by_code[name]
         elif name in env:
