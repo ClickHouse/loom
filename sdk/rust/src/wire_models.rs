@@ -57641,6 +57641,8 @@ pub struct MineEntry {
     pub is_new: bool,
     #[serde(default = "default_mine_entry_inherited")]
     pub inherited: bool,
+    #[serde(default = "default_mine_entry_in_sessions")]
+    pub in_sessions: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82923,6 +82925,9 @@ fn default_mine_entry_is_new() -> bool {
 }
 fn default_mine_entry_inherited() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_mine_entry_in_sessions() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_ontology_entry_cardinality() -> String {
     serde_json::from_str("\"\"").expect("schema default")

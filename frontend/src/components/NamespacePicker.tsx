@@ -66,15 +66,26 @@ export function NamespacePicker() {
 
   const onPick = (ns: string) => {
     if (!identity) return;
-    // A just-shared namespace is badged New until it is picked here once. Read the store
-    // now, not this render's copy, so a list read that landed since is kept.
+    // Picking a namespace takes it up: one not in the caller's sessions is badged until it
+    // is picked here once. A namespace a token inherits is its creator's to take up, so a
+    // pick marks nothing for it. Read the store now, not this render's copy, so a list
+    // read that landed since is kept.
     const { myNamespaces, setMyNamespaces } = useStore.getState();
-    if (myNamespaces?.find((r) => r.namespace === ns)?.is_new) {
-      setMyNamespaces(myNamespaces.map((r) => (r.namespace === ns ? { ...r, is_new: false } : r)));
+    const picked = myNamespaces?.find((r) => r.namespace === ns);
+    const takesUp = picked?.in_sessions === false && !picked.inherited;
+    if (myNamespaces && picked && (picked.is_new || takesUp)) {
+      const taken = { ...picked, is_new: false, ...(takesUp ? { in_sessions: true } : {}) };
+      setMyNamespaces(myNamespaces.map((r) => (r === picked ? taken : r)));
       markNamespaceSeen(identity.org, ns)
         .then(() => invalidateShared("mine:"))
-        // The badge is a convenience: after a failed mark it comes back on the next list read.
-        .catch(() => {});
+        // A visit that was not recorded took nothing up: the row this pick wrote says what it
+        // said before. A row written since holds a newer answer and stays.
+        .catch(() => {
+          const now = useStore.getState();
+          if (now.myNamespaces?.includes(taken)) {
+            now.setMyNamespaces(now.myNamespaces.map((r) => (r === taken ? picked : r)));
+          }
+        });
     }
     setIdentity({ ...identity, namespace: ns });
     savePick(ns);
