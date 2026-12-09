@@ -570,6 +570,21 @@ def _no_repo_job_sandbox() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unit tests start as a CLI does: the process holds no org registry map and reads the
+    one row it needs, here an empty registry that is not required, as a cell has before
+    anything writes `loom.orgs`. The registry's own tests set its state themselves."""
+    from server.core import cell, org_registry
+
+    async def _no_row(org: str) -> org_registry.RegistryAnswer:
+        return org_registry.RegistryAnswer(None, required=False)
+
+    org_registry._reset_for_tests()
+    cell._reset_for_tests()
+    monkeypatch.setattr(org_registry, "_read_row", _no_row)
+
+
+@pytest.fixture(autouse=True)
 def _code_registry_read() -> Iterator[None]:
     """Every reader of the configured repositories refuses until the self-service
     registry has been read; unit tests fake that read. A test of an unread registry

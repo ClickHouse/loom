@@ -1,8 +1,8 @@
 """The router's directory against a real Postgres (server/router/directory.py,
 schemas/router_migrations/): its migrations, one org placed once by two cells asking at
 the same moment, the quota held under concurrency, placements no statement can change,
-readiness on the columns the build reads, a cell's capacity read, and the operator's
-changes with their audit.
+readiness on the columns the build reads, a cell's capacity and placement reads, and the
+operator's changes with their audit.
 Needs LOOM_ROUTER_PG_DSN: a database of its own, never a cell's."""
 
 from __future__ import annotations
@@ -251,6 +251,36 @@ async def test_a_cells_capacity_read_returns_its_limits_and_the_statement_time(
         seconds=5
     )
     assert await directory.capacity(f"it-{uuid.uuid4().hex[:8]}") is None
+
+
+@pytest.mark.asyncio
+async def test_a_cells_placement_read_names_the_orgs_cell_and_places_nothing(dsn: str) -> None:
+    import asyncpg
+
+    await directory.migrate()
+    here, there = (f"it-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    placed, unplaced = (f"org-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    conn = await asyncpg.connect(dsn)
+    try:
+        await _cell(conn, here)
+        await _cell(conn, there)
+        await directory.place(placed, there, _never, actor="operator")
+        credential = hashlib.sha256(here.encode()).hexdigest()
+        assert await directory.placement_read(here, placed) == directory.PlacementRead(
+            credential, None, there
+        )
+        assert await directory.placement_read(here, unplaced) == directory.PlacementRead(
+            credential, None, None
+        )
+        assert await directory.placement_read(f"it-{uuid.uuid4().hex[:8]}", placed) is None
+        assert (
+            await conn.fetchval(
+                "SELECT count(*) FROM loom_router.placements WHERE org = $1", unplaced
+            )
+            == 0
+        )
+    finally:
+        await conn.close()
 
 
 @pytest.mark.asyncio

@@ -4171,6 +4171,155 @@ def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
     assert after.json()["sync"]["status"] == "ok"
 
 
+def _sign_in_enforced(base: str) -> bool:
+    """Whether the server requires a bearer: a read route answers 401 without one."""
+    return httpx.get(f"{base}/v1/me/service_accounts", timeout=10.0).status_code == 401
+
+
+async def _registered_sources(*found: Any) -> None:
+    """Write each of `found` as a registry row, the way a registration leaves it."""
+    from server.core.ch import get_client, set_query_tag
+    from server.knowledge.store import sources
+
+    ch = get_client()
+    set_query_tag("test.source_evidence")
+    try:
+        await ch.connect()
+        for src in found:
+            await sources.insert_source(src)
+    finally:
+        await ch.disconnect()
+
+
+def _source_answers(base: str, token: str, at: dict[str, str], name: str) -> list[dict[str, Any]]:
+    """The source as `knowledge.source.list` and `knowledge.source.inspect` answer it."""
+    listed = _post(base, token, "knowledge.source.list", at)
+    assert listed.status_code == 200, listed.text[:300]
+    (entry,) = [s for s in listed.json()["sources"] if s["name"] == name]
+    seen = _post(base, token, "knowledge.source.inspect", {**at, "name": name})
+    assert seen.status_code == 200, seen.text[:300]
+    return [entry, seen.json()]
+
+
+async def test_a_sources_owner_is_named_to_the_collections_administrators_only(
+    control_plane_url, mint_test_token
+) -> None:
+    """A source connected with one person's account names that person to the
+    collection's administrators and to no other reader, and shows neither what it reads
+    nor how its sync went. A server with sign-in off names the owner to nobody."""
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    org, ns = unique_org("source-owner"), f"team-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    owner, item = f"owner-{nonce}", f"file-{nonce}"
+    await _registered_sources(
+        KnowledgeSource(
+            org=org,
+            namespace=ns,
+            name="handbook",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "file", "id": item}],
+            access="mirrored",
+            credential_mode="connected",
+            owner_subject=owner,
+            connection_id="c" * 32,
+            created_by=owner,
+            active=True,
+        )
+    )
+    at = {"org": org, "namespace": ns}
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="adele")
+    enforced = _sign_in_enforced(control_plane_url)
+    for answer in _source_answers(control_plane_url, admin, at, "handbook"):
+        assert answer["owner_subject"] == (owner if enforced else ""), answer
+        assert answer["owned_by_caller"] is False and answer["items"] == []
+        assert answer["created_by"] == "" and answer["sync"]["status"] == ""
+        assert item not in json.dumps(answer)
+    for role in ("viewer", "writer"):
+        reader = mint_test_token(org=org, namespaces=[ns], roles=[role], subject="rita")
+        for answer in _source_answers(control_plane_url, reader, at, "handbook"):
+            assert answer["owner_subject"] == "" and nonce not in json.dumps(answer), role
+
+
+async def test_an_administrator_reads_stale_on_a_shared_permission_checked_source_and_a_reader_reads_nothing(
+    control_plane_url, mint_test_token
+) -> None:
+    """A source read with a shared credential whose copies the provider's permissions
+    decide has no listing here, so the read check admits nobody to them: the
+    collection's administrator reads `stale` and a reader reads no state. A server with
+    sign-in off answers no state to anyone."""
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    org, ns = unique_org("source-state"), f"team-{uuid.uuid4().hex[:6]}"
+    await _registered_sources(
+        KnowledgeSource(
+            org=org,
+            namespace=ns,
+            name="policies",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "synthetic-folder"}],
+            access="mirrored",
+            active=True,
+        )
+    )
+    at = {"org": org, "namespace": ns}
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="adele")
+    reader = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="rita")
+    enforced = _sign_in_enforced(control_plane_url)
+    listed, seen = _source_answers(control_plane_url, admin, at, "policies")
+    rule = "source_permission_checked" if enforced else "unavailable"
+    assert seen["access_rule"]["reader_policy"] == rule, seen
+    assert seen["permission_evidence"] == ("stale" if enforced else ""), seen
+    # The list answers no state to anyone.
+    assert "permission_evidence" not in listed
+    listed, seen = _source_answers(control_plane_url, reader, at, "policies")
+    assert seen["access_rule"]["reader_policy"] == rule and seen["permission_evidence"] == ""
+    assert "permission_evidence" not in listed
+
+
+async def test_another_organizations_administrator_gets_the_missing_collection_answer(
+    control_plane_url, mint_test_token
+) -> None:
+    """An administrator of another organization asking for a collection's sources is
+    answered as for a collection that does not exist, before any source is read."""
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    org, ns = unique_org("source-foreign"), f"team-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    owner = f"owner-{nonce}"
+    await _registered_sources(
+        KnowledgeSource(
+            org=org,
+            namespace=ns,
+            name=f"s{nonce[-12:]}",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "file", "id": f"file-{nonce}"}],
+            access="mirrored",
+            credential_mode="connected",
+            owner_subject=owner,
+            connection_id="c" * 32,
+            created_by=owner,
+            active=True,
+        )
+    )
+    outsider = mint_test_token(
+        org=f"{org}-other", namespaces=["*"], roles=["admin", "writer"], subject="mallory"
+    )
+    missing = f"team-{uuid.uuid4().hex[:6]}"
+    for op, named in (
+        ("knowledge.source.list", {}),
+        ("knowledge.source.inspect", {"name": f"s{nonce[-12:]}"}),
+    ):
+        held = _post(control_plane_url, outsider, op, {"org": org, "namespace": ns, **named})
+        absent = _post(control_plane_url, outsider, op, {"org": org, "namespace": missing, **named})
+        assert held.status_code == absent.status_code != 200, f"{op}: {held.text[:200]}"
+        assert held.json()["detail"]["code"] == absent.json()["detail"]["code"], op
+        assert nonce not in held.text, op
+
+
 def test_a_service_worker_is_offered_no_source_its_token_cannot_write(
     control_plane_url, mint_test_token, worker_source_org
 ) -> None:
