@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
+from operator import itemgetter
 from typing import Any
 
 import pytest
@@ -353,40 +354,78 @@ def test_a_head_read_takes_the_greater_of_each_counter() -> None:
 _KEY = ("o", "n", "a", "u", "s", "k")
 _MID = str(uuid.uuid4())
 
-# Each head read: its call, and how to take the one head the fake answers with.
-_COUNTED_READERS: dict[str, tuple[Any, Any]] = {
-    "head_by_key": (lambda f: pg_memory.head_by_key(_KEY, scope=WHOLE_NAMESPACE), lambda h: h),
-    "head_by_id": (
-        lambda f: pg_memory.head_by_id(_MID, scope=WHOLE_NAMESPACE, org="o", namespace="n"),
-        lambda h: h,
+
+def _itself(head: Any) -> Any:
+    return head
+
+
+def _owing_head(heads: Any) -> Any:
+    head, _owed = heads[_KEY]
+    return head
+
+
+# Each head read, and how to take out the one head the fake answers it with. `pg` stands
+# in for `heads_on_connection`'s connection: its `fetch` is the fake's.
+_COUNTED_READS = [
+    pytest.param(
+        lambda: pg_memory.head_by_key(_KEY, scope=WHOLE_NAMESPACE), _itself, id="head_by_key"
     ),
-    "heads_by_ids": (lambda f: pg_memory.heads_by_ids("o", "n", [_MID]), lambda h: h[_MID]),
-    "heads_for_identity": (
-        lambda f: pg_memory.heads_for_identity(_KEY[:5], ["k"], scope=WHOLE_NAMESPACE),
-        lambda h: h["k"],
+    pytest.param(
+        lambda: pg_memory.head_by_id(_MID, scope=WHOLE_NAMESPACE, org="o", namespace="n"),
+        _itself,
+        id="head_by_id",
     ),
-    "heads_by_keys": (lambda f: pg_memory.heads_by_keys([_KEY]), lambda h: h[_KEY]),
-    "heads_on_connection": (
-        lambda f: pg_memory.heads_on_connection(f, [_KEY]),
-        lambda h: h[_KEY],
+    pytest.param(
+        lambda: pg_memory.heads_by_ids("o", "n", [_MID]), itemgetter(_MID), id="heads_by_ids"
     ),
-    "heads_owing": (lambda f: pg_memory.heads_owing([_KEY]), lambda h: h[_KEY][0]),
-    "live_heads_in": (lambda f: pg_memory.live_heads_in("o", "n"), lambda h: h[0]),
-    "live_heads_of": (lambda f: pg_memory.live_heads_of("o", "n", "a", "u", "k"), lambda h: h[0]),
-    "live_key_heads": (
-        lambda f: pg_memory.live_key_heads("o", "n", ["k"], scope=WHOLE_NAMESPACE),
-        lambda h: h[0],
+    pytest.param(
+        lambda: pg_memory.heads_for_identity(_KEY[:5], ["k"], scope=WHOLE_NAMESPACE),
+        itemgetter("k"),
+        id="heads_for_identity",
     ),
-}
+    pytest.param(lambda: pg_memory.heads_by_keys([_KEY]), itemgetter(_KEY), id="heads_by_keys"),
+    pytest.param(
+        lambda: pg_memory.heads_on_connection(pg, [_KEY]),
+        itemgetter(_KEY),
+        id="heads_on_connection",
+    ),
+    pytest.param(lambda: pg_memory.heads_owing([_KEY]), _owing_head, id="heads_owing"),
+    pytest.param(lambda: pg_memory.live_heads_in("o", "n"), itemgetter(0), id="live_heads_in"),
+    pytest.param(
+        lambda: pg_memory.live_heads_of("o", "n", "a", "u", "k"),
+        itemgetter(0),
+        id="live_heads_of",
+    ),
+    pytest.param(
+        lambda: pg_memory.live_key_heads("o", "n", ["k"], scope=WHOLE_NAMESPACE),
+        itemgetter(0),
+        id="live_key_heads",
+    ),
+]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reader", sorted(_COUNTED_READERS))
-async def test_each_head_read_serves_the_counter_row(fake: _PG, reader: str) -> None:
+@pytest.mark.parametrize(("read", "pick"), _COUNTED_READS)
+async def test_each_head_read_serves_the_counter_row(fake: _PG, read: Any, pick: Any) -> None:
     """A head read answers with the counter row's counts, not the stored row's."""
     late = datetime(2026, 2, 1)
     record = _record(_head(memory_id=_MID), 2, 5, late)
     fake.rows = [{**record, "memory_key": "k", "memory_id": uuid.UUID(_MID), "owed": 0}]
-    read, pick = _COUNTED_READERS[reader]
-    head = pick(await read(fake))
+    head = pick(await read())
     assert (head["evidence_count"], head["recall_count"], head["last_recalled_at"]) == (2, 5, late)
+
+
+_PICKS = {"head_by_key", "head_by_id", "heads_by_ids", "heads_for_identity"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("read", "pick"), [p for p in _COUNTED_READS if p.id in _PICKS])
+async def test_a_read_that_picks_one_copy_joins_the_counters_after_the_pick(
+    fake: _PG, read: Any, pick: Any
+) -> None:
+    """Joined below the pick, Postgres would probe the counter table for every copy of a
+    key the pick passes over."""
+    await read()
+    sql, _ = fake.only()
+    picked, _, counters = sql.partition("LEFT JOIN LATERAL")
+    assert picked.rstrip().endswith(") c") and "loom.memory_usage_counters" in counters

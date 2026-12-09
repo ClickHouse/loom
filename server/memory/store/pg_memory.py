@@ -498,8 +498,15 @@ LEFT JOIN LATERAL (
     WHERE u.org = c.org AND u.namespace = c.namespace AND u.memory_id = c.memory_id
 ) uc ON true
 """
-# The heads with their counters, for a read that names no other table.
+# The heads with their counters, for a read that serves every head it matches.
 _COUNTED_HEADS = f"FROM loom.memory_current c {_COUNTERS}"
+
+
+def _counted_pick(pick: str) -> str:
+    """The heads that `pick`, a `SELECT *` of `loom.memory_current`, keeps, with their
+    counters: joined after the pick, the counter table is probed once per head served,
+    not once for every copy of a key the pick passes over."""
+    return f"SELECT c.*, uc.* FROM ({pick}) c {_COUNTERS}"
 
 
 def _counted(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -1644,8 +1651,10 @@ async def head_by_key(
         where += " AND agent = $4 AND user_id = $5 AND session_id = $6"
     where += _scope_sql(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
-        f"SELECT {_COUNTED_ROW} {_COUNTED_HEADS} WHERE {where} "
-        "ORDER BY version DESC, c.row->>'created_at' DESC LIMIT 1",
+        _counted_pick(
+            f"SELECT * FROM loom.memory_current WHERE {where} "
+            "ORDER BY version DESC, row->>'created_at' DESC LIMIT 1"
+        ),
         *args,
     )
     return _counted(row) if row else None
@@ -1681,9 +1690,10 @@ async def heads_for_identity(
     if retained_only:
         where += f" AND NOT (row->>'sensitivity' IS NOT DISTINCT FROM 'high' AND {_EXPIRED})"
     rows = await pg.fetch(
-        f"SELECT DISTINCT ON (memory_key) memory_key, {_COUNTED_ROW} "
-        f"{_COUNTED_HEADS} WHERE {where} "
-        "ORDER BY memory_key, version DESC, c.row->>'created_at' DESC",
+        _counted_pick(
+            f"SELECT DISTINCT ON (memory_key) * FROM loom.memory_current WHERE {where} "
+            "ORDER BY memory_key, version DESC, row->>'created_at' DESC"
+        ),
         *args,
     )
     return {r["memory_key"]: _counted(r) for r in rows}
@@ -1884,7 +1894,9 @@ async def head_by_id(
     where = "memory_id = $1 AND org = $2 AND namespace = $3"
     where += _scope_sql(scope, args) + _live_sql(include_tombstoned, include_expired=True)
     row = await pg.fetchrow(
-        f"SELECT {_COUNTED_ROW} {_COUNTED_HEADS} WHERE {where} ORDER BY version DESC LIMIT 1",
+        _counted_pick(
+            f"SELECT * FROM loom.memory_current WHERE {where} ORDER BY version DESC LIMIT 1"
+        ),
         *args,
     )
     return _counted(row) if row else None
@@ -1898,11 +1910,12 @@ async def heads_by_ids(
     if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
         return {}
     rows = await pg.fetch(
-        f"SELECT DISTINCT ON (memory_id) memory_id, {_COUNTED_ROW} "
-        f"{_COUNTED_HEADS} WHERE memory_id = ANY($1::uuid[]) AND org = $2 "
-        "AND namespace = $3"
-        + _live_sql(include_tombstoned=False, include_expired=True)
-        + " ORDER BY memory_id, version DESC",
+        _counted_pick(
+            "SELECT DISTINCT ON (memory_id) * FROM loom.memory_current "
+            "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3"
+            + _live_sql(include_tombstoned=False, include_expired=True)
+            + " ORDER BY memory_id, version DESC"
+        ),
         [UUID(mid) for mid in memory_ids],
         org,
         namespace,
