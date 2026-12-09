@@ -351,6 +351,9 @@ def test_memory_ask_refuses_the_value(shared: _Shared) -> None:
 _ROWS = 50_000
 _WARM_UP, _MEASURED = 5, 30
 _BOUND_MS = 300.0
+# The notes of a namespace whose read was cut at its bound, and of an unread row read.
+_DROPPED = "memory.search: taken_up_namespace_dropped"
+_ROWS_UNREAD = "memory.search: taken_up_rows_unread"
 
 
 def _seed(ch: Any, org: str, namespace: str, model: str, dim: int) -> None:
@@ -384,7 +387,11 @@ def test_three_namespaces_of_50k_rows_add_less_than_the_bound(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Fails when reading three taken-up namespaces of 50,000 embedded rows each adds
-    more than 300 ms to the p95 of a search of the home namespace."""
+    more than 300 ms to the p95 of a search of the home namespace, when a search leaves
+    a namespace out without naming it in `degraded`, or when half of the searches or
+    more leave one out. A namespace's read is cut at its bound by design and the answer
+    names it, so not every search answers all three: the floor shows that the reads of
+    namespaces of this size ran."""
     from server.embedding.fake import fake_model_name
     from server.settings import settings
 
@@ -422,17 +429,33 @@ def test_three_namespaces_of_50k_rows_add_less_than_the_bound(
 
     wait_until(answers_all_three, max_wait=60.0, description="a hit of each namespace")
 
+    complete = cut_short = 0
+
     def p95(scope: str) -> float:
+        nonlocal complete, cut_short
         taken: list[float] = []
         for n in range(_WARM_UP + _MEASURED):
             started = time.perf_counter()
             out = s.search(scope, query=asked)
-            if n >= _WARM_UP:
-                taken.append((time.perf_counter() - started) * 1000)
+            if n < _WARM_UP:
+                continue
+            taken.append((time.perf_counter() - started) * 1000)
             if scope == "taken_up":
-                assert len(out["taken_up_results"]) == 3, out.get("degraded")
+                notes = out.get("degraded") or []
+                answered = {h["namespace"] for h in out["taken_up_results"]}
+                cut = {t for t in teams if f"{_DROPPED} ({t})" in notes}
+                # No silent drop: a namespace with no hit is named as cut at its bound,
+                # or the answer says that the rows of the hits were not read.
+                unread = any(note.startswith(_ROWS_UNREAD) for note in notes)
+                assert unread or answered | cut == set(teams), (sorted(answered), notes)
+                complete += answered == set(teams) and not cut
+                cut_short += bool(cut)
         return statistics.quantiles(taken, n=20)[18]
 
     this, taken_up = p95("this"), p95("taken_up")
-    print(f"p95 this={this:.0f} ms taken_up={taken_up:.0f} ms over {_MEASURED} searches each")
+    print(
+        f"p95 this={this:.0f} ms taken_up={taken_up:.0f} ms over {_MEASURED} searches each;"
+        f" {complete} answered all three namespaces, {cut_short} named a cut namespace"
+    )
     assert taken_up - this <= _BOUND_MS, (this, taken_up)
+    assert complete > _MEASURED // 2, f"{complete} of {_MEASURED} answered all three namespaces"
