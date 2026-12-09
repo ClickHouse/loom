@@ -40,6 +40,7 @@ GIB = 1 << 30
 
 class _Embedder:
     model_name = MODEL
+    dim = WIDTH
 
 
 class _World:
@@ -410,6 +411,27 @@ async def test_status_asks_the_plan_a_search_runs(
     assert (answer.serving, answer.reason, answer.state) == (False, "unverified", "ready")
     assert asked == [_default_search()]
     assert not search.filtered(asked[0]) and not asked[0].brute_force
+
+
+async def test_an_index_of_another_width_than_the_embedders_is_not_serving(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search's query vector has the serving embedder's width, so an index that is
+    ready at the width the table declares, and not at the embedder's, serves nothing:
+    the status asks the plan at the embedder's width and says so."""
+    world.indexed(vi.READY)
+    assert (await _status()).serving is True
+
+    class Narrow(_Embedder):
+        dim = WIDTH // 3
+
+    monkeypatch.setattr(option, "get_embedder", lambda: Narrow())
+    vector_index_read.reset_skips()
+
+    answer = await _status()
+
+    assert (answer.serving, answer.state) == (False, "ready")
+    assert answer.reason and answer.detail
 
 
 @pytest.mark.parametrize(

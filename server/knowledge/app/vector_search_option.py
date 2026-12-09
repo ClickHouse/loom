@@ -94,7 +94,8 @@ async def _index(
     org: str, namespace: str, index: vi.IndexState, *, model: str, width: int, fleet_ready: bool
 ) -> dict[str, Any]:
     """The status fields of a namespace whose method is `hnsw`: what the build holds,
-    and whether a search reads it."""
+    and whether a search reads it. `width` is the serving embedder's, the width of a
+    search's query vector: an index declared for another width is read by no search."""
     disabled = vector_index_state.disabled()
     parts = await repo.parts(org, namespace, model=str(index.detail.get("model") or model))
     skip, below_age_ms = "", None
@@ -126,9 +127,9 @@ async def _index(
 
 async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, Any]:
     """The status object of a namespace whose state rows are `index`."""
-    model = get_embedder().model_name
-    width = await repo.declared_width()
-    dims = width or settings.embedding_dim
+    embedder = get_embedder()
+    model = embedder.model_name
+    dims = await repo.declared_width() or settings.embedding_dim
     chunks_live = await repo.live_chunks(org, namespace, model=model)
     cost = reference.estimate(
         chunks=chunks_live, dims=dims, quantization=vector_index_ddl.quantization(dims)
@@ -152,7 +153,12 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
     if indexed:
         status.update(
             await _index(
-                org, namespace, index, model=model, width=width, fleet_ready=facts.fleet_ready
+                org,
+                namespace,
+                index,
+                model=model,
+                width=embedder.dim,
+                fleet_ready=facts.fleet_ready,
             )
         )
     return status
