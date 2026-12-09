@@ -141,6 +141,7 @@ LOOM_CODE_REPOS_JSON='[
 | `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                |
 | `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API                                                  |
 | `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default    |
+| `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)    |
 
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
 add refuses any other, so the two spell a host alike.
@@ -236,7 +237,8 @@ and a `.loomignore` file at the indexed commit are honoured as excludes. A depen
 vendored as a git submodule is not in the bare mirror; give it its own entry and name it
 in `depends_on`. The gauge `loom.code.repos_config_errors` reports entries the server
 could not use (invalid JSON, a nameless entry, a namespace with `.` or `/`, a duplicate
-namespace, a clone an earlier entry holds with another remote); 0 means the value parsed
+namespace, a clone an earlier entry holds with another remote, an `indexer` that is
+neither `local` nor `external`); 0 means the value parsed
 clean. While it is not 0 the mirror sweep removes nothing on any host, so the mirrors,
 checkouts and lock files of removed repositories stay until the error is fixed. Entries
 that share a `git_dir` share its clone only when their `git_remote` values, after the
@@ -255,6 +257,51 @@ off. Restricted namespaces still need a token naming the namespace and a live di
 grant, except for a token that wields `platform_admin`
 ([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)); see
 [restricted namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
+
+### An entry indexed by another Loom instance
+
+`indexer: "external"` marks an entry whose index another Loom instance builds:
+
+```bash
+LOOM_CODE_REPOS_JSON='[
+  {"org": "acme", "namespace": "code-myrepo", "repo": "acme/myrepo",
+   "git_branch": "main", "indexer": "external"}
+]'
+```
+
+This deployment's workers do not clone, fetch or index such an entry, and no replica
+keeps a mirror of it. No operation of this build takes an index from another instance,
+so the entry has no index: `code.index_status` reports `indexer: external` and, in
+`quality_warnings`, "No index of this entry has been received from its indexer yet."
+
+- A read that needs git history answers
+  `no_git_mirror: acme/code-myrepo is indexed by another Loom instance` on every host,
+  whatever `LOOM_GIT_HISTORY` says.
+- An ingest pass writes the entry's directory row, so roles can be granted on the
+  namespace, and then leaves the entry alone. The compiler-tier workers skip it, and the
+  lag gauges export no point for it.
+- No repository job is owed to it. It does not count for the sandbox probe and
+  `repo_jobs_unsandboxed`, for `code_repos_untriggered` or for `memory_links_behind`.
+- `git_dir` and `git_remote` are derived as for any entry, and nothing clones or reads
+  them. Entries on one `git_dir` are read as branches of one repository, so the entry is
+  skipped, as any entry is, when another holds its `git_dir` with another `git_remote`:
+  give one of the two a `git_dir` of its own. The [sweep](#mirror-housekeeping) removes
+  a mirror or checkout under `LOOM_CODE_REPOS_ROOT` left from the time this deployment
+  indexed the entry, as one no entry names; one elsewhere stays until you remove it.
+
+What would index the entry here, or read its mirror, refuses it:
+
+| Refused                                                                                                  | Answer                                                                                                                         |
+| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `code.refresh`, `code.reindex`, `code.repo.add_branch`                                                   | 422 `INDEXED_ELSEWHERE`                                                                                                        |
+| `loom code init`, `backfill` (its index phases), `reconcile`, `repack`, `scip-full`, `lint-instructions` | exits with "… is indexed by another Loom instance: run this command on that instance"                                          |
+| `scripts/scip_harness/run_python_delta.sh` without `DELTA_OUT` (the Python tier run by hand)             | exits with "run_python_delta: … is indexed by another Loom instance: run it on that instance", before it fetches or checks out |
+
+`loom code backfill --phase embed` reads the database only and still runs. An `indexer`
+that is neither `local` nor `external` skips the entry: indexing it here would clone a
+repository meant for another instance. Add the key once every replica runs a build that
+reads it; an older build ignores it and clones the entry's remote
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 152).
 
 ## First index
 

@@ -156,6 +156,7 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     repos = [c for c in selected_repos(org, namespace) if (c.org, c.namespace) not in inactive]
     # Before any entry can be skipped below (no sandbox, an org switched off, a clone).
     await sync_restricted_page_branches(repos, exhausted=budget.exhausted)
+    repos = await _without_indexed_elsewhere(repos)
     repos = _without_unsandboxed(repos, result)
     # Each phase starts at the entry the previous pass cut it
     # at (the cursor that pass left), so the entries after the cut are served
@@ -331,6 +332,27 @@ async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
         return
     if stage:
         result.note = f"bootstrap {stage}"
+
+
+async def _without_indexed_elsewhere(repos: list[Any]) -> list[Any]:
+    """`repos` less the entries another Loom instance indexes: the pass fetches and walks
+    none of them. Each gets its directory row here, so that roles can be granted on its
+    namespace before an index of it arrives, and drops the fetch record left from a
+    time this deployment indexed it (no pass runs that tier again). One being erased
+    gets neither."""
+    from server.code.app.index import tier_health
+    from server.code.app.index.registry import ensure_registered
+    from server.code.domain.index.repos import externally_indexed
+    from server.code.store.index import CodeRepo
+
+    kept: list[Any] = []
+    for cfg in repos:
+        if not externally_indexed(cfg):
+            kept.append(cfg)
+        elif not await erasing.being_erased(cfg.org, cfg.namespace):
+            await ensure_registered(cfg)
+            await tier_health.forget(CodeRepo(), cfg.org, cfg.namespace, ("fetch",))
+    return kept
 
 
 def _without_unsandboxed(repos: list[Any], result: CodeIngestResult) -> list[Any]:

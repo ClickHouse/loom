@@ -221,9 +221,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   by the seconds `tests/shard_weights.json` records for each, and a file it does not list
   by its count of test functions times the recorded seconds per test function, or one
   second each when nothing is recorded for the suite (`tests/_shards.py`). The committed
-  weights list unit files only, so the integration parts are dealt by test count. CI
-  splits the suite into six parts, each on its own stack, beside the isolation gates
-  part; a failure in part k reproduces with `LOOM_TEST_SHARD=k/6 make test-integration`.
+  weights list unit and integration files, so a file added since the last refresh is the
+  one dealt by its test count. CI splits the suite into six parts, each on its own stack,
+  beside the isolation gates part; a failure in part k reproduces with
+  `LOOM_TEST_SHARD=k/6 make test-integration`.
 - **Weights.** Each unit part and each numbered integration part uploads its JUnit
   report, also when a test failed. The `shard-weights` job merges the reports into
   `tests/shard_weights.json` (`python -m tests._shards <junit xml>...`) and uploads the

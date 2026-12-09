@@ -21,15 +21,17 @@ either:
         "github_token": "", "org_readable": true,
         "git_extra_branches": "release/*",
         "git_proxy_identity": "", "forge": "",
-        "classification": "standard"}]
+        "classification": "standard", "indexer": "local"}]
 
 Missing per-repo fields fall back to the scalar settings, so a second repo only declares
 what differs; an entry that names no `org` or `repo` while the scalar setting is empty
 too is skipped (a configuration error, never a guess). `classification: "restricted"`
 marks a private repository's index: it forces `org_readable` off, registers the
 directory row restricted, and every read of the namespace needs a token that names it
-plus a live direct grant. Every worker iterates ``configured_repos()`` per pass; a
-failure on one repo never blocks the others (each is wrapped by the caller).
+plus a live direct grant. `indexer: "external"` marks an entry another Loom instance
+indexes: this deployment starts no git for it (`externally_indexed`). Every worker
+iterates ``configured_repos()`` per pass; a failure on one repo never blocks the others
+(each is wrapped by the caller).
 """
 
 from __future__ import annotations
@@ -143,6 +145,10 @@ class RepoConfig:
     # `forgejo` when the entry's remote is a Forgejo host: its pull requests are then
     # read from that host's REST API. '' = the host says (GitHub) or has no PR source.
     forge: str = ""
+    # Who builds this entry's index: "local" (this deployment's workers clone, fetch and
+    # index it) or "external" (another Loom instance ships the index, and this deployment
+    # starts no git for the entry).
+    indexer: str = "local"
 
     @property
     def label(self) -> str:
@@ -379,11 +385,12 @@ def configured_repos() -> list[RepoConfig]:
 
 
 def known_repo_count() -> int:
-    """How many entries this process knows are configured (no store read; a `realpath`
+    """How many entries this process knows it indexes itself (no store read; a `realpath`
     and a stat of each entry's clone dir): the operator's, and the self-service
-    registry's once it is read. Zero means no repository job is owed
-    (`sandbox.job_owed`)."""
-    return len(_operator_entries() if registry_unread() else configured_repos())
+    registry's once it is read, without the ones another Loom instance indexes. Zero
+    means no repository job is owed (`sandbox.job_owed`)."""
+    entries = _operator_entries() if registry_unread() else configured_repos()
+    return sum(1 for c in entries if not externally_indexed(c))
 
 
 def require_registry_read() -> None:
@@ -649,8 +656,11 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
             org_readable = False
         git_dir, git_remote = _entry_clone_fields(e, ns, repo_name, base)
         proxy_identity = _entry_git_proxy_identity(e, ns, errors)
-        if proxy_identity is None:
+        if (indexer := _entry_indexer(e, ns, errors)) is None or proxy_identity is None:
             continue
+        # An externally indexed entry holds no clone, but entries on one `git_dir` are
+        # read as branches of one repository (`trunk_entry`, the blame siblings): its
+        # directory is checked as any entry's.
         if _clone_taken(clone_holders, git_dir, git_remote, ns, errors):
             continue
         repos.append(
@@ -701,6 +711,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 ignore_file=(str(e["ignore_file"]) if "ignore_file" in e else base.ignore_file),
                 git_proxy_identity=proxy_identity,
                 forge=_entry_forge(e),
+                indexer=indexer,
             )
         )
     if not repos:
@@ -796,6 +807,20 @@ def _entry_git_proxy_identity(e: dict[str, Any], ns: str, errors: dict[str, str]
     return None
 
 
+INDEXER_VALUES: tuple[str, ...] = ("local", "external")
+
+
+def _entry_indexer(e: dict[str, Any], ns: str, errors: dict[str, str]) -> str | None:
+    """An entry's `indexer` (`local` when it names none), or None with the reason in
+    `errors` for a value that is neither: the entry is skipped, since indexing it here
+    would clone a repository the operator meant another instance to index."""
+    indexer = str(e.get("indexer") or "local").strip().lower()
+    if indexer in INDEXER_VALUES:
+        return indexer
+    errors[f"indexer:{ns}"] = f"code repo {ns} skipped: indexer {indexer!r} is not local|external"
+    return None
+
+
 def _globs(raw: Any) -> tuple[str, ...]:
     """`exclude` accepts a JSON list or a comma-separated string."""
     if raw is None:
@@ -812,6 +837,21 @@ def repo_for_namespace(org: str, namespace: str) -> RepoConfig | None:
         if cfg.org == org and cfg.namespace == namespace:
             return cfg
     return None
+
+
+# The tail of the mirror gates' answer for an externally indexed entry.
+INDEXED_ELSEWHERE = "is indexed by another Loom instance"
+
+
+def externally_indexed(cfg: Any) -> bool:
+    """Whether another Loom instance builds `cfg`'s index: this deployment then starts
+    no git for it. False for no entry."""
+    return cfg is not None and getattr(cfg, "indexer", "local") == "external"
+
+
+def local_repos() -> list[RepoConfig]:
+    """The configured entries this deployment indexes itself."""
+    return [c for c in configured_repos() if not externally_indexed(c)]
 
 
 # The branch names a repository's trunk entry carries.

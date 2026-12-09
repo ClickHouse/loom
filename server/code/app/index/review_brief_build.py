@@ -146,7 +146,8 @@ async def _assemble(
             {
                 "org": inp.org,
                 "namespace": inp.ns,
-                "files": paths[:SEED_FILES],
+                # impact seeds every function of a file sent without its lines
+                "files": [] if inp.diff_empty else paths[:SEED_FILES],
                 "diff": diff[:MAX_DIFF_CHARS],
                 "depth": 1,
                 "per_hop_limit": 200,
@@ -361,7 +362,7 @@ def _denylist(inp: BriefInputs) -> Any:
 
 def impact_failure(cause: str) -> str:
     """The symbols section's `failed` entry for a `code.impact` cause a later build may not
-    meet (`review_brief._rebuild` reads `placement_pending`'s)."""
+    meet (`review_brief._rebuild_under_hold` reads `placement_pending`'s)."""
     return f"code.impact:{cause}"
 
 
@@ -374,9 +375,10 @@ def _paths_section(
 ) -> dict[str, Any]:
     """Every changed path with its class (impact's where it read the path, which knows the
     paths the index does not hold, else `verdicts.paths_seen`'s), and as causes what of the
-    PR impact did not read: the diff (`diff_unread`), a source path with hunks past the
-    `MAX_DIFF_CHARS` of `diff` it was sent (`diff_cut`), the source paths past its file
-    list (`not_read:<n>`). The rows are the first `PATHS_ROWS` paths; `rows_total`, the
+    PR impact did not read: the diff (`diff_unread`), a diff with no line, whose files
+    impact is not sent (`diff_empty`), a source path with hunks past the `MAX_DIFF_CHARS`
+    of `diff` it was sent (`diff_cut`), the source paths past its file list
+    (`not_read:<n>`). The rows are the first `PATHS_ROWS` paths; `rows_total`, the
     verdict and the causes count every one."""
     from server.code.domain.index.verdicts import PATH_CLASS_CONFIG, PATH_CLASS_SRC, paths_seen
 
@@ -393,12 +395,14 @@ def _paths_section(
     for r in rows:
         if r["class"] == PATH_CLASS_CONFIG and kinds.get(r["path"]) == SRC:
             r["class"] = PATH_CLASS_SRC
-    causes = ["diff_unread"] if inp.changed_paths and not inp.diff else []
+    causes = ["diff_unread"] if inp.diff_unread else []
+    if inp.diff_empty:
+        causes.append("diff_empty")
     cut = _cut_paths(diff)
     if any(r["class"] == PATH_CLASS_SRC and r["path"] in cut for r in rows):
         causes.append("diff_cut")
     unread = sum(1 for r in rows if r["class"] == PATH_CLASS_SRC and r["path"] not in read)
-    if impact is not None and unread:
+    if impact is not None and unread and not inp.diff_empty:
         causes.append(f"{NOT_READ}:{unread}")
     out = section(
         SERVED,
@@ -933,9 +937,10 @@ async def _run_first_row(
     so `diff` is the one code.impact reads: a merged PR's reversed, an open PR's as written;
     `moved` says it may have mapped a source file's lines onto rows of another revision. A
     test file the PR deletes or renames away is no test to run, and its row is neither
-    listed nor counted. A read that raised only keeps the brief unstored, and a refused one
-    leaves the row out."""
-    if not (paths or diff):
+    listed nor counted. A diff git read empty sends no request: the gate would list the
+    tests of every function of the files sent without lines. A read that raised only keeps
+    the brief unstored, and a refused one leaves the row out."""
+    if inp.diff_empty or not (paths or diff):
         return None, []
     try:
         gate = await call(
@@ -1481,10 +1486,11 @@ async def build_for_merge(
                 if changed_paths:
                     degradations.partial("git_mirror", "diff_unread", e)
                 parent = ""
-        diff = ""
+        diff, diff_unread = "", bool(changed_paths)
         if parent and git_dir:
             try:
                 diff = await gitrepo.run(git_dir, "diff", "--no-renames", parent, merge_sha)
+                diff_unread = False  # an empty diff git returned counts as read
             except Exception as e:  # noqa: BLE001 — the brief still has the file list
                 logger.info("review_brief: diff of %s failed: %s", merge_sha[:12], e)
                 if changed_paths:
@@ -1511,6 +1517,7 @@ async def build_for_merge(
             title=title,
             changed_paths=list(changed_paths or []),
             diff=diff,
+            diff_unread=diff_unread,
             parent_sha=parent,
             indexed_commit=head,
             path_prefixes=path_prefixes,
@@ -1525,23 +1532,19 @@ async def build_for_merge(
         payload[HISTORY_RANKED] = True
         if provenance:
             payload["provenance"] = dict(provenance)
-        # A PR that changed files but whose diff could not be read (no mirror here
-        # yet, or a failed git call) gets a brief without its
-        # blame and diff sections: serve it, but leave the store to a process that
-        # reads the diff, or every later read would serve the degraded copy.
+        # A stored brief is served as it is: a read that raised would never be retried, and
+        # the stored copy would be served later without its `degraded`. A PR that changed
+        # files but whose diff could not be read (no mirror here yet, or a failed git call)
+        # gets a brief without its blame and diff sections, left to a process that reads it.
         failed = failed_reads(payload.get("sections") or {})
         fell_back = not degradations.keepable()
         tracker_failed = (provenance or {}).get("tracker") == FAILED
-        if store and changed_paths and not diff:
-            logger.info("review_brief: PR %s served unstored, its diff was not read", pr_number)
-            payload["stored"] = False
-        elif store and (failed or fell_back or tracker_failed):
-            # A stored brief is served as it is: a read that raised would never be retried,
-            # and the stored copy would be served later without its `degraded`
+        if store and (diff_unread or failed or fell_back or tracker_failed):
             logger.info(
-                "review_brief: PR %s served unstored (failed reads %s, a read fell back %s,"
-                " tracker failed %s)",
+                "review_brief: PR %s served unstored (diff unread %s, failed reads %s, a read"
+                " fell back %s, tracker failed %s)",
                 pr_number,
+                diff_unread,
                 failed,
                 fell_back,
                 tracker_failed,
@@ -1807,6 +1810,7 @@ async def build_for_open(
             if sent
             else _drift(git_dir, base_sha, head, paths, path_prefixes, gap)
         )
+        diff_unread = bool(changed_paths) and not diff
         inp = BriefInputs(
             org=org,
             ns=ns,
@@ -1815,6 +1819,7 @@ async def build_for_open(
             title=title,
             changed_paths=list(changed_paths or []),
             diff=diff,
+            diff_unread=diff_unread,
             parent_sha=base_sha,
             indexed_commit=head,
             path_prefixes=path_prefixes,
@@ -1831,7 +1836,6 @@ async def build_for_open(
         # Served, not stored, when it is partial: a stored partial brief would be served
         # instead of the one a later request completes
         failed = failed_reads(payload.get("sections") or {})
-        diff_unread = bool(changed_paths) and not diff
         # an overlay that was off, left a changed file unreached or parsed another head; a
         # file over the size cap, or a parse that failed or ran past its limits, comes out
         # the same way again, so its brief is stored

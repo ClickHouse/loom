@@ -1,6 +1,7 @@
 """Helpers for the schema-check run tests: a TCP relay in front of the test's
-ClickHouse that a test closes, opens again or stalls, and a database with one table
-and a read-only account that holds a grant on that table alone."""
+ClickHouse that a test closes, opens again or stalls, a database with one table
+and a read-only account that holds a grant on that table alone, and a database whose
+tables, views, roles and accounts a measurement names case by case."""
 
 from __future__ import annotations
 
@@ -8,9 +9,14 @@ import contextlib
 import socket
 import threading
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
-from tests.integration._resources import ch_target
+from clickhouse_connect.driver.exceptions import DatabaseError
+
+from server.core.ch_errors import error_code
+from server.core.schema.preflight import ACCESS_DENIED
+from tests.integration._resources import ch_client_from_env, ch_target
 
 
 class Relay:
@@ -156,4 +162,94 @@ class CheckedSource:
     def drop(self) -> None:
         self.relay.close()
         self.ch.command(f"DROP USER IF EXISTS {self.account}")
+        self.ch.command(f"DROP DATABASE IF EXISTS {self.database} SYNC")
+
+
+class MeasuredSource:
+    """The test's ClickHouse as the source of a measurement: a database
+    `measured_<suffix>` whose tables and views the test names, and one read-only
+    account for each case. Every account holds `SELECT` on `unrelated`, a table no case
+    measures, so an account with no grant on a measured table still registers. `drop`
+    removes the accounts, the roles and the database by their exact names."""
+
+    def __init__(self, ch_client: Any) -> None:
+        self._suffix = uuid.uuid4().hex[:8]
+        self.ch = ch_client
+        self.database = f"measured_{self._suffix}"
+        self._accounts: dict[str, tuple[str, str]] = {}
+        self._roles: set[str] = set()
+        ch_client.command(f"CREATE DATABASE {self.database}")
+        self.table("unrelated", "x UInt8")
+
+    def table(self, name: str, columns: str) -> None:
+        self.ch.command(
+            f"CREATE TABLE {self.database}.{name} ({columns}) ENGINE = MergeTree ORDER BY tuple()"
+        )
+
+    def view(self, name: str, select: str) -> None:
+        self.ch.command(f"CREATE VIEW {self.database}.{name} AS {select}")
+
+    def account(self, case: str, *statements: str) -> None:
+        """A read-only account for `case`, then each of `statements` as `alter` runs
+        them."""
+        name, password = f"measured_{case}_{self._suffix}", uuid.uuid4().hex
+        self._accounts[case] = (name, password)
+        self.ch.command(f"CREATE USER {name} IDENTIFIED BY '{password}' SETTINGS readonly = 2")
+        self.alter(case, "GRANT SELECT ON {db}.unrelated TO {account}", *statements)
+
+    def alter(self, case: str, *statements: str) -> None:
+        """Run each statement with `{db}` as the database, `{account}` as the case's
+        account and `{role}` as the case's role, which exists once a statement creates
+        it."""
+        role = f"measured_role_{case}_{self._suffix}"
+        for statement in statements:
+            if "{role}" in statement:
+                self._roles.add(role)
+            self.ch.command(
+                statement.format(db=self.database, account=self._accounts[case][0], role=role)
+            )
+
+    def ask(self, case: str, sql: str) -> list[tuple[Any, ...]]:
+        """The rows `sql` answers the case's account in a session of its own, with
+        `{db}` as the database."""
+        name, password = self._accounts[case]
+        client = ch_client_from_env(username=name, password=password, database=self.database)
+        try:
+            return list(client.query(sql.format(db=self.database)).result_rows)
+        finally:
+            client.close()
+
+    def can_select(self, case: str, table: str, columns: Sequence[str]) -> bool:
+        """Whether the account's own `SELECT <columns> FROM <table> LIMIT 0` succeeds.
+        False only when ClickHouse answers access denied: any other error is raised, so
+        a broken fixture is not read as a refused grant."""
+        try:
+            self.ask(case, f"SELECT {', '.join(columns)} FROM {{db}}.{table} LIMIT 0")
+        except DatabaseError as e:
+            if error_code(e) != ACCESS_DENIED:
+                raise
+            return False
+        return True
+
+    def registration(self, case: str) -> dict[str, Any]:
+        """The body of a knowledge.query_history.add for schema checks only, named
+        after the case, straight to the test's ClickHouse."""
+        target = ch_target()
+        name, password = self._accounts[case]
+        return {
+            "name": case,
+            "host": target["host"],
+            "port": target["port"],
+            "secure": target["secure"],
+            "user": name,
+            "password": password,
+            "databases": [self.database],
+            "query_log": False,
+        }
+
+    def drop(self) -> None:
+        for name, _ in self._accounts.values():
+            self.ch.command(f"DROP USER IF EXISTS {name}")
+        for role in sorted(self._roles):
+            self.ch.command(f"DROP ROLE IF EXISTS {role}")
         self.ch.command(f"DROP DATABASE IF EXISTS {self.database} SYNC")

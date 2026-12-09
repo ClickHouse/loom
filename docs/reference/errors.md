@@ -410,6 +410,10 @@ HTTP 409, raised as `server.core.errors.ChecksRequiredError`. 409 — a write ho
 
 HTTP 409, raised as `server.core.errors.ClaimLostError`. 409 — the turn a worker subject claimed on a document source is no longer its own: the turn ran past its bound, the source's registration was rewritten (changed, paused or removed), the claim is not… Category `input`, retryable: no.
 
+#### `CLIENT_DISCONNECTED`
+
+Raised in `server/transport/http.py`.
+
 #### `CODED_WIDTH_MISMATCH`
 
 HTTP 503, raised as `server.core.errors.CodedWidthMismatchError`. 503 — a vector in the write is not the width its `Quantized` column was created at, so ClickHouse would refuse the insert. Category `configuration`, retryable: no.
@@ -605,6 +609,10 @@ HTTP 503, raised as `server.memory.store.pg_memory.IdempotencyFenced`. 503 — t
 #### `IDENTITY_INCOMPLETE`
 
 HTTP 400, raised as `server.core.errors.IdentityIncompleteError`. A scoped token was presented without org+namespace in the request body. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
+
+#### `INDEXED_ELSEWHERE`
+
+Raised in `server/code/app/admin.py`, `server/code/app/ingest.py`, `server/code/app/repo_admin.py`.
 
 #### `INTEGRATION_NOT_CONFIGURED`
 

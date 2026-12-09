@@ -258,9 +258,14 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             "value_truncated",
         }
     )
-    state["value"] = json.dumps(row.value, sort_keys=True, separators=(",", ":"), default=str)
+    state["value"] = compared_value(row)
     state["updated_at"] = row.updated_at or row.created_at
     return state
+
+
+def compared_value(row: MemoryRow) -> str:
+    """`row`'s value as `memory_head_state` compares it."""
+    return json.dumps(row.value, sort_keys=True, separators=(",", ":"), default=str)
 
 
 # Canonical column list for loom.memory — single source of truth for
