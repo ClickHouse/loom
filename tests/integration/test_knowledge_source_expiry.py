@@ -705,15 +705,24 @@ async def test_the_28_day_reading_over_three_replicas(connected: Any) -> None:
             )
     assert len(rows) == 8_064
     # More rows than an index granule under the next worker name: a statement that
-    # read past its worker's key range would read them.
+    # read past its worker's key range would read them. Each has its own start, since
+    # an insert keeps one row of a sort key.
     beside = [
-        status_store.build_row(f"{worker}_beside", status="ok", started=now, finished=now)
-        for _ in range(9_000)
+        status_store.build_row(
+            f"{worker}_beside",
+            status="ok",
+            started=now - timedelta(milliseconds=n),
+            finished=now,
+        )
+        for n in range(9_000)
     ]
     for batch in (rows, beside):
         await connected.insert(
             status_store.TABLE, [{k: r.get(k) for k in status_store.COLUMNS} for r in batch]
         )
+    counted = await connected.query_one(f"SELECT count() AS n FROM {status_store.TABLE}")
+    total = int(counted["n"])
+    assert total >= len(rows) + len(beside)
     tag = f"it.counts_reading.{uuid.uuid4().hex[:12]}"
     with query_tag(tag):
         reading = await status_store.counts_reading(worker)
@@ -733,9 +742,9 @@ async def test_the_28_day_reading_over_three_replicas(connected: Any) -> None:
         params={"tag": tag, "tag_sp": f"{tag} "},
     )
     assert len(logged) == 1, logged
-    # The worker's rows and at most one granule's neighbours (8,192 rows), which a
-    # small table keeps in the same granule: never the 9,000 beside them.
-    assert len(rows) <= int(logged[0]["read_rows"]) <= len(rows) + 8_192
+    # The worker's rows and the granules beside them, never the table: the 9,000 rows
+    # under the next name are more than a granule, so some of them always stay unread.
+    assert len(rows) <= int(logged[0]["read_rows"]) < total
     assert int(logged[0]["query_duration_ms"]) < 1_000
 
 

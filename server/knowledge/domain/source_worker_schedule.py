@@ -191,13 +191,11 @@ def silent(
     return SILENT_SECONDS < unverified_seconds(state, created_at=created_at, now=now) <= max_age
 
 
-def expired_within(
-    copies_expired_at: str, *, now: datetime, seconds: int = EXPIRED_WEEK_SECONDS
-) -> bool:
+def expired_within(copies_expired_at: str, *, now: datetime) -> bool:
     """Whether a source's copies were retired for their age (`copies_expired_at`, as the
-    state holds it) within the last `seconds`; False for an empty or unreadable time."""
+    state holds it) within the last EXPIRED_WEEK_SECONDS; False for an empty or unreadable time."""
     at = _time(copies_expired_at)
-    return at is not None and (now - at).total_seconds() <= seconds
+    return at is not None and (now - at).total_seconds() <= EXPIRED_WEEK_SECONDS
 
 
 def outcome(error: str, listing: str) -> tuple[str, str]:
