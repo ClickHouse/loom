@@ -1407,6 +1407,24 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           days: [],
           not_shown: [],
         });
+      // A namespace that holds no documents: the settings dialog reads the estimate of
+      // this answer, which the default answer does not carry.
+      case "/v1/knowledge.vector_search_status":
+        return json({
+          method: "brute_force",
+          state: "off",
+          serving: false,
+          detail: "",
+          chunks_live: 0,
+          chunks_indexed: 0,
+          checked_recall: null,
+          index_bytes: 0,
+          memory_bytes: 0,
+          estimate: { storage_bytes: 0, memory_bytes: 0, build_seconds: 0 },
+          reference: null,
+          eligible: false,
+          refusal: "This namespace has 0 chunks.",
+        });
       default:
         break;
     }
