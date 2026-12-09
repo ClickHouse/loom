@@ -280,7 +280,7 @@ _reading = asyncio.Lock()
 EARLY_READ_EVERY_S = 1.0  # not a setting: bounds the reads unknown orgs can cause
 _early: asyncio.Task[bool] | None = None
 _early_at = -math.inf
-_now = time.monotonic  # the early read's clock: the seam its tests replace
+_now = time.monotonic  # the clock of the view, its stale bound and the early read
 _sleep = asyncio.sleep
 
 
@@ -384,7 +384,7 @@ def gate_reason() -> str:
     # Checked on every call, before the verdict kept for this read: time moves on. A
     # failed read trusts the last rows as long as a revocation snapshot is trusted.
     max_age = float(settings.jwt_revocation_max_stale_seconds)
-    if view.read_at is not None and (age := time.monotonic() - view.read_at) > max_age:
+    if view.read_at is not None and (age := _now() - view.read_at) > max_age:
         return (
             f"the cell's rows were last read {age:.0f} s ago, more than "
             "LOOM_JWT_REVOCATION_MAX_STALE_SECONDS" + (f" ({view.error})" if view.error else "")
@@ -572,9 +572,9 @@ async def refresh() -> bool:
 async def _read_and_apply() -> bool:
     """`refresh`'s read, for a caller that holds `_reading`."""
     global _view
-    # The view's time is the read's start: a read that stalls before its delta, the
-    # process stopped or its loop blocked, lands already past the stale bound.
-    started = time.monotonic()
+    # The view's time is the read's start, so a read stalled before it lands (process
+    # stopped, loop blocked) is aged by the stall.
+    started = _now()
     try:
         row, found = await _read_state()
         view = _decoded(row, started)

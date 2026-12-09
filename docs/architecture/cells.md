@@ -1338,9 +1338,9 @@ under the ClickHouse authority, there is no registry: an org is a claim its toke
   so its gate closes at the stale bound counted from its last acknowledged read. A
   writer's fence therefore waits, for each participant, for an acknowledgement at or past
   its seq, or for the participant's last `read_at` to be older than a window that covers
-  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` plus one `LOOM_TENANCY_MODE_CACHE_S` plus one
-  `LOOM_PG_STATEMENT_TIMEOUT_MS`. The heartbeat leader deletes rows not read for a day, in
-  a task apart from its beat.
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` plus the time within which a read may skip
+  enrolling (`org_registry.fence_window`, built from `skip_window`). The heartbeat leader
+  deletes rows not read for a day, in a task apart from its beat.
 - **The gate.** `tenancy.ensure_held` asks the registry about the org every verified call
   acts in, held orgs included. A row in any state but `active` answers 403 `ORG_SUSPENDED`,
   so a state a later build adds is refused here. A cross-org caller (a platform admin, a `*`

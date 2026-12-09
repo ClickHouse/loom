@@ -20,7 +20,7 @@ INVALID = [LEGACY, "lsc_foreign_" + "b" * 64, "lsc_first_bad", ",".join([OWN] * 
 @pytest.fixture
 def lifecycle(monkeypatch):
     clock = ManualClock()
-    monkeypatch.setattr(cell.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(cell, "_now", clock.monotonic)
     monkeypatch.setattr(settings, "cell", "first")
     monkeypatch.setattr(settings, "scim_token", OWN)
     monkeypatch.setattr(settings, "storage_authority", "postgres")

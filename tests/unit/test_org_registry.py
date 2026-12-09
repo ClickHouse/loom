@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import time
 from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -140,11 +139,7 @@ class _Orgs:
     def fence_waits(self, seq: int) -> bool:
         """Whether a writer's fence for `seq`, reading `loom.cell_readers` now, waits for a
         reader: one acknowledged below it whose `read_at` is inside the window."""
-        window = (
-            settings.jwt_revocation_max_stale_seconds
-            + settings.tenancy_mode_cache_s
-            + settings.pg_statement_timeout_ms / 1000
-        )
+        window = org_registry.fence_window()
         return any(s < seq and self.clock.t - at <= window for at, s in self.readers.values())
 
 
@@ -437,20 +432,44 @@ async def test_a_read_long_after_an_acknowledged_one_enrolls(orgs: _Orgs) -> Non
 
 
 @pytest.mark.asyncio
-async def test_the_stale_bound_counts_from_the_start_of_a_read(orgs: _Orgs) -> None:
-    """A read that stalls before its delta, the process stopped or its loop blocked, can
-    land after a fence passed it. Fails when the view's time is taken after the read: the
-    gate would then reopen on a map that misses the fence's write."""
+async def test_a_read_just_past_the_skip_window_enrolls(orgs: _Orgs) -> None:
+    """The next read starts just past one refresh and one statement timeout after an
+    acknowledgement, then stalls before its delta for the stale bound while a write lands.
+    Fails when a read skips enrolling for longer: the fence finds the acknowledgement's
+    row outside its window and passes the process, whose gate stays open on a map that
+    misses the write."""
     orgs.write("acme", "active")
     assert await cell.refresh()
+    orgs.clock.advance(org_registry.skip_window() + 1)
     orgs.before_delta = asyncio.Event()
     read = asyncio.create_task(cell.refresh())
     for _ in range(5):
         await asyncio.sleep(0)
-    released = time.monotonic()
+    orgs.clock.advance(settings.jwt_revocation_max_stale_seconds)
+    orgs.write("acme", "suspended")
+    assert orgs.fence_waits(orgs.seq)
     orgs.before_delta.set()
     assert await read
-    assert cell._view.read_at is not None and cell._view.read_at < released
+
+
+@pytest.mark.asyncio
+async def test_the_stale_bound_counts_from_the_start_of_a_read(orgs: _Orgs) -> None:
+    """A read stalls after its delta, the process stopped or its loop blocked, until a
+    fence passed its row and the write landed. Fails when the view's time is taken after
+    the read: the gate would then reopen on a map that misses the fence's write."""
+    orgs.write("acme", "active")
+    assert await cell.refresh()
+    orgs.paused = asyncio.Event()
+    read = asyncio.create_task(cell.refresh())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    orgs.clock.advance(org_registry.fence_window() + 1)
+    orgs.write("acme", "suspended")
+    assert not orgs.fence_waits(orgs.seq)
+    orgs.paused.set()
+    assert await read
+    assert await _state("acme") == "active"
+    assert "LOOM_JWT_REVOCATION_MAX_STALE_SECONDS" in cell.gate_reason()
 
 
 @pytest.mark.asyncio
