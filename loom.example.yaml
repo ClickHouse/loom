@@ -3808,7 +3808,7 @@ settings:
   # usage_fold_enabled: true
 
   # Seconds between usage-fold passes; under the Postgres authority, how far
-  # memory.get's usage counters can lag the totals. [restart]
+  # memory.get's and memory.bulk_get's usage counters can lag the totals. [restart]
   # usage_fold_interval_seconds: 300
 
   # Seconds between sweeps of the graph relink worker, which links each fact a memory

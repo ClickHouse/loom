@@ -7883,7 +7883,7 @@
           "default": 300,
           "minimum": 1,
           "type": "integer",
-          "description": "Seconds between usage-fold passes; under the Postgres authority, how far memory.get's usage counters can lag the totals."
+          "description": "Seconds between usage-fold passes; under the Postgres authority, how far memory.get's and memory.bulk_get's usage counters can lag the totals."
         },
         "vector_codes_state_probe_seconds": {
           "default": 60,

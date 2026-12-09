@@ -3255,7 +3255,7 @@ class MemorySettings(BaseModel):
     # the usage counters take the totals.
     usage_fold_enabled: bool = True
     # Seconds between usage-fold passes; under the Postgres authority, how far
-    # memory.get's usage counters can lag the totals.
+    # memory.get's and memory.bulk_get's usage counters can lag the totals.
     usage_fold_interval_seconds: int = Field(default=300, ge=1)
 
     # Seconds between sweeps of the graph relink worker, which links each fact a memory
