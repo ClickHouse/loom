@@ -58,6 +58,9 @@ class KnowledgeInspectInput(BaseModel):
     # Newest live documents listed with their chunks and decisions, and the most sample URIs
     # per finding, 0 to 100 (default 20).
     sample_limit: int = Field(default=20, ge=0, le=100)
+    # Report this one document, live or deleted, with its `revisions`; every other
+    # section is left unread and named in `skipped`. Empty = the namespace's report.
+    source_uri: str = Field(default="", max_length=2048)
 
 
 class DocumentCount(BaseModel):
@@ -180,8 +183,24 @@ class DocumentDecisions(BaseModel):
     proposed: DecisionStage
 
 
+class DocumentRevision(BaseModel):
+    """One ingestion of a document: the chunks one write published."""
+
+    # The ingestion's stamp; `knowledge.get` reads the document as of its time.
+    doc_version: int
+    # The document revision its chunks record; 0 for chunks written before they
+    # recorded one.
+    revision: int
+    # The stamp as a time.
+    recorded_at: datetime
+    # When a later write or a delete retired it; null while it is live.
+    retired_at: datetime | None = None
+    # Its chunks under the embedding model it was written with.
+    passages: int
+
+
 class InspectDocument(BaseModel):
-    """One live document."""
+    """One live document, or with `source_uri` the one asked for, live or deleted."""
 
     source_uri: str
     title: str
@@ -214,6 +233,12 @@ class InspectDocument(BaseModel):
     # that failed while this revision stayed live; null when there is none or the read
     # failed (`skipped` says which).
     jobs: SourceJobs | None = None
+    # Its ingestions, newest first, at most 50; an ingestion an erasure reached is left
+    # out. Null when the read failed (`skipped` says why) and for a mirrored copy.
+    revisions: list[DocumentRevision] | None = None
+    # On a report of one document (`source_uri`): when it was deleted; null while it is
+    # live.
+    deleted_at: datetime | None = None
 
 
 class IngestJob(BaseModel):

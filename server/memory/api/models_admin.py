@@ -70,7 +70,7 @@ class MemoryConsolidateOutput(BaseModel):
     # incomplete JSON object, the merge guard refused it, a merged row changed since
     # the read, the summary's keys were taken, or the summary could not be embedded.
     # Each is logged and, outside `dry_run`, recorded in loom.consolidation_runs with
-    # status='failed' or 'refused_lossy'.
+    # status='failed' and its cause in `failure_reason`.
     clusters_failed: int = 0
     # Of the failed clusters, those the merge guard refused because the merged
     # text lost a date, quantity, identifier, name or negation one source

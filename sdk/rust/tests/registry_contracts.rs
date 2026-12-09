@@ -604,6 +604,11 @@ fn memory_for_file() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.for_file:printed"
     );
+    assert_eq!(
+        encoded["stale_dropped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.for_file:stale_dropped"
+    );
 }
 #[test]
 fn memory_search() {
@@ -3357,6 +3362,11 @@ fn memory_stack() {
     let value: clickhouse_loom::MemoryStackOutput = serde_json::from_str("{\"entries\":[],\"tokens_used\":1,\"tokens_budget\":1,\"truncated\":false,\"section_counts\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["stale_dropped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.stack:stale_dropped"
+    );
 }
 #[test]
 fn memory_brief() {
@@ -3652,6 +3662,11 @@ fn knowledge_search() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.search:live"
     );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:coverage"
+    );
 }
 #[test]
 fn knowledge_delete() {
@@ -3854,6 +3869,46 @@ fn knowledge_get() {
         encoded["source_modified_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:source_modified_at"
+    );
+    assert_eq!(
+        encoded["as_recorded"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.get:as_recorded"
+    );
+    assert_eq!(
+        encoded["passages"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:passages"
+    );
+    assert_eq!(
+        encoded["doc_version"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:doc_version"
+    );
+    assert_eq!(
+        encoded["recorded_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:recorded_at"
+    );
+    assert_eq!(
+        encoded["since"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:since"
+    );
+    assert_eq!(
+        encoded["superseded_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:superseded_at"
+    );
+    assert_eq!(
+        encoded["restored_since"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:restored_since"
+    );
+    assert_eq!(
+        encoded["history_coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:history_coverage"
     );
 }
 #[test]

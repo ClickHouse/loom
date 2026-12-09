@@ -88,8 +88,9 @@ class Caller(NamedTuple):
     that arrived on an address other than loopback (`single_user_subject`), and '' on any
     other. `person` is None only for an admin's read when the directory could not name
     the person, and for a listing, which reads none; any other call the directory cannot
-    resolve is refused. Neither '' nor None matches a report's filer. `admin` is whether
-    the caller administers the namespace."""
+    resolve is refused when it ties the token to two accounts, and answered with a retry
+    when it cannot be read (`record_writes.person`). Neither '' nor None matches a
+    report's filer. `admin` is whether the caller administers the namespace."""
 
     opener: str
     person: str | None

@@ -855,7 +855,8 @@ async def test_restore_recovers_only_its_committed_versions(
 
     # A newer unrelated version, even of the same content, is not a restore receipt.
     authority = pg_revisions if postgres else ch.rows_for("loom.memory")
-    newer = {**authority[0], "version": authority[0]["version"] + 500, "restore_mutation_id": ""}
+    newest = authority[-1]
+    newer = {**newest, "version": newest["version"] + 500, "restore_mutation_id": ""}
     if postgres:
         pg_revisions.append(newer)
     else:

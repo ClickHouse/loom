@@ -246,8 +246,11 @@ class _RestoreRun:
         )
 
     async def write(self, event: str, details: dict[str, Any], *, batch: int = 0) -> None:
-        await journal.write(
-            self.ch, *self.scope, self.input.payload.snapshot_id, event, details, batch=batch
+        await to_its_end_within_claims(
+            journal.write(
+                self.ch, *self.scope, self.input.payload.snapshot_id, event, details, batch=batch
+            ),
+            name="namespace.restore.checkpoint",
         )
 
     async def target(self, *, allow_create: bool = False) -> dict[str, Any] | None:
@@ -431,7 +434,7 @@ async def _prepare_restore(
                 "batch_size": memory_snapshot.restore_batch_size(),
                 "postgres": pg.enabled(),
             }
-            await to_its_end_within_claims(run.write("plan", plan), name="namespace.restore.plan")
+            await run.write("plan", plan)
         await to_its_end_within_claims(
             _setup_target(run, target, captured=captured, now=naive_utc_now_seconds()),
             name="namespace.restore.setup",

@@ -328,7 +328,7 @@ def test_with_auth_off_the_assistant_reports_the_state_its_answer_tokens_are_che
         with pytest.raises(AssistantUnavailableError) as refused:
             asyncio.run(runtime._afford("example", "personal"))
         spend.assert_not_awaited()
-        # The next refresh clears it: a client may ask again, not an operator's fix.
+        # The process's next read of the token state clears it: a client may ask again.
         body = classified(refused.value.to_detail(), refused.value.status_code)
         assert (body["category"], body["retryable"]) == ("dependency", True)
         assert refused.value.headers() == {"Retry-After": "5"}
