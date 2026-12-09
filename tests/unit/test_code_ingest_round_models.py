@@ -252,16 +252,24 @@ async def test_a_healthy_round_batches_file_identities_after_content():
 
 
 @pytest.mark.asyncio
-async def test_an_empty_poisoned_flush_cannot_advance_commit_progress(monkeypatch):
+@pytest.mark.parametrize("interrupted", ["none", "cancel", "hold", "other"])
+async def test_an_empty_poisoned_flush_cannot_advance_commit_progress(monkeypatch, interrupted):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from server.code.app.index import pass_commit
     from server.code.app.index.ingest_stats import FileIngestStats
     from server.code.app.index.pass_budget import CodeIngestResult
+    from server.llm import customer
 
     repo, progress = _Repo(), []
     original = repo.insert_rows
+    interruption = {
+        "none": None,
+        "cancel": asyncio.CancelledError("cancelled"),
+        "hold": customer.ModelCallsDisabled("held"),
+        "other": ValueError("source failed"),
+    }[interrupted]
 
     async def failed(table, rows):
         if table == "code_edges":
@@ -274,6 +282,8 @@ async def test_an_empty_poisoned_flush_cannot_advance_commit_progress(monkeypatc
             await reads.flush()
         except RuntimeError:
             pass  # a per-file graph stage reports the error in its stats
+        if interruption is not None:
+            raise interruption
         return FileIngestStats(path=kwargs["path"], error="edges: RuntimeError")
 
     monkeypatch.setattr(repo, "insert_rows", failed)
@@ -281,7 +291,8 @@ async def test_an_empty_poisoned_flush_cannot_advance_commit_progress(monkeypatc
     monkeypatch.setattr(RoundReads, "prefetch", AsyncMock())
     monkeypatch.setattr(pass_commit, "_prefetch_round_models", AsyncMock())
     result = CodeIngestResult()
-    with pytest.raises(RuntimeError, match="lost buffered writes"):
+    expected = type(interruption) if interruption is not None else RuntimeError
+    with pytest.raises(expected) as caught:
         await pass_commit._ingest_commit_files(
             repo,
             "o",
@@ -300,6 +311,10 @@ async def test_an_empty_poisoned_flush_cannot_advance_commit_progress(monkeypatc
             tombstone_file=AsyncMock(),
             on_round=AsyncMock(side_effect=progress.append),
         )
+    if interruption is not None:
+        assert caught.value is interruption
+    else:
+        assert str(caught.value) == "round lost buffered writes"
     assert progress == []
     assert result.files_indexed == 0
     assert not repo.inserts

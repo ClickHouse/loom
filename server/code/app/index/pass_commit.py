@@ -249,8 +249,8 @@ async def _ingest_commit_files(
             )
         finally:
             await reads.flush()  # The round's buffered rows
-            if reads.unwritten:
-                raise RuntimeError("round lost buffered writes")
+        if reads.unwritten:
+            raise RuntimeError("round lost buffered writes")
         result.read_hits += reads.hits
         result.read_misses += reads.misses
         done += len(round_entries)
