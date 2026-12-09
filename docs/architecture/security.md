@@ -338,10 +338,11 @@ token's grant hint stays where its claim names the repository, since a grant adm
 there. The gate reads the rule from the org's classification snapshot, read before the
 refusal, which notes each closed row (`directory().may_be_closed`); with no snapshot
 held, no repository's refusal has the join hint. The MCP namespace screen keeps a closed
-namespace from such a caller as it keeps a restricted one
-(`namespace_resolve.kept_from`), so a near name or a branch spelling resolves past it,
-and a missing name's suggestions leave it out unless the claim names it
-(`namespace_resolve.suggestable`).
+namespace from such a caller as it keeps a restricted one, unless the token's claim names
+it, which the gate's refusal answers (`namespace_resolve.kept_from`): a near name or a
+branch spelling resolves past it. A missing name's suggestions leave a closed or
+restricted namespace out unless the claim names it, for its members too, who find it in
+`code.repos` (`namespace_resolve.suggestable`).
 
 So no refusal offers a remedy that would not admit the call, with two windows. The note
 and the join hint read a namespace's kind from this process's snapshot

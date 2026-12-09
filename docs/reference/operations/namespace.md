@@ -47,8 +47,8 @@ Discover the namespaces in the org a person can join or ask for: public ones and
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `query` | `str` | `''` | Substring match on the namespace name or description, or on a public namespace's guide summary. |
 | `limit` | `int` | `50` | At most this many rows, most members first. |
-| `include_closed` | `bool` | `False` | `closed` rows (bench/scratch) are omitted unless asked for, and then listed only where the caller holds a grant or request, or to a flat admin; `kinds` narrows the directory (e.g. ["code"] for the Code view). |
-| `kinds` | `list[str]` | *(computed)* | Only these kinds (`memory`, `code`, `bench`); empty lists every kind. |
+| `include_closed` | `bool` | `False` | `closed` rows (bench/scratch) are omitted unless asked for, and then listed only where the caller holds a grant or request, or to a flat admin. |
+| `kinds` | `list[str]` | *(computed)* | Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty lists every kind. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

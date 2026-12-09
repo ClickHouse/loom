@@ -249,8 +249,9 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
 ) -> None:
     """To a caller with no grant or request there, `namespace.join` answers a closed
     namespace as an absent name, so browse lists one, with `include_closed`, only to its
-    member or a flat admin. It decides in SQL, before the LIMIT: a stranger's one-row page
-    holds the open repository, not nothing."""
+    member (under any of their spellings, or a delegated token's creator) or a flat admin.
+    It decides in SQL, before the LIMIT: a stranger's one-row page holds the open
+    repository, not nothing."""
     import asyncio
 
     from server.auth.directory import directory
@@ -272,7 +273,8 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
         "('o', 'mem-closed', 'memory', 'public', 'closed', 0, 'standard', 1, now(), now())",
         "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_at,"
         " granted_by, version) VALUES "
-        "('o', 'mem-closed', 'alice', 'viewer', 'active', now(), 'ann', 1)",
+        "('o', 'mem-closed', 'alice', 'viewer', 'active', now(), 'ann', 1), "
+        "('o', 'code-closed', 'Carol@X.com', 'viewer', 'pending', now(), 'ann', 1)",
     )
 
     async def _none(*_a: Any) -> set[str]:
@@ -287,16 +289,27 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
     monkeypatch.setattr(namespace_guides, "summaries", _no_guides)
     monkeypatch.setattr(directory(), "restricted_code_namespaces", lambda org: set())
 
-    def listed(subject: str, role: str, *, limit: int = 100, include_closed: bool = True):
+    async def _spellings(org: str, subject: str, **_k: Any) -> list[str]:
+        return [subject, "carol@x.com"] if subject == "carol" else [subject]
+
+    monkeypatch.setattr("server.auth.aliases.subject_aliases", _spellings)
+
+    def listed(
+        subject: str, role: str, *, limit: int = 100, include_closed: bool = True, creator=""
+    ):
         body = NamespaceBrowseInput(org="o", limit=limit, include_closed=include_closed)
-        with acting_as(principal(role, org="o", subject=subject, namespaces=("*",))):
+        who = principal(role, org="o", subject=subject, namespaces=("*",), creator=creator)
+        with acting_as(who):
             return [r.namespace for r in asyncio.run(ns_app.handle_namespace_browse(body)).rows]
 
     assert listed("bob", "viewer") == ["code-open"]
     assert listed("bob", "viewer", limit=1) == ["code-open"]
+    assert listed("bob", "viewer", limit=1, include_closed=False) == ["code-open"]
+    assert sorted(listed("carol", "viewer")) == ["code-closed", "code-open"]
+    assert listed("tok", "viewer", creator="alice") == ["mem-closed", "code-open"]
     assert listed("alice", "viewer") == ["mem-closed", "code-open"]
     assert listed("alice", "viewer", include_closed=False) == ["code-open"]
-    assert listed("root", "admin") == ["mem-closed", "code-closed", "code-open"]
+    assert sorted(listed("root", "admin")) == ["code-closed", "code-open", "mem-closed"]
     assert listed("root", "admin", include_closed=False) == ["code-open"]
 
 

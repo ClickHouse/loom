@@ -790,6 +790,23 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     return out
 
 
+async def _held_names(org: str, subject: str) -> list[str]:
+    """The namespaces where `subject` holds a grant or a request under any of their
+    spellings, the rows `namespace.join` counts as theirs (`holds_live_row`); under their
+    own spelling alone when the directory cannot be read (`subject_aliases`)."""
+    from server.auth.aliases import lowered, subject_aliases
+
+    rows = await get_client().query_all(
+        """
+        SELECT DISTINCT namespace FROM loom.namespace_grants FINAL
+        WHERE org = {org:String} AND lower(subject) IN {subjects:Array(String)}
+          AND revoked_at IS NULL
+        """,
+        params={"org": org, "subjects": lowered(await subject_aliases(org, subject))},
+    )
+    return sorted(str(r["namespace"]) for r in rows)
+
+
 async def _restricted_names(org: str) -> set[str] | None:
     """Every namespace of `org` restricted by its directory row or its repository
     config; None when the directory cannot be read."""
@@ -831,11 +848,11 @@ async def handle_namespace_browse(
     Discoverable rows are `visibility = public` plus every standard code namespace (a code
     index is joined, not inherited, so it must be findable even where an operator left the
     row private). A `closed` row is listed only with `include_closed`, and then only to a
-    caller with a grant or request there or a flat admin, as `code.repos` lists one; a
-    restricted namespace
-    (by its directory row or its repository config) is not listed (its existence is part of
-    what is kept), except a restricted repository (a `code` directory row) whose rule
-    resolves to approval, which a person may find and ask for. Each row carries the resolved
+    caller with a grant or request there (a delegated token's creator) or a flat admin, as
+    `code.repos` lists one; a restricted namespace (by its directory row or its repository
+    config) is not listed (its existence is part of what is kept), except a restricted
+    repository (a `code` directory row) whose rule resolves to approval, which a person may
+    find and ask for. Each row carries the resolved
     join policy and the caller's standing on it, so a client can render Join / Request /
     Pending without a second call. Member counts come from a LEFT JOIN against
     `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
@@ -875,7 +892,10 @@ async def handle_namespace_browse(
         where.append(
             "(toString(n.join_policy) != 'closed' OR n.namespace IN {closed_shown:Array(String)})"
         )
-        params["closed_shown"] = sorted(mine) if input.include_closed else []
+        # A member under any spelling, as the join and `code.repos` count one.
+        who = (auth.creator if auth is not None else "") or caller
+        shown = input.include_closed and who
+        params["closed_shown"] = await _held_names(input.org, who) if shown else []
     # the restricted names, then each code row is asked for its entry
     with derived_once():
         hidden = await _restricted_names(input.org)

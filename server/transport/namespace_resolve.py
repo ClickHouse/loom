@@ -268,7 +268,8 @@ def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
             if org and r.org != org:
                 continue
             # The directory row may say restricted where the configuration does not yet. A
-            # closed namespace is kept as `code.repos` and the join keep it.
+            # closed namespace is left out as a restricted one is, for its members too, who
+            # find it in `code.repos`.
             restricted = r.classification == "restricted" or is_restricted_cached(
                 r.org, r.namespace
             )
@@ -295,11 +296,12 @@ async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
     whose rule resolves to approval (`join_policy.listed_when_restricted`), when the caller
     (a delegated token, its creator) holds no grant or request there
     (`namespace_membership.holds_live_row`); a closed one is when the caller holds none
-    there either; any other is not. Beside it, whether a read it needed failed, which keeps
-    the name from the caller too. A namespace the cached classification and the
-    repository entries call standard, and that the snapshot holds as not closed
-    (`may_be_closed`), reads nothing."""
-    from server.auth.authz import may_be_restricted
+    there either and the token's claim does not name it (`authz.names_namespace`: the gate
+    keeps the grant hint for one that does); any other is not. Beside it, whether a read
+    it needed failed, which keeps the name from the caller too. A namespace the cached
+    classification and the repository entries call standard, and that the snapshot holds
+    as not closed (`may_be_closed`), reads nothing."""
+    from server.auth.authz import may_be_restricted, names_namespace
     from server.core.logging_config import log_value
     from server.identity.app.namespace_classification import (
         RESTRICTED,
@@ -335,6 +337,8 @@ async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
     if not active:
         return True, False  # the join takes nothing there, and `code.repos` lists nothing
     if restricted and listed_when_restricted(str(row.get("kind") or "memory"), policy):
+        return False, False
+    if not restricted and names_namespace(auth, org, namespace):
         return False, False
     subject = str(getattr(auth, "creator", "") or getattr(auth, "subject", "") or "")
     try:

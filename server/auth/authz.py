@@ -610,7 +610,8 @@ def _claims_refusal(
     join = _access_hint(auth, org, namespace, reader=reader)
     # The note offers the role wielded, so it goes only where that admits the call: on a
     # repository at writer or above, the hint names the remedy instead. This refusal tells
-    # a repository by its hint, and a restricted namespace went to its own gate.
+    # a repository by its hint, but for a closed one, which has none (only the note tells
+    # it then: `security.md`), and a restricted namespace went to its own gate.
     noted = wielding_admits(
         auth, required_role, org, namespace, covered=covered, known=True, restricted=False
     )

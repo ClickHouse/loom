@@ -397,10 +397,10 @@ class NamespaceBrowseInput(BaseModel):
     # At most this many rows, most members first.
     limit: int = Field(default=50, ge=1, le=500)
     # `closed` rows (bench/scratch) are omitted unless asked for, and then listed only
-    # where the caller holds a grant or request, or to a flat admin;
-    # `kinds` narrows the directory (e.g. ["code"] for the Code view).
+    # where the caller holds a grant or request, or to a flat admin.
     include_closed: bool = False
-    # Only these kinds (`memory`, `code`, `bench`); empty lists every kind.
+    # Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty
+    # lists every kind.
     kinds: list[str] = Field(default_factory=list)
 
 

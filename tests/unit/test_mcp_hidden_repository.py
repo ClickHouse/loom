@@ -732,3 +732,50 @@ def test_a_closed_repository_keeps_the_refusal_that_names_it_for_its_member_and_
         world.requests.add((SHOWN, "bob"))
     body = _body(_screen(SHOWN, _member(), WRITE_TOOL))
     assert body["code"] == "AUTH_INSUFFICIENT" and body["namespace"] == SHOWN
+
+
+def test_a_closed_repository_the_token_names_keeps_the_refusal_that_names_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scoped token minted naming a closed repository knows the name: with its subject's
+    grant there revoked (the claim capped at none), it gets the gate's refusal, which names
+    the grant its subject needs, as HTTP answers it."""
+    from server.auth import authz
+
+    _closed_shown(world, monkeypatch)
+    monkeypatch.setattr(authz, "claim_cap", AsyncMock(return_value=0))
+    scoped = replace(_member(SHOWN), ns_roles=((SHOWN, "viewer"),))
+    body = _body(_screen(SHOWN, scoped, READ_TOOL))
+    assert body["code"] == "AUTH_INSUFFICIENT" and body["namespace"] == SHOWN
+
+
+def _beside_a_readable_owner(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`app` names the closed repository and, longer, a readable one of another owner."""
+    _closed_shown(world, monkeypatch)
+    world.entries["code-other-app"] = _entry("code-other-app", "other/app")
+
+
+def _without_the_closed_owner(world: _World) -> None:
+    world.entries.pop(SHOWN)
+    world.rows.clear()
+
+
+def test_a_branch_name_resolves_past_a_closed_repository_over_mcp(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _beside_a_readable_owner(world, monkeypatch)
+    closed = _dispatch("app@main", _member("code-other-app"))
+    _without_the_closed_owner(world)
+    assert closed == _dispatch("app@main", _member("code-other-app"))
+    answer, args, _ = closed
+    assert answer is None and args["namespace"] == "code-other-app"
+
+
+def test_a_branch_name_resolves_past_a_closed_repository_over_http(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _beside_a_readable_owner(world, monkeypatch)
+    closed = _over_http("app@main", _member("code-other-app"))
+    _without_the_closed_owner(world)
+    assert closed == _over_http("app@main", _member("code-other-app"))
+    assert closed[0] == {"org": ORG, "namespace": "code-other-app"}
