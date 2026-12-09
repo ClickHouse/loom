@@ -36,6 +36,9 @@ class Backend:
     async def set_type_codec(self, *args, **kwargs):
         pass
 
+    def add_query_logger(self, callback):
+        pass
+
     async def fetchrow(self, sql, *args, **kwargs):
         assert self.verifier and "FROM loom.authority" in sql
         return self.world.pg_record

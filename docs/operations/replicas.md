@@ -97,7 +97,8 @@ every replica within that time.
 
 A host that should serve no git history (an edge with no disk for mirrors) sets
 `LOOM_GIT_HISTORY=none`: blame, commit checks and PR history then answer without
-it.
+it. The `memory_code_links` worker on such a host follows no links, and its pass
+outcome says so under `skipped`: run it on a host that keeps the mirrors.
 
 ## Stopping a replica
 

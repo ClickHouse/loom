@@ -716,6 +716,11 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await V.fill_versions(ORG, NS, "doc://a", [5, 6], model="m", dim=8, ch=ch)
+    # What the op that sets a namespace's method writes, and reads before it does.
+    await V.write_method(ORG, NS, "hnsw", actor="user:x", ch=ch)
+    await V.live_chunks(ORG, NS, model="m", ch=ch)
+    await V.other_graph_bytes(ORG, NS, ch=ch)
+    await V.oldest_clickhouse_version(ch=ch)
 
 
 # The index build's reads find one partition, one index row and one process below the
@@ -724,7 +729,9 @@ _INDEX_BUILD_ROWS = rows_by_substring(
     {
         "SELECT DISTINCT _partition_id": [{"partition_id": "0a1b"}],
         "uniqExact(source_uri": [{"n": 1, "keys": 1, "dead": 0}],
-        "FROM system.parts": [{"parts": 1, "n": 1, "estimate": 1, "graph_bytes": 0}],
+        "FROM system.parts": [
+            {"parts": 1, "n": 1, "estimate": 1, "graph_bytes": 0, "disk_bytes": 0}
+        ],
         "FROM loom.instances": [{"newest_age_ms": 1, "live": 0}],
         "is_done = 0": [],
         "system.mutations": [
@@ -1501,6 +1508,17 @@ async def _tune_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.tagged_in_other_categories(ORG, NS, "billing", scope=scope, ch=ch)
 
 
+async def _facts_source_status(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.api.models_facts import FactsListInput
+    from server.memory.app.facts import _source_statuses_for
+
+    await _source_statuses_for(
+        ch,
+        FactsListInput(org=ORG, namespace=NS),
+        {("user", "uses", "clickhouse"): ["k1", "k2"]},
+    )
+
+
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of `server.memory.store.curator`. The status read of the harmed ids,
     the stale code links and the citation read are statements of other modules."""
@@ -2006,6 +2024,7 @@ def cases() -> list[Case]:
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
+    out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
     out.append(
         Case(
             "report_counts",

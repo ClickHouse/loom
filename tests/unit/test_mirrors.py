@@ -151,7 +151,50 @@ async def test_without_the_sandbox_a_read_clones_a_self_registered_mirror_only_w
 async def test_no_history_mode_reads_no_mirror(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(settings, "git_history", "none")
     assert await mirrors.history_dir(_Cfg(str(tmp_path))) == ("", mirrors.NO_GIT_HISTORY)
+    assert await mirrors.history_dir(_Cfg(str(tmp_path)), clone=False) == (
+        "",
+        mirrors.NO_GIT_HISTORY,
+    )
     assert mirrors.start_warmup() is None
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_starts_no_clone_names_the_state_the_clone_is_in(
+    monkeypatch, tmp_path
+) -> None:
+    """`clone=False` takes the mirror as it stands: nothing is cloned for the read, and
+    its answer says whether a clone another read started is running or failed."""
+    from server.observability import degradations
+
+    started: list[str] = []
+    fail = asyncio.Event()
+
+    async def _failing(cfg: Any) -> str:
+        started.append(cfg.git_dir)
+        await fail.wait()
+        return "git clone failed (exit 128)"
+
+    monkeypatch.setattr(bootstrap, "clone_and_pin", _failing)
+    cfg = _Cfg(str(tmp_path / "r.git"))
+    assert await mirrors.history_dir(cfg, clone=False) == (
+        "",
+        "no_git_mirror: o/code-r not on this host yet",
+    )
+    await asyncio.sleep(0)
+    assert started == [] and bootstrap._MIRROR_JOBS == {}
+    await mirrors.history_dir(cfg)  # a history read starts the clone
+    assert await mirrors.history_dir(cfg, clone=False) == ("", "no_git_mirror: cloning o/code-r")
+    fail.set()
+    await bootstrap._MIRROR_JOBS[("clone", cfg.git_dir)][0]
+    with degradations.unit():
+        assert await mirrors.history_dir(cfg, clone=False) == (
+            "",
+            "no_git_mirror: o/code-r: clone failed (git clone failed (exit 128))",
+        )
+        assert degradations.current() == []  # the read that asked says why, in its own note
+    assert started == [cfg.git_dir]
+    os.makedirs(cfg.git_dir)
+    assert await mirrors.history_dir(cfg, clone=False) == (cfg.git_dir, "")
 
 
 @pytest.mark.parametrize(
@@ -349,6 +392,18 @@ async def test_a_status_read_never_starts_a_clone(monkeypatch, tmp_path) -> None
     assert started == []
     os.makedirs(cfg.git_dir)
     assert await mirrors.present_dir(cfg) == cfg.git_dir
+
+
+@pytest.mark.asyncio
+async def test_the_directory_check_does_not_read_the_history_setting(monkeypatch, tmp_path) -> None:
+    """`dir_on_disk` is the check `present_dir` runs after the setting: the mirror's
+    directory when the disk holds it, for a writer of the index."""
+    cfg = _Cfg(str(tmp_path / "r.git"))
+    assert await mirrors.dir_on_disk(cfg) == "" and await mirrors.dir_on_disk(None) == ""
+    os.makedirs(cfg.git_dir)
+    monkeypatch.setattr(settings, "git_history", "none")
+    assert await mirrors.present_dir(cfg) == ""
+    assert await mirrors.dir_on_disk(cfg) == cfg.git_dir
 
 
 @pytest.mark.asyncio
@@ -563,6 +618,12 @@ def test_the_doctor_names_an_operator_git_dir_that_is_missing(monkeypatch, tmp_p
     [(name, grade, detail)] = mirrors.doctor_checks()
     assert (name, grade) == ("code_mirrors", "WARN")
     assert str(tmp_path / "typo.git") in detail and "s.git" not in detail
+
+
+def test_the_doctor_misses_no_mirror_on_a_host_that_keeps_none(monkeypatch, tmp_path) -> None:
+    _repos(monkeypatch, [_Cfg(str(tmp_path / "absent.git"))])
+    monkeypatch.setattr(settings, "git_history", "none")
+    assert mirrors.doctor_checks() == [("code_mirrors", "PASS", mirrors.NO_GIT_HISTORY)]
 
 
 class _Published:
