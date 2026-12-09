@@ -319,6 +319,21 @@ The report holds the reference and no copy of the result or its findings. Its re
 and the namespace's maintainers read the reference while the result exists; after an
 erasure removed the result, the report reads without it.
 
+## In the weekly reminder
+
+The [weekly reminder](stewardship.md#reminders) of a namespace that named a reminder
+inbox counts the attached checks whose state is `drift`, `unable` or `out_of_date`, in
+the `schema_checks_failing` key of the task's `waiting` map. One or more causes the
+week's task, with nothing else waiting. A check in `missing` is not counted: a check
+whose target is gone asks for no investigation of the content, and
+`knowledge.schema_checks.list` serves it in that state. The count is derived by the
+function the list derives its items with (`failing_count` in
+`server/knowledge/app/schema_checks.py`), so it equals the sum of the three states in
+the list's `counts.by_state` at that moment, and it costs the list's one statement on
+the table and its head reads once for each namespace the pass derives. The task holds
+the number alone. The key is left out while a live replica is older than the table, and
+a count that cannot be read ends the namespace's turn in that pass with nothing posted.
+
 ## Bounds
 
 | Bound                                   | Value |
@@ -485,7 +500,8 @@ report; nothing is gated (rule 145).
 
 - `server/knowledge/domain/schema_checks.py` — the vocabulary, the bounds, the
   canonical form of a declaration, `evaluate` and `state_of`.
-- `server/knowledge/app/schema_checks.py` — the four handlers, `require_fleet`.
+- `server/knowledge/app/schema_checks.py` — the four handlers, `require_fleet`, and
+  `failing_count`, which the reminder pass (`server/memory/app/reminders.py`) calls.
 - `server/knowledge/store/schema_checks.py` — every statement on the table.
 - `server/knowledge/store/schema_check_remote.py` — the read of a source: the grant
   checks and the two metadata reads.
@@ -513,6 +529,8 @@ report; nothing is gated (rule 145).
   stored nowhere.
 - A read serves the registration's name and no content hash.
 - A result is evidence about a source: it changes no belief and no state of its target.
+- The weekly reminder counts failing checks by the list's derivation and holds the
+  number alone; an unread count posts nothing and an unfinished rollout sends no number.
 - The source receives grant checks and two metadata reads built from validated names,
   and no statement on a data table.
 - An unstored result is never answered.

@@ -15,9 +15,10 @@ restricted namespace only after the worker-access audit row is written.
 
 What waits is the stewardship attention of the namespace (`stewardship.attention`) and
 the counts of `waiting`: the pending proposals with the days the oldest has waited, the
-open problem reports, the pending drafts, and from the namespace's newest stored finding
+open problem reports, the pending drafts, from the namespace's newest stored finding
 counts its critical audit findings and validation errors, or that the counts stopped
-being stored. `domain.reminders` holds the rule and the brief. A posted brief is never
+being stored, and the schema checks that failed or went out of date.
+`domain.reminders` holds the rule and the brief. A posted brief is never
 rewritten: its counts are those of the moment it was posted, and it holds numbers only,
 never a key, a term or a text of what it counts.
 """
@@ -36,6 +37,7 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.leases import LeaseBusy, cluster_lease
 from server.identity.app import restricted_access
+from server.knowledge.app import schema_checks
 from server.knowledge.app.report_counts import open_report_counts
 from server.memory.app import curator_gates, finding_counts, stewardship
 from server.memory.domain import reminders as rules
@@ -82,15 +84,19 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
     validation errors, each present, zero included, only when its report ran in that
     pass, and `findings_not_stored`, 1 when the newest row is older than two cadences
     and 0 beside a fresh one; none of the three for a namespace whose counts are not
-    stored or never were. The four are read side by side. A count that cannot be read
-    raises, and nothing is posted from a partial read."""
-    queue, reports, drafts, alert = await asyncio.gather(
+    stored or never were. `schema_checks_failing` is the number of attached schema
+    checks in `drift`, `unable` or `out_of_date` (`schema_checks.failing_count`), zero
+    included, and absent while a live replica predates the check table. The five are
+    read side by side. A count that cannot be read raises, and nothing is posted from a
+    partial read."""
+    queue, reports, drafts, alert, checks = await asyncio.gather(
         curator_store.proposal_queue(org, namespace),
         open_report_counts(org, namespace),
         learnings.quality_by_namespace(
             _DRAFTS, {"org": org, "ns": namespace, "kinds": list(PRIVATE_CANDIDATE_KINDS)}, None
         ),
         finding_counts.alert(org, namespace, now),
+        schema_checks.failing_count(org, namespace),
     )
     counts = {
         "proposals_pending": queue["pending"],
@@ -106,6 +112,9 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
             counts["audit_critical"] = alert.audit_critical
         if alert.validate_errors is not None:
             counts["validate_errors"] = alert.validate_errors
+    # An unfinished rollout of the check table sends no number: not known is not zero.
+    if checks is not None:
+        counts["schema_checks_failing"] = checks
     return counts
 
 

@@ -299,13 +299,27 @@ absent key never reads as zero. A warning, an info finding and a worklist kind a
 neither number. The objective words the three as "2 critical audit findings",
 "1 validation error" and "daily findings are no longer stored".
 
+One key counts the namespace's [schema checks](schema-checks.md#in-the-weekly-reminder):
+
+| Key                     | Counts                                                                 | Posts a reminder | Absent when                                          |
+| ----------------------- | ---------------------------------------------------------------------- | ---------------- | ---------------------------------------------------- |
+| `schema_checks_failing` | The attached checks whose state is `drift`, `unable` or `out_of_date`. | At one or more.  | A live replica is older than the schema-check table. |
+
+The number is the sum of those three states in the `counts.by_state` of
+`knowledge.schema_checks.list`: the list and the pass share one derivation. A check in
+`missing` is not counted. The key is present with 0 when no check needs a person, and
+absent while a rollout of the schema-check table is unfinished, so an absent key never
+reads as zero and the other counts decide the post. The objective words it as
+"1 schema check failed or went out of date".
+
 The reads are made side by side, each for the one `(org, namespace)`. A count that
 cannot be read ends the namespace's turn: nothing is posted from a partial read, and a
 later pass reads the namespace again.
 
 A draft is listed only to the namespace's admins, and the pass counts every one that
 still holds its text: a draft a redaction blanked is not open for review. Only
-the number reaches the task: no key, term or text of a proposal, a report or a draft.
+the number reaches the task: no key, term or text of a proposal, a report or a draft,
+and no key, source or finding of a schema check.
 Naming the inbox is the admin's choice to send these counts, drafts included, to
 everyone who reads that inbox.
 
