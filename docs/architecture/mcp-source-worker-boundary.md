@@ -880,8 +880,9 @@ every copy in it.
 
 `knowledge.source.update` with `paused` alone pauses or resumes a registration, for its
 owner with the writer role or a namespace administrator, in a request that declares
-session protection: the rule its removal has. Anyone else is answered
-`CONNECTION_UNAVAILABLE`, and `paused` beside any other change answers
+session protection: the rule its removal has. A person who is neither is answered
+`CONNECTION_UNAVAILABLE`, a caller with no personal sign-in (a service account)
+`AUTH_INSUFFICIENT` (403), and `paused` beside any other change answers
 `SOURCE_WORKER_OWNED`. Under the namespace's source lease the handler reads the
 registration again and writes one new version of its row with the flag changed and its
 id, owner, selection and creation kept (`sources.insert_worker_registration`); a value
@@ -909,10 +910,11 @@ true while both `knowledge_source_sync_enabled` and
 selected resource is due for one read of its text: a `snapshot` copy, which no interval
 refreshes, and a resource that waits to be tried again included. The turn records the
 request's stamp on each resource it asked for text (`refreshed_for` on the resource's
-entry), whatever the answer, so a turn the pass bound cuts keeps the request and the
-next turn reads only the resources not yet stamped. The first complete turn clears the
-request. The reads spend the pass's document bound and time bound as scheduled reads
-do.
+entry), whatever the resource's answer, so a turn the pass bound cuts keeps the request
+and the next turn reads only the resources not yet stamped. A refusal that ends the turn
+(no worker connected, authority that changed) stamps nothing: the request still owes
+that resource its read. The first complete turn clears the request. The reads spend the
+pass's document bound and time bound as scheduled reads do.
 
 Each answer that changes a worker source says what the call does to the stored copies,
 in `copies`:
@@ -933,11 +935,15 @@ To the registration's owner and a namespace administrator, in a request that dec
 session protection, the `worker` block also answers the source's `status`,
 `last_synced_at` and `requested_at` (`null` to anyone else, `""` when nothing is
 recorded yet), and `inspect` answers the selected resource ids (`worker.resources`) to
-the owner alone.
+the owner alone. The state is the registration's own: registering resets the sync state
+row of its name before the row goes active, so nothing a removed source of that name
+recorded is answered for it.
 
 During a rolling upgrade a replica one release behind honours a stored pause on every
-read path. Asked to pause, resume or refresh a registration it writes nothing and
-answers `SOURCE_WORKER_OWNED`, which the command line words as not changed. Its turn
-clears a waiting refresh request at its first complete turn without the extra reads, so
-the request is asked again; it drops `refreshed_for` for a resource without a copy and
-keeps it otherwise, which costs at most one more read of that resource.
+read path. Asked to pause or resume a worker source of either kind, or to refresh a
+registration, it writes nothing and answers `SOURCE_WORKER_OWNED`, which the command
+line words as not changed; asked to refresh a paused assigned source it answers
+`SOURCE_NOT_FOUND`. Its turn clears a waiting refresh request at its first complete turn
+without the extra reads, so the request is asked again; it drops `refreshed_for` for a
+resource without a copy and keeps it otherwise, which costs at most one more read of
+that resource.

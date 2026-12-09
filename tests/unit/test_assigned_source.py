@@ -19,6 +19,7 @@ import pydantic
 import pytest
 
 from server.auth import agents, claim_codes, machines
+from server.auth.context import current_auth
 from server.core.errors import LoomServerError
 from server.core.naming import is_mirror_name
 from server.identity.api.models_grants import GrantsCreateOutput, GrantsShareAgentInput
@@ -568,6 +569,59 @@ def test_only_the_registrant_changes_an_assignment(
     assert refused.value.to_detail()["code"] == "SOURCE_MANAGED_BY_REGISTRANT"
     assert "managed where it was turned on" in refused.value.message
     assert len(registry.written) == 1
+
+
+def _set_paused(paused: bool, caller: Any) -> Any:
+    async def call() -> Any:
+        with acting_as(caller):
+            return await source_ops.handle_knowledge_source_update(
+                KnowledgeSourceUpdateInput(org=ORG, namespace=HOME, name="notes", paused=paused)
+            )
+
+    return asyncio.run(call())
+
+
+def test_a_resume_needs_the_role_a_re_sent_assignment_needs(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the subject that assigned a source resumes it with the writer role
+    alone: a re-sent assignment with `paused: false` needs admin, and the resume restarts
+    a worker subject that writes documents every reader of the namespace reads. Its
+    pause, which only stops that worker, stays within the writer role."""
+
+    async def held(org: str, namespace: str, role: Any = None, **_: Any) -> bool:
+        # The role the token carries: no grant store is read here.
+        auth = current_auth()
+        return auth is not None and role in auth.roles
+
+    monkeypatch.setattr(source_ops.authz, "row_in_scope", held)
+    _assign()
+    lowered = principal("writer", subject=HOST, namespaces=(HOME,))
+    assert _set_paused(True, lowered).copies == "none"
+    assert decode_assigned_source(registry.rows["notes"])[0].paused is True
+    written = len(registry.written)
+    for flag in (False, False):
+        with pytest.raises(LoomServerError) as refused:
+            _set_paused(flag, lowered)
+        assert (refused.value.status_code, refused.value.to_detail()["code"]) == (
+            403,
+            "AUTH_INSUFFICIENT",
+        )
+    assert len(registry.written) == written
+    # Another subject is still answered that the source is managed elsewhere, whatever
+    # its role, and the registrant with admin resumes it.
+    other = principal("admin", subject="sa:other-admin", namespaces=(HOME,))
+    with pytest.raises(LoomServerError) as refused:
+        _set_paused(False, other)
+    assert refused.value.to_detail()["code"] == "SOURCE_MANAGED_BY_REGISTRANT"
+    assert _set_paused(False, principal("admin", subject=HOST, namespaces=(HOME,))).copies == "kept"
+    assert decode_assigned_source(registry.rows["notes"])[0].paused is False
+    # Resumed, the lowered registrant's own resume is refused all the same: the role is
+    # asked of the call, not of what it would change.
+    with pytest.raises(LoomServerError) as refused:
+        _set_paused(False, lowered)
+    assert refused.value.status_code == 403
+    assert len(registry.written) == written + 1
 
 
 def test_the_sealed_decoder_and_the_copy_gate_refuse_an_assigned_row(

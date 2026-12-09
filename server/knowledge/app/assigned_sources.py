@@ -259,10 +259,11 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
     """Pause or resume the assigned source `src`, for `knowledge.source.update`: the stored
     assignment with the flag changed, under the checks and the rule a re-sent assignment
     has (`_change`), so only the subject that assigned it changes it and a value it
-    already holds writes nothing. A pause answers what becomes of the copies: nothing
-    verifies a paused source, so the copies it holds are withheld and then deleted at
-    the two times its list entry shows (`expiring`), and `none` when it holds no copy.
-    A resume keeps them."""
+    already holds writes nothing. A resume also needs namespace administration, the role
+    a re-sent assignment needs; a pause needs the writer role alone. A pause answers what
+    becomes of the copies: nothing verifies a paused source, so the copies it holds are
+    withheld and then deleted at the two times its list entry shows (`expiring`), and
+    `none` when it holds no copy. A resume keeps them."""
     registrant, _org = current_caller()
     trust = _trust_of(src.namespace, src.worker_subject)
     async with source_ops.sources_lease(src.org, src.namespace):
@@ -292,6 +293,10 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
             items=items,
         )
         changed = _change(held, row, registrant)
+        if not paused:
+            # A resume restarts the worker subject's writes, so it needs the role a
+            # re-sent assignment needs, whatever the flag holds now.
+            await source_ops._require_source_admin(held.org, held.namespace)
         if changed is not None:
             await store.insert_assigned_source(changed)
         if not paused:

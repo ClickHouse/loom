@@ -26,7 +26,12 @@ from server.knowledge.app import (
     source_sync,
     source_sync_worker,
 )
-from server.knowledge.app.mcp_worker_authority import CurrentConnection
+from server.knowledge.app.mcp_worker_authority import (
+    CurrentConnection,
+    CurrentRead,
+    ReaderStanding,
+    RequestedResource,
+)
 from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory
 from server.knowledge.app.mcp_worker_read import (
     WorkerAccess,
@@ -983,6 +988,98 @@ async def test_a_frozen_plan_refuses_a_registration_changed_since_it_was_pinned(
     )
 
 
+# A pause and a resume, as the read paths see them.
+
+
+async def _serves(gate: Any, monkeypatch: pytest.MonkeyPatch) -> bool:
+    """Whether a read plan made now serves the owner the registration's copies: the
+    plan's own rule over the namespace's one mirror and the listing the last turn
+    recorded there."""
+    world = gate.world
+
+    async def mirrors_of(org: str, names: list[str], *, live_only: bool) -> dict[str, str]:
+        return {_MIRROR: "team"}
+
+    async def listings(org: str, pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        return [
+            {"namespace": _MIRROR, "source_id": str(_SOURCE), "started_at": at}
+            for at in world.listings[-1:]
+            if (_MIRROR, str(_SOURCE)) in pairs
+        ]
+
+    monkeypatch.setattr(source_access.mirrors_repo, "mirrors_of", mirrors_of)
+    monkeypatch.setattr(source_access.store, "listings", listings)
+    monkeypatch.setattr(source_access, "resolve_reader", AsyncMock(return_value=None))
+    plan = _plan(gate)
+    await source_access._prepare(plan, [dict(_ROW, credential_mode="worker")], "alice")
+    return plan.serves("team", str(_SOURCE))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirmed", ["inside", "outside"])
+async def test_a_paused_source_serves_no_copy_and_serves_them_again_after_resume(
+    gate, monkeypatch, confirmed
+) -> None:
+    """Fails when a paused registration's copies are served or it takes a turn, when a
+    resume whose last confirmation is inside `knowledge_source_acl_stale_seconds` does
+    not serve them at once, or when one outside it serves them before a turn confirmed
+    access again."""
+    world = gate.world
+    stale = settings.knowledge_source_acl_stale_seconds
+    age = stale // 4 if confirmed == "inside" else stale + 60
+    at = datetime.now(UTC) - timedelta(seconds=age)
+    world.stored = {_uri(i) for i in _IDS}
+    world.listings.append(at)
+    assert await _serves(gate, monkeypatch) is (confirmed == "inside")
+
+    running = world.src
+    gate.latest = world.src = _source(paused=True)
+    assert not await _serves(gate, monkeypatch)
+    assert not source_sync._mirrored(world.src)  # the pass gives it no turn
+    assert world.worker.calls == [] and world.stored == {_uri(i) for i in _IDS}
+
+    gate.latest = world.src = running
+    if confirmed == "inside":
+        assert await _serves(gate, monkeypatch)
+        return
+    assert not await _serves(gate, monkeypatch)
+    result, _ = await world.turn(_detail(at, listed=at.isoformat()))
+    # The turn confirmed access to each copy and recorded the listing at that time.
+    assert result.status == "ok" and sorted(world.worker.calls) == [("check", i) for i in _IDS]
+    assert world.listings[-1] > at
+    assert await _serves(gate, monkeypatch)
+
+
+@pytest.mark.asyncio
+async def test_a_live_read_of_a_paused_source_is_denied(world) -> None:
+    """Fails when a paused registration's live read resolves to a worker request; the
+    same read of the registration resumed does."""
+
+    async def standing(_request: RequestedResource) -> ReaderStanding:
+        return ReaderStanding("alice")
+
+    def read() -> CurrentRead:
+        directory = world.directory
+        assert directory is not None
+        return CurrentRead(
+            RequestedResource("org", "team", "handbook", "doc:one"),
+            standing,
+            directory.source,
+            directory.connection,
+            directory.enrollment,
+            directory.worker_approval,
+            directory.owner_standing,
+        )
+
+    world.src = _source(mode="live", paused=True)
+    with pytest.raises(WorkerReadRefused) as refused:
+        await read().resolve()
+    assert refused.value.reason == "denied"
+    world.src = _source(mode="live")
+    scope = await read().resolve()
+    assert (scope.requester, scope.resource_id, scope.source_id) == ("alice", "doc:one", _SOURCE)
+
+
 # Owner erasure.
 
 
@@ -1877,3 +1974,23 @@ async def test_a_resource_denied_during_a_refresh_is_not_read_again_for_it(world
     world.worker.calls.clear()
     await world.turn(_next(result), requested=_ASKED)
     assert world.worker.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_that_ends_the_turn_leaves_the_request_owing_the_resource(world) -> None:
+    """Fails when a refusal that ends the turn (no worker answered for the resource)
+    stamps it as read for the request: the next turn would skip it, and the first
+    complete turn would clear the request with a snapshot copy never read."""
+    now = datetime.now(UTC)
+    world.stored = {_uri(i) for i in _IDS}
+    world.worker.refusals = {"doc:one": "unavailable"}
+    result, _ = await world.turn(_detail(now, listed=now.isoformat()), requested=_ASKED)
+    assert result.status == "unavailable"
+    assert "refreshed_for" not in result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+    world.worker.refusals.clear()
+    world.worker.calls.clear()
+    again, _ = await world.turn(_next(result), requested=_ASKED)
+    assert ("copy", "doc:one") in world.worker.calls
+    assert again.complete and again.status == "ok"
+    stamps = {entry["refreshed_for"] for entry in again.kind_state[WORKER_COPIES].values()}
+    assert stamps == {_ASKED}

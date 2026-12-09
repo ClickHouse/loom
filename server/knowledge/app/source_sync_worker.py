@@ -415,7 +415,9 @@ class _Turn:
             answer = await self._ask(copy.item, content=content)
         except WorkerReadRefused as refusal:
             await self._refused(copy, refusal, asked, content=content)
-            self._refreshed(copy, content=content)
+            # A refusal that ended the turn is not the resource's answer: the request still
+            # owes it a read.
+            self._refreshed(copy, content=content and self.result.status == "ok")
             return
         if isinstance(answer, WorkerReading):
             if await self._write(copy, answer):
@@ -431,7 +433,8 @@ class _Turn:
 
     def _refreshed(self, copy: _Copy, *, content: bool) -> None:
         """The waiting refresh request has had its read of this resource's text, whatever
-        the answer was: recorded once the answer is applied, so the request reads it once."""
+        the resource's answer was: recorded once the answer is applied, so the request
+        reads it once."""
         if content and self.requested:
             copy.entry[_REFRESHED_FOR] = self.requested
 

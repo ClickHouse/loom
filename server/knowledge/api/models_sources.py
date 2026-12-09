@@ -554,7 +554,7 @@ class KnowledgeSourceUpdateInput(BaseModel):
     or resumes a worker source, the only change this operation makes to one: a source
     worker's registration for its owner, with writer, or a namespace admin, and a source
     assigned to a worker subject for the subject that assigned it
-    (SOURCE_MANAGED_BY_REGISTRANT for anyone else)."""
+    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

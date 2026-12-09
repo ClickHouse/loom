@@ -270,9 +270,9 @@ def test_a_refresh_of_a_paused_source_is_refused_by_name_for_both_kinds(
     assert full == [(False,)]
 
 
-# What a caller who is neither the owner nor an administrator is answered: the first
-# when the server verified the caller as a person, the second when it could not.
-_NOT_OPERATOR = ((422, "CONNECTION_UNAVAILABLE"), (403, "AUTH_INSUFFICIENT"))
+def _sign_in_on(base: str) -> bool:
+    """Whether the server under test checks bearers: a read route answers 401 without one."""
+    return httpx.get(f"{base}/v1/me/service_accounts", timeout=10).status_code == 401
 
 
 def test_only_the_owner_or_an_admin_pauses_a_registered_source(
@@ -289,17 +289,27 @@ def test_only_the_owner_or_an_admin_pauses_a_registered_source(
     _store(_registration(org))
     at = {"org": org, "namespace": TEAM, "name": "handbook"}
     before = _version(ch_client, org, TEAM, "handbook")
+    # A person's sign-in session, which is what the server verifies as a person.
     person = mint_test_token(
-        org=org, namespaces=[TEAM], roles=["writer"], subject="wes", is_service_account=False
+        org=org,
+        namespaces=[TEAM],
+        roles=["writer"],
+        subject="wes",
+        is_service_account=False,
+        session_id=f"session-{uuid.uuid4().hex[:8]}",
+        first_party=True,
     )
     service = mint_test_token(org=org, namespaces=[TEAM], roles=["writer"], subject="sa:job")
+    # With sign-in off the server verifies no caller as a person, so the person is
+    # answered as the service account is.
+    not_owner = (422, "CONNECTION_UNAVAILABLE") if _sign_in_on(base) else (403, "AUTH_INSUFFICIENT")
     for op, body in (
         ("knowledge.source.update", {**at, "paused": True}),
         ("knowledge.source.update", {**at, "paused": False}),
         ("knowledge.source.sync_now", at),
     ):
         refused = _post(base, person, op, body)
-        assert _code(refused) in _NOT_OPERATOR, (op, refused.text[:300])
+        assert _code(refused) == not_owner, (op, refused.text[:300])
         refused = _post(base, service, op, body)
         assert _code(refused) == (403, "AUTH_INSUFFICIENT"), (op, refused.text[:300])
     assert _version(ch_client, org, TEAM, "handbook") == before
