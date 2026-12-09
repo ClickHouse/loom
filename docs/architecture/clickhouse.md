@@ -1479,7 +1479,7 @@ from waiting behind requests, and requests from waiting behind it:
 | Gate         | Slots per process                                                 | What waits on it                                                                           | When it is full                                                   |
 | ------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
 | Request pool | `LOOM_CH_POOL_MAXSIZE`                                            | every statement not named below, for as long as it runs                                    | 503 `OVERLOADED` after `LOOM_CH_POOL_WAIT_MS`                     |
-| Pool share   | half of `LOOM_CH_POOL_MAXSIZE`, at least one; none when unbounded | a statement of the review brief's sections (`bulk_share()`), before its pool slot          | waits up to its class deadline (0: no ceiling), then the same 503 |
+| Pool share   | half of `LOOM_CH_POOL_MAXSIZE`, at least one; none when unbounded | a statement of the review brief's stored sections (`bulk_share()`), before its pool slot   | waits up to its class deadline (0: no ceiling), then the same 503 |
 | Streams      | 4 (`STREAM_SLOTS`)                                                | a read whose body the client pulls at its own pace (`raw_stream`), until the stream closes | the same 503                                                      |
 | Heartbeats   | 1 (`HEARTBEAT_SLOTS`)                                             | the instance heartbeat's statements (`heartbeat_slot()`)                                   | the same 503                                                      |
 | Proofs       | 4 (`PROOF_SLOTS`)                                                 | a coordination session (`coordination_session`), from its entry to its exit                | the session waits, inside its caller's deadline                   |
@@ -1518,7 +1518,7 @@ passes runs before the leg enters the lane, and the tracker binding gate its his
 op runs reads outside it (`shared_work()`), so their statements hold ordinary pool slots and
 are never refused as best-effort work.
 
-The review brief's sections wait where `lead` is refused: their reads are the brief's
+The review brief's stored sections wait where `lead` is refused: their reads are the brief's
 answer, while `lead`'s are extras. They start more statements at once than a process's pool
 holds, so they run in the pool's share (`bulk_share()`): half the pool per process, at least
 one slot, and none while the pool gate is off or on a record database's client. A statement
@@ -1528,16 +1528,16 @@ holder is bounded by its own deadlines, but the queue in front of a waiter grows
 briefs in flight on the process. With a share slot, a statement waits for its pool slot as
 any statement, and once more after 1 s when that wait runs out. Best-effort,
 coordination-session, heartbeat and shared-work statements take no share slot. The rest of
-the pool stays free for the process's other requests, less a brief's statements outside its
-sections (the PR's merge facts, the indexed head, the stored row) and the process-wide fills
-it awaits as shared work (`shared_work()`, `shared_context()`). A reconnect's vector probe
-runs as shared work too, since it can run inside a statement that holds a share slot. A
-statement of the sections can still be refused, failing its section, when other work on the
-process holds more than half of the pool. The gauges `loom.ch.pool.share_in_use` and
-`share_waiters` count the share per process, and a request's ledger row carries
-`out_ch_share_wait_ms`, its longest wait for a share slot, `out_ch_share_peak`, the most
-share slots it held at once, and `out_ch_refused`, its statements refused with `OVERLOADED`,
-best-effort ones included (a lower bound: the stream and heartbeat gates are not counted).
+the pool stays free for the process's other requests, less the brief's statements outside
+`build_brief`, which take ordinary pool slots, and the process-wide fills it awaits as
+shared work (`shared_work()`, `shared_context()`). A reconnect's vector probe runs as shared
+work too, since it can run inside a statement that holds a share slot. A statement of the
+stored sections can still be refused, degrading its section, when other work on the process
+holds more than half of the pool. The gauges `loom.ch.pool.share_in_use` and `share_waiters`
+count the share per process, and a request's ledger row carries `out_ch_share_wait_ms`, its
+longest wait for a share slot, `out_ch_share_peak`, the most share slots it held at once,
+and `out_ch_refused`, its statements refused with `OVERLOADED`, best-effort ones included (a
+lower bound: the stream and heartbeat gates are not counted).
 
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`production`, `interactive`, `bench`, `background`): `priority`, `max_threads`, and for

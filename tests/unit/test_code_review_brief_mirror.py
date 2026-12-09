@@ -1077,8 +1077,8 @@ async def test_a_refused_rebuild_serves_what_the_row_holds_after_it(
 async def test_a_refused_rebuild_whose_row_cannot_be_read_again_is_held(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The hold is set before the row is read again: a refused re-read still serves the
-    old brief, and the next read builds nothing."""
+    """The hold is set before the row is read again: a refused re-read still serves the old
+    brief, and the next read builds nothing."""
     from server.core.errors import OverloadedError
 
     repo = demo["repo"]

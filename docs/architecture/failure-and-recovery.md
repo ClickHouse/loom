@@ -58,8 +58,8 @@ keeps the write to one round trip.
 No request waits unboundedly on a shared resource unless a setting turns its bound off:
 
 - **ClickHouse pool:** a bounded wait, then `OVERLOADED`
-  ([ClickHouse client](#clickhouse-client)); a statement of a review brief's sections first
-  waits for the pool's share up to its class deadline (no ceiling at 0).
+  ([ClickHouse client](#clickhouse-client)); a statement of a review brief's stored sections
+  first waits for the pool's share up to its class deadline (no ceiling at 0).
 - **Document bucket:** 8 transfers and 4 streams per process, each a bounded wait
   (`LOOM_CH_POOL_WAIT_MS`), then `OVERLOADED`; listings and deletes (erasure, the sweep)
   wait for one of 4 slots of their own.
@@ -265,8 +265,8 @@ inserts, committed or batched, sequential re-reads), not process affinity.
 ### ClickHouse client
 
 `server/core/ch.py` gives each process one pool and one admission semaphore of the same
-size, and a share of half the pool, at least one slot, that the review brief's sections wait
-for first.
+size, and a share of half the pool, at least one slot, that the review brief's stored
+sections wait for first.
 
 | Setting                                         | Default | Effect                                                                                                                                                              |
 | ----------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -284,7 +284,7 @@ for first.
 client timeout after the work was queued anyway. A short wait fails fast with a 503 the
 client retries. The gauges `loom.ch.pool.in_use`, `waiters`, `overloaded_total` and
 `timeouts_total` show which side is saturated, and `share_in_use` and `share_waiters` show
-the pool's share, where the review brief's sections wait
+the pool's share, where the review brief's stored sections wait
 ([the pool's share](clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
 
 ### Traffic classes

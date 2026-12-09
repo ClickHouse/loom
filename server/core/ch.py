@@ -685,9 +685,9 @@ def bulk_share() -> Iterator[None]:
     (`class_timeout_s`; 0 is no ceiling) instead of the pool's `ch_pool_wait_ms`, then its
     pool slot as any statement. A pool wait that runs out is tried once more after
     `_POOL_RETRY_AFTER_S`. For work that starts more statements at once than the pool holds
-    and needs every answer: the review brief's sections. A statement of a `best_effort()`
-    block, a coordination session or a heartbeat takes no share slot, and the share is off
-    when the pool gate is."""
+    and needs every answer: the review brief's stored sections. A statement of a
+    `best_effort()` block, a coordination session or a heartbeat takes no share slot, and the
+    share is off when the pool gate is."""
     token = _bulk_share_var.set(True)
     try:
         yield
