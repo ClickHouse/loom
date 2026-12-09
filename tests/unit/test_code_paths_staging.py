@@ -1,7 +1,7 @@
 """The staging store of a shipped index (`loom.code_paths_batches`,
 `loom.code_paths_parts`), run on clickhouse-local against the tables of schema.sql: a
 batch row reads back as written, a later version keeps what part 0 fixed, a namespace's
-pending batches come oldest first once every part arrived, and parts are read in order."""
+oldest pending batch is read once every part of it arrived, and parts are read in order."""
 
 from __future__ import annotations
 
@@ -124,9 +124,16 @@ async def test_a_later_version_keeps_what_part_zero_fixed(
             await repo.write_paths_batch(third, **{column: "x"})
 
 
-async def test_pending_batches_are_a_namespaces_oldest_complete_ones_first(
+def _ids(rows: list[Any]) -> list[str]:
+    return [str(r["batch_id"]) for r in rows]
+
+
+async def test_the_pending_read_gives_each_namespaces_oldest_complete_batch(
     repo: CodeRepo,
 ) -> None:
+    """One statement, two reads: every namespace's oldest pending batch whose parts all
+    arrived (the namespaces the apply worker visits), and one namespace's (the batch it
+    takes under that namespace's lease)."""
     waiting = await _batch(repo, 1, parts=2, at=0)  # the oldest, one part short
     await _part(repo, waiting, 0)
     older = await _batch(repo, 2, at=10)
@@ -145,18 +152,26 @@ async def test_pending_batches_are_a_namespaces_oldest_complete_ones_first(
     row: Any = await repo.get_paths_batch(ORG, NS, applied)
     await repo.write_paths_batch(row, status="applied")
 
-    pending = await repo.pending_paths_batches()
-    mine = [str(r["batch_id"]) for r in pending if str(r["namespace"]) == NS]
-    assert mine == [older, newer]  # oldest first; the incomplete and the applied are left out
-    assert [str(r["batch_id"]) for r in pending if str(r["namespace"]) == "code-y"] == [other]
-    assert set(pending[0]) == set(paths_staging.BATCH_COLS)
-    # the cap is per namespace, and takes its oldest
-    capped = await repo.pending_paths_batches(per_namespace=1)
-    assert sorted(str(r["batch_id"]) for r in capped) == sorted([older, other])
-    # the missing part arrives: the oldest batch leads
+    # every namespace: one batch each, the namespace whose batch is oldest first
+    listed = await repo.pending_paths_batches()
+    assert _ids(listed) == [other, older]
+    assert set(listed[0]) == set(paths_staging.BATCH_COLS)
+    assert _ids(await repo.pending_paths_batches(namespaces=1)) == [other]
+    # one namespace: its oldest; the batch a part short and the applied one are passed over
+    mine = await repo.pending_paths_batches(ORG, NS)
+    assert _ids(mine) == [older] and set(mine[0]) == set(paths_staging.BATCH_COLS)
+    assert _ids(await repo.pending_paths_batches(ORG, "code-y")) == [other]
+    # a namespace that holds none, and the same namespace name under another org
+    assert await repo.pending_paths_batches(ORG, "code-z") == []
+    assert await repo.pending_paths_batches("other", NS) == []
+    # the oldest is settled: the next complete one is the oldest
+    row = await repo.get_paths_batch(ORG, NS, older)
+    await repo.write_paths_batch(row, status="failed", error="VALIDATION_FAILED: why")
+    assert _ids(await repo.pending_paths_batches(ORG, NS)) == [newer]
+    # the missing part arrives: the batch created first leads its namespace, and the list
     await _part(repo, waiting, 1)
-    led = [r for r in await repo.pending_paths_batches() if str(r["namespace"]) == NS]
-    assert [str(r["batch_id"]) for r in led] == [waiting, older, newer]
+    assert _ids(await repo.pending_paths_batches(ORG, NS)) == [waiting]
+    assert _ids(await repo.pending_paths_batches()) == [waiting, other]
 
 
 async def test_a_later_batch_whose_apply_has_begun_is_found(repo: CodeRepo) -> None:

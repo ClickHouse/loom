@@ -1091,7 +1091,9 @@ parts it has, and starts the batch. Every part carries a `payload`: the base64 t
 one gzip member of a slice of the body, at most 4,194,304 characters. After part 0 the
 parts may arrive in any order, and a part sent again with the same content stores
 nothing. The answer has `parts_received`, `total_parts` and `complete`; once every part
-is stored the `code_paths_apply` worker applies the batch.
+is stored the `code_paths_apply` worker applies the batch. Send every part of a batch
+before part 0 of the next: a batch that lacks a part is passed over, and a delta that
+follows it is refused.
 
 `code.paths_status` reports one batch: its `status` (`pending`, `applied` or `failed`),
 `parts_received` and the first 1,000 `missing_parts`, `paths` and `paths_applied`, the

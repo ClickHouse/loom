@@ -1,19 +1,31 @@
 """Apply the indexes other Loom instances ship.
 
 `code.paths_ingest` stages a shipment for an entry whose `indexer` is `external`; this
-loop finds the pending batches whose every part arrived and applies each namespace's
-oldest first (`server.code.app.index.paths_apply`): a delta only on the commit it
+loop applies each namespace's pending batches whose every part arrived, in the order
+they were created (`server.code.app.index.paths_apply`): a delta only on the commit it
 follows, a complete snapshot at any head. A batch larger than a pass continues at its
 cursor in the next one, and an apply that runs twice writes the same rows once.
 
 Two copies of the worker can overlap (a lease handover, two colours during a deploy).
 A namespace's batches are applied under its lease, and only under it: the lease orders
-the applies of one namespace. A pass lists the pending batches before it holds a lease,
-so under the lease it reads each batch again and applies the ones still pending; a
-lease another worker holds, or one the lease store cannot give, leaves the namespace's
-batches for the next pass. Under the lease a batch that a later one of its namespace
-has overtaken is failed, and so are the batches of a namespace that the registry, read
-then, gives no externally indexed entry.
+the applies of one namespace. A lease another worker holds, or one the lease store
+cannot give, leaves the namespace's batches for the next pass.
+
+The list a pass reads before it holds a lease says which namespaces to visit, and
+nothing else. Under the lease the worker reads the namespace's oldest ready batch,
+takes it, and reads again, up to `_BATCHES_PER_PASS` batches a pass. So a batch whose
+last part arrived after the list was read, or while another batch was being applied,
+is taken in its turn, and a batch that another worker settled is not taken at all.
+Under the lease, too, a batch that a later one of its namespace has overtaken is
+failed, and so are the batches of a namespace that the registry, read then, gives no
+externally indexed entry.
+
+A delta is refused when the index is not at the commit it follows, and a refused batch
+stays failed. So a delta is not refused while an older batch of its namespace is ready,
+which is one whose last part arrived after the worker took the delta: the delta waits,
+and the next pass takes the older batch first. An older batch that still lacks a part
+holds nothing back, and a delta that follows it is refused. That is by design: a
+shipment's parts are uploaded before the next shipment starts.
 """
 
 from __future__ import annotations
@@ -50,6 +62,10 @@ MAX_PASS_SECONDS = 900.0
 _START_SHARE = 0.75
 # A namespace's apply lease: what orders its applies. A dead holder's lease expires.
 _LEASE_TTL_S = 120  # not a setting: the lease takeover protocol between workers
+# How many batches of one namespace a pass takes, applied or failed; the rest wait for
+# the next pass. The loop reads the next batch from the store after each one.
+# not a setting: the pass's budget paces the apply; this ends a loop the store feeds
+_BATCHES_PER_PASS = 3
 # The error of a batch that became complete after the apply of a later batch of its
 # namespace had begun, as `code.paths_status` returns it.
 _OVERTAKEN = (
@@ -94,14 +110,13 @@ async def _run(result: CodePathsApplyResult) -> None:
     stop_after = time.monotonic() + _START_SHARE * MAX_PASS_SECONDS
     await refresh_db_repos()  # an entry added a moment ago is known
     repo = CodeRepo()
-    by_namespace: dict[tuple[str, str], list[PathsBatch]] = {}
-    for batch in await repo.pending_paths_batches():
-        by_namespace.setdefault((str(batch["org"]), str(batch["namespace"])), []).append(batch)
-    for (org, ns), batches in by_namespace.items():
+    # each namespace's oldest ready batch: the namespaces to visit, and no more than that
+    for listed in await repo.pending_paths_batches():
+        org, ns = str(listed["org"]), str(listed["namespace"])
         pass_context.set_namespace(ns)
         set_worker_identity("code_paths_apply", org=org, namespace=ns)
         try:
-            await _apply_namespace(repo, org, ns, batches, result, stop_after)
+            await _apply_namespace(repo, org, ns, result, stop_after)
         except customer.HOLDS:
             continue  # the org's model calls are held: its batches wait
         except leases.LeaseLost:
@@ -125,39 +140,38 @@ async def _take_lease(org: str, ns: str) -> leases.Lease | None:
         return None
 
 
-async def _fresh(repo: CodeRepo, listed: PathsBatch) -> PathsBatch | None:
-    """`listed` as it is now, read under the namespace's lease; None when it is gone or
-    settled. The pass listed it before it held the lease: another worker may have
-    applied it since, and a complete snapshot applied again takes the index back to its
-    commit. The row read here also carries the cursor the apply continues at."""
-    org, ns = str(listed["org"]), str(listed["namespace"])
+async def _next_ready(repo: CodeRepo, org: str, ns: str) -> PathsBatch | None:
+    """The namespace's oldest pending batch whose every part is stored, as its row is
+    now; None when it has none. It is read under the namespace's lease, before each
+    batch a pass takes, because an earlier read can be behind in two ways. A batch whose
+    last part arrived since is older than the one that read gave. And another worker may
+    have applied the batch that read gave: a complete snapshot applied again would take
+    the index back to its commit. The row carries the cursor the apply continues at."""
     with sequential_reads():
-        batch = await repo.get_paths_batch(org, ns, str(listed["batch_id"]))
-    return batch if batch is not None and batch["status"] == "pending" else None
+        ready = await repo.pending_paths_batches(org, ns)
+    return ready[0] if ready else None
 
 
 async def _overtaken(repo: CodeRepo, batch: PathsBatch) -> bool:
     """Whether the apply of a batch that `batch`'s namespace created after it has begun.
-    The pending list passes over a batch that lacks a part, so one created earlier can
-    become complete later. Applied then, a complete snapshot would take the head back
-    behind an applied batch, or rewrite paths that a half-applied one has written and
-    does not visit again."""
+    A batch that lacks a part is passed over, so one created earlier can become complete
+    later. Applied then, a complete snapshot would take the head back behind an applied
+    batch, or rewrite paths that a half-applied one has written and does not visit
+    again."""
     org, ns = str(batch["org"]), str(batch["namespace"])
     with sequential_reads():
         return await repo.later_paths_batch_begun(org, ns, batch["created_at"])
 
 
-async def _fail_unowned(
-    repo: CodeRepo, batches: list[PathsBatch], result: CodePathsApplyResult
-) -> None:
+async def _fail_unowned(repo: CodeRepo, org: str, ns: str, result: CodePathsApplyResult) -> None:
     """The batches of a namespace that has no externally indexed entry (it was removed,
     or turned local, since the upload): nothing applies them. They are failed under the
-    namespace's lease, each as it is then (`_fresh`): a worker that still applies one
-    holds the lease, and would write the row it has in memory over the mark."""
-    for listed in batches:
-        batch = await _fresh(repo, listed)
+    namespace's lease, each as it is then (`_next_ready`): a worker that still applies
+    one holds the lease, and would write the row it has in memory over the mark."""
+    for _ in range(_BATCHES_PER_PASS):
+        batch = await _next_ready(repo, org, ns)
         if batch is None:
-            continue  # settled since the pass listed it
+            return
         await repo.write_paths_batch(
             batch,
             status="failed",
@@ -167,24 +181,25 @@ async def _fail_unowned(
 
 
 async def _apply_owned(
-    repo: CodeRepo,
-    cfg: RepoConfig,
-    batches: list[PathsBatch],
-    result: CodePathsApplyResult,
-    stop_after: float,
+    repo: CodeRepo, cfg: RepoConfig, result: CodePathsApplyResult, stop_after: float
 ) -> None:
-    """Apply an entry's listed batches, oldest first, each as it is now (`_fresh`). A
-    batch that is cut by the budget or has to wait ends the namespace for this pass: the
-    batches after it follow its commit. A namespace's batches apply in the order they
-    were created: one that a later batch has overtaken is failed, on its row alone,
-    since the index is at the later shipment and nothing is wrong with it."""
+    """Apply an entry's ready batches in the order they were created, one at a time:
+    the oldest is read, taken, and the oldest is read again (`_next_ready`), so a batch
+    that became ready while another was applied is not passed by a later one. A batch
+    that is cut by the budget or has to wait ends the namespace for this pass: the
+    batches after it follow its commit. So does a batch that is read a second time: its
+    row could not be settled, and the next pass takes it again. One that a later batch
+    has overtaken is failed, on its row alone, since the index is at the later shipment
+    and nothing is wrong with it."""
     org, ns = cfg.org, cfg.namespace
     counters: dict[str, int] = {}
     await ensure_registered(cfg)
-    for listed in batches:
-        batch = await _fresh(repo, listed)
-        if batch is None:
-            continue  # applied or failed since the pass listed it
+    taken: set[str] = set()
+    for _ in range(_BATCHES_PER_PASS):
+        batch = await _next_ready(repo, org, ns)
+        if batch is None or str(batch["batch_id"]) in taken:
+            break
+        taken.add(str(batch["batch_id"]))
         if await _overtaken(repo, batch):
             await repo.write_paths_batch(batch, status="failed", error=_OVERTAKEN)
             result.batches_failed += 1
@@ -218,16 +233,11 @@ async def _entry_now(org: str, ns: str) -> tuple[RepoConfig | None, bool]:
 
 
 async def _apply_namespace(
-    repo: CodeRepo,
-    org: str,
-    ns: str,
-    batches: list[PathsBatch],
-    result: CodePathsApplyResult,
-    stop_after: float,
+    repo: CodeRepo, org: str, ns: str, result: CodePathsApplyResult, stop_after: float
 ) -> None:
-    """One namespace's listed batches, under its lease: applied for an entry another
+    """One namespace's ready batches, under its lease: applied for an entry another
     Loom instance indexes, failed for a namespace that has no such entry any more
-    (`_entry_now`). The entry is read under the lease too."""
+    (`_entry_now`). The entry and the batches are read under the lease."""
     if await erasing.being_erased(org, ns):
         return  # nothing is written: the purge deletes its batches
     lease = await _take_lease(org, ns)
@@ -237,10 +247,10 @@ async def _apply_namespace(
         cfg, known = await _entry_now(org, ns)
         if cfg is None:
             if known:
-                await _fail_unowned(repo, batches, result)
+                await _fail_unowned(repo, org, ns, result)
         elif not await customer.switched_off(org):
             # new chunks are embedded: the batches wait while its model calls are off
-            await _apply_owned(repo, cfg, batches, result, stop_after)
+            await _apply_owned(repo, cfg, result, stop_after)
 
 
 async def _shipped_chain(repo: CodeRepo, org: str, ns: str) -> list[tuple[str, int]]:

@@ -4,7 +4,8 @@ the parts of each, until the apply worker has merged a batch into the index tabl
 A batch row's first version is written when part 0 arrives, with the shipment's header;
 its later versions are the apply's (cursor, paths applied, outcome). The header and a
 stored part never change, so the apply reads a batch that stands still. Every statement
-binds its values and filters on the sort-key prefix (org, namespace, batch_id).
+binds its values and filters on the sort-key prefix (org, namespace, batch_id), but for
+the apply worker's list of the namespaces that hold a batch to apply.
 """
 
 from __future__ import annotations
@@ -170,12 +171,14 @@ class PathsStagingMixin(CodeRepoBase):
         return row is not None
 
     async def pending_paths_batches(
-        self, *, per_namespace: int = 3, namespaces: int = 50
+        self, org: str = "", ns: str = "", *, namespaces: int = 150
     ) -> list[PathsBatch]:
-        """Pending batches whose every part has arrived, a namespace's oldest first, at
-        most `per_namespace` per (org, namespace) and `namespaces` namespaces' worth in
-        one statement. A batch still missing a part is passed over, so an upload that
-        never finishes holds nothing back."""
+        """Each namespace's oldest pending batch whose every part has arrived, the
+        oldest first: of at most `namespaces` namespaces, or, with `org` and `ns`, of
+        that namespace alone, on the sort-key prefix of both tables. A batch still
+        missing a part is passed over, so an upload that never finishes holds nothing
+        back. The apply worker lists the namespaces to visit with the first form and
+        reads the batch to take, under the namespace's lease, with the second."""
         rows = await self._ch.query_all(
             """
             SELECT b.*
@@ -183,15 +186,17 @@ class PathsStagingMixin(CodeRepoBase):
             INNER JOIN (
                 SELECT org, namespace, batch_id, toUInt32(countDistinct(seq)) AS received
                 FROM loom.code_paths_parts
+                WHERE {ns:String} = '' OR (org = {org:String} AND namespace = {ns:String})
                 GROUP BY org, namespace, batch_id
             ) AS parts ON parts.batch_id = b.batch_id
                 AND parts.org = b.org AND parts.namespace = b.namespace
             WHERE b.status = 'pending' AND parts.received >= b.total_parts
+              AND ({ns:String} = '' OR (b.org = {org:String} AND b.namespace = {ns:String}))
             ORDER BY b.created_at, b.batch_id
-            LIMIT {per_ns:UInt32} BY b.org, b.namespace
+            LIMIT 1 BY b.org, b.namespace
             LIMIT {lim:UInt32}
             """,
-            {"per_ns": int(per_namespace), "lim": int(per_namespace) * int(namespaces)},
+            {"org": org, "ns": ns, "lim": int(namespaces)},
         )
         return cast(list[PathsBatch], rows)
 

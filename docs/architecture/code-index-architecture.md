@@ -641,11 +641,23 @@ visit again. Its `error` says to ship it again, and the entry's `ingest` tier re
 nothing, since the index is at the later shipment.
 
 A namespace's batches are applied under its lease (`code_paths_apply:<org>/<namespace>`)
-and only under it: the lease orders the applies of one namespace across workers. A pass
-lists the batches before it holds the lease, so under the lease it reads each batch
-again and applies it only while it is still pending, from the cursor that read returns.
-A lease another worker holds, or a lease store that does not answer, leaves the
-namespace's batches for the next pass.
+and only under it: the lease orders the applies of one namespace across workers. A lease
+another worker holds, or a lease store that does not answer, leaves the namespace's
+batches for the next pass.
+
+The list a pass reads before it holds a lease says which namespaces to visit and nothing
+else. Under the lease the worker reads the namespace's oldest ready batch, applies it
+from the cursor that read returns, and reads again, up to three batches a pass. That way
+a batch whose last part arrived after the list was read, or while another batch was
+being applied, is taken in its turn, and a batch another worker has settled is not
+taken.
+
+A delta that is off its base is refused, and a refused batch stays failed. So a delta is
+not refused while an older batch of its namespace is ready, which is one whose last part
+arrived after the worker took the delta: the delta stays pending, nothing is written,
+and the next pass takes the older batch first. An older batch that still lacks a part
+holds nothing back, and the delta that follows it is refused. That is by design: a
+shipment's parts are uploaded before the next shipment starts.
 
 The batches of a namespace whose entry is gone, or is one this deployment indexes
 itself, are failed, under the same lease: a worker that still applies one holds it. The

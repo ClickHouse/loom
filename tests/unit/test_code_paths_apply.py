@@ -1073,15 +1073,41 @@ async def test_the_marked_batch_itself_is_applied_to_its_end_and_clears_the_mark
     assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
     delta = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
     await env.store.set_state(ORG, NS, "index_shipment_failed", delta, detail=B)
+    # a later delta is not refused while the marked batch, which is older, is ready
     other = _ship(env, 3, [_file("src/c.py", "k", commit=B)], commit_sha=B, base_sha=A)
-    assert await _apply(env, other) == "failed"
-    assert env.store.batch(other)["error"] == REFUSED_AFTER_B
+    assert await _apply(env, other) == "waiting"
+    assert (env.store.batch(other)["status"], env.store.batch(other)["error"]) == ("pending", "")
 
     assert await _apply(env, delta) == "applied"
     assert _mark(env) == ("", "") and env.store.state_of(ORG, NS)["git_head"][0] == B
 
 
 # -- the worker -------------------------------------------------------------------------
+
+
+def _listed(env: Any, monkeypatch: pytest.MonkeyPatch, listed: list[dict[str, Any]]) -> None:
+    """The pass's list of the namespaces to visit is `listed`, as a read made before a
+    lease was held gave it. The reads under a lease are the store's."""
+    ready = env.store.pending_paths_batches
+
+    async def pending(org: str = "", ns: str = "") -> list[dict[str, Any]]:
+        return list(await ready(org, ns)) if ns else listed
+
+    monkeypatch.setattr(env.store, "pending_paths_batches", pending)
+
+
+def _settled(env: Any, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """(batch id, status) of each batch row the worker settles, in the order it does."""
+    settled: list[tuple[str, str]] = []
+    write = env.store.write_paths_batch
+
+    async def recorded(row: dict[str, Any], **changes: Any) -> dict[str, Any]:
+        if "status" in changes:
+            settled.append((str(row["batch_id"]), changes["status"]))
+        return dict(await write(row, **changes))
+
+    monkeypatch.setattr(env.store, "write_paths_batch", recorded)
+    return settled
 
 
 async def test_a_namespace_being_erased_or_without_an_external_entry_is_not_applied(
@@ -1150,17 +1176,13 @@ async def test_the_batches_of_a_namespace_without_an_external_entry_are_failed_u
         "VALIDATION_FAILED: the namespace has no externally indexed entry",
     )
 
-    # a batch another worker settled after the pass listed it is left as it is
+    # a batch another worker settled after the pass listed its namespace is left as it is
     env.store.stage(_id(2), head, payloads, ns="code-here", at=2)
     listed = [dict(env.store.batch(_id(2), ns="code-here"))]
     env.store.batch(_id(2), ns="code-here").update(status="applied")
-
-    async def listed_before_the_lease() -> list[dict[str, Any]]:
-        return listed
-
-    monkeypatch.setattr(env.store, "pending_paths_batches", listed_before_the_lease)
+    _listed(env, monkeypatch, listed)
     result = await worker.run_pass()
-    assert result.batches_failed == 0 and held == [True]
+    assert (result.batches_failed, result.errors) == (0, []) and held == [True]
     assert env.store.batch(_id(2), ns="code-here")["status"] == "applied"
 
 
@@ -1355,6 +1377,150 @@ async def test_batches_in_the_order_they_were_created_both_apply(env: Any) -> No
     assert env.store.state_of(ORG, NS)["git_head"][0] == C
 
 
+def _two_deltas(env: Any) -> tuple[str, str, int, tuple[str, str]]:
+    """A complete snapshot at commit A, batch 1, and two deltas staged after it: one
+    from A to B that still lacks its last part, and one from B to C with every part
+    stored. (The delta to B, the delta to C, the number of the part held back, the
+    part.)"""
+    _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
+    files = [_file(f"src/b{i}.py", f"g{i}", commit=B) for i in range(3)]
+    older = _ship(env, 2, files, commit_sha=B, base_sha=A, part_chars=256)
+    seq, part = _held_back(env, older)
+    newer = _ship(env, 3, [_file("src/c.py", "h", commit=C)], commit_sha=C, base_sha=B)
+    return older, newer, seq, part
+
+
+REFUSED_OFF_B = (
+    "VALIDATION_FAILED: index shipment refused: the batch follows bbbbbbbbbbbb and this "
+    "deployment's index is at aaaaaaaaaaaa; ship a complete snapshot"
+)
+
+
+async def test_a_batch_that_becomes_ready_before_the_lease_is_held_applies_first(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass lists a namespace while the older of its two deltas lacks its last part,
+    and the part arrives before the worker holds the namespace's lease. Under the lease
+    the worker reads the ready batches itself, oldest first, so both deltas apply in
+    order. A pass that applied what it had listed would have refused the later one for
+    good, with its predecessor ready."""
+    older, newer, seq, part = _two_deltas(env)
+    assert await _apply(env, _id(1)) == "applied"
+    take = worker._take_lease
+
+    async def take_once_the_part_arrived(org: str, ns: str) -> Any:
+        env.store.parts[(ORG, NS, older)][seq] = part
+        return await take(org, ns)
+
+    monkeypatch.setattr(worker, "_take_lease", take_once_the_part_arrived)
+    settled = _settled(env, monkeypatch)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, result.errors) == (2, 0, [])
+    assert settled == [(older, "applied"), (newer, "applied")]
+    assert env.store.batch(newer)["error"] == ""
+    assert env.store.state_of(ORG, NS)["git_head"] == (C, f"delta from {B[:12]}")
+
+
+async def test_a_delta_waits_for_an_older_batch_that_became_ready_after_it_was_taken(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The older delta's last part arrives after the worker read the later one as the
+    namespace's oldest ready batch, and before the later one's base is checked. The
+    later one is off its base and is not refused: it stays pending, with no error and
+    no row written, and the next pass applies the older one, then it."""
+    older, newer, seq, part = _two_deltas(env)
+    assert await _apply(env, _id(1)) == "applied"
+    begun = env.store.later_paths_batch_begun
+
+    async def asked_as_the_part_arrives(org: str, ns: str, created_at: Any) -> bool:
+        env.store.parts[(ORG, NS, older)][seq] = part
+        return bool(await begun(org, ns, created_at))
+
+    row, state = dict(env.store.batch(newer)), env.store.state_of(ORG, NS)
+    written = len(env.store.inserts)
+    with monkeypatch.context() as window:
+        window.setattr(env.store, "later_paths_batch_begun", asked_as_the_part_arrives)
+        result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, result.errors) == (0, 0, [])
+    assert env.store.batch(newer) == row and row["status"] == "pending"
+    assert env.store.state_of(ORG, NS) == state and len(env.store.inserts) == written
+
+    settled = _settled(env, monkeypatch)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed) == (2, 0)
+    assert settled == [(older, "applied"), (newer, "applied")]
+    assert env.store.state_of(ORG, NS)["git_head"][0] == C
+
+
+async def test_a_delta_whose_predecessor_stays_a_part_short_is_refused(env: Any) -> None:
+    """An upload that is not finished holds nothing back: the delta after it is off its
+    base, no older batch is ready, and it is refused."""
+    older, newer, _, _ = _two_deltas(env)
+    assert await _apply(env, _id(1)) == "applied"
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed) == (0, 1)
+    assert env.store.batch(newer)["error"] == REFUSED_OFF_B
+    assert env.store.batch(older)["status"] == "pending"
+
+
+async def test_a_batch_that_becomes_ready_while_another_is_applied_is_taken_next(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker reads the namespace's oldest ready batch again after each batch. So a
+    delta whose last part arrives while a long earlier batch is being applied is taken
+    after that batch, ahead of the later delta that follows it, and all three apply in
+    one pass."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    older, newer, seq, part = _two_deltas(env)
+    long = _ship(env, 1, [_file(f"src/a{i}.py", f"f{i}", commit=A) for i in range(3)], commit_sha=A)
+    settled: list[tuple[str, str]] = []
+    write = env.store.write_paths_batch
+
+    async def written_as_the_part_arrives(row: dict[str, Any], **changes: Any) -> dict[str, Any]:
+        if (str(row["batch_id"]), changes.get("paths_applied")) == (long, 2):
+            env.store.parts[(ORG, NS, older)][seq] = part  # in the long batch's second round
+        if "status" in changes:
+            settled.append((str(row["batch_id"]), changes["status"]))
+        return dict(await write(row, **changes))
+
+    monkeypatch.setattr(env.store, "write_paths_batch", written_as_the_part_arrives)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, result.errors) == (3, 0, [])
+    assert settled == [(long, "applied"), (older, "applied"), (newer, "applied")]
+    assert env.store.state_of(ORG, NS)["git_head"][0] == C
+
+
+async def test_a_pass_takes_three_batches_of_a_namespace_and_none_of_them_twice(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker reads the next batch from the store after each one, so the loop is
+    bounded: three batches of a namespace a pass, and a batch the store gives a second
+    time ends the namespace for the pass."""
+    for n in range(1, 5):
+        _ship(env, n, [_file("src/a.py", f"f{n}")])
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed) == (3, 0)
+    assert [env.store.batch(_id(n))["status"] for n in range(1, 5)] == ["applied"] * 3 + ["pending"]
+    assert (await worker.run_pass()).batches_applied == 1
+
+    # a delta off its base whose row cannot be failed stays pending: the read gives it again
+    stuck = _ship(env, 5, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
+    write = env.store.write_paths_batch
+
+    async def the_store_refuses(row: dict[str, Any], **changes: Any) -> dict[str, Any]:
+        if changes.get("status") == "failed":
+            raise ConnectionError("the store did not answer")
+        return dict(await write(row, **changes))
+
+    with monkeypatch.context() as down:
+        down.setattr(env.store, "write_paths_batch", the_store_refuses)
+        result = await worker.run_pass()
+    assert (result.batches_failed, result.errors) == (1, [])
+    assert env.store.batch(stuck)["status"] == "pending"
+    result = await worker.run_pass()
+    assert result.batches_failed == 1 and env.store.batch(stuck)["status"] == "failed"
+
+
 async def test_two_workers_do_not_apply_one_namespace_at_once(env: Any) -> None:
     batch_id = _ship(env, 1, [_file("src/a.py", "f")])
     name = worker.apply_lease_name(ORG, NS)
@@ -1391,23 +1557,22 @@ async def test_a_lease_store_that_does_not_answer_applies_nothing_and_fails_noth
 async def test_a_batch_another_worker_applied_since_the_pass_listed_it_is_not_applied_again(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A pass lists the pending batches before it holds a namespace's lease. A worker
-    that listed a complete snapshot, and then finds another worker applied it and the
-    delta after it, applies nothing: a complete snapshot has no base to refuse it, and
-    applied again it would take the index back to its commit."""
+    """A pass lists the namespaces to visit before it holds a lease. A worker whose list
+    held a complete snapshot, and which then finds that another worker applied it and
+    the delta after it, applies nothing: under the lease it reads the namespace's ready
+    batches itself, and the snapshot is not one. A complete snapshot has no base to
+    refuse it, and applied again it would take the index back to its commit."""
     first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
     listed = [dict(env.store.batch(first))]  # as this worker's pass listed it: pending
     later = [_file("src/a.py", "f", "g", commit=B), _file("src/b.py", "h", commit=B)]
     _ship(env, 2, later, commit_sha=B, base_sha=A)
     assert (await worker.run_pass()).batches_applied == 2  # the other worker's pass
 
-    async def listed_before_the_lease() -> list[dict[str, Any]]:
-        return listed
-
-    monkeypatch.setattr(env.store, "pending_paths_batches", listed_before_the_lease)
+    _listed(env, monkeypatch, listed)
     written, row = len(env.store.inserts), dict(env.store.batch(first))
     result = await worker.run_pass()
     assert (result.batches_applied, result.batches_failed, result.paths) == (0, 0, 0)
+    assert result.errors == []
     assert len(env.store.inserts) == written and env.store.batch(first) == row
     assert env.store.state_of(ORG, NS)["git_head"][0] == B
     assert sorted(r["name"] for r in env.store.live("code_symbols", ORG, NS)) == ["f", "g", "h"]
@@ -1427,10 +1592,7 @@ async def test_a_pass_continues_a_batch_at_the_cursor_it_reads_under_the_lease(
     assert await _apply(env, batch_id) == "partial"  # the other worker's two rounds
     assert env.store.batch(batch_id)["paths_applied"] == 2 and listed[0]["cursor"] == ""
 
-    async def listed_before_the_lease() -> list[dict[str, Any]]:
-        return listed
-
-    monkeypatch.setattr(env.store, "pending_paths_batches", listed_before_the_lease)
+    _listed(env, monkeypatch, listed)
     env.clock.allow(float("inf"))
     rounds = _rounds_read(monkeypatch)
     result = await worker.run_pass()

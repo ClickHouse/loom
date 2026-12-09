@@ -633,35 +633,69 @@ async def _finish(run: _Run) -> None:
     invalidate_index_as_of(org, ns)
 
 
-async def _require_on_base(run: _Run) -> None:
-    """A delta applies only on the commit it follows; a complete snapshot at any head.
-    The head moves only when a batch finishes, so a delta that continues still passes,
-    and so does one whose finish was cut after it moved the head.
+def _off_base(run: _Run, state: IndexState) -> str:
+    """Why `run`'s delta does not apply on the index `state` describes; '' when it does.
 
-    A delta is refused, too, while the entry's state names a shipment that failed after
+    A delta applies only on the commit it follows. The head moves only when a batch
+    finishes, so a delta that continues still applies, and so does one whose finish was
+    cut after it moved the head.
+
+    Nor does a delta apply while the entry's state names a shipment that failed after
     its apply had begun (`SHIPMENT_FAILED_KEY`): that shipment left rows of its commit
     under a head it never moved, so the head is not what the index holds. The marked
-    batch itself passes: its row may not have been failed, and it then goes on."""
-    header = run.header
-    if header.complete:
-        return
-    with sequential_reads():
-        state: IndexState = await run.repo.all_state(run.org, run.ns)
-    batch_id = str(run.batch["batch_id"])
+    batch itself applies: its row may not have been failed, and it then goes on."""
+    header, batch_id = run.header, str(run.batch["batch_id"])
     if _recorded(state, SHIPMENT_FAILED_KEY) not in ("", batch_id):
         left = str((state.get(SHIPMENT_FAILED_KEY) or {}).get("detail") or "")[:12]
-        raise ValidationError(
+        return (
             f"index shipment refused: a shipment at {left or 'another commit'} failed "
             "part-way and its rows are in this deployment's index; ship a complete snapshot"
         )
     head = _recorded(state, "git_head")
     finishing = _recorded(state, SHIPMENT_KEY) == batch_id
     if head == header.base_sha or (finishing and head == header.commit_sha):
-        return
-    raise ValidationError(
+        return ""
+    return (
         f"index shipment refused: the batch follows {header.base_sha[:12]} and this "
         f"deployment's index is at {head[:12] or 'no commit'}; ship a complete snapshot"
     )
+
+
+async def _older_is_ready(run: _Run) -> bool:
+    """Whether an older pending batch of the namespace has every part stored. The
+    worker takes a namespace's oldest ready batch, so that one lacked a part when the
+    worker took this one."""
+    with sequential_reads():
+        ready = await run.repo.pending_paths_batches(run.org, run.ns)
+    return any(b["created_at"] < run.batch["created_at"] for b in ready)
+
+
+async def _require_on_base(run: _Run) -> Outcome | None:
+    """None when the batch applies on the index as it is: a complete snapshot at any
+    head, a delta as `_off_base` says. A delta that does not is refused, which fails it
+    for good, unless an older batch of its namespace is ready: then it is left pending
+    (`waiting`, and nothing is written), and the next pass takes the older batch first.
+    That batch may be the one this delta follows, complete since the worker took the
+    delta.
+
+    An older batch that still lacks a part holds nothing back: a shipment's parts are
+    uploaded before the next shipment starts, so a delta is refused while the batch it
+    follows is still being uploaded."""
+    if run.header.complete:
+        return None
+    with sequential_reads():
+        state: IndexState = await run.repo.all_state(run.org, run.ns)
+    refusal = _off_base(run, state)
+    if not refusal:
+        return None
+    if await _older_is_ready(run):
+        logger.info(
+            "paths apply: batch %s of %s waits: an older batch of its namespace is ready",
+            run.batch["batch_id"],
+            run.cfg.label,
+        )
+        return "waiting"
+    raise ValidationError(refusal)
 
 
 async def _apply(run: _Run) -> Outcome:
@@ -676,7 +710,8 @@ async def _apply(run: _Run) -> Outcome:
     # again at apply: the deployment may have been upgraded since the upload
     if why := path_snapshot.mismatch(run.header, run.cfg):
         raise ValidationError(path_snapshot.refusal(why))
-    await _require_on_base(run)
+    if why_waits := await _require_on_base(run):
+        return why_waits
     run.model = get_embedder().model_name
     run.rules = denylist_for(run.cfg)
     run.body = _Body(run.repo, run.org, run.ns, run.batch)
@@ -726,9 +761,9 @@ async def apply_batch(
     """Apply one pending batch for the entry `cfg`, or as much of it as fits before
     `stop_after` (a monotonic instant). `applied` and `failed` settle the batch; `partial`
     (the budget is spent) and `waiting` (an erasure, an entry that is gone or turned
-    local, a held model call, a backend state that clears) leave it pending at its
-    cursor for the next pass. `counters` takes the paths applied and retired and the
-    chunks embedded and stubbed."""
+    local, a held model call, a backend state that clears, a delta off its base while
+    an older batch is ready) leave it pending at its cursor for the next pass.
+    `counters` takes the paths applied and retired and the chunks embedded and stubbed."""
     if (str(batch["org"]), str(batch["namespace"])) != (cfg.org, cfg.namespace):
         raise ValueError("a batch is applied for the entry of its own org and namespace")
     run = _Run(repo, cfg, batch, stop_after, counters if counters is not None else {})

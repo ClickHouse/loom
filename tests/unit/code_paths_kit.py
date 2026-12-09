@@ -493,13 +493,19 @@ class MemoryStore:
             for (o, n, _), b in self.batches.items()
         )
 
-    async def pending_paths_batches(self) -> list[dict[str, Any]]:
+    async def pending_paths_batches(self, org: str = "", ns: str = "") -> list[dict[str, Any]]:
+        """Each namespace's oldest pending batch with every part stored, the oldest
+        first; with `org` and `ns`, that namespace's alone."""
         ready = [
             dict(b)
             for key, b in self.batches.items()
             if b["status"] == "pending" and len(self.parts.get(key, {})) >= b["total_parts"]
         ]
-        return sorted(ready, key=lambda b: (b["created_at"], str(b["batch_id"])))
+        oldest: dict[tuple[str, str], dict[str, Any]] = {}
+        for b in sorted(ready, key=lambda b: (b["created_at"], str(b["batch_id"]))):
+            if not ns or (b["org"], b["namespace"]) == (org, ns):
+                oldest.setdefault((b["org"], b["namespace"]), b)
+        return list(oldest.values())
 
     def stage(
         self,
