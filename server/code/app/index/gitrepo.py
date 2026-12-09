@@ -107,8 +107,8 @@ def is_local_remote(remote: str) -> bool:
 
 
 def job_remote(remote: str) -> str:
-    """`remote` as a repository job names it: a local path made absolute, as
-    `remote_access` mounts it, since a macOS job runs in its scratch directory."""
+    """`remote` as a repository job names it and `remote_access` mounts it: a local
+    path made absolute, since a macOS job runs in its scratch directory."""
     if not is_local_remote(remote):
         return remote
     path = remote.removeprefix("file://")
@@ -183,7 +183,7 @@ def remote_access(remote: str, proxy_identity: str = "") -> RemoteAccess:
     LOOM_CODE_GIT_PROXY_URL, through that proxy as `proxy_identity` (the entry's
     `git_proxy_identity`; '' is the deployment's default)."""
     if is_local_remote(remote):
-        return {"readonly": [Path(remote.removeprefix("file://")).absolute()]}
+        return {"readonly": [Path(job_remote(remote).removeprefix("file://"))]}
     return {
         "network": True,
         "allow_remote_port": remote_port(remote),
