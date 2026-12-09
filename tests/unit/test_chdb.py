@@ -348,6 +348,21 @@ async def test_a_statement_waiting_for_a_slot_when_the_client_closes_fails_as_cl
     assert not client._gate.locked()
 
 
+async def test_a_close_closes_every_connection_and_raises_a_failed_one() -> None:
+    client = chdb.AsyncChdbClient(size=1)
+    failed = RuntimeError("close failed")
+
+    def fail() -> None:
+        raise failed
+
+    first, second = _Recording(on_close=fail), _Recording()
+    client._open.extend([first, second])
+    with pytest.raises(RuntimeError) as raised:
+        await client.close()
+    assert raised.value is failed
+    assert second.closed and not first.closed
+
+
 async def test_a_cancelled_close_still_closes_every_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

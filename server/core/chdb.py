@@ -241,9 +241,16 @@ def _closed_client() -> ProgrammingError:
 
 
 def _close_each(clients: list[Any]) -> None:
-    """Close each connection; one with a running statement closes once it ends."""
+    """Close each connection, every one even when one fails, and raise the first failure;
+    one with a running statement closes once it ends."""
+    failed: Exception | None = None
     for client in clients:
-        client.close()
+        try:
+            client.close()
+        except Exception as e:  # noqa: BLE001 — the connections after it must still close
+            failed = failed or e
+    if failed is not None:
+        raise failed
 
 
 class AsyncChdbClient:
@@ -622,7 +629,9 @@ class AsyncChdbClient:
         def close_each() -> None:
             try:
                 _close_each(open_)
-            finally:
+            except Exception as e:  # noqa: BLE001 — handed to close(), which raises it
+                done.set_exception(e)
+            else:
                 done.set_result(None)
 
         threading.Thread(target=close_each, name="chdb-close").start()
