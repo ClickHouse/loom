@@ -706,8 +706,8 @@ server, put the same file in `/etc/clickhouse-server/config.d/` and restart the 
 
 Each block turns its log on, on a server whose configuration had that log off; keep only
 the blocks of the logs the server writes. A server whose configuration gives a log an
-`<engine>` does not start with a `<ttl>` for it: leave that log's block out and put its
-TTL in the engine.
+`<engine>` does not start with a `<ttl>` for it: drop the `<ttl>` from that log's block
+and put the TTL in the engine.
 
 When a log's definition changes, ClickHouse renames the existing table on the next start
 to the first free name of `<log>_0`, `<log>_1` and so on, keeps it with its rows and its

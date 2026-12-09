@@ -486,10 +486,10 @@ the matching rules and the rollout required to enforce them.
 
 The erased id stays where the proof of erasure needs it: in the ledger row (until the
 table's TTL drops it, 90 days after the request), in audit, in `loom.erasure_reversals`, and
-in the deployment's own logs of the statements that named it (the ClickHouse mutation log,
-`system.query_log` for a statement that wrote it, `system.text_log` for one that failed or,
-where it takes Debug lines, for any statement, the ClickHouse server's log file at its
-default trace level, and Postgres statement logs with `log_statement` or
+in the deployment's own logs of the statements that named it (the ClickHouse mutation log;
+`system.query_log` for a statement that wrote it; `system.text_log` for one that failed or,
+where it takes Debug lines, for any statement; the ClickHouse server's log file at its
+default trace level; and Postgres statement logs with `log_statement` or
 `log_min_duration_statement` on). The bundled ClickHouse and the Helm chart's dev
 ClickHouse keep `system.query_log` and `system.text_log` for 30 days, `system.text_log`
 from Information up ([log retention](../../operations/deployment.md#log-retention)).

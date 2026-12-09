@@ -1,7 +1,7 @@
 {{- if .Values.devClickhouse.enabled }}
 {{- $name := include "loom.chHost" . }}
-{{- /* The dev ClickHouse's configuration: the keeper, MergeTree,
-access-control and system-log defaults of deploy/clickhouse-config. No
+{{- /* The dev ClickHouse's configuration: the keeper, access-control and
+system-log files of deploy/clickhouse-config, and MergeTree defaults. No
 lemmatizer, so the migrations skip the NLP columns. */}}
 apiVersion: v1
 kind: ConfigMap

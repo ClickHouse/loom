@@ -143,7 +143,7 @@ def _dev_clickhouse_checksum(chart: Path) -> str:
     return str(pod["spec"]["template"]["metadata"]["annotations"]["checksum/config"])
 
 
-@pytest.mark.skipif(not shutil.which("helm"), reason="needs helm (the CI helm job runs it)")
+@pytest.mark.skipif(not shutil.which("helm"), reason="needs helm")
 def test_the_helm_dev_clickhouse_rolls_when_its_configuration_changes(tmp_path: Path) -> None:
     """ClickHouse reads its configuration only when it starts, and a subPath mount
     never sees an update: a change to the ConfigMap's data rolls the pod, and a
