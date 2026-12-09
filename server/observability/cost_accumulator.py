@@ -16,6 +16,10 @@ from dataclasses import dataclass, field
 
 log = logging.getLogger(__name__)
 
+# The price-table name a `local` provider's calls are reported under, whatever model
+# they run: the operator's own server bills nothing.
+LOCAL_MODEL_PRICE = "local"
+
 # (input, output) USD per 1k tokens. Unlisted models bill $0 (the .get()
 # default below); embedders bill input only.
 _COMPLETION_PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
@@ -63,6 +67,8 @@ _COMPLETION_PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
     "vertex:gemini-3.5-flash": (0.00165, 0.0099),
     "vertex:gemini-3.5-flash-lite": (0.00033, 0.00275),
     "fake-echo-1": (0.0, 0.0),
+    # Any model on the operator's own chat-completions server (the `local` provider).
+    LOCAL_MODEL_PRICE: (0.0, 0.0),
 }
 
 

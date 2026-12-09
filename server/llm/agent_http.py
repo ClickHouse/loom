@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 from typing import Any
+
+import httpx
 
 from server.clients._http import get_model_client
 from server.core.errors import AssistantUpstreamError
@@ -70,7 +73,10 @@ class HTTPAgentModel:
         url = root + ("/v1/messages" if anthropic else "/chat/completions")
         key = provider_key(self.provider) if self.provider != "local" else ""
         bearer = await gateway.bearer(key, url)
-        headers = {"Authorization": f"Bearer {bearer}", **customer.headers(who)}
+        headers = dict(customer.headers(who))
+        if bearer:
+            # A local server takes no key; an empty bearer is not a legal header value.
+            headers["Authorization"] = f"Bearer {bearer}"
         if anthropic:
             headers.update({"x-api-key": bearer, "anthropic-version": "2023-06-01"})
             body = {
@@ -111,7 +117,7 @@ class HTTPAgentModel:
     ) -> AsyncGenerator[str]:
         url, headers, body = await self._request(messages, tools, max_tokens)
         client = get_model_client()
-        with recording(f"{self.provider}:assistant"):
+        with recording(f"{self.provider}:assistant"), _local_server(self.provider, url):
             turn.sent = True
             async with model_stream(
                 client,
@@ -123,6 +129,11 @@ class HTTPAgentModel:
                 follow_redirects=False,
                 extensions={"loom_identity_retried": True, "loom_bounded_refusal": True},
             ) as response:
+                if self.provider == "local" and response.status_code == 404:
+                    raise AssistantUpstreamError(
+                        f"the model server at {url} does not serve {self.model} "
+                        f"(with Ollama: ollama pull {self.model})"
+                    )
                 # A streaming refusal's body may be endless or contain credentials.
                 response.raise_for_status()
                 parser = (
@@ -136,6 +147,21 @@ class HTTPAgentModel:
                             raise AssistantUpstreamError("the answer exceeded its output bound")
                         yield text
                 parser.finish()
+
+
+@contextlib.contextmanager
+def _local_server(provider: str, url: str) -> Iterator[None]:
+    """A local model server that is not running is named, not reported as an invalid
+    provider response."""
+    try:
+        yield
+    except httpx.ConnectError as e:
+        if provider != "local":
+            raise
+        raise AssistantUpstreamError(
+            f"no model server answers at {url}: start it (with Ollama: ollama serve), or set "
+            "LOOM_LOCAL_LLM_BASE_URL"
+        ) from e
 
 
 class OpenAIStream:

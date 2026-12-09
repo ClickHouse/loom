@@ -10,6 +10,7 @@ from server.core import readiness
 from server.core.provider_keys import provider_key
 from server.llm import gateway
 from server.observability import cost_accumulator
+from server.observability.cost_accumulator import LOCAL_MODEL_PRICE
 from server.settings import settings
 
 
@@ -21,7 +22,10 @@ class Definition:
 
     @property
     def price_model(self) -> str:
-        return str(settings.assistant_price_model) or self.model
+        if settings.assistant_price_model:
+            return str(settings.assistant_price_model)
+        # A model on the operator's own server costs nothing, whatever its name.
+        return LOCAL_MODEL_PRICE if self.provider == "local" else self.model
 
 
 def current_definition() -> Definition:
@@ -42,7 +46,7 @@ def configuration_error() -> str:
         return "budget_required"
     if not cost_accumulator.is_priced_for(definition.price_model, embedding=False):
         return "model_price_unknown"
-    if definition.provider != "fake" and not any(
+    if definition.provider not in ("fake", "local") and not any(
         cost_accumulator.PRICE_PER_1K_TOKENS[definition.price_model]
     ):
         return "model_price_unknown"

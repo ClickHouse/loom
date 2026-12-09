@@ -104,6 +104,60 @@ def test_provider_request_uses_explicit_streaming_tools_without_temperature(monk
 
 
 @pytest.mark.parametrize(
+    ("reply", "said"),
+    [
+        (
+            httpx.Response(404, json={"error": {"message": "model 'qwen3:8b' not found"}}),
+            "ollama pull qwen3:8b",
+        ),
+        (httpx.ConnectError("refused"), "no model server answers at http://localhost:11434"),
+    ],
+)
+def test_a_local_model_server_that_cannot_answer_says_what_to_do(monkeypatch, reply, said):
+    async def customer():
+        return Customer()
+
+    async def bearer(key, url):
+        return key
+
+    def answer(request):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(agent_http.customer, "require", customer)
+    monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            monkeypatch.setattr(agent_http, "get_model_client", lambda: client)
+            model = agent_http.HTTPAgentModel("local", "qwen3:8b")
+            async for _ in model.stream([{"role": "user", "content": "q"}], [], 10, Turn()):
+                pass
+
+    with pytest.raises(AssistantUpstreamError, match=said):
+        asyncio.run(scenario())
+
+
+def test_a_local_server_is_sent_no_authorization_header(monkeypatch):
+    async def customer():
+        return Customer()
+
+    async def bearer(key, url):
+        return key
+
+    monkeypatch.setattr(agent_http.customer, "require", customer)
+    monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
+    model = agent_http.HTTPAgentModel("local", "qwen3:8b")
+    url, headers, _body = asyncio.run(model._request([{"role": "user", "content": "q"}], [], 10))
+    assert url == "http://localhost:11434/v1/chat/completions"
+    # h11 refuses to send an empty bearer: "Illegal header value b'Bearer '".
+    assert "Authorization" not in headers
+
+
+@pytest.mark.parametrize(
     "data",
     [b"data: null\n\n", b"data: [broken\n\n", b"data: {}", b'data: {"error": "refused"}\n\n'],
 )

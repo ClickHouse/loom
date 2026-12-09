@@ -2,7 +2,7 @@
 
 The request and reply are OpenAI's chat-completions shape, so this is the OpenAI client
 speaking chat completions to `LOOM_LOCAL_LLM_BASE_URL`, sending no key. Its calls cost
-nothing in the cost ledger, which lists no price for the model.
+nothing in the cost ledger, priced as `local` whatever the model.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 from server.llm import gateway
 from server.llm.chat_completions import ChatCompletions
 from server.llm.openai import OpenAILLMClient, Wire
+from server.observability.cost_accumulator import LOCAL_MODEL_PRICE
 
 
 class LocalLLMClient(OpenAILLMClient):
@@ -19,6 +20,7 @@ class LocalLLMClient(OpenAILLMClient):
     # max_tokens, which every chat-completions server reads.
     _wire: Wire = ChatCompletions(cap_name="max_tokens")
     _needs_key = False
+    _price_model = LOCAL_MODEL_PRICE
 
     def _root(self) -> str:
         from server.settings import settings
