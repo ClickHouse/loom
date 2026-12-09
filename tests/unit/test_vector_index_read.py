@@ -819,3 +819,72 @@ def test_the_org_state_read_is_one_row_a_namespace_of_that_org(tmp_path: Path) -
     assert 30_000 <= state.build_age_ms < 90_000
     assert not state.refusal(model="m", width=8, below_age_ms=10**12)
     assert state.refusal(model="m", width=8, below_age_ms=state.build_age_ms) == "unverified"
+
+
+async def test_the_keyed_read_leaves_out_a_withheld_sources_copies(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read through an index serves a copy the scan would withhold: the
+    keyed read on `loom.chunks` carries the term and its values, also for a source that
+    passed the bound after the plan was made."""
+    from server.knowledge.app import copy_freshness
+
+    source = "11111111-1111-4111-8111-111111111111"
+    held = copy_freshness.Withheld(pairs=frozenset({("docs", source)}))
+    # What the plan is answered, then what the keyed read is.
+    answers = [copy_freshness.Withheld(), held]
+
+    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
+        assert (org, tuple(namespaces)) == (ORG, ("docs",))
+        return answers.pop(0)
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    _hold(_state())
+    near = [_candidate(f"source-doc:{source}:page", 0.1), _candidate("doc://b", 0.2)]
+    ch = _CH(candidates=near, live=[("docs", "doc://b", 0, 1)])
+
+    hits, report = await _search(_q(), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://b"] and not answers
+    assert report.vector_methods() == ["hnsw"]
+    sql, params, _settings = ch.of("keyed")
+    assert "NOT (startsWith(source_uri, {wh_prefix:String}) AND (" in sql
+    assert params["wh_pairs"] == [("docs", source)] and params["wh_prefix"] == "source-doc:"
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"pairs": frozenset({("docs", "11111111-1111-4111-8111-111111111111")})},
+        {"unread": frozenset({"docs"})},
+    ],
+)
+async def test_a_namespace_with_a_withheld_source_is_scanned_as_a_filtered_request_is(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, held: dict[str, Any]
+) -> None:
+    """Fails when a namespace that holds a withheld source, or whose stamps could not be
+    read, is read through its index: the term would cut the graph's page short, so the
+    scan ranks it under the term, the reason is `filtered`, no read of the index is
+    counted as failed, and a namespace beside it with nothing withheld keeps its index."""
+    from server.knowledge.app import copy_freshness
+
+    left_out = copy_freshness.Withheld(**held)
+
+    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
+        return left_out
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    _hold(_state(), _state("wiki"))
+    near = [_candidate("doc://w", 0.3, namespace="wiki")]
+    ch = _CH(candidates=near, scan=[_scanned("doc://b", 0.2)])
+
+    hits, report = await _search(_q(namespaces=("docs", "wiki")), ch)
+
+    assert [(h.namespace, h.source_uri) for h in hits] == [("docs", "doc://b"), ("wiki", "doc://w")]
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_FILTERED)]
+    assert report.ranked == {"docs": vi.BRUTE_FORCE, "wiki": vi.HNSW}
+    assert ch.of("candidates")[1]["idx"] == ["wiki"]
+    sql, params, _settings = ch.of("scan")
+    assert "NOT (startsWith(source_uri, {wh_prefix:String}) AND (" in sql
+    assert params["nss"] == ["docs"]
+    assert degradations.current() == [] and not vector_index_read._skip_until

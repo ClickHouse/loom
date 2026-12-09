@@ -171,13 +171,18 @@ def full(state: TurnState, *, version: int, full_interval: int, now: datetime) -
     )
 
 
+def verified_stamp(state: TurnState, *, created_at: datetime) -> datetime:
+    """When the source's connection was last verified: when its worker last ended a turn
+    without an error, or the source's creation when that never happened or its time does
+    not parse. A paused source has the stamp any other has."""
+    return _time(state.verified_at) or created_at
+
+
 def unverified_seconds(state: TurnState, *, created_at: datetime, now: datetime) -> float:
-    """Seconds since the source's connection was last verified: since its worker last
-    ended a turn without an error, or since the source's creation when that never
-    happened or its time does not parse. The worker's own statement, which bounds how
-    long a silent worker's copies are served; it is no evidence of a reader's
-    permission."""
-    return (now - (_time(state.verified_at) or created_at)).total_seconds()
+    """Seconds since the source's connection was last verified (`verified_stamp`). The
+    worker's own statement, which bounds how long a silent worker's copies are served;
+    it is no evidence of a reader's permission."""
+    return (now - verified_stamp(state, created_at=created_at)).total_seconds()
 
 
 def silent(
@@ -185,7 +190,7 @@ def silent(
 ) -> bool:
     """Whether the source is silent: it is not paused, its last turn ended ok or
     importing, and nobody has verified it for more than SILENT_SECONDS and at most
-    `max_age`, the copy age bound, so its copies are still served."""
+    `max_age`, the copy age bound, so its copies are still stored."""
     if paused or state.status not in (OK, IMPORTING):
         return False
     return SILENT_SECONDS < unverified_seconds(state, created_at=created_at, now=now) <= max_age
@@ -346,4 +351,5 @@ __all__ = [
     "silent",
     "turn_state",
     "unverified_seconds",
+    "verified_stamp",
 ]

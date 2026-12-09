@@ -13,7 +13,8 @@ ask for brute force, asks for no more candidates than ClickHouse searches a grap
 and the rows its indexes rescore for that many candidates stay under the bound. A
 filter is applied to the rows a graph returned, which gives short, wrong pages, and a
 source prefix is a sort-key range, which turns ClickHouse's index off: the scan filters
-before it ranks.
+before it ranks. The copies a read leaves out (`copy_freshness`) are such a filter, so a
+namespace that holds a withheld source, or whose stamps could not be read, is scanned.
 
 **The read.** The candidate statement returns the nearest index rows of the request's
 indexed namespaces with their exact distances, each flagged when its version is
@@ -46,7 +47,7 @@ from typing import NamedTuple
 
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
-from server.knowledge.app import search, vector_index_state
+from server.knowledge.app import copy_freshness, search, vector_index_state
 from server.knowledge.domain import vector_index as vi
 from server.knowledge.store import source_candidates
 from server.knowledge.store import vector_index as repo
@@ -136,7 +137,7 @@ def _request_refusal(q: search.HybridSearchQuery) -> str:
     return ""
 
 
-async def plan(q: search.HybridSearchQuery) -> Plan:
+async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     """Which of the request's namespaces the vector leg reads through their index, and
     why it scans the others whose method is `hnsw`. A namespace with no such method is
     in neither. With no state to read, no namespace has an index."""
@@ -150,11 +151,17 @@ async def plan(q: search.HybridSearchQuery) -> Plan:
     verified = await vector_index_state.verified_states(q.org)
     if verified is None:
         return Plan((), dict.fromkeys(sorted(asked), vi.SKIP_UNVERIFIED))
+    # The term that leaves withheld copies out is a filter on the rows a graph returned:
+    # the namespaces it names are scanned. The leg's WHERE reads the same kept stamps.
+    held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
+    narrowed = {namespace for namespace, _source in held.pairs} | held.unread
     skipped: dict[str, str] = {}
     indexed: list[str] = []
     # The state read for the search says which namespaces have the method now.
     for namespace in dict.fromkeys(ns for ns in q.namespaces if verified.indexed(ns)):
         reason = verified.refusal(namespace, model=q.embedding_model, width=len(q.query_vec))
+        if not reason and namespace in narrowed:
+            reason = vi.SKIP_FILTERED
         if not reason and _skipped(q.org, namespace):
             reason = vi.SKIP_FAILED
         if reason:
@@ -208,7 +215,7 @@ async def _whole_page(
     if len(candidates) < min(count, rows):
         return None  # a partition was dropped since the builds counted `rows`
     nearest, more = vi.nearest_unretired(candidates, limit + vi.CANDIDATE_SPARE_KEYS)
-    where, params = search._common_where(dataclasses.replace(q, namespaces=namespaces))
+    where, params = await search._where(dataclasses.replace(q, namespaces=namespaces), ch)
     # The keyed read ranks nothing: it takes no query vector and no limit of the leg.
     params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
     keys = list(nearest)
