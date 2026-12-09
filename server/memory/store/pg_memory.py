@@ -1740,7 +1740,7 @@ async def heads_by_keys(
     where = []
     if not include_tombstoned:
         where.append("c.row->>'tombstoned_at' IS NULL")
-    args: list[Any] = list(_key_arrays(keys))
+    args: list[Any] = _key_arrays(keys)
     if max_value_chars is not None:
         where.append(_VALUE_WITHIN)
         args.append(max_value_chars)
@@ -1841,7 +1841,7 @@ async def heads_on_connection(
     if not keys:
         return {}
     sql = _HEADS_BY_KEYS
-    args: list[Any] = list(_key_arrays(keys))
+    args: list[Any] = _key_arrays(keys)
     if max_value_chars is not None:
         sql += " WHERE " + _VALUE_WITHIN
         args.append(max_value_chars)

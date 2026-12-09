@@ -416,3 +416,5 @@ async def test_each_head_read_serves_the_counter_row(fake: _PG, read: Any, pick:
     fake.rows = [{**record, "memory_key": "k", "memory_id": uuid.UUID(_MID), "owed": 0}]
     head = pick(await read(fake))
     assert (head["evidence_count"], head["recall_count"], head["last_recalled_at"]) == (2, 5, late)
+    # The fake answers any statement, so pin the join as well as the overlay.
+    assert any("loom.memory_usage_counters" in sql for sql, _ in fake.calls)
