@@ -102,7 +102,9 @@ async def _index(
     parts = await repo.parts(org, namespace, model=str(index.detail.get("model") or model))
     skip, below_age_ms = "", None
     if not disabled:
-        skip = await vector_index_read.default_search_skip(org, namespace, model=model, width=width)
+        skip = await vector_index_read.default_search_skip(
+            org, namespace, model=model, width=width, ch=get_client()
+        )
         verified = await vector_index_state.verified_states(org)
         below_age_ms = None if verified is None else verified.below_age_ms
     reason = rules.not_serving(

@@ -452,7 +452,7 @@ async def test_status_serving_is_the_read_paths_test(
     rows is under the bound for 160 candidates and over it for the 360 that search
     asks for."""
     world.indexed(build, **over)
-    plan = await vector_index_read.plan(_default_search())
+    plan = await vector_index_read.plan(_default_search(), object())
 
     answer = await _status()
 
@@ -474,7 +474,7 @@ async def test_status_asks_the_plan_a_search_runs(
     world.indexed(vi.READY)
     asked: list[search.HybridSearchQuery] = []
 
-    async def plan(q: search.HybridSearchQuery) -> vector_index_read.Plan:
+    async def plan(q: search.HybridSearchQuery, ch: Any) -> vector_index_read.Plan:
         asked.append(q)
         return vector_index_read.Plan((), {NS: vi.SKIP_FAILED})
 
@@ -507,7 +507,7 @@ async def test_a_reranker_head_too_large_for_the_index_is_the_status_reason(
     monkeypatch.setattr(settings, "knowledge_search_rerank_default", "builtin:openai")
     monkeypatch.setattr(settings, "knowledge_search_rerank_top", head)
     world.indexed(build)
-    plan = await vector_index_read.plan(_default_search())
+    plan = await vector_index_read.plan(_default_search(), object())
 
     answer = await _status()
 
@@ -588,7 +588,9 @@ async def test_the_cap_at_zero_refuses_and_reports_disabled(
     assert (answer.eligible, answer.refusal) == (False, rules.DISABLED)
     assert await vector_index_state.indexed_namespaces(ORG) == frozenset()
     assert await vector_index_state.index_width(ORG) == 0
-    assert await vector_index_read.plan(_default_search()) == vector_index_read.Plan((), {})
+    assert await vector_index_read.plan(_default_search(), object()) == vector_index_read.Plan(
+        (), {}
+    )
     # At any other cap the same state is served.
     monkeypatch.setattr(settings, "knowledge_vector_index_max_namespaces_per_org", 1)
     assert (await _status()).serving is True

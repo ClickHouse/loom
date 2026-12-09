@@ -663,6 +663,31 @@ def test_one_turn_per_source(world: _World) -> None:
     assert _claim().status == "claimed"
 
 
+@pytest.mark.copy_stamps
+def test_a_turns_last_commit_drops_the_stamps_this_process_kept_of_the_namespace(
+    world: _World,
+) -> None:
+    """Fails when the process that took a turn's last commit goes on answering from the
+    stamp it read before, so the verified source's copies stay withheld there for the
+    cache's life, when a commit that does not end the turn drops it, or when the commit
+    drops another namespace's or another org's stamps."""
+    from server.knowledge.app import copy_freshness
+
+    source = world.assign()
+    old = copy_freshness.SourceStamp(source.source_id, START - timedelta(days=2))
+    kept = [(ORG, HOME), (ORG, DOCS), ("another-org", HOME)]
+    for key in kept:
+        copy_freshness._cache[key] = (0.0, (old,))
+    claim = _claim().claim
+
+    assert _commit(claim, 1, checkpoint="page-1").status == "ok"
+    assert list(copy_freshness._cache) == kept
+
+    assert _done(claim, 2).status == "ok"
+    assert list(copy_freshness._cache) == kept[1:]
+    assert all(stamps == (old,) for _read_at, stamps in copy_freshness._cache.values())
+
+
 def test_a_busy_source_does_not_hide_another_due_source(world: _World) -> None:
     """Fails when a source whose turn is held makes the claim answer `none` although
     another source of the caller is due, or the longest-waiting source is not first."""

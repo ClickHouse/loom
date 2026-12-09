@@ -279,3 +279,17 @@ def test_expired_within_counts_a_week() -> None:
     assert not schedule.expired_within(_iso(NOW - timedelta(days=8)), now=NOW)
     assert not schedule.expired_within("", now=NOW)
     assert not schedule.expired_within("not a time", now=NOW)
+
+
+def test_the_stamp_is_the_verified_time_or_the_creation() -> None:
+    """Fails when a source's stamp is anything but its last turn with no error, or its
+    creation when that never happened or its time does not parse; and when the copy age
+    bound counts from another time than the stamp."""
+    created = NOW - timedelta(days=90)
+    verified = NOW - timedelta(hours=5)
+    state = _state(verified_at=_iso(verified))
+    assert schedule.verified_stamp(state, created_at=created) == verified
+    assert schedule.unverified_seconds(state, created_at=created, now=NOW) == 5 * 3600
+    for never in (_state(), _state(verified_at="not a time"), _state(turn_ended_at=_iso(NOW))):
+        assert schedule.verified_stamp(never, created_at=created) == created
+        assert schedule.unverified_seconds(never, created_at=created, now=NOW) == 90 * 86_400

@@ -129,10 +129,11 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   setup: ["tab"],
   // The Review queue carries its open tab, the item's key (the pending proposal open on
   // Proposals, the item whose reports the Reports tab lists), the report open on Reports,
-  // the correction open on Corrections and the item the Stewardship tab marks. That
-  // item's agent is `target_agent`: Runs owns `agent`, and a navigation keeps the keys
-  // its destination owns.
-  "admin:review_queue": ["tab", "key", "report", "correction", ...STEWARDSHIP_ITEM_KEYS],
+  // the correction open on Corrections, the item the Stewardship tab marks and the name
+  // the Definitions tab's differing names are filtered to (`term`). That item's agent is
+  // `target_agent`: Runs owns `agent`, and a navigation keeps the keys its destination
+  // owns.
+  "admin:review_queue": ["tab", "key", "report", "correction", ...STEWARDSHIP_ITEM_KEYS, "term"],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread and the run in
@@ -313,6 +314,8 @@ export const SWITCH_CLEARS = [
   "agent",
   ...STEWARDSHIP_ITEM_KEYS,
   "candidate",
+  // A disputed name is one namespace's.
+  "term",
   ...HANDOFF_QUERY_KEYS,
 ];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,

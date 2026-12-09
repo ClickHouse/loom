@@ -92,6 +92,34 @@ const review = (key: string, over: Partial<WorklistEntry> = {}): WorklistEntry =
     ...over,
   });
 
+/** A name whose definitions disagree, as the `definition_dispute` kind lists it: its
+ *  address is its first name and its label every name. */
+const dispute = (name: string, names: string[] = [name], over: Partial<WorklistEntry> = {}): WorklistEntry =>
+  entry({
+    kind: "definition_dispute",
+    target_kind: "definition",
+    target_key: name,
+    agent: "-",
+    ref: "",
+    revision: null,
+    state: "suspected",
+    label: names.join(", "),
+    ...over,
+  });
+
+/** A skill's open draft, as the `skill_draft` kind lists it. */
+const draft = (name: string, revision: number): WorklistEntry =>
+  entry({
+    kind: "skill_draft",
+    target_kind: "skill",
+    target_key: name,
+    agent: "-",
+    ref: name,
+    revision,
+    state: "draft",
+    label: name,
+  });
+
 const withheld = (name: string): WorklistNotListed => ({ kind: name, cause: "role", listing_role: "admin", code: "" });
 const unread = (name: string): WorklistNotListed => ({
   kind: name,
@@ -160,7 +188,7 @@ const person: WhoAmI = {
 
 const STARTER = "What waits for a decision here?";
 const ADMIN_LINE = "A namespace admin resolves conflicts and decides proposals in the Review queue.";
-const CLOSING = "Learnings, duplicates and definitions are decided in the Review queue and are not listed here.";
+const CLOSING = "Learnings and duplicates are decided in the Review queue and are not listed here.";
 const ABSENT = "The worklist is not available on this deployment yet.";
 
 /** Choose the worklist starter; the card, once its read landed. */
@@ -728,5 +756,106 @@ describe("Assistant: the worklist card", () => {
     });
     expect(useStore.getState().inspectedMemoryKey).toBeNull();
     expect(await axeViolations(card)).toEqual([]);
+  });
+
+  // Fails when a disputed name opens nothing, opens the tab unfiltered, or its link is
+  // named as any other entry's.
+  it("opens a dispute at its name on the Definitions tab", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("definition_dispute", 1, { settle_op: "memory.update_by_id" })],
+      entries: [dispute("active user", ["active user", "au"])],
+    });
+    const [row] = rowsOf(card, "Disputed definitions");
+    // The label is every name; the address is the first, which the row shows once.
+    expect(row).toHaveTextContent("active user, au");
+    expect(row.textContent?.match(/active user/g)).toHaveLength(1);
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Open the definitions of active user, au in the Review queue" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
+      query: { tab: "definitions", term: "active user" },
+    });
+    // The header moved to another namespace: the name is text.
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "other", agent: "loom-ui" } }));
+    expect(within(row).queryByRole("button")).toBeNull();
+    expect(row).toHaveTextContent("active user, au");
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
+  // Fails when a state reads as its wire word where the Definitions tab has words for it.
+  it("shows a dispute's state in words", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("definition_dispute", 3)],
+      entries: [
+        dispute("arr"),
+        dispute("churn", ["churn"], { state: "confirmed" }),
+        dispute("mrr", ["mrr"], { state: "under_appeal" }),
+      ],
+    });
+    const [suspected, confirmed, later] = rowsOf(card, "Disputed definitions");
+    expect(suspected).toHaveTextContent("Needs review · waiting since");
+    expect(confirmed).toHaveTextContent("Disagreement confirmed · waiting since");
+    // A state a later server answers shows as its own word.
+    expect(later).toHaveTextContent("Under appeal · waiting since");
+    // A name that is the whole label shows once, and a dispute has no agent.
+    expect(suspected.textContent?.match(/arr/g)).toHaveLength(1);
+    expect(suspected.textContent).not.toMatch(/(^|\s)-(\s|$)/);
+  });
+
+  it("no longer says definitions are not listed", async () => {
+    const card = await openWorklist();
+    expect(card).toHaveTextContent("Learnings and duplicates are decided in the Review queue and are not listed here.");
+    expect(card).not.toHaveTextContent(/definitions are decided/);
+  });
+
+  // Fails when a draft opens the Review queue, another namespace's skill, the skill's
+  // served revision, or an address other than the one the queue's Skills tab opens.
+  it("opens a skill draft at its revision", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("skill_draft", 1, { settle_op: "skill.decide", listing_role: "writer" })],
+      entries: [draft("deploy-notes", 3)],
+    });
+    const [row] = rowsOf(card, "Skill drafts");
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Open the draft of deploy-notes on its Changes tab" }),
+    );
+    // The namespace is the one the worklist was read in.
+    expect(navigate).toHaveBeenLastCalledWith("skills", {
+      query: { skill: "team-alerts/deploy-notes", revision: "3", tab: "changes" },
+    });
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "other", agent: "loom-ui" } }));
+    expect(within(row).queryByRole("button")).toBeNull();
+    expect(row).toHaveTextContent("deploy-notes");
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
+  // Fails when the row leaves out the revision an admin decides, or words a draft as
+  // anything but the Skills page does.
+  it("names a skill draft by its skill and revision", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("skill_draft", 2, { listing_role: "writer" })],
+      entries: [draft("deploy-notes", 3), draft("rollback-notes", 1)],
+    });
+    const [first, second] = rowsOf(card, "Skill drafts");
+    expect(first).toHaveTextContent("revision 3 · Waiting for review · waiting since");
+    expect(second).toHaveTextContent("revision 1 · Waiting for review · waiting since");
+    // The name is the label, the key and the ref: it shows once.
+    expect(first.textContent?.match(/deploy-notes/g)).toHaveLength(1);
+    // A viewer is told the kind is not shown to the role, by its label.
+    cleanup();
+    resetInsights();
+    const withheldCard = await openWorklist({
+      ...WORKLIST,
+      not_listed: [{ kind: "skill_draft", cause: "role", listing_role: "writer", code: "" }],
+    });
+    expect(within(withheldCard).getByText("Skill drafts: not shown to your role (needs writer).")).toBeInTheDocument();
   });
 });

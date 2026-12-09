@@ -153,8 +153,8 @@ INDEX_SKIP_SECONDS: Final = 30.0
 SKIP_BUILDING: Final = "building"
 # The indexes' parts hold too many rows to rescore for the request's candidates.
 SKIP_MERGING: Final = "merging"
-# The request narrows the chunks, asks for more rows than a candidate read returns, or
-# asks for brute force.
+# The request narrows the chunks or a source of the namespace is withheld, the request
+# asks for more rows than a candidate read returns, or it asks for brute force.
 SKIP_FILTERED: Final = "filtered"
 SKIP_PAGE_SIZE: Final = "page_size"
 SKIP_REQUESTED: Final = "requested"

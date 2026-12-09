@@ -32,7 +32,7 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeListEntry,
     _OutlineEntry,
 )
-from server.knowledge.app import pg_serving, source_publication
+from server.knowledge.app import copy_freshness, pg_serving, source_publication
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
@@ -222,6 +222,9 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
     input = request.input
     if input.org != plan.org:
         raise ValueError("document read scope changed")
+    # Whatever the mirror plan does: the copies of an assigned source nobody verified
+    # within the bound are left out of the namespaces' own documents.
+    withheld = await copy_freshness.withheld(input.org, request.namespaces)
     with private_work() if plan.marked else nullcontext():
         with own_write_reads():  # a document added a call ago
             ordinary = await documents_repo.list_with_chunk_counts(
@@ -234,6 +237,7 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
                 order=input.order,
                 cursor=request.cursor,
                 limit=input.limit + 1,
+                exclude=withheld.sql,
             )
         proofs = None
         mirrored = []
