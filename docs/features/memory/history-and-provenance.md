@@ -525,7 +525,8 @@ versions, so it can be undone the same way.
   earlier life of its key keeps that life's. Once such a `created_at` is older than the
   window, the plan leaves the key when the history retains no version of it at or before
   `as_of`, even when it reached the namespace after `as_of`; with a retained version, the
-  plan reinstates that version. The dry run shows what the plan holds.
+  plan reinstates that version over a head written after `as_of`, and leaves a head
+  written at or before it. The dry run shows what the plan holds.
 - Where a [regression suite is required](../regression-suites.md#require-passing-results),
   the dry run lists in `held` the reinstated keys the suite holds, up to 50 in the plan's
   order, each with its suite, revision, state and the `content_sha256` to record results

@@ -1629,7 +1629,7 @@ That `created_at` is the key's first write for a row a write op stored. A row th
 rollback reinstated from an earlier life of its key carries that life's, so once that
 `created_at` is past the window the plan leaves such a key when the history retains no
 version of it at or before T, even if the row reached the namespace after T. With a
-retained version, the plan reinstates that version.
+retained version, the plan reinstates that version over a head written after T.
 Triples, records, summaries and aggregates
 are rebuilt by their workers (`memory/domain/rollback.py` plans the rollback,
 `memory/app/namespace_rollback.py` applies it, `identity/app/namespace_rollback.py` is the handler).
