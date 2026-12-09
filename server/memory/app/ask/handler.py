@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from server.core import tenant_slots
+from server.core import ch_workloads, tenant_slots
 from server.core.llm_free import refuse_synthesis
 from server.core.naming import named
 from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
@@ -225,6 +225,7 @@ def _ask_precedent(input: MemoryAskInput, llm: Any, settings: Any) -> tuple[str,
     return precedent_key, precedent_shape
 
 
+@ch_workloads.scheduled
 async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
     from server.memory.app.ask.source_context import prepare_knowledge
     from server.memory.domain.ask_routing import is_corpus_task

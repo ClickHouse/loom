@@ -4224,8 +4224,9 @@ class MemorySearchSettings(BaseModel):
     # An org's requests scanning memory vectors past which a new one answers 429, across the
     # deployment (each process takes its share). 0 = no cap.
     memory_search_org_vector_slots: Annotated[int, LIVE] = Field(default=128, ge=0)
-    # JSON map {org: ClickHouse workload} a search's reads run in, "*" naming the one for
-    # every org not listed; {} = none. A workload the probe finds unusable is not sent.
+    # JSON map {org: ClickHouse workload} a memory search's reads run in, "*" naming the one
+    # for every org not listed; "" or {} = none. A workload the probe finds unusable is not
+    # sent.
     memory_search_workloads: Annotated[str, JsonObject, LIVE] = "{}"
     # Milliseconds a search read waits for its workload's query slot before it answers 429,
     # sent to servers of 26.9 or later; 0 = not sent, so only the read's deadline bounds it.

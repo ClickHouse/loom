@@ -140,10 +140,13 @@ holds the bound back from its `lead` budget (1 s, scaled by the multiplier and o
 ## Search workloads
 
 ClickHouse's workload scheduling shares CPU and query slots between org classes. An admin
-creates the workloads once, in SQL; Loom sends a search's reads into the one
-`LOOM_MEMORY_SEARCH_WORKLOADS` maps the org to (`{org: workload}`, `"*"` for every other
-org). Declaring a CPU resource switches off the server's own thread limit, so one root puts
-it back, and only a leaf can be selected:
+creates the workloads once, in SQL; Loom sends the reads of a memory search op
+(`memory.search`, its time-field form, `memory.search_trace`, `memory.ask`, and the ops that
+run them) into the one `LOOM_MEMORY_SEARCH_WORKLOADS` maps the org they read to: `{org:
+workload}`, with `"*"` for every other org and `""` for an org kept out of it. The org's
+workload wins over a `workload` in `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`. Declaring a CPU
+resource switches off the server's own thread limit, so one root puts it back, and only a
+leaf can be selected:
 
 ```sql
 CREATE RESOURCE IF NOT EXISTS cpu (MASTER THREAD, WORKER THREAD);
@@ -178,8 +181,11 @@ with `LOOM_MEMORY_SEARCH_WORKLOADS='{"acme": "loom_search_gold", "*": "loom_sear
   the [vector-scan slots](../architecture/failure-and-recovery.md#search-cost-per-tenant)
   are the org's only bound; the refused read runs again without it.
 - A full queue (`max_waiting_queries`) answers 429, and so does a wait for a query slot past
-  `LOOM_MEMORY_SEARCH_WORKLOAD_ADMISSION_TIMEOUT_MS`, which is sent to servers of 26.9 or
-  later; on older ones the read's class deadline (`LOOM_CH_TIMEOUT_READ_S`) bounds the wait.
+  `LOOM_MEMORY_SEARCH_WORKLOAD_ADMISSION_TIMEOUT_MS`, which is sent while every replica is
+  26.9 or later (a replica that refuses it stops it until the next probe); otherwise the
+  read's class deadline (`LOOM_CH_TIMEOUT_READ_S`) bounds the wait. The 429 comes at the
+  read that meets the full workload, after the search's model calls and inside an
+  assistant's tool calls, unless the op drops the part that read, as it does on any failure.
 - Tested on 26.4.5.143 and 26.11.3.10. 26.4, Loom's own minimum, has everything this needs
   but the slot wait. Prefer 26.8.19 or later on the 26.8 line, or 26.10 or later, which fix
   a query hang under CPU scheduling with preemption on.

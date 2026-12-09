@@ -4963,9 +4963,9 @@ settings:
   # the deployment (each process takes its share). 0 = no cap. [live]
   # memory_search_org_vector_slots: 128
 
-  # JSON map {org: ClickHouse workload} a search's reads run in, "*" naming the one for
-  # every org not listed; {} = none. A workload the probe finds unusable is not sent.
-  # [live]
+  # JSON map {org: ClickHouse workload} a memory search's reads run in, "*" naming the
+  # one for every org not listed; "" or {} = none. A workload the probe finds unusable
+  # is not sent. [live]
   # memory_search_workloads: "{}"
 
   # Milliseconds a search read waits for its workload's query slot before it answers

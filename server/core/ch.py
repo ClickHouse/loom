@@ -29,7 +29,7 @@ from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import diagnostics, request_work
+from server.core import ch_workloads, diagnostics, request_work
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     QUANTIZED_SETTING,
@@ -193,34 +193,21 @@ def _apply_statement_ceilings(out: dict[str, Any], cls: str) -> None:
     )
 
 
-# The ClickHouse workload a search's reads run in, with the slot wait its server accepts
-# (`server.core.ch_workloads`); None everywhere else.
-_workload_var: ContextVar[tuple[str, int] | None] = ContextVar("ch_workload", default=None)
-# A workload the server cannot schedule into: one with children (672) or, with
+# A workload the server cannot schedule into: one with children (672) or, under
 # `throw_on_unknown_workload`, one it does not have (673).
 _WORKLOAD_UNUSABLE = (672, 673)
 # The workload's queue is full (745) or its slot wait ran out (1019).
 _WORKLOAD_FULL = (745, 1019)
+_UNKNOWN_SETTING = 115
 
 
-@contextmanager
-def search_workload(name: str, admission_timeout_ms: int = 0) -> Iterator[None]:
-    """Every read statement in this block names the workload `name` ('' sends none), and
-    `admission_timeout_ms` as its slot wait when above 0."""
-    token = _workload_var.set((name, admission_timeout_ms) if name else None)
-    try:
-        yield
-    finally:
-        _workload_var.reset(token)
-
-
-def _sent_workload(sql: str) -> tuple[str, int] | None:
-    """The workload this statement names: a read outside a coordination session, whose
-    proof is never queued behind a search."""
-    workload = _workload_var.get()
-    if workload is None or _coordination_session.get() is not None:
-        return None
-    return workload if is_read_statement(sql) else None
+def _sent_workload(sql: str) -> str:
+    """The search workload this statement names ('' = none): a read outside a coordination
+    session, whose proof is never queued behind a search, while the workload is sendable."""
+    name = ch_workloads.WORKLOAD.get()
+    if not name or _coordination_session.get() is not None or not is_read_statement(sql):
+        return ""
+    return name if ch_workloads.sendable(name) else ""
 
 
 # An `insights.query` statement runs as the analyst user with the request's
@@ -725,15 +712,16 @@ def bulk_share() -> Iterator[None]:
 
 
 def shared_context() -> Context:
-    """A copy of the current context without its `best_effort()` or `bulk_share()` block,
-    for a task whose work outlives the block or is shared beyond it: a load other requests
-    join, a deferred write. Its statements hold none of a best-effort claim's slots, are
-    never refused for them and keep no deadline of the claim's, and take no slot of the
-    pool's share; a `statement_timeout()` around the block (a claim's bound) still
-    applies."""
+    """A copy of the current context without its `best_effort()` or `bulk_share()` block or
+    its search workload, for a task whose work outlives the block or is shared beyond it: a
+    load other requests join, a deferred write. Its statements hold none of a best-effort
+    claim's slots, are never refused for them and keep no deadline of the claim's, and take
+    no slot of the pool's share; a `statement_timeout()` around the block (a claim's bound)
+    still applies."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
+    ctx.run(ch_workloads.WORKLOAD.set, "")
     return ctx
 
 
@@ -741,13 +729,16 @@ def shared_context() -> Context:
 def shared_work() -> Iterator[None]:
     """`shared_context()` for work awaited inline: a fill of a process-wide cache or
     snapshot, whose answer every request reads. Its statements run outside the
-    `best_effort()` and `bulk_share()` blocks, so a refusal is never kept as everyone's
-    answer and the fill never queues behind one request's share."""
+    `best_effort()` and `bulk_share()` blocks and the search workload, so a refusal is never
+    kept as everyone's answer and the fill never queues behind one request's share or
+    org."""
     token = _best_effort_var.set(None)
     share_token = _bulk_share_var.set(False)
+    workload_token = ch_workloads.WORKLOAD.set("")
     try:
         yield
     finally:
+        ch_workloads.WORKLOAD.reset(workload_token)
         _bulk_share_var.reset(share_token)
         _best_effort_var.reset(token)
 
@@ -795,21 +786,18 @@ def _with_request_query_id(out: dict[str, Any]) -> dict[str, Any]:
 def statement_settings(
     sql: str, extra: dict[str, Any] | None = None, cls: str | None = None
 ) -> dict[str, Any]:
-    """`query_settings()` for one statement plus the class deadline as
-    `max_execution_time` (the caller's own value wins); with
-    LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST the digest follows the tag in
-    `log_comment` (or stands alone when no tag is set), so system.query_log
-    can be grouped per statement shape without reading the `query` text; a
+    """`query_settings()` for one statement plus the class deadline as `max_execution_time`
+    (the caller's own value wins); with LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST the digest
+    follows the tag in `log_comment` (or stands alone when no tag is set), so
+    system.query_log can be grouped per statement shape without reading the `query` text; a
     statement under `uncaptured()` or `as_analyst` gets the shape alone.
 
-    A read statement (SELECT / WITH) issued under a traffic
-    class also carries that class's settings from
-    LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS (`priority`, `max_threads`, …) — the
-    caller's own `extra` wins on a name it already sets, and neither setting
-    changes which rows the statement returns. A read inside `search_workload`
-    also names that ClickHouse workload. A statement of a coordination session
-    carries none of them: a proof is never queued behind the reads of a class
-    above its caller's."""
+    A read statement (SELECT / WITH) issued under a traffic class also carries that class's
+    settings from LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS (`priority`, `max_threads`, …) — the
+    caller's own `extra` wins on a name it already sets, and neither setting changes which
+    rows the statement returns. A read of a memory search op also names its org's ClickHouse
+    workload (`ch_workloads`), over a class's. A statement of a coordination session carries
+    none of them: a proof is never queued behind the reads of a class above its caller's."""
     session = _coordination_session.get()
     if session is not None:
         session.check()
@@ -841,9 +829,10 @@ def statement_settings(
         for name, value in traffic_class_settings(tclass).items():
             out.setdefault(name, value)
     if workload := _sent_workload(sql):
-        out.setdefault("workload", workload[0])
-        if workload[1] > 0:
-            out.setdefault("workload_admission_timeout_ms", workload[1])
+        # The org's workload wins over a traffic class's, so its refusals are its own.
+        out["workload"] = workload
+        if wait_ms := ch_workloads.slot_wait_ms():
+            out["workload_admission_timeout_ms"] = wait_ms
     _apply_caller_ceilings(out, cls)
     _apply_statement_ceilings(out, cls)
     if session is not None:
@@ -1707,30 +1696,28 @@ class CHClient:
             return res
 
         async def _scheduled(text: str) -> Any:
+            workload = _sent_workload(text)
             try:
                 return await self._with_retry(op_name, lambda: _q(text), cls="read")
             except Exception as e:
-                workload = _sent_workload(text)
-                if workload is None:
-                    raise
                 code = error_code(e)
+                if not workload:
+                    raise
                 if code in _WORKLOAD_FULL:
                     from server.core.errors import RateLimitedError
 
                     raise RateLimitedError(
-                        "this org's searches are at their ClickHouse workload's limit; "
-                        "retry shortly"
+                        "ClickHouse turned this org's search away for load (its workload's "
+                        "queue or slot wait, or the server's CPU); retry shortly"
                     ) from e
-                if code not in _WORKLOAD_UNUSABLE:
+                if code in _WORKLOAD_UNUSABLE:
+                    ch_workloads.refused(workload, e)
+                elif code == _UNKNOWN_SETTING and "workload_admission_timeout_ms" in str(e):
+                    ch_workloads.slot_wait_refused(e)
+                else:
                     raise
-                from server.core import ch_workloads
-
-                ch_workloads.refused(workload[0], e)
-                token = _workload_var.set(None)
-                try:
-                    return await self._with_retry(op_name, lambda: _q(text), cls="read")
-                finally:
-                    _workload_var.reset(token)
+                # The statement is built again without what the server refused.
+                return await self._with_retry(op_name, lambda: _q(text), cls="read")
 
         await self._guard_schema(op_name, sql, "read")
         try:

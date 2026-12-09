@@ -6,7 +6,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any
 
-from server.core import pg, tenant_slots
+from server.core import ch_workloads, pg, tenant_slots
 from server.core.ch import get_client, sequential_reads
 from server.core.errors import PastTimeUnsupportedError, VectorInputTooLargeError
 from server.core.naming import named
@@ -29,6 +29,7 @@ from server.memory.app.search.shared_definitions import without_withheld_definit
 from server.memory.app.search.vector_legs import _plane_fields, _stamp_row_fields
 
 
+@ch_workloads.scheduled
 async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
     """Same shape as memory.search; returns the vector leg's per-candidate scoring
     breakdown (entity_boost + rank_score as separate columns; no fusion, assembly or

@@ -5831,7 +5831,7 @@
         "memory_search_workloads": {
           "default": "{}",
           "type": "string",
-          "description": "JSON map {org: ClickHouse workload} a search's reads run in, \"*\" naming the one for every org not listed; {} = none. A workload the probe finds unusable is not sent."
+          "description": "JSON map {org: ClickHouse workload} a memory search's reads run in, \"*\" naming the one for every org not listed; \"\" or {} = none. A workload the probe finds unusable is not sent."
         },
         "memory_sensitive_on_expire": {
           "default": "anonymize",
