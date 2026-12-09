@@ -8,7 +8,8 @@ either:
     single-repo shape; an empty LOOM_CODE_REPO (the default) configures no scalar
     entry, so a fresh install indexes nothing until a repository is configured; or
   * LOOM_CODE_REPOS_JSON — a JSON array of repo configs; when set it
-    REPLACES the scalar config entirely:
+    REPLACES the scalar config entirely, and an empty array configures no
+    operator entry at all (no error, no scalar fallback):
 
       [{"org": "acme", "namespace": "code-widgets",
         "repo": "acme/widgets",
@@ -602,7 +603,11 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
         entries = json.loads(raw)
     except Exception:  # noqa: BLE001 — a malformed value falls back below, never fails the config read
         entries = None
-    if not (isinstance(entries, list) and entries):
+    if isinstance(entries, list) and not entries:
+        # An empty array names no operator entry: a deployment whose repositories all
+        # come from the registry says exactly that. No error, no scalar entry either.
+        return []
+    if not isinstance(entries, list):
         errors["json"] = (
             "LOOM_CODE_REPOS_JSON is not a JSON array — falling back to the "
             "scalar single-repo config"
