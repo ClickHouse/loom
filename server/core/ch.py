@@ -1865,11 +1865,15 @@ class CHClient:
 
         if not rmt_carry.carries(table):
             await self._insert_batch(table, rows, settings, required)
-            return
-        async with rmt_carry.writing():
-            # A version row keeps the columns a newer build's migration added.
-            for batch in await rmt_carry.carry_unknown_columns(self, table, rows):
-                await self._insert_batch(table, batch, settings, required)
+        else:
+            async with rmt_carry.writing():
+                # A version row keeps the columns a newer build's migration added.
+                for batch in await rmt_carry.carry_unknown_columns(self, table, rows):
+                    await self._insert_batch(table, batch, settings, required)
+        # Once per call, after the last batch; a stamp that fails fails the write (503).
+        from server.core import write_stamps
+
+        await write_stamps.stamp_direct(table, rows)
 
     async def _insert_batch(
         self,

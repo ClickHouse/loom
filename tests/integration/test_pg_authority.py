@@ -8244,3 +8244,123 @@ async def test_a_member_deleted_in_postgres_ahead_of_clickhouse_skips_the_cluste
         ]
         runs = await call("consolidations.list", {"namespace": ns})
         assert runs.status_code == 200 and runs.json()["rows"] == [], runs.text
+
+
+# A namespace's write stamp (`server/core/write_stamps.py`).
+
+_STAMP_SQL = "SELECT stamp FROM loom.namespace_write_stamps WHERE org = $1 AND namespace = $2"
+
+
+async def test_a_published_write_raises_its_namespaces_stamp_at_its_clear(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    ns = f"stamp-{uuid.uuid4().hex[:8]}"
+    made = await call("memory.set", _set(ns, "k", "a stamped fact", classify=False))
+    assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+    committed = await pg_conn.fetchval(
+        "SELECT max(committed_at) FROM loom.memory_revisions WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+    )
+    stamp = await pg_conn.fetchval(_STAMP_SQL, org, ns)
+    assert stamp is not None and stamp >= committed
+    assert await pg_conn.fetchval(_STAMP_SQL, org, f"{ns}-other") is None
+
+
+async def test_a_commit_only_write_is_stamped_once_its_delivery_clears(
+    call: Any, pg_conn: Any, org: str, process_ch: None
+) -> None:
+    """A revision committed with no publication leaves the stamp where it was; the
+    delivery a search's barrier makes raises it."""
+    from server.core import pg
+    from server.memory.store import inserts, pg_memory, rows
+
+    ns = f"stamp-{uuid.uuid4().hex[:8]}"
+    made = await call("memory.set", _set(ns, "k", "first fact", classify=False))
+    assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+    first = await pg_conn.fetchval(_STAMP_SQL, org, ns)
+    stored = await pg_conn.fetchval(
+        "SELECT row FROM loom.memory_current WHERE org = $1 AND namespace = $2", org, ns
+    )
+    head = rows._hydrate(pg_memory.decode_row(stored))
+    tombstone = rows.build_memory_version_row(
+        head, version=rows.next_version(), tombstoned_at=datetime.now(UTC).replace(tzinfo=None)
+    )
+    try:
+        await inserts.insert_memory_versions([tombstone], publish_now=False)
+    finally:
+        await pg.close_pool()
+    assert await pg_conn.fetchval(_STAMP_SQL, org, ns) == first
+    before = await pg_conn.fetchval("SELECT statement_timestamp()")
+    found = await call("memory.search", {"namespace": ns, "query": "first fact"})
+    assert found.status_code == 200, found.text
+    await _published(pg_conn, org)
+    assert await pg_conn.fetchval(_STAMP_SQL, org, ns) >= before
+
+
+async def test_a_direct_record_write_has_its_stamp_committed_before_its_answer(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """loom.memory_records has no delivery and no transaction around its insert: the
+    stamp is raised in a transaction of its own before the op answers."""
+    ns = f"stamp-{uuid.uuid4().hex[:8]}"
+    schema = {
+        "namespace": ns,
+        "name": "prefs",
+        "fields": [{"name": "owner", "type": "string", "required": True}],
+        "created_by": "stamp-test",
+    }
+    assert (await call("memory_schema.register", schema)).status_code == 200
+    before = await pg_conn.fetchval("SELECT statement_timestamp()")
+    body = {
+        "namespace": ns,
+        "agent": "a",
+        "user_id": "u",
+        "schema_name": "prefs",
+        "memory_key": "weekly",
+        "fields": {"owner": {"value": "alice"}},
+    }
+    written = await call("memory.record.write", body)
+    assert written.status_code == 200, written.text
+    after = await pg_conn.fetchval("SELECT statement_timestamp()")
+    stamp = await pg_conn.fetchval(_STAMP_SQL, org, ns)
+    assert stamp is not None and before <= stamp <= after
+
+
+async def test_stamps_are_raised_in_byte_order_and_never_lowered(pg_conn: Any, org: str) -> None:
+    """Two transactions raising {a, b} and {b, a} both commit; a later stamp stands."""
+    from server.core import pg, write_stamps
+
+    a, b = f"A-{uuid.uuid4().hex[:6]}", f"b-{uuid.uuid4().hex[:6]}"
+    later = datetime.now(UTC) + timedelta(hours=1)
+    await pg_conn.execute(
+        "INSERT INTO loom.namespace_write_stamps VALUES ($1, $2, $3)", org, b, later
+    )
+
+    async def stamp(pairs: list[tuple[str, str]]) -> None:
+        async with pg.transaction():
+            assert write_stamps.note(pairs)
+            await asyncio.sleep(0.05)  # both open before either raises
+
+    try:
+        await asyncio.gather(stamp([(org, a), (org, b)]), stamp([(org, b), (org, a)]))
+    finally:
+        await pg.close_pool()
+    assert await pg_conn.fetchval(_STAMP_SQL, org, a) is not None
+    assert await pg_conn.fetchval(_STAMP_SQL, org, b) == later
+
+
+async def test_an_erasure_leaves_the_namespaces_stamp(call: Any, pg_conn: Any, org: str) -> None:
+    ns = f"stamp-{uuid.uuid4().hex[:8]}"
+    made = await call("memory.set", _set(ns, "k", "a fact to erase", user_id="alice"))
+    assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+    stamp = await pg_conn.fetchval(_STAMP_SQL, org, ns)
+    assert stamp is not None
+    erased = await call(
+        "erasure.request", {"scope_type": "user_id", "scope_value": "alice", "requester": "t"}
+    )
+    assert erased.status_code == 200 and erased.json()["status"] == "completed", erased.text
+    assert await pg_conn.fetchval(_STAMP_SQL, org, ns) == stamp

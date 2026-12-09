@@ -31,7 +31,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, context
 from typing import Any, Literal
 from uuid import UUID
 
-from server.core import provider_process, request_work, retirement
+from server.core import provider_process, request_work, retirement, write_stamps
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError
 from server.settings import settings
@@ -1125,14 +1125,17 @@ async def transaction() -> AsyncIterator[Any]:
                 # Not rolled back here: the release rolls back a BEGIN whose answer was lost.
                 _raise_if_unavailable(e)
                 raise
-            try:
-                yield conn
-            except BaseException as e:
-                lost = _lost(conn)
-                await _rollback(conn, tx)
-                if isinstance(e, Exception):
-                    _raise_if_unavailable(e, lost=lost)
-                raise
+            with write_stamps.collecting() as noted:
+                try:
+                    yield conn
+                    # The last statement before the commit (`server.core.write_stamps`).
+                    await _raise_stamps(conn, noted)
+                except BaseException as e:
+                    lost = _lost(conn)
+                    await _rollback(conn, tx)
+                    if isinstance(e, Exception):
+                        _raise_if_unavailable(e, lost=lost)
+                    raise
             # The standby wait is outside the statement timeout (the module docstring).
             committing = True
             try:
@@ -1144,6 +1147,17 @@ async def transaction() -> AsyncIterator[Any]:
         if committing:
             mark_commit_in_flight(e)
         raise
+
+
+async def _raise_stamps(conn: Any, noted: write_stamps.Noted) -> None:
+    """Raise the block's write stamps; a stamp that fails is 503, as an outage is: the
+    writes it stamps may be in ClickHouse, and the caller's retry stamps them again."""
+    try:
+        await write_stamps.raise_noted(conn, noted)
+    except Exception as e:
+        if isinstance(e, LoomServerError) or is_outage(e) or _lost(conn):
+            raise
+        raise PostgresUnavailableError("the namespace write stamp was not raised") from e
 
 
 # A transactional logical message: the commit that carries it writes WAL, so it waits
