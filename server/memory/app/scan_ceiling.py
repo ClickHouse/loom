@@ -126,7 +126,7 @@ def refuse_search(org: str, namespace: str) -> None:
     rows = _kept_rows(org, namespace)
     if rows is not None and rows > ceiling:
         raise ScopeTooLargeError(
-            f"The namespace holds more than {ceiling} vector rows, too many to search whole. "
+            f"The namespace holds more than {ceiling:,} vector rows, too many to search whole. "
             "Narrow the search with read_scope (own_user with user_id, own_session with "
             "session_id), user_id, session_id or session_ids, or an agent under scope private.",
             field="read_scope",

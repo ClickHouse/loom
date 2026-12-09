@@ -1758,6 +1758,11 @@ async def test_a_token_pinned_to_its_user_serves_past_the_ceiling(
         {"agent": "*"},
         {"agent": "-"},
         {"agent": ""},
+        # the wire's spellings of no user or session, which the read drops
+        {"user_id": "-"},
+        {"user_id": ""},
+        {"session_id": "-"},
+        {"session_id": ""},
     ],
 )
 async def test_filters_off_the_sort_key_still_refuse(
@@ -1772,14 +1777,20 @@ async def test_filters_off_the_sort_key_still_refuse(
 
 @pytest.mark.parametrize("scope", ["private", "shared"])
 @pytest.mark.parametrize("agent", ["", "*", "-", "a"])
-@pytest.mark.parametrize("user_id", [None, "u"])
-@pytest.mark.parametrize("session_id", [None, "s"])
+@pytest.mark.parametrize("user_id", [None, "", "-", "u"])
+@pytest.mark.parametrize("session_id", [None, "", "-", "s"])
 @pytest.mark.parametrize("session_ids", [[], ["s1"]])
-def test_reads_whole_namespace_agrees_with_the_fact_legs_where(
-    scope: str, agent: str, user_id: str | None, session_id: str | None, session_ids: list[str]
+async def test_the_op_refuses_exactly_the_searches_whose_where_reads_the_whole_namespace(
+    ceiling: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    scope: str,
+    agent: str,
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: list[str],
 ) -> None:
-    from server.memory.domain.search_sql import _build_where, reads_whole_namespace
-    from server.memory.domain.search_types import SearchQuery
+    from server.core.errors import ScopeTooLargeError
+    from server.memory.domain.search_sql import _build_where
 
     fields = {
         "scope": scope,
@@ -1788,20 +1799,20 @@ def test_reads_whole_namespace_agrees_with_the_fact_legs_where(
         "session_id": session_id,
         "session_ids": session_ids,
     }
-    # memory.search reads every agent for a blank one (`_resolve_search_input`)
-    q = SearchQuery(
-        org="o",
-        namespace="ns",
-        **{**fields, "agent": agent or "*"},
-        embedding_model="m",
-        query_vec=[0.1],
-        top_k=5,
-    )
-    where, _ = _build_where(q)
+    # The search as it reads with the ceiling off, after the op settled its filters.
+    monkeypatch.setattr(settings, "search_scope_ceiling_rows", 0)
+    await _op_search(_whole(**fields))
+    where, _ = _build_where(ceiling.search_queries[-1])
     narrowing = ("e.agent =", "e.user_id =", "e.session_id =", "e.session_id IN")
     narrowed = any(clause.startswith(narrowing) for clause in where)
-    assert reads_whole_namespace(SimpleNamespace(**fields)) is (scope == "private" and not narrowed)
-    assert reads_whole_namespace(q) is reads_whole_namespace(SimpleNamespace(**fields))
+    monkeypatch.setattr(settings, "search_scope_ceiling_rows", 1000)
+    await _keep(ceiling.counts, 5000)
+    try:
+        await _op_search(_whole(**fields))
+        refused = False
+    except ScopeTooLargeError:
+        refused = True
+    assert refused is (scope == "private" and not narrowed)
 
 
 async def test_the_first_search_serves_and_starts_the_count_the_next_one_is_judged_on(

@@ -3468,7 +3468,7 @@ class MemorySettings(BaseModel):
     namespace_scan_ceiling_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
     # Vector rows (every memory_embeddings row of the namespace, about two a memory) past
     # which a memory.search or memory.search_trace that reads the whole namespace answers
-    # 422 SCOPE_TOO_LARGE; 0 = off. Apart from `namespace_scan_ceiling_rows`, which only
+    # 422 SCOPE_TOO_LARGE; 0 = off. Separate from `namespace_scan_ceiling_rows`, which only
     # flags writes and may be set lower.
     search_scope_ceiling_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
     # Seconds each process keeps a namespace's vector row count for the

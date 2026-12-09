@@ -31,6 +31,7 @@ import { toast, toastError } from "./Toast";
 import { openAssistantSoon, useDock } from "../lib/assistantDock";
 import { readsAsQuestion } from "../lib/readsAsQuestion";
 import { humanizeError } from "../lib/errorWords";
+import { ApiError } from "../lib/errors";
 import { ASK_PLACEHOLDER, SEARCH_PLACEHOLDER, offersAsk } from "../lib/searchAsk";
 import { MAX_MESSAGE_CHARS, pageContext, withContext } from "../views/assistant/pageContext";
 
@@ -44,6 +45,9 @@ const SearchAnswer = lazy(() => loadSearchAnswer().then((m) => ({ default: m.Sea
 const MEMORY_TOP_K = 8;
 const MEMORY_DEBOUNCE_MS = 200;
 const MEMORY_MIN_CHARS = 2;
+// The refusal names request fields the header has no control for; the Memories list's agent
+// filter is the narrowing an operator can make here.
+const SCOPE_TOO_LARGE_LINE = "This namespace is too large to search whole; filter the Memories list by agent.";
 
 type HeaderHit = SearchHit & { inspectWriter?: SearchWriter };
 
@@ -103,7 +107,8 @@ export function HeaderSearch({
   const [recent, setRecent] = useState<MemoryListEntry[]>([]);
   const [hits, setHits] = useState<HeaderHit[]>([]);
   const [searching, setSearching] = useState(false);
-  // Why the memory search failed, shown in place of its hits; a new query clears it.
+  // The line saying why the memory search failed, shown in place of its hits; a new query
+  // clears it.
   const [memoryError, setMemoryError] = useState<string | null>(null);
   const [docs, setDocs] = useState<KnowledgeEntry[]>([]);
   const [profileSections, setProfileSections] = useState<ProfileEntry[]>([]);
@@ -345,7 +350,11 @@ export function HeaderSearch({
           .catch((e) => {
             if (!live()) return;
             setHits([]);
-            setMemoryError(humanizeError(e, { bare: true, read: true }));
+            setMemoryError(
+              e instanceof ApiError && e.code === "SCOPE_TOO_LARGE"
+                ? SCOPE_TOO_LARGE_LINE
+                : `Memory search failed (${humanizeError(e, { bare: true, read: true })}).`,
+            );
           })
           .finally(() => {
             if (live()) setSearching(false);
@@ -632,9 +641,7 @@ export function HeaderSearch({
   const status = (
     <>
       {/* With Ask AI offered, a miss is no dead end: no "No matches" or filter tips. */}
-      {q.length > 0 && memoryError && (
-        <div className="pb-1.5 text-xs text-text-muted">Memory search failed ({memoryError}).</div>
-      )}
+      {q.length > 0 && memoryError && <div className="pb-1.5 text-xs text-text-muted">{memoryError}</div>}
       {q.length > 0 &&
         !hasResults &&
         !memoryError &&

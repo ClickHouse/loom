@@ -52,7 +52,7 @@ def reads_whole_namespace(q: Any) -> bool:
     sort-key predicates (agent, user_id, session_id, session_ids) applies. `q` is a
     `MemorySearchInput` or a `SearchQuery`. A blank agent counts as whole, as memory.search
     reads every agent for it. A new sort-key predicate in `_build_where` is added here too."""
-    if q.scope != "private" or q.agent not in ("", "*", "-"):
+    if q.scope != "private" or agent_filter(q.agent):
         return False
     return q.user_id is None and q.session_id is None and not q.session_ids
 

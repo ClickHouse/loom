@@ -284,8 +284,8 @@ describe("HeaderSearch", () => {
     expect(within(best).getAllByText(/^a · /).length).toBeGreaterThan(0);
   });
 
-  it("shows why the memory search was refused, not an empty list, until the next query", async () => {
-    const refusal = "The namespace holds more than 1000000 vector rows, too many to search whole.";
+  it("says what to narrow when the namespace is too large to search whole, until the next query", async () => {
+    const refusal = "The namespace holds more than 1,000,000 vector rows, too many to search whole.";
     vi.mocked(searchMemory).mockRejectedValueOnce(
       new ApiError({ status: 422, code: "SCOPE_TOO_LARGE", message: refusal, detail: { field: "read_scope" } }),
     );
@@ -294,11 +294,33 @@ describe("HeaderSearch", () => {
     const input = screen.getByRole("combobox", { name: "Search Loom" });
     await user.click(input);
     await user.type(input, "coffee");
-    expect(await screen.findByText(`Memory search failed (${refusal}).`)).toBeInTheDocument();
+    expect(
+      await screen.findByText("This namespace is too large to search whole; filter the Memories list by agent."),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/No matches/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/read_scope|vector rows/)).not.toBeInTheDocument();
     await user.type(input, "s");
     expect(await screen.findByRole("group", { name: "Best matches" })).toBeInTheDocument();
-    expect(screen.queryByText(/Memory search failed/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/too large to search whole/)).not.toBeInTheDocument();
+  });
+
+  it("shows why any other memory search failed, not an empty list", async () => {
+    vi.mocked(searchMemory).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VECTOR_INPUT_TOO_LARGE",
+        message: "entity_filter accepts at most 64 raw names",
+      }),
+    );
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    const input = screen.getByRole("combobox", { name: "Search Loom" });
+    await user.click(input);
+    await user.type(input, "coffee");
+    expect(
+      await screen.findByText(/^Memory search failed \(.*entity_filter accepts at most 64 raw names/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No matches/)).not.toBeInTheDocument();
   });
 
   it("highlights options with the arrow keys and opens the highlighted one on Enter", async () => {

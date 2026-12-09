@@ -485,14 +485,17 @@ the vector scans every other org waits on. Three bounds keep that cost per tenan
   answers 422 `SCOPE_TOO_LARGE` with `field: read_scope`, before its slot or any model
   call. A search reads the whole namespace when it has scope `private`, no agent (or `*`,
   `-`), and no `user_id`, `session_id` or `session_ids`; a read scope narrower than the
-  namespace sets them. It is judged on the flag's count, so a process's first such search,
+  namespace sets them. The bound judges the request's shape, not the rows it reads: a
+  narrowed search serves whatever it matches, so naming an agent that is the namespace's
+  only writer, or `session_ids: ["-"]` over rows written with no session, scans as much as
+  the refused search. It is judged on the flag's count, so a process's first such search,
   or one after a failed count, serves. Deletes keep tombstone rows and do not bring a
   namespace back under the line; an org admin's `erasure.request` over a `namespace_list`
   with `purge: true` does, and a narrowed read serves either way. Ops that search inside,
   such as `memory.ask` and `context.pack`, are not refused. The dashboard's header search
   and a Memories search with no agent filter read the whole namespace, so past the line
-  they show the refusal's message; an agent filter on the Memories list narrows its
-  search.
+  the header search says to filter the Memories list by agent and the Memories list shows
+  the refusal's message; an agent filter on the Memories list narrows its search.
 
 ### Measuring
 

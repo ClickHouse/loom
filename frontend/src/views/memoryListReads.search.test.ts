@@ -7,7 +7,7 @@ import { type TagAgentFilter, useMemorySearch } from "./memoryListReads";
 // and what the list holds when it answers or is refused.
 
 const identity = { org: "dev", namespace: "alice", agent: "loom-ui" };
-const REFUSAL = "The namespace holds more than 1000000 vector rows, too many to search whole.";
+const REFUSAL = "The namespace holds more than 1,000,000 vector rows, too many to search whole.";
 
 const entry = (memory_key: string): MemoryListEntry => ({
   memory_key,

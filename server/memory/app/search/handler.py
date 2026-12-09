@@ -7,9 +7,11 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from server.auth.context import current_auth
 from server.core import tenant_slots
 from server.core.ch import sequential_reads
 from server.embedding import get_embedder
+from server.identity.domain.read_scope import pin_read_filters
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import scan_ceiling
 from server.memory.app.search import past_time, pg_validation, term_leg
@@ -184,9 +186,12 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     """The memory.search op: a search that reads the whole namespace past
     `search_scope_ceiling_rows` is refused before any slot or model call. Only the op is
     bounded; the ops that search inside call `handle_memory_search`. A parked page serves
-    kept hits and reads no vectors."""
-    if not input.page and reads_whole_namespace(input):
-        scan_ceiling.refuse_search(input.org, input.namespace)
+    kept hits and reads no vectors. The filters are judged as the read settles them: a
+    `-` or empty user or session names none."""
+    if not input.page:
+        settled, _ = pin_read_filters(input, current_auth())
+        if reads_whole_namespace(settled):
+            scan_ceiling.refuse_search(input.org, input.namespace)
     return await handle_memory_search(input)
 
 
