@@ -68,7 +68,7 @@ it("Request access to all records each request that waits", async () => {
 });
 
 it("Choose branches keeps a branch read through an inheriting account's creator ticked; Apply leaves only the branch held", async () => {
-  // code.repos names the creator's role (`my_role`) where the account holds no row of its own.
+  // code.repos names the creator's role (`my_role`) where the account holds no grant of its own.
   const rows = [
     { ...BRANCHES[0], my_status: "member" as const, my_role: "viewer" as const },
     { ...BRANCHES[1], my_role: "admin" as const },
@@ -113,7 +113,7 @@ it("Leave all leaves the branches held and not one read through an inheriting ac
   await waitFor(() => expect(leaves().sort()).toEqual(["code-app-dev", "code-app-main"]));
 });
 
-it("a request beside a role read through an inheriting account's creator is not waited on: the branch is read already", async () => {
+it("a request beside a role read through an inheriting account's creator is not listed as waiting: the branch is read already", async () => {
   const rows = [{ ...BRANCHES[0], my_status: "pending" as const, my_role: "viewer" as const }, BRANCHES[1]];
   stubCodeFetch(() => rows);
   render(<CodeView />);

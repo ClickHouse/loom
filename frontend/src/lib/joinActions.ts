@@ -18,7 +18,7 @@ import { invalidateShared } from "./sharedReads";
  * server's standing fields and nothing else:
  *   member   — a live grant (`my_status = member` / `member_role` set), or on a code
  *              branch a role read through an inheriting account's creator
- *              (`my_role` with no row of its own)
+ *              (`my_role` with no grant of its own)
  *   pending  — a request on file
  *   open     — not joined; the rule admits a reader at once
  *   approval — not joined; a maintainer approves
