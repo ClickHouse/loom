@@ -255,6 +255,36 @@ async def test_reviewed_heads_still_propagate_transient_admission_contention(
         )
 
 
+@pytest.mark.parametrize("protected_index", [0, 1], ids=["winner", "loser"])
+async def test_a_protected_head_prevents_the_whole_settlement_write(
+    monkeypatch: pytest.MonkeyPatch, protected_index: int
+) -> None:
+    winner, loser = _ids(2)
+    ids = [winner, loser]
+    rows = [_row(mid, f"k{i}", 1, content_sha256="reviewed") for i, mid in enumerate(ids)]
+    rows[protected_index]["sensitivity"] = "high"
+    ch = _Memory(rows)
+
+    async def unexpected_write(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a protected head must prevent the whole write")
+
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", unexpected_write)
+    assert (
+        await lifecycle.write_versions_by_ids(
+            "o",
+            ids,
+            lambda row: {"status": "active"},
+            namespace="n",
+            ch=ch,
+            skip=lambda row: row.sensitivity == "high",
+            guard_sha256={winner: "reviewed", loser: "reviewed"},
+            exact=True,
+            whole=True,
+        )
+        == 0
+    )
+
+
 async def test_marking_ten_peers_conflicted_reads_heads_in_six_statements(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

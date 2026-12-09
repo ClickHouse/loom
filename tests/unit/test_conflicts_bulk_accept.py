@@ -108,6 +108,43 @@ def test_bulk_accept_rechecks_loser_deletion_lock_at_write_fence(mode: str) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("relabelled", ["winner", "loser"])
+async def test_bulk_settlement_refuses_a_head_relabelled_after_review(monkeypatch, relabelled):
+    from server.memory.api.models_conflicts import ConflictsResolveInput
+    from server.memory.app import conflicts_ops
+    from server.memory.store import conflicts as conflicts_repo
+
+    winner = SimpleNamespace(memory_id="winner", pinned=False, sensitivity="", status="conflicted")
+    loser = SimpleNamespace(memory_id="loser", pinned=False, sensitivity="", status="conflicted")
+
+    async def head(*args):
+        return winner
+
+    async def sides(*args):
+        return winner, [loser], ["loser"]
+
+    async def settle(*args, skip, **kwargs):
+        # The sweep lands after the pair was checked, before the write reads it.
+        (winner if relabelled == "winner" else loser).sensitivity = "high"
+        assert skip(winner if relabelled == "winner" else loser)
+        return None
+
+    monkeypatch.setattr(conflicts_ops, "_head", head)
+    monkeypatch.setattr(conflicts_ops, "_sides", sides)
+    monkeypatch.setattr(conflicts_repo, "settle", settle)
+    protected: set[str] = set()
+    result = await conflicts_ops.handle_conflicts_resolve(
+        ConflictsResolveInput(
+            org="o", namespace="n", memory_id="winner", peer_id="loser", decision="revise"
+        ),
+        expected_sha256={"winner": "a", "loser": "b"},
+        write_fence_protected=protected,
+    )
+    assert not result.resolved
+    assert protected == {relabelled}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lookup_fails", [False, True])
 async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_suggestion(
     monkeypatch: pytest.MonkeyPatch,
@@ -231,8 +268,10 @@ async def test_bulk_accept_resolves_current_item_and_returns_stale_for_changed_s
         *,
         expected_sha256: dict[str, str] | None = None,
         write_fence_locked: set[str] | None = None,
+        write_fence_protected: set[str] | None = None,
     ) -> ConflictsResolveOutput:
         assert write_fence_locked == set()
+        assert write_fence_protected == set()
         called.append((inp, expected_sha256))
         return ConflictsResolveOutput(
             resolved=True, decision="revise", affected_memory_ids=[inp.peer_id or ""]

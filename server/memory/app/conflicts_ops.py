@@ -370,6 +370,7 @@ async def handle_conflicts_resolve(
     *,
     expected_sha256: dict[str, str] | None = None,
     write_fence_locked: set[str] | None = None,
+    write_fence_protected: set[str] | None = None,
 ) -> ConflictsResolveOutput:
     """Three decision paths:
 
@@ -417,8 +418,12 @@ async def handle_conflicts_resolve(
         losing, kept = [], [own, *flagged]
 
     def skip(head: Any) -> bool:
-        if expected_sha256 is not None and str(head.memory_id) in losing:
-            if _bulk_loser_is_locked(head, own):
+        if expected_sha256 is not None:
+            if head.pinned or str(head.sensitivity or "") == "high":
+                if write_fence_protected is not None:
+                    write_fence_protected.add(str(head.memory_id))
+                return True
+            if str(head.memory_id) in losing and _bulk_loser_is_locked(head, own):
                 if write_fence_locked is not None:
                     write_fence_locked.add(str(head.memory_id))
                 return True
@@ -653,6 +658,7 @@ async def _resolve_current_bulk_pair(
         if await resolver_queue.under_erasure(input.org):
             return _bulk_accept_result(item, "failed", "An Undo or erasure protects this pair")
         write_fence_locked: set[str] = set()
+        write_fence_protected: set[str] = set()
         resolved = await handle_conflicts_resolve(
             ConflictsResolveInput(
                 org=input.org,
@@ -668,7 +674,10 @@ async def _resolve_current_bulk_pair(
                 item.peer_id: item.peer_sha256,
             },
             write_fence_locked=write_fence_locked,
+            write_fence_protected=write_fence_protected,
         )
+        if write_fence_protected:
+            return _bulk_accept_result(item, "failed", "A memory is protected from bulk acceptance")
         if write_fence_locked:
             return _bulk_accept_result(
                 item,
