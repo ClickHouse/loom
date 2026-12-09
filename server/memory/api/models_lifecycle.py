@@ -214,7 +214,8 @@ class DefinitionDispute(BaseModel):
     # current confirmation, and at least one pair holds a confirmation: an administrator
     # looked and recorded that the definitions disagree, and nothing is settled.
     # `suspected` otherwise, and when the request's bound ended before every pair was
-    # checked: the definitions may contradict each other and nobody has looked.
+    # checked: the definitions may contradict each other, and no current record covers
+    # every pair that differs.
     state: Literal["suspected", "alternatives", "allowed", "confirmed"] = "suspected"
     # The decisions that two of these claims both apply, by key. One that is not
     # `current` counts for nothing in `state`.

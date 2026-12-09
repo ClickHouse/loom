@@ -2329,7 +2329,7 @@ export interface ConflictCandidateMemory {
 }
 
 export interface ConflictRevisionSuggestion {
-  decision: "revise" | "contract" | "allow" | "confirm";
+  decision: "revise" | "contract" | "allow";
   target_local_id: number;
   peer_local_ids: number[];
   rationale: string;

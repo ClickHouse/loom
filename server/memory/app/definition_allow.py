@@ -32,8 +32,6 @@ ALLOW_MIGRATION = 140
 CONFIRM_MIGRATION = 163
 
 _HASHES = ("approved_sha256", "peer_approved_sha256")
-# Each decision as a refusal names it.
-_A: dict[Decision, str] = {"allow": "an allow", "confirm": "a confirm"}
 
 
 def allowed_by() -> str:
@@ -74,7 +72,8 @@ async def decide_definitions(
     _require_dispute(first, second, decision)
     reason = input.reason.strip()[:512]
     if not reason:
-        raise ValidationError(f"{_A[decision]} of two definitions states its reason")
+        named = "an allow" if decision == "allow" else "a confirm"
+        raise ValidationError(f"{named} of two definitions states its reason")
     if (input.approved_sha256, input.peer_approved_sha256) != (
         first.content_sha256,
         second.content_sha256,

@@ -494,8 +494,9 @@ differ on purpose, and a caller shows both. It is `confirmed` when every such pa
 separated, covered by a decision that both apply or covered by a confirmation that the
 two disagree, at least one of them by a confirmation: an admin looked and recorded that
 the definitions disagree, and nothing is settled. Otherwise it is `suspected`: the
-definitions may contradict each other, and nobody has looked. Each pair check counts as 16 characters against the 256 KiB a
-call reads, and a dispute whose pairs that bound does not pay for stays `suspected`.
+definitions may contradict each other, and no current record covers every pair that
+differs. Each pair check counts as 16 characters against the 256 KiB a call reads, and a
+dispute whose pairs that bound does not pay for stays `suspected`.
 
 A decision that two definitions both apply is bound to both texts. It is recorded with
 the content hash of each definition, and it covers the pair only while both definitions

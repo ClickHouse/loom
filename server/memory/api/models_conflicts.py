@@ -23,6 +23,8 @@ from pydantic import BaseModel, Field
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 
+# What settles a marked conflict; `conflicts.propose_revision` suggests only these.
+SettleDecision = Literal["revise", "contract", "allow"]
 ResolveDecision = Literal["revise", "contract", "allow", "confirm"]
 
 
@@ -84,10 +86,10 @@ class ConflictsResolveInput(BaseModel):
     # `namespace`.
     memory_id: str
     # `revise` keeps it and tombstones the peers; `contract` tombstones it and reactivates
-    # the peers; `allow` reactivates all and allowlists each key pair, as an exception
-    # for the two texts it read, so a later edit of either memory is checked again;
-    # `confirm` settles no conflict and records that the two definitions `memory_id` and
-    # `peer_id` name disagree as they read now.
+    # the peers; `allow` reactivates all and allowlists each key pair for the two texts it
+    # read; `confirm` records that two definitions disagree. A later edit of either
+    # memory of an allowed pair is checked again, and a `confirm` settles no conflict: it
+    # takes the two definitions `memory_id` and `peer_id` name as they read now.
     decision: ResolveDecision
     # Optional: scope the resolve to one specific peer (revise against
     # just that one), which must be flagged too. If unset, the resolve fans
@@ -169,7 +171,7 @@ class _ConflictCandidateMemory(BaseModel):
 
 
 class _ConflictRevisionSuggestion(BaseModel):
-    decision: ResolveDecision
+    decision: SettleDecision
     target_local_id: int
     peer_local_ids: list[int]
     rationale: str

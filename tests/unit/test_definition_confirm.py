@@ -536,6 +536,9 @@ async def test_a_confirm_replaces_an_allow_and_an_allow_replaces_a_confirm(
     assert await _pairs(stored) == [("allow", True)]
     await _confirm()
     assert await _pairs(stored) == [("confirm", True)]
+    # The allow's row is older, not gone: neither read may return it.
+    assert await conflicts_repo.allowlisted_peers("acme", "a", KEY_A, ch=stored) == {}
+    assert await _listed() == []
     await _allow_both(reason="both stand after all")
     assert await _pairs(stored) == [("allow", True)]
 

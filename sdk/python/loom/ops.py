@@ -9899,7 +9899,7 @@ class ConflictCandidateMemory(TypedDict, total=False):
 
 
 class ConflictRevisionSuggestion(TypedDict, total=False):
-    decision: Required[Literal["revise", "contract", "allow", "confirm"]]
+    decision: Required[Literal["revise", "contract", "allow"]]
     target_local_id: Required[int]
     peer_local_ids: Required[list[int]]
     rationale: Required[str]

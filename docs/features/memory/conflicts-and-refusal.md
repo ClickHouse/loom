@@ -206,12 +206,12 @@ allows no definition dispute.
 
 ### A confirmed disagreement
 
-A dispute between two definitions is derived at each read and reads `suspected` until
-somebody has looked. A `confirm` records that an administrator looked and that the two
-definitions `memory_id` and `peer_id` name disagree as they read now. It takes what the
-`allow` of two definitions takes (both content hashes as `approved_sha256` and
-`peer_approved_sha256`, a `reason`, and `admin` on the namespace from the token itself)
-and refuses on the same terms, in this order:
+A dispute between two definitions is derived at each read and reads `suspected` while no
+record covers the two texts as they read now. A `confirm` records that an administrator
+looked and that the two definitions `memory_id` and `peer_id` name disagree as they read
+now. It takes what the `allow` of two definitions takes (both content hashes as
+`approved_sha256` and `peer_approved_sha256`, a `reason`, and `admin` on the namespace
+from the token itself) and refuses on the same terms, in this order:
 
 - 422 `VALIDATION_FAILED` without `peer_id`, and for a peer the row lists in
   `conflict_with`: a marked conflict is settled with `revise`, `contract` or `allow`;

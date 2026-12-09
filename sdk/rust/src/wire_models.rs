@@ -18802,8 +18802,6 @@ pub enum ConflictRevisionSuggestionDecision {
     Contract,
     #[serde(rename = "allow")]
     Allow,
-    #[serde(rename = "confirm")]
-    Confirm,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

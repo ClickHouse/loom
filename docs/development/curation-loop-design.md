@@ -201,11 +201,12 @@ search](../concepts/identities-and-namespaces.md#governed-definitions-in-search)
   definitions that share a name, at most 256 KiB of text a call, the bound the term leg
   works within; a name past it is listed in `unread_names`
   ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
-  When it serves a dispute it makes one more statement: the allowed pairs among the keys
+  When it serves a dispute it makes one more statement: the recorded pairs among the keys
   of the disputes it serves, from `loom.conflict_allowlist`, at most one row a pair of
-  keys, with the two hash columns of migration `140_conflict_allowlist_hashes.sql`. It
-  writes nothing. The memory rows it reads are rows N-1 knows; the two hash columns are
-  not ([rolling upgrades](../architecture/rolling-upgrades.md), rule 105).
+  keys, with the two content hash columns of migration `140_conflict_allowlist_hashes.sql`
+  and the two confirmed hash columns of migration `163_conflict_allowlist_confirmed.sql`.
+  It writes nothing. The memory rows it reads are rows N-1 knows; the four hash columns
+  are not ([rolling upgrades](../architecture/rolling-upgrades.md), rules 105 and 142).
 
 ## Rolling upgrades
 
