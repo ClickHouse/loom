@@ -7,8 +7,16 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-from server.core.paths import MIGRATIONS_DIR
-from server.core.schema.journal import migration_order, sorted_migrations, through_target
+from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR
+from server.core.schema.journal import (
+    migration_number,
+    migration_order,
+    sorted_migrations,
+    through_target,
+)
+
+# The ClickHouse journal's older numbers have gaps; it numbers without one from here on.
+CLICKHOUSE_GAP_FREE_FROM = 148
 
 
 def test_four_digit_prefix_sorts_after_three_digit() -> None:
@@ -65,17 +73,19 @@ def test_migration_numbers_are_unique() -> None:
     )
 
 
-def test_postgres_journals_number_without_gaps() -> None:
-    """A file merged above a free number would sit below a later build's last,
-    and pg_migrate.plan refuses a ledger that holds a file the build lacks below
-    its own last."""
-    from server.core.paths import PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR
-    from server.core.schema import pg_migrate
-    from server.core.schema.journal import migration_number
-
-    for directory in (PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR):
-        numbers = [migration_number(p.name) for p in pg_migrate.migration_files(directory)]
-        assert numbers == list(range(1, len(numbers) + 1)), (
-            f"{directory.name} numbers {numbers}: take the number after origin/main's last; "
+def test_journals_number_without_gaps() -> None:
+    """A file that later fills a gap sits below the last file of a build that lacks it:
+    pg_migrate.plan refuses that build's boot, and a ClickHouse database that already
+    ran the higher file runs the lower one after it, unlike a fresh install."""
+    journals = {
+        PG_MIGRATIONS_DIR: 1,
+        ROUTER_MIGRATIONS_DIR: 1,
+        MIGRATIONS_DIR: CLICKHOUSE_GAP_FREE_FROM,
+    }
+    for directory, first in journals.items():
+        numbers = [migration_number(p.name) for p in sorted_migrations(directory.glob("*.sql"))]
+        held = [n for n in numbers if n is None or n >= first]
+        assert held == list(range(first, first + len(held))), (
+            f"{directory.name} numbers {held}: take the number after origin/main's last; "
             "of two open pull requests with one number, the one that merges second renumbers"
         )

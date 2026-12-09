@@ -29,7 +29,12 @@ name (`server/core/schema/journal.py`, `migration_order`), so `1030_x.sql` runs 
 `220_y.sql`. Take the number after `main`'s last; of two open pull requests with one
 number, the one that merges second renumbers its file. Two files with one number still
 apply, but in the lexical order of their suffixes, which is not the order anyone
-intended. `tests/unit/test_migration_numeric_order.py` fails on a shared number.
+intended. `tests/unit/test_migration_numeric_order.py` fails on a shared number and on a
+gap: in the Postgres and router journals, and in the ClickHouse journal above 147, its
+last old gap. A file that later takes a free number sits below the last file of a build
+that lacks it: a ClickHouse database that already ran the higher files runs it after
+them, unlike a fresh install, and on Postgres that build refuses the boot
+([Postgres migrations](#postgres-migrations)).
 
 ## Rules for writing a migration
 
@@ -162,9 +167,8 @@ most 5 s for a table lock (`lock_timeout`, then retried), so an `ALTER` never qu
 every query of the table behind a long transaction. A build serves a ledger that holds a
 later build's files, with a warning naming them; a ledger file it does not carry
 numbered at or below its own last file, or one whose checksum changed, refuses the boot.
-A file merged above a free number would later sit below a build's last, so
-`tests/unit/test_migration_numeric_order.py` checks the Postgres and router journals for
-gaps.
+A file that later takes a free number sits below the last file of a build that lacks it,
+which refuses the boot, so the numbering test fails on a gap ([Numbering](#numbering)).
 
 Ordinary files run in one transaction, so they build no index on a table that
 already ships: a transactional build blocks writes until it ends. An index on a
