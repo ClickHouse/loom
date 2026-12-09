@@ -339,7 +339,8 @@ The search reads the version history of the addressed namespace and nothing else
 4. **The block** caps the rows of one key and keeps the key's newest row, as a search
    with no time field does ([paging](./search-and-ask.md#paging)). The cap reads the
    candidates the rule kept, before any text is read, so about a world time the newest
-   row is the one valid then. `candidates_total` counts those candidates.
+   row is the one valid then. `candidates_total` counts those candidates, plus the
+   fused candidates the guards did not judge.
 
 Each hit carries, beside the fields of a hit of today's search:
 
