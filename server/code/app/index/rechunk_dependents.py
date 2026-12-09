@@ -220,7 +220,7 @@ async def repair(
     """Advance the contiguous completed prefix after its buffered writes flush."""
     from server.code.app.index.denylist import load_denylist
     from server.code.app.index.dependents import reextract_paths
-    from server.code.app.index.gitrepo import show_file
+    from server.code.app.index.gitrepo import file_at
     from server.code.app.index.ingest import ingest_file
     from server.code.app.index.ingest_resolve import forget_index_reads
     from server.embedding.embedder import get_embedder
@@ -241,10 +241,10 @@ async def repair(
             batch,
             commit_sha=head,
             git_dir=cfg.git_dir,
-            show_file=show_file,
+            show_file=file_at,
             ingest_file=ingest_file,
             embedding_model=get_embedder().model_name,
-            denylist=await load_denylist(cfg, head, show_file),
+            denylist=await load_denylist(cfg, head, file_at),
             stop_after=budget.stop_after if budget is not None else None,
         )
     result.dependents_reingested += repaired.reingested

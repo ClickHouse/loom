@@ -57,7 +57,6 @@ def forget_headers() -> None:
     """Forget every header text this process read, for a process whose headers another
     one wrote (a `loom code backfill --workers` process moving to its next pass)."""
     _header_cache.clear()
-    _sibling_includes.clear()
 
 
 def include_candidates(from_path: str, include: str) -> list[str]:
@@ -190,6 +189,7 @@ async def header_context(
     present = await repo.live_paths_present(org, ns, siblings)
     queue: list[str] = [p for p in siblings if p in present]
     sibling_set = set(queue)
+    sibling_includes: dict[str, tuple[str, ...]] = {}
     includes_done = False
     hd = HeaderDecls()
     read = 0
@@ -206,7 +206,7 @@ async def header_context(
             # live there; the source's own includes name what its bodies use
             more: list[str] = []
             for hp in sorted(sibling_set):
-                more.extend(_sibling_includes.get(_header_key(org, ns, hp), ()))
+                more.extend(sibling_includes.get(hp, ()))
             more.extend(pf.includes)
             for hp in await _present_includes(repo, org, ns, path, more):
                 if hp not in hd.paths and hp not in sibling_set:
@@ -225,9 +225,7 @@ async def header_context(
             stats.error = "; ".join(x for x in (stats.error, "edges: ParseTimeout") if x)
             continue
         if hp in sibling_set:
-            if len(_sibling_includes) >= _HEADER_CACHE_MAX:
-                _sibling_includes.pop(next(iter(_sibling_includes)))
-            _sibling_includes[_header_key(org, ns, hp)] = tuple(_INCLUDE_RE.findall(text))
+            sibling_includes[hp] = tuple(_INCLUDE_RE.findall(text))
         if not _needs_header(pf, hd):
             break
     stats.header_paths = tuple(hd.paths)
@@ -245,8 +243,3 @@ def _add_header(hd: HeaderDecls, path: str, text: str) -> tuple[float, ParseTime
     except ParseTimeout as failure:
         return settings.code_parse_timeout_s, failure
     return 2 * (time.thread_time() - start), None
-
-
-# the sibling header's own `#include` list, kept beside its text: the field
-# types of `Foo.h`'s class are in the headers `Foo.h` includes
-_sibling_includes: dict[tuple[str, ...], tuple[str, ...]] = {}

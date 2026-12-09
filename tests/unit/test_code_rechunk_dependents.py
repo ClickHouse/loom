@@ -285,6 +285,46 @@ def partial_walk(walk, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("round_files", [0, 2])
+@pytest.mark.parametrize("failure", ["no-reply", "exception"])
+async def test_a_failed_primary_read_does_not_advance_the_dependency_frontier(
+    partial_walk, monkeypatch, tmp_path, round_files, failure
+):
+    from server.code.app.index import gitrepo
+    from tests.unit.test_code_ingest_git_text import _mirror
+
+    walk = partial_walk
+    git_dir, head = _mirror(tmp_path, {p: b"x" for p in walk.repo.paths})
+    cfg = _cfg()
+    cfg.git_dir = git_dir
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    failed = False
+
+    async def read(git_dir, sha, path, **kwargs):
+        nonlocal failed
+        if path == "a.cpp" and not failed:
+            failed = True
+            if failure == "exception":
+                raise gitrepo.GitError("temporary primary read failure")
+            return None
+        return b"x"
+
+    monkeypatch.setattr(gitrepo, "show_file", read)
+    first = CodeIngestResult()
+    await ingest_pass._maybe_rechunk(walk.repo, cfg, head, first)
+    assert failed and first.errors
+    detail = repair.read(walk.repo.state)
+    assert detail["through"] == "" and not detail.get("completed")
+    assert "a.cpp" not in walk.durable
+
+    recovered = CodeIngestResult()
+    await ingest_pass._maybe_rechunk(walk.repo, cfg, head, recovered)
+    assert not recovered.errors
+    assert walk.durable == walk.repo.paths
+    assert repair.read(walk.repo.state)["completed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("round_files", [0, 2])
 @pytest.mark.parametrize("path_count", [2, 3])
 async def test_partial_dependency_pages_resume_their_durable_prefix(
     partial_walk, monkeypatch, round_files, path_count
@@ -774,22 +814,33 @@ async def test_required_header_outcomes_survive_successive_dependency_passes(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("round_files", [0, 2])
+@pytest.mark.parametrize("verdict", ["absent", "over-cap"])
 async def test_partial_dependency_page_advances_over_a_skipped_prefix(
-    partial_walk, monkeypatch, round_files
+    partial_walk, monkeypatch, tmp_path, round_files, verdict
 ):
-    from unittest.mock import AsyncMock
+    from server.code.app.index import gitrepo
+    from tests.unit.test_code_ingest_git_text import _mirror
 
     walk = partial_walk
+    git_dir, head = _mirror(tmp_path, {"b.cpp": b"x", "c.py": b"x"})
+    cfg = _cfg()
+    cfg.git_dir = git_dir
+    monkeypatch.setattr("tests.unit.test_code_rechunk_dependents._cfg", lambda: cfg)
     monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
-    monkeypatch.setattr(
-        "server.code.app.index.gitrepo.show_file",
-        AsyncMock(side_effect=lambda _git, _head, path, **_kw: None if path == "a.cpp" else b"x"),
-    )
-    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+
+    async def read(_git, _head, path, **kwargs):
+        if path != "a.cpp":
+            return b"x"
+        if verdict == "over-cap":
+            raise gitrepo.BlobTooLarge(path, 100, "b" * 40, 10, b"")
+        return None
+
+    monkeypatch.setattr(gitrepo, "show_file", read)
+    await walk.step(head=head, budget=SimpleNamespace(stop_after=walk.now + 0.5))
     assert walk.started == walk.durable == ["b.cpp"]
     assert repair.read(walk.repo.state)["through"] == "b.cpp"
     assert not repair.read(walk.repo.state).get("completed")
-    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    await walk.step(head=head, budget=SimpleNamespace(stop_after=walk.now + 0.5))
     assert walk.started == walk.durable == ["b.cpp", "c.py"]
     assert repair.read(walk.repo.state)["completed"]
 

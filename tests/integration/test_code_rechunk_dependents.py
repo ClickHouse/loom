@@ -26,6 +26,74 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.mark.parametrize("round_files", [0, 2])
+@pytest.mark.parametrize("failure", ["no-reply", "exception"])
+async def test_a_primary_read_failure_retries_before_publishing_completion(
+    env, monkeypatch, round_files, failure
+):
+    from server.code.app.index import gitrepo, ingest_pass, rechunk_dependents
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.domain.extract import extractor_stamp
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    caller, definer = "src/a/caller.cpp", "src/z/lib.cpp"
+    head = _commit(
+        work,
+        {
+            caller: b"namespace DB { int run() { return helper(); } }\n",
+            definer: _LIB_HELPER,
+        },
+    )
+    await _index(repo, cfg, embedder, head, [caller, definer])
+    helper = await _helper_id(repo, cfg)
+    assert await _declined(repo, cfg, caller)
+    assert not await _edges_to(repo, cfg, caller, helper)
+    await repo.set_state(
+        cfg.org,
+        cfg.namespace,
+        "extractor_stamp",
+        extractor_stamp.extractor_stamp(),
+        detail=json.dumps({"completed": True, "stages": ["symbol"]}),
+    )
+    for stage, stamp in extractor_stamp.stage_stamps().items():
+        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
+    original = gitrepo.show_file
+    failed = False
+
+    async def read(git_dir, sha, path, **kwargs):
+        nonlocal failed
+        if path == caller and not failed:
+            failed = True
+            if failure == "exception":
+                raise gitrepo.GitError("temporary primary read failure")
+            return None
+        return await original(git_dir, sha, path, **kwargs)
+
+    monkeypatch.setattr(gitrepo, "show_file", read)
+    first = CodeIngestResult()
+    with git_text_source(cfg.git_dir, head):
+        await ingest_pass._maybe_rechunk(repo, cfg, head, first)
+    detail = rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace))
+    assert failed and first.errors
+    assert detail["through"] == "" and not detail.get("completed")
+    assert await _declined(repo, cfg, caller)
+    assert not await _edges_to(repo, cfg, caller, helper)
+    for _ in range(2):
+        result = CodeIngestResult()
+        with git_text_source(cfg.git_dir, head):
+            await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+        assert not result.errors
+    detail = rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace))
+    assert detail["completed"]
+    assert len(await _edges_to(repo, cfg, caller, helper)) == 1
+    assert not await _declined(repo, cfg, caller)
+
+
+@pytest.mark.parametrize("round_files", [0, 2])
 @pytest.mark.parametrize("transient_failure", [False, True], ids=["indexed-edit", "read-retry"])
 async def test_suffix_reexport_edit_rebinds_an_already_repaired_importer(
     env, monkeypatch, round_files, transient_failure
