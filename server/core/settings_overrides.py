@@ -14,7 +14,7 @@ row once and ignores it.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from pydantic import ValidationError as PydanticValidationError
@@ -53,7 +53,15 @@ class SettingMovedError(LoomServerError):
 
 
 def check(name: str, value: Any) -> Any:
-    """`value` validated for LIVE field `name`; ValidationError otherwise."""
+    """`value` validated for LIVE field `name`, and with the settings in force under the
+    rules that join it to others, as at startup (a local assistant needs a model, Vertex
+    its route, a required inference gateway every host); ValidationError otherwise."""
+    checked = _field(name, value)
+    return _whole({name: checked}, name, value)[name]
+
+
+def _field(name: str, value: Any) -> Any:
+    """`value` validated for LIVE field `name` alone."""
     field = Settings.model_fields.get(name)
     if field is None:
         raise ValidationError(f"no setting is named {name!r}")
@@ -65,6 +73,16 @@ def check(name: str, value: Any) -> Any:
         return coerce(Settings, name, value)
     except PydanticValidationError as e:
         raise ValidationError(f"{name}: {e.errors()[0]['msg']}, not {value!r}") from e
+
+
+def _whole(values: Mapping[str, Any], name: str, value: Any) -> dict[str, Any]:
+    """`values` laid over the settings in force and validated as a whole, as the values
+    the validators settle on; a refusal names `name` and its `value`."""
+    try:
+        whole = Settings.model_validate({**settings.model_dump(), **values})
+    except PydanticValidationError as e:
+        raise ValidationError(f"{name}: {e.errors()[0]['msg']}, not {value!r}") from e
+    return {n: getattr(whole, n) for n in values}
 
 
 async def refresh(*, ch: _CHClient | None = None) -> ro.Snapshot:
@@ -85,7 +103,8 @@ async def change(
     """Store (or, with `clear`, remove) the override of `name` and apply it here.
     Returns the `row()` before and after, None for a field this build does not
     have. Stored first: a failed write changes no process. Clearing takes any name
-    with a stored override, a field since removed included, and refuses one with none.
+    with a stored override, a field since removed included, and refuses one with none
+    or one whose started-with value does not hold with the settings in force.
     `expected`: refuse unless that is the value in force after a fresh read of the
     table, so a change made since through another replica or the CLI is not
     overwritten unseen; two changes in the same instant can still both pass (the
@@ -107,6 +126,9 @@ async def change(
     if clear:
         if (name,) not in snapshot.get(KIND, {}):
             raise ValidationError(f"{name} has no override to reset")
+        if name in _applied:
+            # The started-with value it goes back to holds with the others, as a set must.
+            _whole({name: _started_with[name]}, name, _started_with[name])
         await ro.clear(KIND, (name,), ch=ch)
         _restore(name)
     else:
@@ -128,20 +150,58 @@ def adopted() -> bool:
 def adopt(snapshot: ro.Snapshot) -> None:
     """Take the deployment's setting overrides (a `runtime_overrides.load()` snapshot)."""
     global _adopted
-    wanted: dict[str, Any] = {}
-    for key, raw in snapshot.get(KIND, {}).items():
-        name = key[0] if len(key) == 1 else repr(key)
+    stored = {
+        (key[0] if len(key) == 1 else repr(key)): raw for key, raw in snapshot.get(KIND, {}).items()
+    }
+    fields: dict[str, Any] = {}
+    for name, raw in stored.items():
         try:
-            wanted[name] = check(name, raw)
+            fields[name] = _field(name, raw)
         except ValidationError as e:
-            if (name, repr(raw)) not in _warned:
-                _warned.add((name, repr(raw)))
-                log.warning("setting override %s ignored: %s", name, e.message)
+            _ignored(name, raw, e)
+    # An override no longer stored is judged as its started-with value, not as applied.
+    base = {n: _started_with[n] for n in _applied if n not in fields}
+    wanted = _together(base, fields, stored)
     for name, value in wanted.items():
         _apply(name, value)
     for name in _applied.keys() - wanted.keys():
         _restore(name)
     _adopted = True
+
+
+def _together(
+    base: Mapping[str, Any], fields: Mapping[str, Any], stored: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The overrides `fields` that hold together over `base`, as the validators settle
+    them. When the whole set refuses, each is taken once it holds beside those taken
+    already (a provider stored before the model it needs is taken after it); one that
+    never holds is logged and left out."""
+    try:
+        whole = _whole({**base, **fields}, "", None)
+        return {n: whole[n] for n in fields}
+    except ValidationError:
+        pass
+    taken: dict[str, Any] = {}
+    pending = dict(fields)
+    while pending:
+        refused: dict[str, ValidationError] = {}
+        for name, value in pending.items():
+            try:
+                taken |= _whole({**base, **taken, name: value}, name, stored[name])
+            except ValidationError as e:
+                refused[name] = e
+        if len(refused) == len(pending):
+            for name, error in refused.items():
+                _ignored(name, stored[name], error)
+            break
+        pending = {n: fields[n] for n in refused}
+    return {n: v for n, v in taken.items() if n in fields}
+
+
+def _ignored(name: str, raw: Any, e: ValidationError) -> None:
+    if (name, repr(raw)) not in _warned:
+        _warned.add((name, repr(raw)))
+        log.warning("setting override %s ignored: %s", name, e.message)
 
 
 def _apply(name: str, value: Any) -> None:

@@ -9,7 +9,10 @@ Changing configuration does not verify a provider or authorize a deployment.
 
 Set `LOOM_ASSISTANT_ENABLED=true`. Select `LOOM_ASSISTANT_PROVIDER` and
 `LOOM_ASSISTANT_MODEL` explicitly. Paid answers require both settings. The `fake`
-provider defaults to `fake-echo-1` for offline verification.
+provider defaults to `fake-echo-1` for offline verification. Both, and
+`LOOM_LOCAL_LLM_BASE_URL`, are [live settings](runtime-settings.md): `loom settings set` or
+**Admin → Settings** changes them for every process while Loom runs, under the same checks
+as at start, so the `local` provider needs its model set first.
 
 | Provider    | Credentials and route                                                                                                          |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------ |

@@ -133,6 +133,46 @@ def test_adopt_skips_a_row_this_build_cannot_use(caplog: pytest.LogCaptureFixtur
     assert len([r for r in caplog.records if "ignored" in r.message]) == 3  # said once
 
 
+@pytest.fixture
+def no_assistant(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("assistant_provider", "assistant_model", "local_llm_base_url"):
+        monkeypatch.setattr(settings, name, settings.__class__.model_fields[name].default)
+
+
+async def test_the_assistant_changes_live_under_its_startup_rules(
+    stored: dict, no_assistant: None
+) -> None:
+    with pytest.raises(ValidationError, match="needs LOOM_ASSISTANT_MODEL"):
+        await so.change("assistant_provider", "local")
+    assert stored == {} and settings.assistant_provider == ""
+    await so.change("assistant_model", "qwen3:4b")
+    await so.change("assistant_provider", "local")
+    await so.change("local_llm_base_url", "http://127.0.0.1:8080/v1")
+    assert (settings.assistant_provider, settings.assistant_model) == ("local", "qwen3:4b")
+    assert settings.local_llm_base_url == "http://127.0.0.1:8080/v1"
+    with pytest.raises(ValidationError, match="needs LOOM_ASSISTANT_MODEL"):
+        await so.change("assistant_model", "")
+    # A reset puts back the started-with value, which is judged the same way.
+    with pytest.raises(ValidationError, match="needs LOOM_ASSISTANT_MODEL"):
+        await so.change("assistant_model", clear=True)
+    assert ("assistant_model",) in stored and settings.assistant_model == "qwen3:4b"
+    await so.change("assistant_provider", clear=True)
+    await so.change("assistant_model", clear=True)
+    assert stored.keys() == {("local_llm_base_url",)} and settings.assistant_model == ""
+
+
+def test_adopt_judges_the_assistant_with_the_overrides_stored_beside_it(
+    no_assistant: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A restart reads the provider before the model it needs: both are taken."""
+    so.adopt({so.KIND: {("assistant_provider",): "local", ("assistant_model",): "qwen3:4b"}})
+    assert (settings.assistant_provider, settings.assistant_model) == ("local", "qwen3:4b")
+    assert not [r for r in caplog.records if "ignored" in r.message]
+    so.adopt({so.KIND: {("assistant_provider",): "local"}})  # the model's row cleared
+    assert settings.assistant_provider == "" and settings.assistant_model == ""
+    assert [r for r in caplog.records if "assistant_provider ignored" in r.message]
+
+
 def test_rows_say_where_each_value_came_from(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:

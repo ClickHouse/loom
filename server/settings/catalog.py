@@ -4449,16 +4449,16 @@ class ModelSettings(BaseModel):
     # provider's default model (gpt-6-luna / claude-sonnet-5-5 / qwen2.5:3b / fake-echo-1).
     llm_model: str = ""
     # The assistant's model, required for real providers. The fake route defaults to fake-echo-1.
-    assistant_model: str = ""
+    assistant_model: Annotated[str, LIVE] = ""
     # Price-table model used for assistant route aliases (for example a Bedrock
     # inference profile). Empty uses assistant_model, or for the `local` provider on a
     # server off the inference gateway the $0 `local` price. The operator verifies its rate.
     assistant_price_model: str = ""
     # Native streaming provider. Vertex uses Google Application Default Credentials.
     # Empty disables native model admission.
-    assistant_provider: Literal["", "anthropic", "openai", "bedrock", "vertex", "local", "fake"] = (
-        ""
-    )
+    assistant_provider: Annotated[
+        Literal["", "anthropic", "openai", "bedrock", "vertex", "local", "fake"], LIVE
+    ] = ""
     # Model to answer with when a client's provider is still unavailable after
     # its retries (429 / 5xx / transport / timeout) or rejected the request
     # (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are
@@ -5176,7 +5176,7 @@ class ProviderSettings(ModelSettings):
     vertex_location: str = ""
     # LOOM_LLM_PROVIDER=local's chat-completions root, called with no key (Ollama's
     # <host>:11434/v1, llama.cpp's server <host>:8080/v1).
-    local_llm_base_url: str = "http://localhost:11434/v1"
+    local_llm_base_url: Annotated[str, LIVE] = "http://localhost:11434/v1"
     # Model calls with no provider key: exchange an identity token (RFC 8693)
     # at this token endpoint of the gateway, and send the answer as the bearer
     # (server/llm/gateway.py). The gateway must trust the token's issuer. "" =

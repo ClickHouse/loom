@@ -1,4 +1,6 @@
 [
+ "assistant_model",
+ "assistant_provider",
  "audit_verify_max_rows_per_pass",
  "auth_machine_discovery_ttl_s",
  "auth_oidc_discovery_ttl_s",
@@ -143,6 +145,7 @@
  "llm_max_tokens_overrides",
  "llm_retry_attempts",
  "llm_retry_max_wait_s",
+ "local_llm_base_url",
  "mcp_loom_search_tracker_timeout_s",
  "memory_ask_aggregational_window",
  "memory_ask_bridge_completion_max",

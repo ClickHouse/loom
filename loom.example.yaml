@@ -273,7 +273,7 @@ settings:
   # llm_model: ""
 
   # The assistant's model, required for real providers. The fake route defaults to
-  # fake-echo-1. [restart]
+  # fake-echo-1. [live]
   # assistant_model: ""
 
   # Price-table model used for assistant route aliases (for example a Bedrock inference
@@ -283,7 +283,7 @@ settings:
   # assistant_price_model: ""
 
   # Native streaming provider. Vertex uses Google Application Default Credentials. Empty
-  # disables native model admission. [restart]
+  # disables native model admission. [live]
   # assistant_provider: ""
 
   # Model to answer with when a client's provider is still unavailable after its retries
@@ -449,7 +449,7 @@ settings:
   # vertex_location: ""
 
   # LOOM_LLM_PROVIDER=local's chat-completions root, called with no key (Ollama's
-  # <host>:11434/v1, llama.cpp's server <host>:8080/v1). [restart]
+  # <host>:11434/v1, llama.cpp's server <host>:8080/v1). [live]
   # local_llm_base_url: "http://localhost:11434/v1"
 
   # Model calls with no provider key: exchange an identity token (RFC 8693) at this
