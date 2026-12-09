@@ -139,6 +139,8 @@ export const PAGE_OP_MIN_ROLE = {
   "curator.status": "admin",
   "memory.set": "writer",
   "memory.update_by_id": "writer",
+  // The memory drawer's History: Correct a past period.
+  "memory.amend": "writer",
   "memory.delete": "writer",
   // The Memories list's Delete tombstones the listed revision of the row's own writer.
   "memory.delete_version": "writer",
