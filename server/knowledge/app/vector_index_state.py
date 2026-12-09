@@ -21,6 +21,9 @@ deployment's, so one read of it serves every org. Fail closed here too: a search
 cannot read them reads no index.
 
 `request_reset` and `request_reset_every_index` are the writers of the `reset` slot.
+
+With `knowledge_vector_index_max_namespaces_per_org` at 0 the index is turned off for
+the deployment: every org reads as having no indexed namespace (`disabled`).
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient
 from server.knowledge.domain import vector_index
 from server.knowledge.store import vector_index as vector_index_repo
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -91,6 +95,14 @@ def reset_cache() -> None:
     _verified.clear()
 
 
+def forget(org: str) -> None:
+    """Drop what this process holds of the org's state: the process that changed a
+    namespace's method reads the change at its next write and search, every other one
+    within the cache period."""
+    _cache.pop(org, None)
+    _verified.pop(org, None)
+
+
 async def _state(org: str, *, fresh: bool = False) -> _State | None:
     """The org's state, from the cache unless `fresh`; None when it cannot be read."""
     now = time.monotonic()
@@ -127,8 +139,19 @@ async def state_rows(org: str, *, fresh: bool = False) -> list[dict[str, Any]] |
     return None if state is None else state.rows
 
 
+def disabled() -> bool:
+    """Whether the index is turned off for the deployment
+    (`knowledge_vector_index_max_namespaces_per_org` is 0). No writer then writes an
+    index row and no search reads an index, whatever a `method` row says, and the
+    index build drops every partition."""
+    return settings.knowledge_vector_index_max_namespaces_per_org == 0
+
+
 async def indexed_namespaces(org: str) -> frozenset[str]:
-    """The namespaces of `org` whose method is `hnsw`; none when the state is unreadable."""
+    """The namespaces of `org` whose method is `hnsw`; none when the state is
+    unreadable or the index is turned off for the deployment."""
+    if disabled():
+        return frozenset()
     state = await _state(org)
     return frozenset() if state is None else state.indexed
 
@@ -136,7 +159,10 @@ async def indexed_namespaces(org: str) -> frozenset[str]:
 async def index_width(org: str) -> int:
     """The vector width an index row of `org` must have: the width the table's index
     is declared for. 0, which no vector has, when the state is unreadable, the table
-    holds no index or no namespace of the org has one."""
+    holds no index, no namespace of the org has one or the index is turned off for the
+    deployment."""
+    if disabled():
+        return 0
     state = await _state(org)
     return 0 if state is None else state.width
 

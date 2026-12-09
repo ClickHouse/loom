@@ -44,6 +44,7 @@ from server.knowledge.api import ops_source_push as knowledge_source_push
 from server.knowledge.api import ops_source_worker as knowledge_source_worker
 from server.knowledge.api import ops_sources as knowledge_sources
 from server.knowledge.api import ops_suites as knowledge_suites
+from server.knowledge.api import ops_vector_search as knowledge_vector_search
 from server.knowledge.api import ops_worker_setup as knowledge_worker_setup
 from server.memory.api import ops_blacklist as blacklist
 from server.memory.api import ops_brief as memory_brief
@@ -138,6 +139,7 @@ _OPERATION_MODULES = (
     skills,
     stewardship,
     knowledge_suites,
+    knowledge_vector_search,
 )
 
 

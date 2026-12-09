@@ -246,7 +246,9 @@ class PreconditionFailedError(LoomServerError):
     "stage_differs"` when the stage's name is stored with other content: record the
     stage under another name. `namespace.join` answers it with `reason: "no_admin"` for
     a request on a restricted namespace with no admin, which nobody could approve: ask
-    again once the namespace has an admin."""
+    again once the namespace has an admin. `knowledge.vector_search_set` answers it with
+    `reason: "not_eligible"` when `hnsw` may not be set for the namespace: the message
+    is the sentence `knowledge.vector_search_status` answers as `refusal`."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409

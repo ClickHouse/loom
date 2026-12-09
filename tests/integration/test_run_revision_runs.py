@@ -402,7 +402,6 @@ async def test_an_erased_readers_receipts_leave_the_answer(
         namespace=team.ns,
         agent="platform-admin",
         base_url=control_plane_url,
-        timeout_s=60.0,
         api_key=token,
     ) as admin:
         result = await admin.erasure.request_user_id(erased, requester="ops@example.com")

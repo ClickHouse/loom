@@ -737,9 +737,10 @@ settings:
   # [restart]
   # oidc_client_id: ""
 
-  # Origin used for server-side sign-in calls to the issuer, preserving its Host header.
-  # Empty uses the issuer directly; browser redirects and bot-trust key fetches are
-  # unchanged. [restart]
+  # Origin used for server-side sign-in calls to the issuer, sending the issuer's Host
+  # and its scheme and host (with its port, when the issuer URL has one) as
+  # X-Forwarded-Proto and X-Forwarded-Host. Empty uses the issuer directly; browser
+  # redirects and bot-trust key fetches are unchanged. [restart]
   # oidc_backchannel_base_url: ""
 
   # JIT provisioning: a first OIDC sign-in with no account creates a personal namespace
@@ -2978,6 +2979,16 @@ settings:
   # Seconds a knowledge.search waits on its reranker before it keeps the fused order.
   # [live]
   # knowledge_search_rerank_timeout_s: 8.0
+
+  # Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the
+  # HNSW index off for the deployment: no search uses an index and the index worker
+  # drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a
+  # rollback to a build without the index. [live]
+  # knowledge_vector_index_max_namespaces_per_org: 4
+
+  # Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`:
+  # below it brute force is as fast. [live]
+  # knowledge_vector_index_min_chunks: 200000
 
   # --- knowledge gaps ---
 

@@ -287,12 +287,12 @@ values are tried in this order:
     parse), whose symbol rows are an older commit's or none;
   - `symbols:not_read:<n>` for touched definitions past the first 30;
   - `overlay:<reason>` for an open PR whose overlay was off (`no_repo_entry`,
-    `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and `overlay:partial`
-    for one that did not read every changed file (its parse time was spent, or a parse could
-    not run here), whose parse of a file raised or ran past its limits, that left unparsed a
-    changed source file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` whose added lines the brief
-    would place, or that parsed another head than the one the brief's diff is read at (a
-    push between the two reads, `head moved` in `overlay_note`);
+    `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `no_git_history`, `error`) and
+    `overlay:partial` for one that did not read every changed file (its parse time was
+    spent, or a parse could not run here), whose parse of a file raised or ran past its
+    limits, that left unparsed a changed source file over `LOOM_CODE_INGEST_MAX_FILE_BYTES`
+    whose added lines the brief would place, or that parsed another head than the one the
+    brief's diff is read at (a push between the two reads, `head moved` in `overlay_note`);
   - `brief:v<n>` for a brief stored at an older payload version, built by rules that
     have changed since, when the read cannot rebuild it (see below).
 - `no_source_change`: every changed path is a test, a document, configuration, a file
@@ -430,6 +430,13 @@ changes no line) has no line to place, nor does a post-image sent with no diff. 
 hunks and no `index` line, as in a diff not made by git, is drifted, as is a file two
 sections of the diff change (a series of patches). A function the PR changes in a test file
 is not listed: it is no coverage obligation.
+
+A host without the repository's mirror starts no git for a brief it builds from the ledger
+or from a posted post-image, and no clone. `degraded` names each read it did not make with
+the reason (`git_mirror: diff_unread`, `git_mirror: drift_unread`), the symbols section
+names it as a cause (`git_diff:no_git_mirror`, `git_ls_tree:no_git_mirror` for a posted
+diff; `no_git_history` on a host with `LOOM_GIT_HISTORY=none`), and the brief is served
+unstored.
 
 A source file is one a lane parser reads for its symbols, by the language its file row
 records; the ingest reads that language off the text, so a Kubernetes manifest, a Helm
