@@ -416,6 +416,81 @@ async def test_since_ignores_touch_and_reemit_on_a_hit(client, me, ch_client) ->
     assert _keys(out) == ["k"] and out["results"][0]["since"] == "current"
 
 
+async def test_a_key_many_sessions_wrote_leaves_room_for_another_key(client, me, ch_client) -> None:
+    """Six sessions wrote one key, each later one with fewer of the query's words, and
+    another key holds one of them, so it ranks last of seven. A search for four rows at
+    a past record time serves three of the first key, its newest among them in the
+    third's place, and the other key. Fails when the rows of one key are not capped:
+    the first key then holds all four places."""
+    now = _now()
+    words = ["Osaka", "office", "harbour", "gate", "badge", "locker", "printer"]
+    for n in range(1, 7):
+        _put(
+            ch_client,
+            me,
+            "site",
+            "site note " + " ".join(words[: 8 - n]),
+            now - _h(3),
+            session_id=f"s{n}",
+            memory_id=str(uuid.uuid4()),
+            valid_at=now - timedelta(days=10 - n),
+        )
+    _put(ch_client, me, "kitchen", "the kitchen has a printer", now - _h(3))
+    out = await _search(client, me, " ".join(words), known_as_of=now - _h(2), top_k=4, explain=True)
+    assert [(h["memory_key"], h["session_id"]) for h in out["results"]] == [
+        ("site", "s1"),
+        ("site", "s2"),
+        ("site", "s6"),
+        ("kitchen", "-"),
+    ]
+    scores = [h["rank_score"] for h in out["results"]]
+    assert scores == sorted(scores, reverse=True), out["results"]
+    newest = out["results"][2]
+    assert newest["score_components"]["newest_of_key"] == 1.0, newest
+    assert newest["score_components"]["rank_score"] == newest["rank_score"], newest
+    assert newest["score_components"]["newest_of_key_lift"] > 0, newest
+    assert all("newest_of_key" not in h["score_components"] for h in out["results"][:2])
+    assert out["candidates_total"] == 7 and out["coverage"]["complete"] is True, out
+
+
+async def test_a_key_that_fills_the_judged_candidates_is_served_short_and_cut(
+    client, me, ch_client
+) -> None:
+    """A search for five rows at a record time judges its 25 best-ranked candidates.
+    While 23 sessions of one key outrank three other keys, two of those are judged and
+    the block is full: three rows of the key and two other keys. With 25 sessions every
+    judged candidate is of the one key: the block holds its three rows, and the
+    coverage lists `cut`, because candidates stayed unjudged."""
+    now = _now()
+
+    def site(n: int) -> None:
+        _put(
+            ch_client,
+            me,
+            "site",
+            f"the Osaka harbour office, desk {n}",
+            now - _h(3),
+            session_id=f"s{n:02d}",
+            memory_id=str(uuid.uuid4()),
+            valid_at=now - timedelta(days=40 - n),
+        )
+
+    for n in range(1, 24):
+        site(n)
+    for word in ("Osaka", "harbour", "office"):
+        _put(ch_client, me, f"other-{word.lower()}", f"a note that names {word}", now - _h(3))
+    asked = {"known_as_of": now - _h(2), "top_k": 5}
+    full = await _search(client, me, "Osaka harbour office", **asked)
+    assert [k == "site" for k in _keys(full)] == [True, True, True, False, False], full["results"]
+    assert full["candidates_total"] == 26 and full["coverage"]["complete"] is True, full
+    site(24)
+    site(25)
+    short = await _search(client, me, "Osaka harbour office", **asked)
+    assert _keys(short) == ["site", "site", "site"], short["results"]
+    assert short["candidates_total"] == 28, short
+    assert "cut" in {g["reason"] for g in short["coverage"]["gaps"]}, short["coverage"]
+
+
 # ---------------------------------------------------------------- one namespace, one ranking
 
 
