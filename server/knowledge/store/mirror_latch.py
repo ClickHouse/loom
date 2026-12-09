@@ -496,8 +496,7 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
             outcome = "set"
     except LatchUnavailable as refusal:
         outcome = _outcome(refusal)
-    # Closed, not kept: a group that holds an answer is never joined, and a proof refused
-    # before its slot never began.
+    # A group that holds an answer is never joined.
     _close(ch, proof, group)
     members = group.members
     _settle(ch, proof, group, outcome)

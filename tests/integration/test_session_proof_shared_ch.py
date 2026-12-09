@@ -482,6 +482,8 @@ async def _hundred_a_second(client: CHClient, relay: _Relay) -> dict[str, Any]:
         answer: sum(call.answer == answer for call in calls)
         for answer in {call.answer for call in calls}
     }
+    # A call whose kept wait timed out is answered by a newer proof it is no member of.
+    assert kept.count("timeout") == 0, "a proof ran past the kept wait"
     # Every call was answered once: by a proof it waited for, or by the kept proof.
     answered = sum(members for outcome, members, _ in proofs if outcome == "absent")
     assert answered + kept.count("absent") == len(calls), (answered, kept.count("absent"))

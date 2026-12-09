@@ -102,8 +102,10 @@ def native(monkeypatch, request):
         assert (org, subject) == ("org", "canonical@example.test")
         return state.sources
 
-    async def ensure():
+    async def ensure(*, ch=None, kept=False):
         private("latch")
+        # The request gate takes a kept answer, never a write of its own.
+        assert ch is None and kept
 
     class Authority:
         def __init__(self, selected):
