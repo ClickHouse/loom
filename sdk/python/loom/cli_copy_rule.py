@@ -12,11 +12,19 @@ rule's revision, how many source memories the rule selects and what a run would 
 with them, then one line per memory with its status, the reason and its key. Nothing is
 written, and no memory's text is printed.
 
-With `--apply` it runs the rule: each new match is written as a proposal under your
-name, for another administrator of the namespace to accept or reject. A run names the
-revision it previewed with `--revision`, and is refused when the rule changed since. The
-caller is the rule's owner and the rule is enabled. A rule holds at most 25 undecided
-proposals: a run writes up to that bound and reports the rest as `deferred`.
+With `--apply` it runs the rule: each new match is written as a proposal under the
+owner's name, for another administrator of the namespace to accept or reject. A rule
+holds at most 25 undecided proposals: a run writes up to that bound and reports the
+rest as `deferred`. Two callers run a rule, and the server refuses any other:
+
+- The rule's owner, signed in, for an enabled rule. The run names the revision it
+  previewed with `--revision`, and is refused when the rule changed since.
+- A service account that writes the namespace, for a rule whose owner consented to a
+  schedule that is live and due. It runs without `--revision`; one it passes is checked.
+  The run is made on the owner's authority and recorded: the command prints `outcome:`
+  with what it was recorded as, and exits 1 for `refused` and `failed`. An account
+  that does not read the rule's source is printed the proposals written and no count
+  over the source.
 
 `schedule` stores your consent that the rule may run unattended every `--every` hours
 or days (`1h` to `720h`, `1d` to `30d`) at the revision you previewed, named with
@@ -77,7 +85,9 @@ def add_parser(sub: Any) -> None:
     )
     run.add_argument("rule_id", help="the rule to run")
     run.add_argument(
-        "--revision", type=int, help="the revision a preview printed; required with --apply"
+        "--revision",
+        type=int,
+        help="the revision a preview printed; the owner's run with --apply needs it",
     )
     add_apply_flags(run, sends="propose each new match")
     _add_target(run, namespace="the namespace that keeps the rule")
@@ -134,19 +144,35 @@ def _line(text: object) -> str:
 
 
 def render(answer: Mapping[str, Any]) -> str:
-    """The answer as lines: the rule and its revision, the counts, then each row."""
+    """The answer as lines: the rule and its revision, the counts, the outcome a
+    service account's run was recorded as, then each row. Where the server withheld
+    the counts over the source, the lines say so and print none of them: a withheld
+    count is never a zero."""
     wrote = answer.get("dry_run") is False
-    out = [
+    head = (
         f"copy rule {_line(answer.get('rule_id'))} revision {_line(answer.get('revision'))}, "
-        f"from {_line(answer.get('from_namespace'))}: "
-        f"{'run' if wrote else 'preview'}, {answer.get('matched', 0)} matched"
-        + (
-            "; more than 1000 matched, the first 1000 were evaluated"
-            * bool(answer.get("truncated"))
-        ),
-        ", ".join(f"{name} {answer.get(name, 0)}" for name in _COUNTS)
-        + f"; {answer.get('pending', 0)} undecided before this call",
-    ]
+        f"from {_line(answer.get('from_namespace'))}: {'run' if wrote else 'preview'}, "
+    )
+    pending = f"; {answer.get('pending', 0)} undecided before this call"
+    if answer.get("source_counts") == "withheld":
+        out = [
+            head + "source counts withheld",
+            f"applied {answer.get('applied', 0)}, failed {answer.get('failed', 0)}" + pending,
+        ]
+    else:
+        out = [
+            head
+            + f"{answer.get('matched', 0)} matched"
+            + (
+                "; more than 1000 matched, the first 1000 were evaluated"
+                * bool(answer.get("truncated"))
+            ),
+            ", ".join(f"{name} {answer.get(name, 0)}" for name in _COUNTS) + pending,
+        ]
+    outcome = answer.get("outcome")
+    if outcome:
+        why = f" ({_line(answer['reason'])})" if answer.get("reason") else ""
+        out.append(f"outcome: {_line(outcome)}{why}")
     reasons = answer.get("reasons")
     if isinstance(reasons, Mapping) and reasons:
         out.append("reasons: " + ", ".join(f"{_line(k)} {_line(v)}" for k, v in reasons.items()))
@@ -158,16 +184,16 @@ def render(answer: Mapping[str, Any]) -> str:
 
 
 def _run(args: argparse.Namespace, base_url: str | None) -> str:
-    """What `loom copy-rule run` prints. A run without `--revision` sends nothing."""
-    if not args.dry_run and args.revision is None:
-        raise ValueError(
-            "--apply needs --revision: preview the rule first and pass the revision it prints"
-        )
+    """What `loom copy-rule run` prints. The server decides who may run without a
+    revision. A run recorded `refused` or `failed` raises with the answer, so the
+    command fails as a scheduler reads it."""
     body: dict[str, Any] = {"rule_id": args.rule_id, "dry_run": args.dry_run}
-    if not args.dry_run:
+    if not args.dry_run and args.revision is not None:
         body["revision"] = args.revision
     answer = asyncio.run(_calls(args, base_url, lambda call: call("memory.copy_rule.run", body)))
     if not args.dry_run:
+        if answer.get("outcome") in ("refused", "failed"):
+            raise ValueError(render(answer))
         return render(answer)
     revision = _line(answer.get("revision"))
     return f"{render(answer)}\n{APPLY_HINT}, with --revision {revision}"
