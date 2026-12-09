@@ -110,13 +110,55 @@ def test_invalid_json_degrades_to_scalar(monkeypatch: pytest.MonkeyPatch) -> Non
     assert len(repos) == 1 and repos[0].namespace == "code-clickhouse"
 
 
-@pytest.mark.parametrize("raw", ["[]", '{"namespace": "code-loom"}', '"code-loom"'])
-def test_json_that_is_not_a_non_empty_array_degrades_to_scalar(
+@pytest.mark.parametrize("raw", ['{"namespace": "code-loom"}', '"code-loom"'])
+def test_json_that_is_not_an_array_degrades_to_scalar(
     monkeypatch: pytest.MonkeyPatch, raw: str
 ) -> None:
     monkeypatch.setattr(settings, "code_repos_json", raw)
     repos = configured_repos()
     assert len(repos) == 1 and repos[0].namespace == "code-clickhouse"
+
+
+@pytest.mark.parametrize("raw", ["[]", " [ ] "])
+def test_an_empty_array_configures_no_entries_and_is_no_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raw: str
+) -> None:
+    """`LOOM_CODE_REPOS_JSON=[]` names no operator entry (the repositories all come
+    from the registry), so nothing is configured and nothing is wrong: no scalar entry,
+    no ERROR line and no count on the config-error gauge."""
+    import logging
+
+    from server.code.domain.index import repos
+
+    monkeypatch.setattr(repos, "_config_errors", {})
+    monkeypatch.setattr(repos, "_config_errors_logged", set())
+    monkeypatch.setattr(repos, "_config_evaluated", False)
+    monkeypatch.setattr(settings, "code_repos_json", raw)
+    with caplog.at_level(logging.ERROR, logger="loom.code_index.repos"):
+        assert configured_repos() == []
+    assert repos.config_error_count() == 0
+    assert not [r for r in caplog.records if r.levelno == logging.ERROR]
+
+
+def test_malformed_json_and_a_non_array_keep_their_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The other side: unparseable JSON and a value that is not an array stay an
+    ERROR with the scalar fallback, so a typo still degrades loudly."""
+    import logging
+
+    from server.code.domain.index import repos
+
+    for raw in ("{not json", '{"namespace": "code-loom"}', "null"):
+        monkeypatch.setattr(repos, "_config_errors", {})
+        monkeypatch.setattr(repos, "_config_errors_logged", set())
+        monkeypatch.setattr(repos, "_config_evaluated", False)
+        monkeypatch.setattr(settings, "code_repos_json", raw)
+        caplog.clear()
+        with caplog.at_level(logging.ERROR, logger="loom.code_index.repos"):
+            assert [r.namespace for r in configured_repos()] == ["code-clickhouse"]
+        assert repos.config_error_count() == 1, raw
+        assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 1, raw
 
 
 def test_duplicate_and_nameless_entries_skipped(monkeypatch: pytest.MonkeyPatch) -> None:

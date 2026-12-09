@@ -1043,9 +1043,10 @@ class CodeSettings(BaseModel):
     # than this many `src/<dir>` directories (rule wide_callers_untested).
     code_conventions_wide_caller_dirs: int = 5
     # --- multi-repo and self-service ---
-    # Multi-repo: JSON array of repo configs (code/domain/index/repos.py);
-    # empty = the scalar single-repo settings. Missing per-entry fields fall
-    # back to the scalars.
+    # Multi-repo: JSON array of repo configs (code/domain/index/repos.py); an
+    # empty array configures no entry and is no error, while unset reads the
+    # scalar single-repo settings. Missing per-entry fields fall back to the
+    # scalars.
     code_repos_json: Annotated[str, JsonArray] = ""
     # Repositories added from the Repositories page (loom.code_repos) merge with the
     # configured entries (`code_repos_json` and the scalar entry); a configured entry
