@@ -1377,8 +1377,10 @@ previewed text and `source_trace` `memory.consolidate`, is `already_applied` onc
 other members are gone; members still as previewed are retired and no second summary is
 written. The members that are gone are read in one read (`memory_repo.heads_by_ids`), and
 one that is live and not as previewed makes the cluster `changed`. A member that is itself
-such a summary and is still as previewed, beside every other member as previewed, is not
-an earlier apply: the cluster is written, as a new version of that row.
+such a summary and is still as previewed, beside every other member as previewed, is taken
+as a first apply: the cluster is written, as a new version of that row. A call cut off
+before its tombstones leaves the same state, and its resend writes one more version of
+that row.
 
 A run that wrote a summary records, in its `loom.consolidation_runs` row, the ids of the
 rows it tombstoned (`source_memory_ids`), the id of the summary (`output_memory_id`) and,
