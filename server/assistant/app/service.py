@@ -25,7 +25,9 @@ class Definition:
     def price_model(self) -> str:
         if settings.assistant_price_model:
             return str(settings.assistant_price_model)
-        return LOCAL_MODEL_PRICE if self.free else self.model
+        if self.free:
+            return LOCAL_MODEL_PRICE
+        return cost_accumulator.named_price(self.provider, self.model)
 
     @property
     def free(self) -> bool:

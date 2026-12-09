@@ -152,7 +152,9 @@ async def _model(
                 definition.price_model,
                 reserve,
                 span,
-                span_priced=cost_accumulator.is_priced_for(definition.model, embedding=False),
+                # A free local answer is a known $0, whatever its model's name.
+                span_priced=definition.free
+                or cost_accumulator.is_priced_for(definition.model, embedding=False),
             )
     if state.spent > settings.assistant_answer_ceiling_usd:
         raise AssistantUpstreamError("the model exceeded its reserved cost")

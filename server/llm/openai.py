@@ -331,7 +331,9 @@ class OpenAILLMClient:
     @property
     def _price_model(self) -> str:
         """The price-table name its calls are reported under."""
-        return self.model
+        from server.observability.cost_accumulator import named_price
+
+        return named_price(self.provider, self.model)
 
     async def _headers(self, url: str) -> dict[str, str]:
         bearer = await gateway.bearer(self._api_key, url)  # an outage is the provider's

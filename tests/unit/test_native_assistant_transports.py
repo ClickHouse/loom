@@ -140,7 +140,8 @@ def test_a_local_model_server_that_cannot_answer_names_the_setting(
 
     monkeypatch.setattr(agent_http.customer, "require", customer)
     monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
-    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
+    # Userinfo in the setting reaches neither the caller nor the log.
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://u:secret@localhost:11434/v1")
 
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
@@ -154,7 +155,7 @@ def test_a_local_model_server_that_cannot_answer_names_the_setting(
             asyncio.run(scenario())
     # Every Ask AI viewer reads the error; a URL can carry a credential, so only the log has it.
     assert "localhost" not in str(raised.value) and "ollama" not in str(raised.value)
-    assert logged in caplog.text
+    assert logged in caplog.text and "secret" not in caplog.text
 
 
 def test_a_hosted_provider_that_cannot_be_reached_keeps_its_transport_error(monkeypatch):

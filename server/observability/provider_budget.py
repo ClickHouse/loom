@@ -171,6 +171,11 @@ def _responses_input(payload: dict[str, object]) -> bool:
 
 
 def _price(request: httpx.Request) -> tuple[str, float]:
+    from server.llm.local import is_free_local_request
+
+    if is_free_local_request(request.url):
+        # The operator's own model server: its calls report under the same $0 name.
+        return cost_accumulator.LOCAL_MODEL_PRICE, 0.0
     payload = json.loads(request.content)
     if not isinstance(payload, dict):
         raise ValueError("provider payload is not an object")

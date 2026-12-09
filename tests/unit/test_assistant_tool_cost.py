@@ -479,6 +479,59 @@ def test_builtin_llm_reranking_still_uses_priced_bounded_dispatch(
 
 
 @pytest.mark.parametrize(
+    ("route", "free"),
+    [
+        ("off_the_gateway", True),
+        # A compatible embedder pointed at the same server (Ollama's /v1/embeddings).
+        ("embeddings", True),
+        ("other_port", False),
+        ("workload_bearer", False),
+        ("gateway_host", False),
+    ],
+)
+def test_a_tool_call_to_the_operators_own_model_server_costs_nothing(
+    monkeypatch: pytest.MonkeyPatch, route: str, free: bool
+) -> None:
+    # A tool's model call (memory.ask on the deployment's local model) under the answer's
+    # tool budget: priced by the server it goes to, never by the model its body names.
+    from server.observability import provider_budget
+
+    base = "https://gateway.example/v1" if route == "gateway_host" else "http://localhost:11434/v1"
+    monkeypatch.setattr(settings, "local_llm_base_url", base)
+    monkeypatch.setattr(settings, "inference_gateway_hosts", "gateway.example")
+    if route == "workload_bearer":
+        monkeypatch.setattr(settings, "inference_workload_token_mode", "bearer")
+    url = "http://localhost:11435/v1" if route == "other_port" else base
+    if route == "embeddings":
+        request = httpx.Request(
+            "POST", url + "/embeddings", json={"model": "nomic-embed-text", "input": "q"}
+        )
+    else:
+        request = httpx.Request(
+            "POST",
+            url + "/chat/completions",
+            json={
+                "model": "qwen3:8b",
+                "messages": [{"role": "user", "content": "q"}],
+                "max_tokens": 9,
+            },
+        )
+    if not free:
+        with pytest.raises(AssistantUpstreamError):
+            with provider_budget.limited(1):
+                provider_budget.sending(request)
+        return
+    with cost_accumulator.isolated_op(), provider_budget.limited(1) as budget:
+        provider_budget.sending(request)
+        # LocalLLMClient reports the call under the same $0 name.
+        cost_accumulator.report_llm(cost_accumulator.LOCAL_MODEL_PRICE, 7, 1)
+    assert [(sent.model, sent.reserved, sent.reported) for sent in budget.sends] == [
+        (cost_accumulator.LOCAL_MODEL_PRICE, 0.0, True)
+    ]
+    assert not budget.refused and budget.cost_usd == 0
+
+
+@pytest.mark.parametrize(
     ("path", "payload"),
     [
         ("embeddings", {"model": "fake-ngram-3072", "input": "query"}),

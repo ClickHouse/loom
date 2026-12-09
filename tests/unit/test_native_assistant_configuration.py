@@ -185,6 +185,41 @@ def test_a_local_model_behind_a_gateway_needs_its_price_reference(configured, mo
     assert service.configuration_error() == ""
 
 
+def test_a_free_local_answer_is_a_priced_span(configured, monkeypatch):
+    # The ledger books a known $0 under `local`; the span must not call it unknown.
+    monkeypatch.setattr(settings, "assistant_provider", "local")
+    monkeypatch.setattr(settings, "assistant_model", "qwen3:8b")
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
+    accounted = []
+
+    class Replay:
+        async def stream(self, messages, descriptors, maximum, turn):
+            turn.sent = turn.usage_complete = True
+            turn.usage = models.Usage(100, 10)
+            turn.stop, turn.text = "stop", "Hello!"
+            yield turn.text
+
+    account = agent._account
+
+    def recorded(*args, **kwargs):
+        accounted.append(kwargs["span_priced"])
+        return account(*args, **kwargs)
+
+    monkeypatch.setattr(models, "model_for", lambda provider, model: Replay())
+    monkeypatch.setattr(agent, "_account", recorded)
+
+    async def scenario():
+        acc = cost_accumulator.begin_op()
+        state, turn = agent.State(), models.Turn()
+        async for _ in agent._model(state, [{"role": "user", "content": "Hello!"}], [], turn):
+            pass
+        assert list(acc.by_model) == [cost_accumulator.LOCAL_MODEL_PRICE]
+        assert acc.cost_usd == 0 and state.spent == 0
+
+    asyncio.run(scenario())
+    assert accounted == [True]
+
+
 def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, monkeypatch):
     monkeypatch.setattr(settings, "assistant_model", "routed-model-alias")
     monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")

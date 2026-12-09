@@ -161,7 +161,9 @@ def _local_server(provider: str, url: str) -> Iterator[None]:
     except httpx.ConnectError as e:
         if provider != "local":
             raise
-        log.warning("no model server answers at %s: start it (with Ollama: ollama serve)", url)
+        log.warning(
+            "no model server answers at %s: start it (with Ollama: ollama serve)", _shown(url)
+        )
         raise AssistantUpstreamError(
             "no model server answers at LOOM_LOCAL_LLM_BASE_URL: start it, or point the "
             "setting at one"
@@ -181,7 +183,7 @@ async def _not_served(response: httpx.Response, url: str, model: str) -> Assista
     if "model" in text and ("not found" in text or "does not exist" in text):
         log.warning(
             "the model server at %s does not serve %s (with Ollama: ollama pull %s)",
-            url,
+            _shown(url),
             model,
             model,
         )
@@ -191,11 +193,16 @@ async def _not_served(response: httpx.Response, url: str, model: str) -> Assista
     log.warning(
         "the model server answered 404 at %s: is the base URL's path its "
         "Chat Completions root (Ollama's ends in /v1)?",
-        url,
+        _shown(url),
     )
     return AssistantUpstreamError(
         "the path of LOOM_LOCAL_LLM_BASE_URL serves no Chat Completions endpoint"
     )
+
+
+def _shown(url: str) -> str:
+    """`url` for a log line, without the userinfo a credential can ride in."""
+    return str(httpx.URL(url).copy_with(userinfo=b""))
 
 
 class OpenAIStream:

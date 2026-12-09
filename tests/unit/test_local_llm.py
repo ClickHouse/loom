@@ -37,7 +37,13 @@ class _Client:
         return _Resp(
             {
                 "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 7, "completion_tokens": 1},
+                # Both wires' usage: Chat Completions' and the Responses API's.
+                "usage": {
+                    "prompt_tokens": 7,
+                    "completion_tokens": 1,
+                    "input_tokens": 7,
+                    "output_tokens": 1,
+                },
             }
         )
 
@@ -85,6 +91,73 @@ def test_a_local_call_is_free_only_off_the_gateway(
         asyncio.run(LocalLLMClient("qwen2.5:3b").complete("s", "u", max_tokens=10))
     assert list(acc.by_model) == [priced_as]
     assert acc.cost_usd == 0
+
+
+@pytest.mark.parametrize("client", ["openai", "local_behind_gateway"])
+def test_a_model_named_local_is_unpriced_off_the_free_path(
+    _setup: _Client, monkeypatch: pytest.MonkeyPatch, client: str
+) -> None:
+    # `memory.ask` takes any `mid_model`: naming `local` must not buy a known $0.
+    from server.llm import gateway
+    from server.observability import cost_accumulator
+    from server.settings import settings
+
+    async def bearer(key: str, url: str) -> str:
+        return key or "workload-token"
+
+    monkeypatch.setattr(gateway, "bearer", bearer)
+    if client == "openai":
+        monkeypatch.setenv("OPENAI_API_KEY", "k")
+        llm: oa.OpenAILLMClient = oa.OpenAILLMClient("local")
+    else:
+        monkeypatch.setattr(settings, "inference_workload_token_mode", "bearer")
+        llm = LocalLLMClient("local")
+    with cost_accumulator.isolated_op() as acc, cost_accumulator.watch_costs() as watch:
+        asyncio.run(llm.complete("s", "u", max_tokens=10))
+    assert cost_accumulator.LOCAL_MODEL_PRICE not in acc.by_model
+    assert watch.unknown
+    (name,) = acc.by_model
+    assert not cost_accumulator.is_priced(name)
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "exchange",
+        "bearer",
+        "userinfo",
+        "customer_header",
+        "gateway_host_upper_case",
+        "gateway_host_trailing_dot",
+        "gateway_host_with_port",
+    ],
+)
+def test_a_local_server_reached_with_credentials_or_at_the_gateway_is_not_free(
+    monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    from server.llm.local import is_free_local_server
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
+    assert is_free_local_server()
+    if route == "exchange":
+        monkeypatch.setattr(settings, "inference_token_url", "https://gateway.example/token")
+    elif route == "bearer":
+        monkeypatch.setattr(settings, "inference_workload_token_mode", "bearer")
+    elif route == "userinfo":
+        # httpx sends it as Basic auth, to a server that may bill.
+        monkeypatch.setattr(settings, "local_llm_base_url", "http://u:p@localhost:11434/v1")
+    elif route == "customer_header":
+        monkeypatch.setattr(settings, "inference_customer_header", "X-Customer")
+    else:
+        monkeypatch.setattr(settings, "inference_gateway_hosts", "gateway.example")
+        url = {
+            "gateway_host_upper_case": "https://GATEWAY.example/v1",
+            "gateway_host_trailing_dot": "https://gateway.example./v1",
+            "gateway_host_with_port": "https://gateway.example:8443/v1",
+        }[route]
+        monkeypatch.setattr(settings, "local_llm_base_url", url)
+    assert not is_free_local_server()
 
 
 def test_the_openai_client_still_calls_openai(

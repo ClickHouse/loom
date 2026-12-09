@@ -17,8 +17,18 @@ from dataclasses import dataclass, field
 log = logging.getLogger(__name__)
 
 # The price-table name a `local` provider's calls are reported under, whatever model
-# they run: the operator's own server bills nothing.
+# they run, while its server is the operator's own (server.llm.local.is_free_local_server):
+# that server bills nothing.
 LOCAL_MODEL_PRICE = "local"
+
+
+def named_price(provider: str, model: str) -> str:
+    """The price-table name of a call on `model`, as a caller or a setting named it: its
+    own, except that a model named `local` reports as `<provider>:local`, which no price
+    lists. Only a call to a free local server reports under LOCAL_MODEL_PRICE itself, so
+    naming that model (`memory.ask`'s `mid_model`) never buys a known $0."""
+    return f"{provider}:{model}" if model == LOCAL_MODEL_PRICE else model
+
 
 # (input, output) USD per 1k tokens. Unlisted models bill $0 (the .get()
 # default below); embedders bill input only.

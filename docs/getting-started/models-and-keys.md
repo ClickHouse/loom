@@ -436,10 +436,10 @@ setting names the same model.
 - **The assistant.** Configure its native provider separately; see [assistant
   setup](../operations/assistant.md). With `LOOM_ASSISTANT_PROVIDER=local` on a server
   you run, its answers cost nothing and need no price reference. Behind an inference
-  gateway (a workload token, or a host `LOOM_INFERENCE_GATEWAY_HOSTS` lists) the gateway
-  may bill, so the assistant needs a verified price reference in
-  `LOOM_ASSISTANT_PRICE_MODEL`; a missing price refuses model calls rather than recording
-  an unknown cost as zero.
+  gateway (a workload token, userinfo in the base URL, a customer header, or a host
+  `LOOM_INFERENCE_GATEWAY_HOSTS` lists) the server may bill, so the assistant needs a
+  verified price reference in `LOOM_ASSISTANT_PRICE_MODEL`; a missing price refuses model
+  calls rather than recording an unknown cost as zero.
 - **Quality and speed.** Loom's prompts and thresholds are tuned on hosted models, and no
   published benchmark covers a local one, so treat a small model as a way to try Loom
   with no key or to keep everything on the machine, not as an equal: expect extraction,
