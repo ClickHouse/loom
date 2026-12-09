@@ -11,9 +11,10 @@ applied one level up.
            embedding model, the effective reranker and the thresholds the search
            applies (`resolve_code_thresholds`: a `code.calibrate`, or a sibling
            branch's, moves them, and the explanation, the abstain verdict and
-           the confidence the memo replays were computed with them) — never over
-           fields that are attribution only (agent, consumer). `user_id` enters
-           only through the recent-directory prior it selects.
+           the confidence the memo replays were computed with them), named at the
+           precision the verdict compares them — never over fields that are
+           attribution only (agent, consumer). `user_id` enters only through the
+           recent-directory prior it selects.
   get      one point read under the identity prefix, bounded by the
            read-side TTL; fail-open to a computed search.
   put      fire-and-forget async insert after a computed search; a lost
@@ -132,7 +133,12 @@ def key_for(
         rerank=rerank,
         token_budget=int(token_budget),
         recent_dirs=sorted(recent_dirs),
-        thresholds=[round(t, 4) for t in thresholds],
+        # The threshold as the verdict compares it: `finalize_abstain` switches on
+        # `top_similarity < abstain_threshold`, so two values inside the fourth decimal
+        # are two verdicts for a top hit between them, and a memo computed under one must
+        # not replay under the other. `float` normalises a Decimal or a numpy scalar to
+        # the double its comparison used; json writes a float's repr, which round-trips.
+        thresholds=[float(t) for t in thresholds],
     )
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
 
