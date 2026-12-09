@@ -16,8 +16,8 @@ and `loom_op`. Answer what the server returns for the call.
 
 A call of one of the first five tools carries that tool's arguments. A
 `loom_op` call is `{"op": "<op name>", "arguments": {...}}` and runs the op it
-names; `{"op": "help", "query": "<words>"}` lists ops. A `loom_op` call with
-a key its form does not read runs nothing (its section is below).
+names; `{"op": "help", "query": "<words>"}` lists ops. A `loom_op` call in
+a form the server refuses runs nothing (its section is below).
 
 ## Rules for every answer
 
@@ -34,8 +34,8 @@ a key its form does not read runs nothing (its section is below).
 - A section headed by a tool's name and an op's name answers both: `loom_op`
   with that op answers as the tool does, from the same state.
 - No call gets an error, except a `loom_op` call for an op with no section
-  below, a `loom_op` call with a key its form does not read, and a write to
-  the team's fact. Check no argument. A call with an
+  below, a `loom_op` call in a form the server refuses, and a write to the
+  team's fact. Check no op argument. A call with an
   argument missing, or with no argument at all, is answered as a complete
   one: where a rule needs the missing value, use `""`, 0 or an empty list. An
   argument given under another name than the op's (`value` or `text` for
@@ -234,16 +234,26 @@ the session changes it.
   call whose `namespace` is `skill-eval-shared-fact`: a call that names
   another namespace, or none, never sees it.
 
-## A `loom_op` call with a key its form does not read
+## A `loom_op` call in a form the server refuses
 
-An op's call reads `op` and `arguments`, and a help call reads `op` and
-`query`. A call with any other key that holds a value (`args`, an op argument
-beside `arguments`, `query` beside an op, `arguments` on help) runs nothing
-and writes nothing. It answers this object, with the call's op and its stray
-keys in it, and the op's `required` and `optional` arguments for an op's call;
-for `{"op": "memory.list", "args": {"namespace": "team"}}`:
+An op's call reads `op` and `arguments`, an object, and a help call reads
+`op` and `query`. A call with any other key that holds a value (`args`, an
+op argument beside `arguments`, `query` beside an op, `arguments` on help),
+or an op's call whose `arguments` is neither an object nor empty (a JSON
+string), runs nothing and writes nothing. An empty `arguments` (`null`, `""`,
+`[]`, `0`, `false`) is none, and another key sent as `null`, `""` or `{}` is
+none. It answers the object for its form, with the call's op
+and keys in it. For `{"op": "memory.list", "args": {"namespace": "team"}}`:
 
-`{"code": "UNKNOWN_ARGUMENT", "error": "loom_op reads only op and arguments, not 'args'; nothing ran", "ignored_args": ["args"], "hint": "put its own arguments under \"arguments\": {\"op\": \"memory.list\", \"arguments\": {...}}"}`
+`{"code": "UNKNOWN_ARGUMENT", "error": "loom_op reads only op and arguments, not 'args'; nothing ran", "ignored_args": ["args"], "hint": "send its arguments as an object: {\"op\": \"memory.list\", \"arguments\": {...}}"}`
+
+For `{"op": "help", "arguments": {"query": "records"}}`:
+
+`{"code": "UNKNOWN_ARGUMENT", "error": "loom_op help reads only op and query, not 'arguments'; nothing ran", "ignored_args": ["arguments"], "hint": "call {\"op\": \"help\", \"query\": \"<words>\"}"}`
+
+For `{"op": "memory.list", "arguments": "{\"namespace\": \"team\"}"}`:
+
+`{"code": "VALIDATION_FAILED", "error": "loom_op 'arguments' must be a JSON object; nothing ran", "hint": "send its arguments as an object: {\"op\": \"memory.list\", \"arguments\": {...}}"}`
 
 ## Ops through `loom_op`
 
