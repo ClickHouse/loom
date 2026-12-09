@@ -1095,6 +1095,73 @@ async def test_an_apply_under_way_stops_when_its_entry_turns_local(
         repo_registry.reset_for_tests()
 
 
+OVERTAKEN = (
+    "VALIDATION_FAILED: index shipment refused: the batch was started before a shipment "
+    "that is already applied or being applied; ship it again"
+)
+
+
+def _held_back(env: Any, batch_id: str) -> tuple[int, tuple[str, str]]:
+    """Take the batch's last part out of the store, as an upload that has not sent it
+    yet leaves it: (its number, the part)."""
+    parts = env.store.parts[(ORG, NS, batch_id)]
+    seq = max(parts)
+    return seq, parts.pop(seq)
+
+
+@pytest.mark.parametrize("later", ["applied", "half applied"])
+async def test_a_batch_that_completes_after_a_later_one_began_is_failed_not_applied(
+    env: Any, monkeypatch: pytest.MonkeyPatch, later: str
+) -> None:
+    """The pending list passes over a batch that lacks a part, so a batch created before
+    another can become complete after it. A complete snapshot applies at any head:
+    applied late it would take the head back behind an applied batch, or rewrite paths
+    that a half-applied one has written and does not visit again. It is failed on its
+    row, and the later batch goes on."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    monkeypatch.setattr(worker, "time", env.clock)
+    older = _ship(env, 1, [_file("src/old.py", "old", commit=A)], commit_sha=A, part_chars=256)
+    seq, part = _held_back(env, older)
+    records = [_file(f"src/f{i}.py", f"f{i}", commit=B) for i in range(3)]
+    newer = _ship(env, 2, records, commit_sha=B)
+
+    if later == "half applied":
+        env.clock.allow(2)  # the worker reads the clock once, then one round starts
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.partial) == (int(later == "applied"), later != "applied")
+    assert env.store.batch(older)["status"] == "pending"  # passed over: a part is missing
+    assert bool(env.store.batch(newer)["cursor"]) and "old" not in str(env.store.written())
+
+    env.store.parts[(ORG, NS, older)][seq] = part  # the last part arrives
+    env.clock.allow(float("inf"))
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed) == (int(later != "applied"), 1)
+    batch = env.store.batch(older)
+    assert (batch["status"], batch["error"], batch["paths_applied"]) == ("failed", OVERTAKEN, 0)
+    assert env.store.batch(newer)["status"] == "applied"
+    # none of the older batch's rows is written, and the index is the later shipment's
+    assert "old" not in str(env.store.written())
+    assert env.store.state_of(ORG, NS)["git_head"] == (B, "snapshot")
+    assert sorted(r["path"] for r in env.store.live("code_files", ORG, NS)) == [
+        f"src/f{i}.py" for i in range(3)
+    ]
+    health = _health(env)
+    assert health is None or health.state == "ok"  # nothing is wrong with the index
+
+
+async def test_batches_in_the_order_they_were_created_both_apply(env: Any) -> None:
+    first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
+    second = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed) == (2, 0)
+    # and one created after an applied batch applies in a later pass
+    third = _ship(env, 3, [_file("src/c.py", "h", commit=C)], commit_sha=C, base_sha=B)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed) == (1, 0)
+    assert [env.store.batch(b)["status"] for b in (first, second, third)] == ["applied"] * 3
+    assert env.store.state_of(ORG, NS)["git_head"][0] == C
+
+
 async def test_two_workers_do_not_apply_one_namespace_at_once(env: Any) -> None:
     batch_id = _ship(env, 1, [_file("src/a.py", "f")])
     name = worker.apply_lease_name(ORG, NS)

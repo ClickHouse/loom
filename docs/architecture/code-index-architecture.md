@@ -632,6 +632,14 @@ would describe. The refusals and what a client does on each are in
 every part has arrived, a namespace's oldest first. A delta applies only while the
 entry's `git_head` is the commit it follows; a complete snapshot applies at any head.
 
+A namespace's batches apply in the order they were created. A batch that still lacks a
+part is passed over, so one created before another can become complete after it. Once
+the apply of a later batch has begun (it is applied, or its cursor has moved), the
+earlier one is failed, not applied: a complete snapshot would take the head back behind
+an applied batch, or rewrite paths that a half-applied one has written and does not
+visit again. Its `error` says to ship it again, and the entry's `ingest` tier records
+nothing, since the index is at the later shipment.
+
 A namespace's batches are applied under its lease (`code_paths_apply:<org>/<namespace>`)
 and only under it: the lease orders the applies of one namespace across workers. A pass
 lists the batches before it holds the lease, so under the lease it reads each batch

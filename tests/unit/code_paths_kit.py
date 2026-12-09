@@ -485,6 +485,14 @@ class MemoryStore:
             if seq >= first_seq
         ][:limit]
 
+    async def later_paths_batch_begun(self, org: str, ns: str, created_at: datetime) -> bool:
+        return any(
+            (o, n) == (org, ns)
+            and b["created_at"] > created_at
+            and (b["status"] == "applied" or b["cursor"] != "")
+            for (o, n, _), b in self.batches.items()
+        )
+
     async def pending_paths_batches(self) -> list[dict[str, Any]]:
         ready = [
             dict(b)

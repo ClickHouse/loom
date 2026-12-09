@@ -159,6 +159,40 @@ async def test_pending_batches_are_a_namespaces_oldest_complete_ones_first(
     assert [str(r["batch_id"]) for r in led] == [waiting, older, newer]
 
 
+async def test_a_later_batch_whose_apply_has_begun_is_found(repo: CodeRepo) -> None:
+    """What the apply asks before it applies a batch: has a batch the namespace created
+    after it been applied, or begun to be?"""
+    first = await _batch(repo, 1, at=0)
+    second = await _batch(repo, 2, at=10)
+    third = await _batch(repo, 3, at=20)
+    at = [T0, T0 + timedelta(seconds=10), T0 + timedelta(seconds=20)]
+    assert [await repo.later_paths_batch_begun(ORG, NS, t) for t in at] == [False] * 3
+
+    # the second is half applied: its cursor has left the start
+    row: Any = await repo.get_paths_batch(ORG, NS, second)
+    await repo.write_paths_batch(row, cursor="0:120:" + "0" * 64, paths_applied=2)
+    assert [await repo.later_paths_batch_begun(ORG, NS, t) for t in at] == [True, False, False]
+
+    # the third is applied; a batch is never later than itself
+    row = await repo.get_paths_batch(ORG, NS, third)
+    await repo.write_paths_batch(row, status="applied")
+    assert [await repo.later_paths_batch_begun(ORG, NS, t) for t in at] == [True, True, False]
+
+    # a later batch that failed before it began does not count
+    row = await repo.get_paths_batch(ORG, NS, third)
+    await repo.write_paths_batch(row, status="failed", error="VALIDATION_FAILED: why")
+    row = await repo.get_paths_batch(ORG, NS, second)
+    await repo.write_paths_batch(row, status="failed", cursor="")
+    assert [await repo.later_paths_batch_begun(ORG, NS, t) for t in at] == [False] * 3
+    # another namespace, and another org, hold none
+    row = await repo.get_paths_batch(ORG, NS, first)
+    await repo.write_paths_batch(row, status="applied")
+    before = T0 - timedelta(seconds=1)
+    assert await repo.later_paths_batch_begun(ORG, NS, before) is True
+    assert await repo.later_paths_batch_begun(ORG, "code-y", before) is False
+    assert await repo.later_paths_batch_begun("other", NS, before) is False
+
+
 async def test_parts_are_read_by_number_in_order_with_their_hashes(repo: CodeRepo) -> None:
     batch = await _batch(repo, 1, parts=3)
     assert await repo.paths_parts_received(ORG, NS, batch) == []

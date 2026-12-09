@@ -1497,10 +1497,11 @@ What to watch:
 | A batch fails half way (a line that is no record, a part that is gone) | the rounds it applied stay: the index holds rows of two commits         | ship a complete snapshot, which converges the index                                                    |
 | The embedding provider is down                                         | the batch applies with stub chunks, searchable lexically                | `code_embed_recovery` fills them once the provider answers                                             |
 | The entry is removed, or turned local, with batches pending            | the batches fail; an apply under way stops before its next round        | restore the entry, then ship a complete snapshot                                                       |
+| A batch completes after a later one of its namespace began to apply    | the batch fails; nothing of it is applied                               | ship it again                                                                                          |
 
 The first three are the `ingest` tier's record with kind `shipment`
-([when a tier fails](#when-a-tier-fails)); the last is on the batch alone, in the `error`
-`code.paths_status` returns. Upgrade this deployment before the indexer instance
+([when a tier fails](#when-a-tier-fails)); the last two are on the batch alone, in the
+`error` `code.paths_status` returns. Upgrade this deployment before the indexer instance
 ([rollout](#rollout-and-shutdown)).
 
 ## Another branch

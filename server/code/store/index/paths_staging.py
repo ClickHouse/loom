@@ -151,6 +151,24 @@ class PathsStagingMixin(CodeRepoBase):
         )
         return cast(datetime, row["at"]) if row and int(row["n"]) else None
 
+    async def later_paths_batch_begun(self, org: str, ns: str, created_at: datetime) -> bool:
+        """Whether the apply of a batch the namespace created after `created_at` has
+        begun: one that is applied, or one whose cursor has left the start. A
+        namespace's creation times are distinct, a second or more apart
+        (`code.paths_ingest` starts its batches one at a time), so the strict
+        comparison leaves out exactly the batch asked about and the ones before it."""
+        row = await self._ch.query_one(
+            """
+            SELECT batch_id FROM loom.code_paths_batches FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND created_at > {at:DateTime}
+              AND (status = 'applied' OR cursor != '')
+            LIMIT 1
+            """,
+            {"org": org, "ns": ns, "at": created_at},
+        )
+        return row is not None
+
     async def pending_paths_batches(
         self, *, per_namespace: int = 3, namespaces: int = 50
     ) -> list[PathsBatch]:

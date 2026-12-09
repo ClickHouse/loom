@@ -485,6 +485,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # A shipped index's staging: the batch, the order of a namespace's batches, the parts
     await repo.get_paths_batch(ORG, NS, "b1")
     await repo.newest_paths_batch_at(ORG, NS)
+    await repo.later_paths_batch_begun(ORG, NS, datetime(2026, 1, 1))
     await repo.pending_paths_batches()
     await repo.paths_part_hash(ORG, NS, "b1", 0)
     await repo.paths_parts_received(ORG, NS, "b1")

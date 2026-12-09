@@ -48,6 +48,12 @@ MAX_PASS_SECONDS = 900.0
 _START_SHARE = 0.75
 # A namespace's apply lease: what orders its applies. A dead holder's lease expires.
 _LEASE_TTL_S = 120  # not a setting: the lease takeover protocol between workers
+# The error of a batch that became complete after the apply of a later batch of its
+# namespace had begun, as `code.paths_status` returns it.
+_OVERTAKEN = (
+    "VALIDATION_FAILED: index shipment refused: the batch was started before a shipment "
+    "that is already applied or being applied; ship it again"
+)
 
 
 @dataclass
@@ -128,6 +134,17 @@ async def _fresh(repo: CodeRepo, listed: PathsBatch) -> PathsBatch | None:
     return batch if batch is not None and batch["status"] == "pending" else None
 
 
+async def _overtaken(repo: CodeRepo, batch: PathsBatch) -> bool:
+    """Whether the apply of a batch that `batch`'s namespace created after it has begun.
+    The pending list passes over a batch that lacks a part, so one created earlier can
+    become complete later. Applied then, a complete snapshot would take the head back
+    behind an applied batch, or rewrite paths that a half-applied one has written and
+    does not visit again."""
+    org, ns = str(batch["org"]), str(batch["namespace"])
+    with sequential_reads():
+        return await repo.later_paths_batch_begun(org, ns, batch["created_at"])
+
+
 async def _fail_unowned(
     repo: CodeRepo, batches: list[PathsBatch], result: CodePathsApplyResult
 ) -> None:
@@ -156,7 +173,9 @@ async def _apply_owned(
 ) -> None:
     """Apply an entry's listed batches, oldest first, each as it is now (`_fresh`). A
     batch that is cut by the budget or has to wait ends the namespace for this pass: the
-    batches after it follow its commit."""
+    batches after it follow its commit. A namespace's batches apply in the order they
+    were created: one that a later batch has overtaken is failed, on its row alone,
+    since the index is at the later shipment and nothing is wrong with it."""
     org, ns = cfg.org, cfg.namespace
     counters: dict[str, int] = {}
     await ensure_registered(cfg)
@@ -164,6 +183,10 @@ async def _apply_owned(
         batch = await _fresh(repo, listed)
         if batch is None:
             continue  # applied or failed since the pass listed it
+        if await _overtaken(repo, batch):
+            await repo.write_paths_batch(batch, status="failed", error=_OVERTAKEN)
+            result.batches_failed += 1
+            continue
         with customer.for_org(org, namespace=ns, subject=current_caller()[0]):
             outcome = await apply_batch(repo, cfg, batch, stop_after=stop_after, counters=counters)
         result.batches_applied += outcome == "applied"
