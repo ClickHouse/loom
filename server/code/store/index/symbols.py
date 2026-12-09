@@ -608,9 +608,9 @@ class SymbolsMixin(CodeRepoBase):
     async def scip_stale_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         """Paths a compiler-tier edge may not be read from as current: the fast tier
         wrote the file's row after the tier that owns the file last ran (its watermark,
-        `path_watermark_key`; a file whose tier has not run is stale), deleted the
-        file, or holds no row for it, or that tier's last delta for it skipped its
-        document (a `SCIP_STALE_PREFIX` row). The fast tier writes a file row when the
+        `path_watermark_key`; an unset or cleared one is no run), deleted the file, or
+        holds no row for it, or that tier's last delta for it skipped its document (a
+        `SCIP_STALE_PREFIX` row). The fast tier writes a file row when the
         file's bytes change, so a row newer than the watermark is content the compiler
         tier has not seen; a deleted or unknown file is a tree the compiler tier's rows
         no longer describe; a skipped document left the rows of its earlier state, until
@@ -630,12 +630,12 @@ class SymbolsMixin(CodeRepoBase):
                     (SELECT mapFromArrays(groupArray(state_key), groupArray(updated_at))
                      FROM loom.code_index_state FINAL
                      WHERE org = {org:String} AND namespace = {ns:String}
-                       AND state_key IN {watermarks:Array(String)}) AS ran_at
+                       AND state_key IN {watermarks:Array(String)} AND state_value != '') AS ran_at
                 SELECT path
                 FROM loom.code_files FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-                  -- a key with no row reads 1970: its tier has not run
+                  -- a key with no row, or one a full-run reset cleared, reads 1970
                   AND created_at <= ran_at[
                       transform(path, {paths:Array(String)}, {watermarks:Array(String)}, '')]
                   AND path NOT IN ("""
