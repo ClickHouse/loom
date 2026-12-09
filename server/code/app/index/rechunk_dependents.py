@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import json
+from hashlib import sha256
 from typing import Any
 
 KEY = "extractor_dependents"
@@ -38,9 +39,14 @@ async def write(repo: Any, cfg: Any, detail: dict[str, Any]) -> None:
 
 
 def name_revision(state: Any) -> str:
-    """Only a name-table repair invalidates a fixed-head dependency frontier."""
+    """Definition repairs can change resolution without changing indexed file content."""
     row = state.get("name_table") or {}
     return json.dumps(dict(row), sort_keys=True, default=str)
+
+
+def file_revision(hashes: dict[str, str]) -> str:
+    """The indexed corpus, independent of commits that leave its content unchanged."""
+    return sha256(json.dumps(sorted(hashes.items())).encode()).hexdigest()
 
 
 async def prepare(
@@ -59,7 +65,11 @@ async def prepare(
     if detail.get("target") == current and not (
         foreign_heal or (detail.get("completed") and action == "heal" and "symbol" in stages)
     ):
-        if detail.get("completed") and pending(state):
+        if detail.get("completed") and (
+            pending(state)
+            or detail.get("file_revision")
+            != file_revision(await repo.live_file_hashes(cfg.org, cfg.namespace))
+        ):
             detail.update(phase="edges", through="", completed=False)
             await write(repo, cfg, detail)
         return detail
@@ -85,7 +95,6 @@ async def repair(
     cfg: Any,
     head: str,
     detail: dict[str, Any],
-    paths: list[str],
     result: Any,
     budget: Any,
 ) -> bool:
@@ -100,8 +109,13 @@ async def repair(
 
     state = await repo.all_state(cfg.org, cfg.namespace)
     revision = name_revision(state)
-    if detail.get("head") != head or detail.get("name_revision") != revision:
-        detail.update(head=head, name_revision=revision, through="")
+    # The final definition page may have changed file rows after the caller's read.
+    hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
+    files = file_revision(hashes)
+    paths = sorted(hashes)
+    if detail.get("file_revision") != files or detail.get("name_revision") != revision:
+        detail.update(file_revision=files, name_revision=revision, through="")
+    detail["head"] = head
     detail["phase"] = "edges"
     await write(repo, cfg, detail)
     through = str(detail.get("through") or "")
@@ -128,9 +142,12 @@ async def repair(
     result.files_done += repaired.reingested + repaired.skipped
     if repaired.errors:
         raise RuntimeError(f"dependency repair failed for {repaired.errors} files")
-    # A concurrent fixed-head definition repair invalidates the entire edge walk.
+    # A concurrent definition or content repair invalidates the entire edge walk.
     after = await repo.all_state(cfg.org, cfg.namespace)
-    if name_revision(after) != revision:
+    if (
+        name_revision(after) != revision
+        or file_revision(await repo.live_file_hashes(cfg.org, cfg.namespace)) != files
+    ):
         detail["through"] = ""
         await write(repo, cfg, detail)
         return False

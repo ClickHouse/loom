@@ -1087,9 +1087,7 @@ async def _maybe_rechunk(
                         {**progress, "target": current, "through": through, "total": len(paths)}
                     ),
                 )
-                if not await rechunk_dependents.repair(
-                    repo, cfg, head, repair, sorted(hashes), result, budget
-                ):
+                if not await rechunk_dependents.repair(repo, cfg, head, repair, result, budget):
                     return
             await _publish_extractor(
                 repo,

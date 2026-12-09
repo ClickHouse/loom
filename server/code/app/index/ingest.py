@@ -203,6 +203,7 @@ async def ingest_file(
             stats.skipped = True
             return stats
         await _reconcile_edges_and_misses(repo, org, ns, pf, path, commit_sha, stats)
+        stats.skipped = stats.parse_terminal
         return stats
 
     scope = heal_scope(stages, source, live_content_hash)

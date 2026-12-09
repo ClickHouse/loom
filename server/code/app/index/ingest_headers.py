@@ -211,9 +211,10 @@ async def header_context(
         stats.headers_read += int(from_db)
         if text is None:
             continue
-        cost, timed_out = await asyncio.to_thread(_add_header, hd, hp, text)
+        cost, failure = await asyncio.to_thread(_add_header, hd, hp, text)
         spent += cost
-        if timed_out:
+        if failure is not None:
+            stats.parse_terminal = failure.ran and (not stats.error or stats.parse_terminal)
             stats.error = "; ".join(x for x in (stats.error, "edges: ParseTimeout") if x)
             continue
         if hp in sibling_set:
@@ -224,17 +225,17 @@ async def header_context(
     return hd if hd.paths else None
 
 
-def _add_header(hd: HeaderDecls, path: str, text: str) -> tuple[float, bool]:
-    """`hd.add_source` of one header: (an estimate of the CPU seconds it took, whether
-    its parse ran past its limits; such a parse counts as a whole deadline). Its parse
+def _add_header(hd: HeaderDecls, path: str, text: str) -> tuple[float, ParseTimeout | None]:
+    """`hd.add_source` of one header: CPU cost and its parse failure, retaining whether
+    the parser ran; a failure counts as a whole deadline. Its parse
     runs twice, in `bounded_parse`'s child and then here, and this thread's clock sees
     one of them, so the estimate counts that clock twice."""
     start = time.thread_time()
     try:
         hd.add_source(path, text.encode("utf-8", "replace"))
-    except ParseTimeout:
-        return settings.code_parse_timeout_s, True
-    return 2 * (time.thread_time() - start), False
+    except ParseTimeout as failure:
+        return settings.code_parse_timeout_s, failure
+    return 2 * (time.thread_time() - start), None
 
 
 # the sibling header's own `#include` list, kept beside its text: the field

@@ -265,7 +265,7 @@ async def _derive_edges(
     stats: FileIngestStats,
 ) -> tuple[list[Any], list[Any]]:
     """This parse's edges and declined sites against the current name table, the class's
-    header consulted first (a header read that fails binds what the file alone binds). A
+    header consulted first (a failed required header keeps the stored graph). A
     failing extraction is an index error on the file, never a lost chunk or symbol."""
     header: HeaderDecls | None = None
     if path.endswith(HEADER_EXTS):
@@ -274,9 +274,12 @@ async def _derive_edges(
         forget_header(org, ns, path)
     try:
         header = await header_context(repo, org, ns, pf, path, stats)
-    except Exception as hdr_exc:  # noqa: BLE001 — degrade to the one-file result
+    except Exception as hdr_exc:  # noqa: BLE001 — a failed header keeps chunks and symbols
+        stats.parse_terminal = False
         stats.error = "; ".join(x for x in (stats.error, error_text("edges", hdr_exc)) if x)
         logger.debug("code ingest: header lookup failed for %s: %s", path, hdr_exc)
+    if stats.error:
+        return [], []  # An incomplete header is not evidence for rewriting the graph.
 
     async def _run() -> tuple[list[Edge], list[Any]]:
         await _resolve_lane_includes(repo, org, ns, pf)

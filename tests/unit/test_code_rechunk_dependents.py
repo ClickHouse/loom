@@ -127,6 +127,202 @@ async def test_partial_dependency_pages_resume_their_durable_prefix(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("round_files", [0, 2])
+async def test_branch_tip_changes_preserve_an_unchanged_dependency_prefix(
+    partial_walk, monkeypatch, round_files
+):
+    walk = partial_walk
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    for index, path in enumerate(walk.repo.paths):
+        await walk.step(
+            head=f"empty-commit-{index}", budget=SimpleNamespace(stop_after=walk.now + 0.5)
+        )
+        assert walk.started == walk.durable == walk.repo.paths[: index + 1]
+        assert repair.read(walk.repo.state)["through"] == path
+        assert not walk.result.errors
+    assert repair.read(walk.repo.state)["completed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["content", "added-path"])
+async def test_changed_files_invalidate_the_dependency_prefix(partial_walk, monkeypatch, change):
+    walk = partial_walk
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    hashes = {p: "h" for p in walk.repo.paths}
+    if change == "content":
+        hashes["a.cpp"] = "changed"
+    else:
+        hashes["0.cpp"] = "new"
+
+    async def live_file_hashes(*_):
+        return hashes
+
+    monkeypatch.setattr(walk.repo, "live_file_hashes", live_file_hashes)
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert walk.started == ["a.cpp", min(hashes)]
+    assert repair.read(walk.repo.state)["through"] == min(hashes)
+
+
+@pytest.mark.asyncio
+async def test_files_changed_during_a_page_cannot_advance_its_prefix(partial_walk, monkeypatch):
+    walk = partial_walk
+    original = walk.repo.live_file_hashes
+    reads = 0
+
+    async def live_file_hashes(*args):
+        nonlocal reads
+        reads += 1
+        hashes = await original(*args)
+        if reads > 2:
+            hashes["a.cpp"] = "changed"
+        return hashes
+
+    monkeypatch.setattr(walk.repo, "live_file_hashes", live_file_hashes)
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert walk.started == walk.durable == ["a.cpp"]
+    assert repair.read(walk.repo.state)["through"] == ""
+    assert not repair.read(walk.repo.state).get("completed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interval", ["frontier", "publication", "completion"])
+async def test_late_file_changes_reopen_the_completed_dependency_walk(walk, monkeypatch, interval):
+    for _ in range(4):
+        await walk.step()
+    original = walk.repo.set_state
+    changed = False
+
+    async def change_after_check(org, ns, key, value, detail=""):
+        nonlocal changed
+        data = json.loads(detail or "{}")
+        trigger = (
+            (interval == "frontier" and key == repair.KEY and data.get("through") == "c.py")
+            or (interval == "publication" and key == "extractor_stamp" and data.get("completed"))
+            or (interval == "completion" and key == repair.KEY and data.get("completed"))
+        )
+        if trigger and not changed:
+            changed = True
+            walk.repo.paths.append("0.cpp")
+        await original(org, ns, key, value, detail)
+
+    monkeypatch.setattr(walk.repo, "set_state", change_after_check)
+    await walk.step()
+    assert changed
+    for _ in range(4):
+        await walk.step()
+    assert walk.edges == [["a.cpp"], ["b.cpp"], ["c.py"], ["0.cpp"], ["a.cpp"], ["b.cpp"], ["c.py"]]
+    assert repair.read(walk.repo.state)["completed"]
+    assert not walk.result.errors
+
+
+@pytest.mark.asyncio
+async def test_final_definition_page_refreshes_files_before_starting_dependencies(
+    walk, monkeypatch
+):
+    from server.code.app.index import reconcile
+
+    original = reconcile.heal
+
+    async def heal(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        if len(walk.definitions) == 3:
+            walk.repo.paths.append("0.cpp")
+        return result
+
+    monkeypatch.setattr(reconcile, "heal", heal)
+    for _ in range(3):
+        await walk.step()
+    assert walk.edges == [["0.cpp"]]
+    assert repair.read(walk.repo.state)["through"] == "0.cpp"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["limit", "not-ran", "read", "late-read", "lock", "process"])
+async def test_required_header_outcomes_survive_successive_dependency_passes(
+    walk, monkeypatch, failure
+):
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import dependents, ingest, ingest_headers
+    from server.code.app.index.round_reads import RoundReads
+    from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout
+    from server.code.domain.extract.edges_treesitter import HeaderDecls
+    from tests.unit.test_code_ctor_edges_header import _HEADER, _SOURCE
+    from tests.unit.test_code_ctor_edges_header import _Repo as HeaderRepo
+    from tests.unit.test_code_ingest_errors import _StubRepo
+
+    class Repo(_StubRepo, HeaderRepo):
+        def __init__(self):
+            _StubRepo.__init__(self)
+            HeaderRepo.__init__(self, {"src/Processors/Holder.h": _HEADER})
+
+        async def name_candidate_views(self, *_):
+            return {}, {}
+
+    repo = Repo()
+    paths = ["src/Processors/Holder.cpp", "src/Processors/Other.cpp"]
+    walk.repo.paths = paths
+    walk.repo.state = _state("new", {"completed": True}, stages=CUR)
+    for method in (
+        "live_chunks_for_path",
+        "live_chunk_index_for_path",
+        "chunks_full_by_ids",
+        "live_symbols_for_path",
+        "live_edges_for_path",
+        "live_call_misses_for_path",
+        "live_call_guards_for_path",
+        "name_candidates",
+        "name_candidate_views",
+        "insert_rows",
+        "live_paths_present",
+        "chunks_of_path",
+    ):
+        monkeypatch.setattr(walk.repo, method, getattr(repo, method), raising=False)
+    attempts = []
+    original = ingest.ingest_file
+
+    async def ingest_file(*args, path, **kwargs):
+        stats = await original(*args, path=path, **kwargs)
+        attempts.append((path, stats))
+        return stats
+
+    def limited_header(*_):
+        if failure == "lock":
+            raise LockGaveUp("busy")
+        if failure == "process":
+            raise OSError("cannot start")
+        raise ParseTimeout("header limit", ran=failure == "limit")
+
+    monkeypatch.setattr(HeaderDecls, "add_source", limited_header)
+    if failure == "read":
+        monkeypatch.setattr(
+            ingest_headers, "_header_text", AsyncMock(side_effect=ConnectionError("read failed"))
+        )
+    if failure == "late-read":
+        monkeypatch.setattr(
+            ingest_headers,
+            "_present_includes",
+            AsyncMock(side_effect=ConnectionError("include read failed")),
+        )
+        # The first header ran to its limit; the later database read still must retry.
+        monkeypatch.setattr(ingest_headers, "_add_header", lambda *_: (0.0, ParseTimeout("limit")))
+    monkeypatch.setattr(dependents, "reextract_paths", reextract_paths)
+    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
+    monkeypatch.setattr("server.code.app.index.gitrepo.show_file", AsyncMock(return_value=_SOURCE))
+    monkeypatch.setattr(RoundReads, "prefetch", AsyncMock())
+    for _ in range(2):
+        await walk.step()
+    terminal = failure == "limit"
+    assert [path for path, _ in attempts] == (paths if terminal else [paths[0]] * 2)
+    assert all(stats.parse_terminal is terminal for _, stats in attempts)
+    assert all(stats.skipped is terminal for _, stats in attempts)
+    assert all(stats.error for _, stats in attempts)
+    assert bool(repair.read(walk.repo.state).get("completed")) is terminal
+    assert len(walk.result.errors) == (0 if terminal else 2)
+    assert not repo.inserts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("round_files", [0, 2])
 async def test_partial_dependency_page_advances_over_a_skipped_prefix(
     partial_walk, monkeypatch, round_files
 ):
@@ -402,6 +598,7 @@ async def test_dependency_page_resolves_against_repaired_header_not_the_primed_c
 async def test_a_header_parse_timeout_does_not_cache_a_successful_absence(monkeypatch):
     from server.code.app.index import ingest_headers
     from server.code.app.index.ingest_stats import FileIngestStats
+    from server.code.domain.extract.bounded_parse import ParseTimeout
     from tests.unit.test_code_ctor_edges_header import _HEADER, _pf
     from tests.unit.test_code_ctor_edges_header import _Repo as HeaderRepo
 
@@ -413,7 +610,7 @@ async def test_a_header_parse_timeout_does_not_cache_a_successful_absence(monkey
         nonlocal failed
         if not failed:
             failed = True
-            return 1.0, True
+            return 1.0, ParseTimeout("limit", ran=False)
         return original(*args)
 
     monkeypatch.setattr(ingest_headers, "_add_header", timeout_once)
@@ -439,13 +636,15 @@ async def test_completed_symbol_walk_without_a_receipt_gets_repaired(walk):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["head", "fixed-head-definition"])
+@pytest.mark.parametrize("change", ["files", "fixed-head-definition"])
 async def test_changed_definitions_restart_the_dependency_walk(walk, change):
     for _ in range(3):
         await walk.step()
     if change == "fixed-head-definition":
         await walk.repo.set_state("o", "n", "name_table", "head", detail='{"revision": 9}')
-    await walk.step(head="next" if change == "head" else "head")
+    else:
+        walk.repo.paths.append("d.cpp")
+    await walk.step()
     assert walk.edges == [["a.cpp"], ["a.cpp"]]
     assert repair.read(walk.repo.state)["through"] == "a.cpp"
 
