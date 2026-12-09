@@ -2660,6 +2660,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_definition_confirm.py` checks the gate, the constant against the
      migration's file name and the read a build one release behind makes; the
      mixed-version gate does not check this rule.
+
 145. **A schema check's result as a report's evidence** (`schema_check:<result id>` in
      `evidence` on `knowledge.reports.submit` and `knowledge.reports.evidence`; no
      migration): the reference is a value in the `evidence` array of
@@ -2702,7 +2703,34 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      stored entries, which no read serves until N serves again.
      `tests/unit/test_knowledge_suites.py` checks the stored form and the read of an
      entry N-1 published again, and the mixed-version gate does not check this rule.
-148. **The history of shared copies** (`loom.shared_versions`, filled by
+
+148. **A withheld copy of an assigned source** (setting
+     `knowledge_source_worker_copy_withhold_seconds`, no migration): N leaves the copies
+     of an assigned source nobody verified within the bound out of every served read
+     ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified));
+     N-1 does not know the setting and serves them, and ignores an override of it.
+     Nothing is written by withholding, so nothing is carried and nothing is undone on a
+     rollback. The bound holds once every replica runs N.
+     `tests/integration/test_worker_copy_withhold.py` checks the reads of N,
+     `tests/unit/test_document_store_readers.py` that every reader of the document
+     tables applies the bound or is exempt, and the mixed-version gate that N answers
+     `knowledge.get` and `knowledge.search` of the copy as for a missing document while
+     N-1 answers without an error and stays ready under an override of the setting.
+
+149. **A bounded correction** (`memory.amend`, and the `amend:` prefix on a
+     correction's `source_trace`; no migration): N-1 answers the operation with 404,
+     serves only heads and never reads the prefix. A correction and the copy of the
+     head above it are ordinary version rows, so N-1 reads, revises, deletes and
+     erases a key that holds them. N refuses a caller's `source_trace` that starts
+     with `amend:` on every plain write; N-1 does not, and a row it stores with such
+     a trace reads on N as a bounded correction of its own span. So corrections are
+     written only once every replica serves `memory.amend`, and until then no client
+     sends a `source_trace` that starts with `amend:`. A rollback needs no step: the
+     rows stay, and N-1 serves the heads. The mixed-version gate checks that N-1
+     answers the operation as an unknown one and serves the head N amended
+     (`memory_amend_across`).
+
+150. **The history of shared copies** (`loom.shared_versions`, filled by
      `shared_versions_mv`, migration `164_shared_versions.sql`): the view copies every
      row inserted into `loom.shared`, whichever build inserts it, so a promote or a
      demote by N-1 is in the history, and N reads it at a past record time. N-1's insert
@@ -2711,11 +2739,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      leaves one row there. N-1 answers a search at a past time with no shared copy, as
      before. N-1 does not know the table: an erasure N-1 runs retires the copies in
      `loom.shared` and leaves their history rows, and a `memory.redact` N-1 serves
-     scrubs `loom.shared` alone. N serves none of those rows: a copy whose current row
+     scrubs `loom.shared` alone. N hides part of what is left: a copy whose current row
      an erasure retired or deleted in place is served at no time, and N's erasure fence
-     hides every shared copy of the namespace while the erasure runs. The rows stay on
-     disk until N removes them, so after the roll run
-     `loom erasure-re-verify --completed-since <start of the roll> --resume`, which
+     hides every shared copy of the namespace while the erasure runs. N does not hide
+     the rest: a version N-1 redacted keeps its text in the history and a search at a
+     past record time on N returns it, and an erased version of a key that another
+     source promoted again is a hit on N, its text withheld only when the erasure's
+     refusal matches it. Both last until N removes the rows, so as soon as the roll ends
+     run `loom erasure-re-verify --completed-since <start of the roll> --resume`, which
      counts the table for each erasure completed since and reopens
      `shared_versions.delete`, and repeat each `memory.redact` of a promoted version
      that N-1 served during the roll. After a rollback the view keeps filling the table
@@ -2746,6 +2777,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   block and no text, and a base build that has no such op answers 404;
   `memory.history` with `since` and `until` lists the period's revisions on this build,
   and a base build that does not read the two fields names them in `ignored_args`;
+- `memory.amend` on this build writes a correction and the head's copy two stamps
+  above it; a base build that has no such op answers 404 and serves the amended key's
+  current text (rule 149);
 - while a base build without the migration serves, this build refuses
   `knowledge.schema_checks.set`, `knowledge.schema_checks.run`, and
   `knowledge.query_history.add` with `query_log` false, with a 503 and a 30-second
@@ -2761,6 +2795,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);
+- this build answers `knowledge.get` of a copy of an assigned source two days unverified
+  as it answers an address that holds nothing, and `knowledge.search` without the copy;
+  the base build answers both without an error, and stays ready after this build set an
+  override of `knowledge_source_worker_copy_withhold_seconds` (`withheld_copy_across`,
+  rule 148). The check prints which reads of the base build served the copy and does not
+  judge them: a base build without the bound serves it;
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

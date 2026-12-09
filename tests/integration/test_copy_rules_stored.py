@@ -31,7 +31,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 
-from tests.integration._resources import past_rate_limit, unique_org  # noqa: E402
+from tests.integration._resources import (  # noqa: E402
+    decides_as_single_user,
+    past_rate_limit,
+    unique_org,
+)
 
 _ROW = (
     "SELECT * FROM loom.memory_copy_rules FINAL "
@@ -231,8 +235,10 @@ def test_a_rule_round_trips_through_http_and_loom_call(
 def test_a_rule_needs_a_person_who_reads_its_source(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
-    """A service account, a caller with no token and a person who cannot read the
-    source store nothing, and a source that does not exist answers as an unreadable one."""
+    """A service account, a caller with no token on a server that requires a person, and
+    a person who cannot read the source store nothing; on a single-user server only this
+    machine reaches, the caller with no token is `you`. A source that does not exist
+    answers as an unreadable one."""
     org, tag = unique_org("copy-rules"), uuid.uuid4().hex[:6]
     team, source, private = f"team-{tag}", f"notes-{tag}", f"private-{tag}"
     scope = {"org": org, "namespace": team}
@@ -248,9 +254,15 @@ def test_a_rule_needs_a_person_who_reads_its_source(
 
     by_robot = post(control_plane_url, robot, "memory.copy_rule.set", {**scope, **rule})
     assert code(by_robot) == (403, "AUTH_INSUFFICIENT"), by_robot.text
+    # Into a namespace of its own, so the team's rows below are the refusals' alone.
+    mine = {"org": org, "namespace": f"mine-{tag}"}
     with httpx.Client(base_url=control_plane_url, timeout=60.0) as c:
-        signed_out = c.post("/v1/memory.copy_rule.set", json={**scope, **rule})
-    assert signed_out.status_code in (401, 403), signed_out.text
+        signed_out = c.post("/v1/memory.copy_rule.set", json={**mine, **rule})
+    if decides_as_single_user(control_plane_url):
+        assert signed_out.status_code == 200, signed_out.text
+        assert signed_out.json()["rule"]["owner"] == "you", signed_out.text
+    else:
+        assert signed_out.status_code in (401, 403), signed_out.text
     answers = {}
     for name in (private, f"absent-{tag}"):
         r = post(
@@ -270,8 +282,9 @@ def test_a_rule_needs_a_person_who_reads_its_source(
     # The refusals stored nothing; a save that lands is the only row.
     ok(control_plane_url, alice, "memory.copy_rule.set", {**scope, **rule})
     rows = ch_client.query(
-        "SELECT rule_id, owner FROM loom.memory_copy_rules WHERE org = {org:String}",
-        parameters={"org": org},
+        "SELECT rule_id, owner FROM loom.memory_copy_rules "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org, "ns": team},
     ).result_rows
     assert rows == [("runbooks", "alice")]
 

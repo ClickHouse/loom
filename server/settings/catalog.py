@@ -7014,6 +7014,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One JSONExtract query over loom.memory FINAL; budget covers large group-by
     # cardinality.
     "memory.aggregate": 250,
+    # A revision's reads and checks and one insert of two rows, with no embedding call.
+    "memory.amend": 170,
     # Fresh episodic rows: one Postgres commit, publication and the hash-only audit.
     "memory.append_batch": 300,
     "memory.apply": 3000,

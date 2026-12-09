@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from server.auth import authz
 from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import accounts_change
+from server.auth.single_user import acting_subject
 from server.core.errors import AuthInsufficientError, ValidationError, caller_text
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
@@ -318,7 +319,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     # here without waiting for this process's next tracker read; `fresh` (the page right after
     # its own add) forces a consistent re-read
     await registry_sources.refresh_db_sources(force=bool(input.fresh))
-    subject, _ = current_caller()
+    subject = acting_subject()
     eps = sources.endpoints()
     entries = sources.namespace_entries()
     names = sorted(entries)
@@ -652,7 +653,7 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
         refuse_contract=not dry_run,
         mapping=mp,
     )
-    subject, _ = current_caller()
+    subject = acting_subject()
     if dry_run:
         # Every gate ran, nothing was written; a failing schema
         # comes back with the views that would meet the contract

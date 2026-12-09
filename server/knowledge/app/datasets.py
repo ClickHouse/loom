@@ -46,6 +46,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeDatasetGetInput,
     KnowledgeDatasetGetOutput,
 )
+from server.knowledge.app import copy_freshness
 from server.knowledge.domain import datasets as ds
 from server.knowledge.domain.extract.artifact import Artifact, Table
 from server.knowledge.store import datasets as datasets_repo
@@ -275,6 +276,9 @@ async def handle_knowledge_dataset_get(
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
+    # A withheld copy is not read: its datasets answer as an absent document's.
+    if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
+        return KnowledgeDatasetGetOutput(found=False)
     with own_write_reads():
         doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
         if doc is None:
@@ -314,6 +318,8 @@ async def handle_knowledge_dataset_approve(
     from server.memory.domain.provenance import source_class_for
 
     org, ns, uri = input.org, input.namespace, input.source_uri
+    if await copy_freshness.hidden(org, ns, uri):  # not read: as an absent document
+        return KnowledgeDatasetApproveOutput(found=False)
     with own_write_reads():
         doc = await documents_repo.get_one(org, ns, uri)
         found = (

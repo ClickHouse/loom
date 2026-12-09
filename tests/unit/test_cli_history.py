@@ -829,3 +829,72 @@ def test_history_get_guide_prints_coverage_and_exits_3(
     # A key, a skill or the guide: one of them.
     code, _, err = _run(capsys, "--namespace", "team", "--known-as-of", "2030-01-01")
     assert code == 2 and "MEMORY_KEY, --skill NAME or --guide" in err
+
+
+AMENDED: dict[str, Any] = {
+    "amended": True,
+    "reason": "",
+    "memory_id": "6f1c0c1e-5d0b-4d5e-9a57-2a1c8a3f7b11",
+    "memory_key": "oncall/owner",
+    "correction_version": 1893542400000000000,
+    "head_version": 1893542400000000002,
+    "content_sha256": "ab" * 32,
+    "head_valid_from": "2030-01-15T00:00:00Z",
+}
+
+
+def test_history_amend_sends_the_span_and_prints_both_versions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command does not send the period and the text as given, prints
+    other than the two versions, or reports a moved start for a head that kept its own."""
+    text = tmp_path / "corrected.txt"
+    text.write_text("the on-call owner was B", encoding="utf-8")
+    kept = {**AMENDED, "head_valid_from": "2029-06-01T00:00:00Z"}
+    wire = _wired(monkeypatch, tmp_path, _Ops(amend=[AMENDED, kept, {**AMENDED, "amended": False}]))
+    span = ("--from", "2030-01-05", "--to", "2030-01-15")
+    code, out, err = _run_history(
+        capsys,
+        "amend",
+        "oncall/owner",
+        *span,
+        "--value-file",
+        str(text),
+        "--agent",
+        "bot",
+        "--reason",
+        "roster fix",
+        "--if-match",
+        "cd" * 32,
+    )
+    assert (code, err) == (0, "")
+    [(op, body)] = wire.calls
+    assert op == "amend"
+    assert (body["org"], body["namespace"], body["memory_key"]) == ("acme", "team", "oncall/owner")
+    assert (body["valid_from"], body["valid_to"]) == ("2030-01-05", "2030-01-15")
+    assert (body["value"], body["agent"]) == ("the on-call owner was B", "bot")
+    assert (body["reason"], body["if_match_sha256"]) == ("roster fix", "cd" * 32)
+    # "-" narrows by neither.
+    assert (body["user_id"], body["session_id"]) == ("-", "-")
+    assert out.splitlines() == [
+        "amended oncall/owner",
+        "  correction: version 1893542400000000000",
+        "  current text: version 1893542400000000002",
+        "  current text now holds from: 2030-01-15T00:00:00Z",
+    ]
+    code, out, err = _run_history(capsys, "amend", "oncall/owner", *span, "--value", "B")
+    assert (code, err) == (0, "") and len(out.splitlines()) == 3 and "holds from" not in out
+    assert wire.calls[-1][1]["agent"] == "*"
+    code, out, err = _run_history(capsys, "amend", "oncall/owner", *span, "--value", "B")
+    assert (code, out) == (1, "") and "no live row carries 'oncall/owner'" in err
+
+
+def test_history_amend_takes_no_fail_incomplete(capsys: pytest.CaptureFixture[str]) -> None:
+    """A write answers no coverage: the flag of the reads is refused, and so is a call
+    with no text or with two."""
+    span = ("--from", "2030-01-05", "--to", "2030-01-15")
+    for extra in (("--value", "B", "--fail-incomplete"), (), ("--value", "B", "--value-file", "f")):
+        with pytest.raises(SystemExit) as refused:
+            _run_history(capsys, "amend", "oncall/owner", *span, *extra)
+        assert refused.value.code == 2
+        capsys.readouterr()

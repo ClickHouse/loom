@@ -70,6 +70,33 @@ With `fields` on `memory.get` or `memory.bulk_get`, an answer for another time k
 `verdict`, `since`, `withheld` and `coverage` beside the fields named, so a text that is
 withheld, or whose key was deleted since, still says so.
 
+## Corrections of a past period
+
+`memory.amend` records what a key held during a period that is over, without changing
+its current text ([amend or update](./writing.md#amend-or-update)). The corrected text
+is a version of the key that answers only for world times inside its span
+`[valid_from, valid_to)`, from the record time of the correction onward. A read as
+recorded before the correction answers what was held then.
+
+A key is set to A, stated as valid from 1 January and recorded on 10 January. On 20
+January the span 5 to 15 January is amended to B:
+
+| About (`as_of`) | As recorded on (`known_as_of`) | Answer                  |
+| --------------- | ------------------------------ | ----------------------- |
+| 7 January       | 9 January                      | `no_recorded_assertion` |
+| 7 January       | 12 January                     | A                       |
+| 7 January       | 21 January                     | B                       |
+| 3 January       | 21 January                     | A                       |
+| 17 January      | 21 January                     | A                       |
+
+When the span ends after the current text's start, that start moves to the end of the
+span: here the current text states `valid_at` 15 January after the amend, and the
+version recorded on 10 January still answers for the dates before the span. A span that
+ends at or before the current text's start leaves it alone. A second correction inside
+the first answers for its own span, and the first answers around it. A redacted
+correction answers `redacted`, and an erasure that reaches the key removes its
+corrections with it.
+
 ## Coverage
 
 `coverage` says what the answer rests on. `memory.bulk_get` returns one block for the whole

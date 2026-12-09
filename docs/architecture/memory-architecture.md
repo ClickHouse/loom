@@ -1602,6 +1602,39 @@ Triples, records, summaries and aggregates
 are rebuilt by their workers (`memory/domain/rollback.py` plans the rollback,
 `memory/app/namespace_rollback.py` applies it, `identity/app/namespace_rollback.py` is the handler).
 
+### A correction of a past period
+
+`memory.amend` (`memory/app/amend.py`) is a Revise of a bounded past span that never
+replaces the current belief. After a revision's checks (ownership, lock, expiry, hash
+precondition, size, refused value) it writes two version rows of the key in one insert
+over the head it read (`insert_versions_over_heads(..., exact=True)`): on ClickHouse
+one committed insert under the key's write fence, under the Postgres authority one
+commit. A head that moved since the read answers 503 `ADMISSION_CONTENDED` with
+nothing written.
+
+- **The correction** holds the corrected text with `valid_at` and `valid_to` set to the
+  span. Its `source_trace` is the caller's trace behind the `amend:` prefix
+  (`memory/domain/delete_marks.py`), its `actor` the caller and its `source_class` the
+  class of the caller's trace. It keeps the head's entities that its own text names,
+  as a revision does. No caller may store the prefix on a plain write, and a
+  later version that carries the trace forward drops it, so only the row `memory.amend`
+  wrote reads as a correction. `past_time.decide` lets such a row decide only for a
+  world time inside its span.
+- **The head's copy** is the head re-emitted two stamps above the correction, with the
+  head's own `actor` and `source_class`. The head is re-emitted because the newest
+  version of a key is its head in `loom.memory` and for every read with no time field:
+  without the copy the correction would become the current text. When the span ends
+  after the head's world start, the copy states `valid_at` at the span's end, and the
+  search document, which copies `valid_at`, is re-emitted at the copy's version with no
+  embedding call.
+
+Both stamps are drawn in one microsecond (`rows.amend_versions`), the unit a record
+time is asked in, so no `known_as_of` holds the correction without the copy; the stamp
+between them stays free for a judged retirement. The head's text does not change, so
+the write makes no embedding call, conflict read, supersession, graph projection or
+webhook event. The transport writes the audit row from the answer: the key, the span,
+the reason, both versions and the hash.
+
 ### A decision's record in a redaction
 
 `decision.record` writes a version's memory row and a typed record of the same fields,

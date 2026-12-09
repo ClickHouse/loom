@@ -335,6 +335,51 @@ fn memory_restore() {
     );
 }
 #[test]
+fn memory_amend() {
+    let value: clickhouse_loom::MemoryAmendInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_key\":\"sample\",\"value\":{},\"valid_from\":\"sample\",\"valid_to\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryAmendOutput =
+        serde_json::from_str("{\"amended\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.amend:reason"
+    );
+    assert_eq!(
+        encoded["memory_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.amend:memory_id"
+    );
+    assert_eq!(
+        encoded["memory_key"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.amend:memory_key"
+    );
+    assert_eq!(
+        encoded["correction_version"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.amend:correction_version"
+    );
+    assert_eq!(
+        encoded["head_version"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.amend:head_version"
+    );
+    assert_eq!(
+        encoded["content_sha256"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.amend:content_sha256"
+    );
+    assert_eq!(
+        encoded["head_valid_from"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.amend:head_valid_from"
+    );
+}
+#[test]
 fn memory_statuses() {
     let value: clickhouse_loom::MemoryStatusesInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_ids\":[]}")

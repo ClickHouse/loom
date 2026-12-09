@@ -18,7 +18,7 @@ import { useIdentity, useStore } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
 import { inline } from "../assistant/AnswerText";
 import { ReachPanel } from "./ReachPanel";
-import { signInOff, sourceLine, STAYS_DRAFT } from "./revision";
+import { signInOff, singleUser, sourceLine, STAYS_DRAFT } from "./revision";
 
 /** The longest note the server takes with a decision. */
 const NOTE_CHARS_MAX = 500;
@@ -35,9 +35,11 @@ export const hasDecision = (detail: SkillDetail) => detail.revision_state === "d
 const ABOUT_THE_SKILL = new Set(["PRECONDITION_FAILED", "RESOURCE_NOT_FOUND", "AUTH_INSUFFICIENT"]);
 
 /** Why the caller is no person who can publish, or null: a publish is recorded under a
- *  signed-in person's own name. */
+ *  signed-in person's own name, or as the single user of a server only this machine
+ *  reaches, whose whoami carries no subject. */
 function personReason(whoami: WhoAmI | null): string | null {
   if (!whoami) return ACCESS_LOADING;
+  if (singleUser(whoami)) return null;
   if (signInOff(whoami)) return STAYS_DRAFT;
   if (!whoami.subject) return "Publishing needs an administrator signed in as a person.";
   if (whoami.is_service_account !== false)
@@ -46,8 +48,10 @@ function personReason(whoami: WhoAmI | null): string | null {
 }
 
 /** Why the caller's own part in the revision keeps them from publishing it, or null. The
- *  server also compares the caller's other names in the org's directory. */
+ *  server also compares the caller's other names in the org's directory. The single user
+ *  has no other administrator, so their part keeps them from nothing. */
 function contributorReason(whoami: WhoAmI | null, detail: SkillDetail): string | null {
+  if (singleUser(whoami)) return null;
   const me = whoami?.subject?.toLowerCase();
   if (!me) return null;
   const author = (detail.author ?? "").replace(/^(human|process):/, "").toLowerCase();

@@ -11,6 +11,8 @@ declare module "click-ui-logo-clickhouse" {
 interface Window {
   __LOOM_PROXY_AUTH?: boolean;
   __LOOM_AUTH_DISABLED?: boolean;
+  /** Whether this page's user makes the decisions of a single-user server only this machine reaches. */
+  __LOOM_SINGLE_USER?: boolean;
   __LOOM_SELF_SIGNUP?: boolean;
   /** Whether the assistant panel's chat is set up; missing reads as on. */
   __LOOM_ASSISTANT?: boolean;

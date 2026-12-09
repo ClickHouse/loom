@@ -60,6 +60,7 @@ WRITES = [
     "memory.set",
     "memory.update",
     "memory.update_by_id",
+    "memory.amend",
     "memory.delete",
     "memory.bulk_set",
     "memory.promote",
@@ -130,6 +131,14 @@ async def _update(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
 async def _update_by_id(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
     rows = await _stored(call, ident, _KEYS)
     return [{**ident, "memory_id": r["memory_id"], "value": _text(i)} for i, r in enumerate(rows)]
+
+
+async def _amend(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """A span that ends before the head's start: the two version rows, and no re-emit of
+    the search document."""
+    await _stored(call, ident, _KEYS)
+    span = {"valid_from": "2020-01-05T00:00:00Z", "valid_to": "2020-01-15T00:00:00Z"}
+    return [{**ident, "memory_key": key, "value": _text(i), **span} for i, key in enumerate(_KEYS)]
 
 
 async def _by_key(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
@@ -226,6 +235,7 @@ _BODIES: dict[str, Bodies] = {
     "memory.set": _set,
     "memory.update": _update,
     "memory.update_by_id": _update_by_id,
+    "memory.amend": _amend,
     "memory.delete": _by_key,
     "memory.bulk_set": _bulk_set,
     "memory.promote": _by_key,

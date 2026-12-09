@@ -20,6 +20,7 @@ vi.mock("../../api", async (importOriginal) => {
     getMemoryById: vi.fn(),
     listProposals: vi.fn(),
     decideProposals: vi.fn(async () => ({ decided: 1, results: [] })),
+    isSingleUser: vi.fn(() => false),
   };
 });
 // The review's Suite checks panel reads on open: no suite covers a key unless a test says so.
@@ -215,6 +216,34 @@ describe("ProposalsPanel", () => {
       ),
     );
     expect(await screen.findByText("No proposals")).toBeInTheDocument();
+  });
+
+  it("with sign-in off, only the single user of a local server accepts", async () => {
+    // Fails when a server without sign-in that others may reach offers an acceptance the
+    // server refuses, or when the local single user, whose acceptance the server takes, is
+    // not offered one.
+    useStore.setState({ whoami: { authenticated: false, subject: "you" } });
+    vi.mocked(api.isSingleUser).mockReturnValue(false);
+    await show([P]);
+    await open();
+    const refused = screen.getByRole("button", { name: "Accept reviewed fact" });
+    expect(refused).toHaveAttribute("aria-disabled", "true");
+    expect(refused).toHaveAccessibleDescription("Acceptance needs an authenticated human administrator.");
+    cleanup();
+
+    vi.mocked(api.isSingleUser).mockReturnValue(true);
+    await show([P]);
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Accept reviewed fact" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["deploy_window"],
+        "accept",
+        { deploy_window: P.content_sha256 },
+        "",
+      ),
+    );
   });
 
   it("a service administrator can reject but cannot accept", async () => {
