@@ -72,9 +72,8 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each skipped file the entry keeps is marked under the applying tier, whatever its
-    suffix, and the mark of each file this delta applies or deletes is emptied, with the
-    applied record that answered it — one insert for both, so no record outlives its
-    mark. An out-of-scope or refused path is never marked: no delta would clear it."""
+    suffix, and the mark of each file this delta applies or deletes is emptied, in one
+    call. An out-of-scope or refused path is never marked: no delta would clear it."""
     monkeypatch.setattr(scip_delta, "_apply_files", AsyncMock())
     monkeypatch.setattr(scip_delta, "_indexable_prefixes", lambda *a: ("src/",))
     monkeypatch.setattr(
@@ -100,6 +99,29 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
             "scip_stale:clang:src/a.cpp": "",
             "scip_stale:clang:src/gone.cpp": "",
         },
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_mark_the_entry_no_longer_keeps_is_emptied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The entry's paths were narrowed and an exclude added after two files were marked:
+    no apply of either file will come, so the next apply of the tier empties both marks
+    rather than leaving the namespace's answers a `lower_bound` for good."""
+    monkeypatch.setattr(scip_delta, "_apply_files", AsyncMock())
+    monkeypatch.setattr(scip_delta, "_indexable_prefixes", lambda *a: ("src/",))
+    monkeypatch.setattr(
+        scip_delta, "_path_refusal", lambda *a: lambda p: "denied" if p.endswith(".env.h") else ""
+    )
+    repo = AsyncMock()
+    repo.scip_stale_marks.return_value = {"vendor/old.cpp", "src/conf.env.h", "src/kept.cpp"}
+    delta = ScipDelta(commit="c" * 40, files=[ScipFile(path="src/a.cpp")])
+    await scip_delta.apply_delta(repo, "o", "n", delta, tier="clang")
+    repo.set_states.assert_awaited_once_with(
+        "o",
+        "n",
+        {"scip_stale:clang:src/conf.env.h": "", "scip_stale:clang:vendor/old.cpp": ""},
     )
 
 

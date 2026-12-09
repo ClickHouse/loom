@@ -300,8 +300,11 @@ async def apply_delta(
         # its thread keeps it until that read returns and the rounds are collected
         if not reading:
             rounds.close()
-    # a skipped file the entry would not keep is never marked: nothing would clear it
+    # a skipped file the entry would not keep is never marked, and a marked one it no
+    # longer keeps (its paths narrowed, an exclude added) is emptied: no apply of the
+    # file would come to clear it
     skipped = {p for p in delta.skipped_files if not out_of_scope(p) and not refused(p)}
+    refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
     await _mark_stale(repo, org, ns, tier, delta.commit, skipped, refreshed, marked)
     if FEATURE_CTOR_CALLS in delta.features:
         check_held()
