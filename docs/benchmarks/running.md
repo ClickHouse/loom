@@ -12,6 +12,79 @@ virtualenv on the path, the harness silently runs that checkout's code. The `mak
 targets set `PYTHONPATH` this way (`BENCH_PYTHON` in the `Makefile`), and the commands
 below assume it is exported. `python bench/<name>.py --help` lists a harness's flags.
 
+## Stale recall of code-linked notes
+
+The exposure tier of [stale-recall-bench](https://github.com/alchimestre/stale-recall-bench)
+checks out each note's revision, asks the adapter to store it, then checks out the task
+base and scores the text the adapter prints. A note is shown when its excerpt appears
+verbatim. The tier makes no model call. The adapter is `bench/stale_recall_loom.py`: it
+writes each note with `memory.set` and the repository tag, reindexes that commit with
+`loom code backfill --no-fetch`, and prints the notes whose code links are not all
+`missing`.
+
+The bench's own clone is blobless. The code index needs a full bare mirror of
+`https://github.com/sphinx-doc/sphinx.git`, and `git_remote` must be that URL so the
+repository tag matches the one the adapter writes. Every note path in the corpus is under
+`sphinx/`, and the index prefix is that directory. Leave code ingest off: a refresh would
+fetch the remote and walk forward to its tip. The link worker has to be on. The bench
+kills an adapter call after 120 seconds, and `code.index_status` can serve a head for
+`code_status_ttl_s` after the backfill writes it, so this run sets that TTL to 1 second.
+
+The commands below are the run that produced the
+[measured results](./results.md#stale-recall-of-code-linked-notes). ClickHouse was
+`clickhouse/clickhouse-server@sha256:87d1e66deb68b6a080a8e3821dae3e536dfe2b5c84cb0b8015c8a95f65c790d8`
+(server 26.11.14.9). The bench commit was `604f422ee6d84000735f69393114612e2a5406ec`
+(bun 1.4.4). The server's build commit was `0c882608e747d59afc4e6a093247d13033ad64cc`.
+
+```bash
+git clone --bare https://github.com/sphinx-doc/sphinx.git /tmp/sphinx.git
+git clone https://github.com/alchimestre/stale-recall-bench.git /tmp/stale-recall-bench
+git -C /tmp/stale-recall-bench checkout 604f422ee6d84000735f69393114612e2a5406ec
+( cd /tmp/stale-recall-bench && bun install )
+export LOOM_REPO="$PWD"
+export LOOM_CH_CONTAINER=ch-stale-recall LOOM_CH_HOST_PORT=18123 LOOM_CH_NATIVE_HOST_PORT=19000
+export LOOM_CLICKHOUSE_IMAGE=clickhouse/clickhouse-server@sha256:87d1e66deb68b6a080a8e3821dae3e536dfe2b5c84cb0b8015c8a95f65c790d8
+bash dev/ci_start_clickhouse.sh
+export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18123 LOOM_CH_USER=loom LOOM_CH_PASSWORD=loomdev
+export LOOM_AUTH_REQUIRED=false LOOM_JWT_SECRET="$(openssl rand -hex 32)"
+export LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072 LOOM_LLM_PROVIDER=fake
+export LOOM_BACKGROUND_WORKERS=on LOOM_CODE_INGEST_ENABLED=false
+export LOOM_MEMORY_CODE_LINKS_ENABLED=true
+export LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS=5 LOOM_MEMORY_CODE_LINKS_SETTLE_SECONDS=10
+export LOOM_CODE_STATUS_TTL_S=1
+export LOOM_CODE_REPOS_JSON='[{"org":"bench","namespace":"code-sphinx","repo":"sphinx-doc/sphinx","git_dir":"/tmp/sphinx.git","git_remote":"https://github.com/sphinx-doc/sphinx.git","git_branch":"master","path_prefixes":"sphinx/","public":true,"org_readable":true}]'
+export LOOM_INSTANCE_LABEL=iso:stale-recall LOOM_BUILD_COMMIT="$(git rev-parse HEAD)"
+export LOOM_BASE_URL=http://127.0.0.1:7790
+.venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 7790 --loop asyncio &
+server_pid=$!
+trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f "$LOOM_CH_CONTAINER" >/dev/null' EXIT
+until curl -fsS http://127.0.0.1:7790/v1/health/ready >/dev/null; do
+  kill -0 "$server_pid" || exit 1
+  sleep 2
+done
+export LOOM_ORG=bench LOOM_CODE_NAMESPACE=code-sphinx
+export LOOM_REPO_REMOTE=https://github.com/sphinx-doc/sphinx.git
+export LOOM_BIN="$PWD/.venv/bin/loom"
+export LOOM_STALE_RECALL_STATUS_WAIT=5 LOOM_STALE_RECALL_LINK_TIMEOUT=45
+cd /tmp/stale-recall-bench
+bun run exposure "$LOOM_REPO/bench/stale_recall_loom.py"
+bun run exposure adapters/flat.ts adapters/truthiness.ts adapters/kage.ts
+```
+
+`$LOOM_REPO` is this checkout. Set `LOOM_STALE_RECALL_OUT` to a path outside the bench's
+state directory to keep the adapter's per-call link counts; the bench deletes that
+directory when the case ends. A recall line with `linked` at 0, or `links_checked` false,
+means the worker did not follow the index and the table is not a score.
+
+The same `bun run exposure` command runs the bench's local similarity adapter. That
+adapter's name is a product name this repository does not carry; the
+[result table](./results.md#stale-recall-of-code-linked-notes) records what it scored.
+
+Copying `bench/stale_recall_loom.py` into the bench's `adapters/` directory is the
+upstream adapter. It needs a running Loom, `LOOM_BASE_URL`, a code index of the task
+repository and the link worker. Nothing in the bench's protocol changes. This repository
+does not open that change.
+
 ## Scoped glossary retrieval
 
 The glossary experiment reads reviewed aliases in a single collection. Each link names a
