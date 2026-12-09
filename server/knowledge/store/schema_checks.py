@@ -62,6 +62,40 @@ async def newest_definition_event(
     return row
 
 
+async def result_exists(
+    org: str,
+    namespace: str,
+    target_kind: str,
+    target_key: str,
+    agent: str,
+    result_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether the target holds a `result` row with that id, read over the target's
+    key prefix. A result of another target or another namespace is not found."""
+    ch = ch or _default_client()
+    row: dict[str, Any] | None = await ch.query_one(
+        """
+        SELECT 1 AS found
+        FROM loom.knowledge_schema_checks
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND target_kind = {kind:String} AND target_key = {key:String}
+          AND agent = {agent:String} AND event = 'result' AND event_id = {id:UUID}
+        LIMIT 1
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "kind": target_kind,
+            "key": target_key,
+            "agent": agent,
+            "id": result_id,
+        },
+    )
+    return row is not None
+
+
 async def results(
     org: str,
     namespace: str,

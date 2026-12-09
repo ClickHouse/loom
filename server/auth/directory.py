@@ -58,6 +58,11 @@ class NamespaceDirectory(Protocol):
         I/O, False with no snapshot. For writers that run after the gate."""
         ...
 
+    def may_be_closed(self, org: str, namespace: str) -> bool:
+        """Whether the directory row's rule may be `closed`: the org's cached snapshot says
+        so, or it holds none. No I/O."""
+        ...
+
     def config_classification(self, org: str, namespace: str) -> str:
         """The repo config's classification, `standard` off the code plane. No I/O."""
         ...

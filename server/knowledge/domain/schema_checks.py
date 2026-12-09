@@ -3,7 +3,7 @@
 A check is evidence about a source, kept beside the content it was written for. It
 names the databases, tables, columns and types a shared memory or a document depends
 on, as its maintainer wrote them: no model reads or extends the list. A check changes
-no belief: no read, rank, expiry or pin path reads one.
+no belief: no read, rank, expiry or pin path of the content reads one.
 
 This module holds the vocabulary a row stores, the rules a declaration passes and the
 judgement of a run: what a source's grants and metadata say of each declared object.
