@@ -631,6 +631,12 @@ again and applies it only while it is still pending, from the cursor that read r
 A lease another worker holds, or a lease store that does not answer, leaves the
 namespace's batches for the next pass.
 
+The batches of a namespace whose entry is gone, or is one this deployment indexes
+itself, are failed, under the same lease: a worker that still applies one holds it. An
+apply under way reads its entry before every round and stops when the entry is removed
+or turned local, which it sees within `LOOM_CODE_REPOS_REFRESH_SECONDS`; the next pass
+fails the batch.
+
 A batch is read from its cursor a line at a time
 (`server/code/app/index/paths_apply.py`): a part is checked against its stored hash and
 inflated only when a line needs it. A round is up to `LOOM_CODE_INGEST_ROUND_FILES` path

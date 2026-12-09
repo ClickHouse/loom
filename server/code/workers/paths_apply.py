@@ -25,7 +25,12 @@ from server.auth.context import current_caller
 from server.code.app.index import erasing, history_bound
 from server.code.app.index.paths_apply import apply_batch
 from server.code.app.index.registry import ensure_registered
-from server.code.domain.index.repos import configured_repos, externally_indexed, repo_for_namespace
+from server.code.domain.index.repos import (
+    RepoConfig,
+    configured_repos,
+    externally_indexed,
+    repo_for_namespace,
+)
 from server.code.domain.index.state import SHIPMENT_CHAIN_KEY, chain_of
 from server.code.store.index import CodeRepo
 from server.code.store.index.paths_staging import PathsBatch
@@ -103,7 +108,7 @@ async def _run(result: CodePathsApplyResult) -> None:
 async def _take_lease(org: str, ns: str) -> leases.Lease | None:
     """The namespace's apply lease; None while another worker holds it, and when the
     lease store cannot be asked, which is logged. Either way the namespace's batches
-    wait for the next pass: nothing of a namespace is applied without its lease."""
+    wait for the next pass: none is applied or failed without the lease."""
     name = apply_lease_name(org, ns)
     try:
         return await leases.take(name, ttl_s=_LEASE_TTL_S)
@@ -127,14 +132,48 @@ async def _fail_unowned(
     repo: CodeRepo, batches: list[PathsBatch], result: CodePathsApplyResult
 ) -> None:
     """The batches of a namespace that has no externally indexed entry (it was removed,
-    or turned local, since the upload): nothing applies them."""
-    for batch in batches:
+    or turned local, since the upload): nothing applies them. They are failed under the
+    namespace's lease, each as it is then (`_fresh`): a worker that still applies one
+    holds the lease, and would write the row it has in memory over the mark."""
+    for listed in batches:
+        batch = await _fresh(repo, listed)
+        if batch is None:
+            continue  # settled since the pass listed it
         await repo.write_paths_batch(
             batch,
             status="failed",
             error="VALIDATION_FAILED: the namespace has no externally indexed entry",
         )
         result.batches_failed += 1
+
+
+async def _apply_owned(
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    batches: list[PathsBatch],
+    result: CodePathsApplyResult,
+    stop_after: float,
+) -> None:
+    """Apply an entry's listed batches, oldest first, each as it is now (`_fresh`). A
+    batch that is cut by the budget or has to wait ends the namespace for this pass: the
+    batches after it follow its commit."""
+    org, ns = cfg.org, cfg.namespace
+    counters: dict[str, int] = {}
+    await ensure_registered(cfg)
+    for listed in batches:
+        batch = await _fresh(repo, listed)
+        if batch is None:
+            continue  # applied or failed since the pass listed it
+        with customer.for_org(org, namespace=ns, subject=current_caller()[0]):
+            outcome = await apply_batch(repo, cfg, batch, stop_after=stop_after, counters=counters)
+        result.batches_applied += outcome == "applied"
+        result.batches_failed += outcome == "failed"
+        result.partial = result.partial or outcome == "partial"
+        if outcome in ("partial", "waiting"):
+            break
+    result.paths += counters.get("paths", 0)
+    result.embedded += counters.get("embedded", 0)
+    result.embed_stubs += counters.get("embed_stubs", 0)
 
 
 async def _apply_namespace(
@@ -145,39 +184,21 @@ async def _apply_namespace(
     result: CodePathsApplyResult,
     stop_after: float,
 ) -> None:
-    """Apply one namespace's listed batches, oldest first, under its lease, each as it
-    is now (`_fresh`). A batch that is cut by the budget or has to wait ends the
-    namespace for this pass: the batches after it follow its commit."""
+    """One namespace's listed batches, under its lease: applied for an entry another
+    Loom instance indexes, failed for a namespace that has no such entry any more. The
+    entry is read under the lease too."""
     if await erasing.being_erased(org, ns):
         return  # nothing is written: the purge deletes its batches
-    cfg = repo_for_namespace(org, ns)
-    if cfg is None or not externally_indexed(cfg):
-        await _fail_unowned(repo, batches, result)
-        return
-    if await customer.switched_off(org):
-        return  # new chunks are embedded: the batches wait until its model calls are back
     lease = await _take_lease(org, ns)
     if lease is None:
         return  # another worker is applying it, or the lease store did not answer
-    counters: dict[str, int] = {}
     async with lease.renewed():
-        await ensure_registered(cfg)
-        for listed in batches:
-            batch = await _fresh(repo, listed)
-            if batch is None:
-                continue  # applied or failed since the pass listed it
-            with customer.for_org(org, namespace=ns, subject=current_caller()[0]):
-                outcome = await apply_batch(
-                    repo, cfg, batch, stop_after=stop_after, counters=counters
-                )
-            result.batches_applied += outcome == "applied"
-            result.batches_failed += outcome == "failed"
-            result.partial = result.partial or outcome == "partial"
-            if outcome in ("partial", "waiting"):
-                break
-    result.paths += counters.get("paths", 0)
-    result.embedded += counters.get("embedded", 0)
-    result.embed_stubs += counters.get("embed_stubs", 0)
+        cfg = repo_for_namespace(org, ns)
+        if cfg is None or not externally_indexed(cfg):
+            await _fail_unowned(repo, batches, result)
+        elif not await customer.switched_off(org):
+            # new chunks are embedded: the batches wait while its model calls are off
+            await _apply_owned(repo, cfg, batches, result, stop_after)
 
 
 async def _shipped_chain(repo: CodeRepo, org: str, ns: str) -> list[tuple[str, int]]:

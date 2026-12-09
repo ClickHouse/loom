@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index import bootstrap, erasing
+from server.code.app.index import bootstrap, erasing, repo_registry
 from server.code.app.index import paths_apply as apply
 from server.code.domain.extract.extractor_stamp import (
     LANGUAGE_FAMILIES,
@@ -44,6 +44,7 @@ from server.llm import customer
 from server.settings import settings
 from tests.unit import code_paths_kit as kit
 from tests.unit.claims_fake import FakeLockTable
+from tests.unit.clock_fake import ManualClock
 
 ORG, NS, MODEL = kit.ORG, kit.NS, kit.MODEL
 A, B, C = "a" * 40, "b" * 40, "c" * 40
@@ -96,8 +97,9 @@ class _Clock:
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     """One externally indexed entry, acme/code-x, over an in-memory repository: no
-    namespace is being erased, no org is switched off, the lease table is free, and the
-    apply embeds with `embedder` (none: stubs)."""
+    namespace is being erased, no org is switched off, the lease table is free, the
+    registry is not read (`read_registry` is the function that reads it), and the apply
+    embeds with `embedder` (none: stubs)."""
     entries = [
         {"org": ORG, "namespace": NS, "repo": "acme/x", "indexer": "external"},
         {"org": ORG, "namespace": "code-here", "repo": "acme/here"},
@@ -118,6 +120,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
         registered=[],
         clock=_Clock(),
         locks=FakeLockTable(),
+        read_registry=repo_registry.refresh_db_repos,
     )
 
     async def being_erased(org: str, ns: str) -> bool:
@@ -969,6 +972,127 @@ async def test_a_namespace_being_erased_or_without_an_external_entry_is_not_appl
     result = await worker.run_pass()
     assert (result.batches_applied, result.paths) == (1, 1)
     assert env.registered == [f"{ORG}/{NS}"]
+
+
+async def test_the_batches_of_a_namespace_without_an_external_entry_are_failed_under_its_lease(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker that still holds the entry may be applying the batch: it holds the
+    lease, and would write the row it has in memory over the mark. So the batch is
+    failed only under the lease, as the row it is then."""
+    head, payloads = kit.parts([_file("src/a.py", "f")], cfg=_cfg())
+    env.store.stage(_id(1), head, payloads, ns="code-here")
+    name = worker.apply_lease_name(ORG, "code-here")
+
+    def pending() -> bool:
+        return bool(env.store.batch(_id(1), ns="code-here")["status"] == "pending")
+
+    # another worker holds the namespace, then the lease table does not answer
+    env.locks.seed(name, "other-host:7:zz")
+    result = await worker.run_pass()
+    assert (result.batches_failed, result.errors) == (0, []) and pending()
+    env.locks.keys.clear()
+    env.locks.down = True
+    result = await worker.run_pass()
+    assert (result.batches_failed, result.errors) == (0, []) and pending()
+    env.locks.down = False
+
+    held: list[bool] = []
+    write = env.store.write_paths_batch
+
+    async def write_under_the_lease(row: dict[str, Any], **changes: Any) -> dict[str, Any]:
+        held.append(env.locks.holder(name) is not None)
+        return dict(await write(row, **changes))
+
+    monkeypatch.setattr(env.store, "write_paths_batch", write_under_the_lease)
+    result = await worker.run_pass()
+    assert result.batches_failed == 1 and held == [True] and env.locks.holder(name) is None
+    batch = env.store.batch(_id(1), ns="code-here")
+    assert (batch["status"], batch["error"]) == (
+        "failed",
+        "VALIDATION_FAILED: the namespace has no externally indexed entry",
+    )
+
+    # a batch another worker settled after the pass listed it is left as it is
+    env.store.stage(_id(2), head, payloads, ns="code-here", at=2)
+    listed = [dict(env.store.batch(_id(2), ns="code-here"))]
+    env.store.batch(_id(2), ns="code-here").update(status="applied")
+
+    async def listed_before_the_lease() -> list[dict[str, Any]]:
+        return listed
+
+    monkeypatch.setattr(env.store, "pending_paths_batches", listed_before_the_lease)
+    result = await worker.run_pass()
+    assert result.batches_failed == 0 and held == [True]
+    assert env.store.batch(_id(2), ns="code-here")["status"] == "applied"
+
+
+class _Registry:
+    """`loom.code_repos` as the registry snapshot is read from it."""
+
+    rows: list[dict[str, Any]] = []
+
+    def __init__(self, ch: Any = None) -> None:
+        pass
+
+    async def registry_rows(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self.rows]
+
+
+async def test_an_apply_under_way_stops_when_its_entry_turns_local(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A member adds the namespace from the Repositories page while its batch is being
+    applied. The registry snapshot then lists the member's entry in place of the
+    operator's, and this deployment indexes that one itself. The apply reads the
+    snapshot again once it is older than the refresh interval, starts no further round,
+    and the next pass fails the batch under the lease."""
+    import server.code.store.index as store
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(repo_registry, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", env.read_registry)
+    monkeypatch.setattr(store, "CodeRepo", _Registry)
+    monkeypatch.setattr(_Registry, "rows", [])
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    page = {"org": ORG, "namespace": NS, "repo": "acme/x", "row_kind": "page", "active": True}
+    repo_registry.reset_for_tests()
+    try:
+        await repo_registry.refresh_db_repos()  # the first read: no row of the namespace
+        batch_id = _ship(env, 1, [_file(f"src/f{i}.py", f"f{i}") for i in range(3)])
+        write = env.store.write_paths_batch
+
+        async def written_as_the_registry_changes(
+            row: dict[str, Any], **changes: Any
+        ) -> dict[str, Any]:
+            if changes.get("paths_applied") == 1:  # added from the page during the first round
+                monkeypatch.setattr(_Registry, "rows", [page])
+            if changes.get("paths_applied") == 2:  # the snapshot is as old as the interval
+                clock.advance(settings.code_repos_refresh_seconds)
+            return dict(await write(row, **changes))
+
+        monkeypatch.setattr(env.store, "write_paths_batch", written_as_the_registry_changes)
+        assert await _apply(env, batch_id) == "waiting"
+        batch = env.store.batch(batch_id)
+        # the second round ran on a snapshot younger than the interval; the third did not start
+        assert (batch["status"], batch["paths_applied"]) == ("pending", 2)
+        turned = repos.repo_for_namespace(ORG, NS)
+        assert turned is not None and (turned.source, turned.indexer) == ("registry", "local")
+
+        result = await worker.run_pass()
+        assert (result.batches_applied, result.batches_failed) == (0, 1)
+        batch = env.store.batch(batch_id)
+        assert (batch["status"], batch["paths_applied"], batch["error"]) == (
+            "failed",
+            2,
+            "VALIDATION_FAILED: the namespace has no externally indexed entry",
+        )
+        assert len(env.store.live("code_files", ORG, NS)) == 2
+        assert "git_head" not in env.store.state_of(ORG, NS)
+        assert env.locks.holder(worker.apply_lease_name(ORG, NS)) is None
+    finally:
+        repo_registry.reset_for_tests()
 
 
 async def test_two_workers_do_not_apply_one_namespace_at_once(env: Any) -> None:

@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from server.code.app.common import invalidate_index_as_of
-from server.code.app.index import erasing, history_bound, tier_health
+from server.code.app.index import erasing, history_bound, repo_registry, tier_health
 from server.code.app.index.bootstrap import _note_embed_outcome, bootstrap_embedder
 from server.code.app.index.denylist import Denylist, denylist_for, takes_path
 from server.code.app.index.ingest import _embed_new_chunks, tombstone_file
@@ -57,6 +57,7 @@ from server.code.domain.extract.lang_reference import (
 from server.code.domain.index import path_snapshot
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.path_snapshot import LivePaths, PathsHeader, PathSnapshot
+from server.code.domain.index.repos import externally_indexed, repo_for_namespace
 from server.code.domain.index.state import (
     SHIPMENT_CHAIN_KEY,
     SHIPMENT_KEY,
@@ -221,11 +222,18 @@ class _Run:
 
     async def pass_ends(self) -> Outcome | None:
         """Why no further round starts in this pass: the pass's budget is spent
-        (`partial`) or the namespace is being erased (`waiting`); None to go on."""
+        (`partial`), or the namespace is being erased or has no externally indexed entry
+        any more (`waiting`; the next pass fails such a batch under the lease). None to
+        go on. The entry is read from the registry snapshot, which is read again here
+        once it is older than `code_repos_refresh_seconds`: an apply under way stops
+        within that interval of its entry being removed or turned local."""
         pass_context.check_stop()
         if time.monotonic() >= self.stop_after:
             return "partial"
         if await erasing.being_erased(self.org, self.ns):
+            return "waiting"
+        await repo_registry.refresh_db_repos()
+        if not externally_indexed(repo_for_namespace(self.org, self.ns)):
             return "waiting"
         return None
 
