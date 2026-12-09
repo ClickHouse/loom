@@ -6,6 +6,7 @@ import importlib.util
 from dataclasses import dataclass
 
 from server.assistant.domain.instructions import INSTRUCTIONS, INSTRUCTIONS_WITHOUT_SQL
+from server.auth import keyring, revocation
 from server.core import readiness
 from server.core.provider_keys import provider_key
 from server.llm import gateway
@@ -73,6 +74,23 @@ def configuration_error() -> str:
             return "bedrock_requires_direct_route"
     if definition.provider == "vertex" and (settings.gateway_required() or gateway.keyless()):
         return "vertex_requires_direct_route"
+    return _answer_token_error()
+
+
+def _answer_token_error() -> str:
+    """With auth off the required readiness checks skip the revocation list and the
+    keyring, but each answer's tool calls present a minted answer token that is
+    verified against both: past their staleness bound every tool call fails after the
+    model was paid for, so the answer is refused first. With auth on the caller's own
+    token is refused before any model call, and those checks pull the replica."""
+    if settings.auth_actually_required():
+        return ""
+    if revocation.token_state_error(
+        revocation.loaded(), revocation.snapshot_age_seconds(), "revocation list"
+    ):
+        return "revocation_list_unready"
+    if revocation.token_state_error(keyring.loaded(), keyring.snapshot_age_seconds(), "keyring"):
+        return "signing_keyring_unready"
     return ""
 
 
