@@ -1046,6 +1046,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "conversation.import",
+        true,
+        false,
+        &["agent", "namespace", "org", "run_id", "user_id"],
+        &[],
+    ),
+    (
         "conversation.save_message",
         true,
         false,
@@ -20156,6 +20163,179 @@ impl ConversationGetInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConversationImportInputRole {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "assistant")]
+    Assistant,
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "tool")]
+    Tool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConversationImportInputSourceClass {
+    #[serde(rename = "imported")]
+    Imported,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConversationImportInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    pub thread_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub msg_id: Option<String>,
+    pub role: ConversationImportInputRole,
+    pub content: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reasoning: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub metadata: Option<std::collections::HashMap<String, Value>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tokens: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub ts: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_class: Option<ConversationImportInputSourceClass>,
+}
+impl ConversationImportInput {
+    pub fn new(
+        thread_id: impl Into<String>,
+        role: ConversationImportInputRole,
+        content: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            thread_id: thread_id.into(),
+            msg_id: None,
+            role,
+            content: content.into(),
+            reasoning: None,
+            user_id: None,
+            run_id: None,
+            metadata: None,
+            tokens: None,
+            ts: None,
+            source_class: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn msg_id(mut self, msg_id: impl Into<String>) -> Self {
+        self.msg_id = Some(msg_id.into());
+        self
+    }
+    pub fn reasoning(mut self, reasoning: impl Into<String>) -> Self {
+        self.reasoning = Some(reasoning.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn metadata(mut self, metadata: std::collections::HashMap<String, Value>) -> Self {
+        self.metadata = Some(metadata);
+        self
+    }
+    pub fn tokens(mut self, tokens: impl Into<Integer>) -> Self {
+        self.tokens = Some(tokens.into());
+        self
+    }
+    pub fn ts(mut self, ts: impl Into<String>) -> Self {
+        self.ts = Some(Some(ts.into()));
+        self
+    }
+    pub fn ts_null(mut self) -> Self {
+        self.ts = Some(None);
+        self
+    }
+    pub fn source_class(mut self, source_class: ConversationImportInputSourceClass) -> Self {
+        self.source_class = Some(source_class);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ConversationAppendOutput>, crate::CallFailure> {
+        client.call("conversation.import", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConversationListOutput {
@@ -36049,14 +36229,34 @@ pub enum SuiteCaseDraftKind {
 #[non_exhaustive]
 pub struct SuiteOrigin {
     pub namespace: String,
-    pub run_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub report_id: Option<String>,
 }
 impl SuiteOrigin {
-    pub fn new(namespace: impl Into<String>, run_id: impl Into<String>) -> Self {
+    pub fn new(namespace: impl Into<String>) -> Self {
         Self {
             namespace: namespace.into(),
-            run_id: run_id.into(),
+            run_id: None,
+            report_id: None,
         }
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn report_id(mut self, report_id: impl Into<String>) -> Self {
+        self.report_id = Some(report_id.into());
+        self
     }
 }
 
@@ -36224,7 +36424,10 @@ pub enum SuiteCaseKind {
 #[non_exhaustive]
 pub struct KnowledgeSuitesGetOutputSuiteOrigin {
     pub namespace: String,
+    #[serde(default = "default_knowledge_suites_get_output_suite_origin_run_id")]
     pub run_id: String,
+    #[serde(default = "default_knowledge_suites_get_output_suite_origin_report_id")]
+    pub report_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79765,6 +79968,12 @@ fn default_suite_case_expectation() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_suite_case_withdrawn() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_suites_get_output_suite_origin_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_suites_get_output_suite_origin_report_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_suite_case_origin() -> Vec<KnowledgeSuitesGetOutputSuiteOrigin> {

@@ -23,10 +23,14 @@ CaseKind = Literal["expect", "decline", "must_not_state"]
 
 
 class SuiteOrigin(BaseModel):
-    # The namespace that holds the run.
+    # The namespace that holds the run or the report.
     namespace: str = Field(min_length=1, max_length=NAMESPACE_MAX_LEN)
-    # The run the case was written from.
-    run_id: str = Field(min_length=1, max_length=128)
+    # The run the case was written from; empty in an entry that names a report.
+    run_id: str = Field(default="", max_length=128)
+    # The report the case was written from, by the id `knowledge.reports.submit`
+    # answered when you filed it: 32 lower-case hex characters. Empty in an entry that
+    # names a run: an entry names a run or a report, exactly one.
+    report_id: str = Field(default="", pattern=r"^([0-9a-f]{32})?$")
 
 
 class SuiteCase(BaseModel):
@@ -42,9 +46,9 @@ class SuiteCase(BaseModel):
     # The statement the answer must not make; required for `must_not_state`, and empty
     # for the other kinds.
     withdrawn: str = Field(default="", max_length=2000)
-    # The runs the case was written from. The server keeps the entries a case was
-    # drafted or first published with, and a read serves only those whose run the
-    # caller can read.
+    # The runs and reports the case was written from. The server keeps the entries a
+    # case was drafted or first published with, and a read serves only those whose run
+    # or report the caller can read.
     origin: list[SuiteOrigin] = Field(default_factory=list, max_length=8)
 
 
@@ -62,8 +66,8 @@ class SuiteCaseDraft(BaseModel):
     # The statement the answer must not make; required for `must_not_state`, and empty
     # for the other kinds.
     withdrawn: str = Field(default="", max_length=2000)
-    # The runs the draft was written from, stored as sent. A read serves only those
-    # whose run its caller can read.
+    # The runs and reports the case was written from, stored as sent. A read serves
+    # only those whose run or report its caller can read.
     origin: list[SuiteOrigin] = Field(default_factory=list, max_length=8)
 
 
@@ -112,8 +116,8 @@ class KnowledgeSuitesDismissDraftsOutput(BaseModel):
 class SuiteDraft(BaseModel):
     # The id the server issued for the draft.
     case_id: str
-    # The draft as a case, under that id; its `origin` holds only the runs the caller
-    # can read.
+    # The draft as a case, under that id; its `origin` holds only the runs and reports
+    # the caller can read.
     case: SuiteCase
     # The actor that filed the draft, and when (UTC).
     drafted_by: str

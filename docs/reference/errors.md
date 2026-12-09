@@ -526,6 +526,10 @@ Raised in `server/memory/app/records.py`.
 
 Raised in `server/auth/self_signup.py`.
 
+#### `EMBEDDING_KEY_CONFLICT`
+
+Raised in `server/knowledge/app/conversations.py`.
+
 #### `EMBED_TIMEOUT`
 
 HTTP 503, raised as `server.core.errors.EmbedTimeoutError`. 503 — the query embedding did not answer within `memory_search_embed_bound_s` on any attempt. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran. What to do: [common errors](#common-errors-and-what-to-do).

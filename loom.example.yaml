@@ -2836,6 +2836,12 @@ settings:
   # disables the character budget (turn budget only). [live]
   # memory_extract_size_segment_chars: 60000
 
+  # --- transcript export import ---
+
+  # Maximum characters kept per imported turn from a Claude or ChatGPT data export after
+  # client-side secret redaction. [restart]
+  # transcript_export_max_content_chars: 8000
+
   # --- observed events ---
 
   # Buffer threshold: a session whose un-distilled observations reach this many

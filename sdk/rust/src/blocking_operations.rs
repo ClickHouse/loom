@@ -2813,6 +2813,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::ConversationAppendOutput>, crate::CallFailure> {
         self.call("conversation.append", &request, options)
     }
+    /// Call `conversation.import`.
+    pub fn conversation_import(
+        &self,
+        request: crate::ConversationImportInput,
+    ) -> Result<crate::ConversationAppendOutput, crate::Error> {
+        self.conversation_import_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `conversation.import` with per-request options and metadata.
+    pub fn conversation_import_with_options(
+        &self,
+        request: crate::ConversationImportInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ConversationAppendOutput>, crate::CallFailure> {
+        self.call("conversation.import", &request, options)
+    }
     /// Call `conversation.save_message`.
     pub fn conversation_save_message(
         &self,

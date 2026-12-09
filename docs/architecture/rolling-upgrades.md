@@ -2688,6 +2688,34 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `forked_from` as unknown and `tests/unit/test_skill_state_fold.py` the lineage;
      the mixed-version gate does not check this rule.
 
+147. **A report in the origin of a suite's case** (no migration): N stores a report that
+     an `origin` entry names in the run id's place, as
+     `{"namespace": ..., "run_id": "report:<id>"}`, and serves it under `report_id` to a
+     caller the report's own read answers. N-1 rebuilds each stored entry from its
+     namespace and run id, so it keeps a report entry through its own publish; it finds
+     no run of that id and serves nothing of it. N-1 answers 422 to a publish or a draft
+     whose entry names only a report, and ignores `report_id` beside a `run_id`: a client
+     sends a report entry through a replica of N. A stored run id that starts with
+     `report:` is read as a report entry by N: no report has that id, so the entry is
+     served to nobody, and N refuses a new `run_id` of that form. A served run entry
+     carries an empty `report_id` on N and no such field on N-1. A rollback leaves the
+     stored entries, which no read serves until N serves again.
+     `tests/unit/test_knowledge_suites.py` checks the stored form and the read of an
+     entry N-1 published again, and the mixed-version gate does not check this rule.
+
+148. **A withheld copy of an assigned source** (setting
+     `knowledge_source_worker_copy_withhold_seconds`, no migration): N leaves the copies
+     of an assigned source nobody verified within the bound out of every served read
+     ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified));
+     N-1 does not know the setting and serves them, and ignores an override of it.
+     Nothing is written by withholding, so nothing is carried and nothing is undone on a
+     rollback. The bound holds once every replica runs N.
+     `tests/integration/test_worker_copy_withhold.py` checks the reads of N,
+     `tests/unit/test_document_store_readers.py` that every reader of the document
+     tables applies the bound or is exempt, and the mixed-version gate that N answers
+     `knowledge.get` and `knowledge.search` of the copy as for a missing document while
+     N-1 answers without an error and stays ready under an override of the setting.
+
 149. **A bounded correction** (`memory.amend`, and the `amend:` prefix on a
      correction's `source_trace`; no migration): N-1 answers the operation with 404,
      serves only heads and never reads the prefix. A correction and the copy of the
@@ -2742,6 +2770,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);
+- this build answers `knowledge.get` of a copy of an assigned source two days unverified
+  as it answers an address that holds nothing, and `knowledge.search` without the copy;
+  the base build answers both without an error, and stays ready after this build set an
+  override of `knowledge_source_worker_copy_withhold_seconds` (`withheld_copy_across`,
+  rule 148). The check prints which reads of the base build served the copy and does not
+  judge them: a base build without the bound serves it;
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);
