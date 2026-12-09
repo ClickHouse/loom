@@ -10,11 +10,11 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from server.code.app.index import bootstrap, gitrepo, sandbox, seatbelt_exec
+from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
 
 darwin_only = pytest.mark.skipif(sys.platform != "darwin", reason="Seatbelt is macOS's")
@@ -399,55 +399,41 @@ async def test_a_network_job_gets_the_relay_on_its_own_port(monkeypatch) -> None
     assert f'(remote ip "localhost:{port}")' in seen[seen.index("--") - 1]
 
 
+def _source(path: Path) -> str:
+    """A one-commit repository on this disk; its head."""
+    path.mkdir()
+    git(path, "init", "-q", "-b", "main")
+    (path / "main.py").write_text("print('ok')\n")
+    git(path, "add", "main.py")
+    git(path, "commit", "-qm", "initial")
+    return git(path, "rev-parse", "HEAD").strip()
+
+
 @darwin_only
 async def test_a_fetch_from_a_local_mirror_runs_in_the_sandbox(tmp_path: Path, monkeypatch) -> None:
     """The ingest pass's git job for a repository on this disk: the source mounted
     read-only, the mirror the one writable path."""
     monkeypatch.setattr(sandbox, "_available", True)
-    source = tmp_path / "source"
-    source.mkdir()
-    git(source, "init", "-q", "-b", "main")
-    (source / "main.py").write_text("print('ok')\n")
-    git(source, "add", "main.py")
-    git(source, "commit", "-qm", "initial")
+    head = _source(tmp_path / "source")
     mirror = tmp_path / "mirror.git"
     git(tmp_path, "init", "-q", "--bare", str(mirror))
-    await gitrepo.fetch(str(mirror), str(source), "main")
-    head = git(source, "rev-parse", "HEAD").strip()
+    await gitrepo.fetch(str(mirror), str(tmp_path / "source"), "main")
     assert git(mirror, "rev-parse", "refs/heads/main").strip() == head
 
 
 @darwin_only
-async def test_a_relative_mirror_path_means_the_same_inside_the_job(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """Mirrors are named relative to the server's directory (`var/code_repos/...`): the
-    job resolves them there, as the profile does, not in its scratch directory."""
+async def test_relative_paths_mean_the_same_inside_the_job(tmp_path: Path, monkeypatch) -> None:
+    """Mirrors are named relative to the server's directory (`var/code_repos/...`), and a
+    local remote may be too: the job resolves both there, as the profile does, not in
+    its scratch directory."""
     monkeypatch.setattr(sandbox, "_available", True)
-    source = tmp_path / "source"
-    source.mkdir()
-    git(source, "init", "-q", "-b", "main")
-    (source / "main.py").write_text("print('ok')\n")
-    git(source, "add", "main.py")
-    git(source, "commit", "-qm", "initial")
+    head = _source(tmp_path / "source")
     git(tmp_path, "init", "-q", "--bare", "mirror.git")
     monkeypatch.chdir(tmp_path)
-    await gitrepo.fetch("mirror.git", str(source), "main")
-    head = git(source, "rev-parse", "HEAD").strip()
+    await gitrepo.fetch("mirror.git", "source", "main")
     assert git(tmp_path / "mirror.git", "rev-parse", "refs/heads/main").strip() == head
-    # The first clone too: it once filled the job's scratch and left an empty mirror.
-    cfg = SimpleNamespace(
-        org="o",
-        namespace="code-r",
-        label="o/code-r",
-        source="config",
-        classification="standard",
-        git_dir="clone.git",
-        git_remote=str(source),
-        git_branch="main",
-        github_token="",
-        git_proxy_identity="",
-    )
+    # The first clone too: a relative target would be cloned into the job's scratch.
+    cfg = repo_config(git_dir="clone.git", git_remote="source")
     assert await bootstrap.clone_mirror(cfg) == ""
     assert git(tmp_path / "clone.git", "rev-parse", "refs/heads/main").strip() == head
 

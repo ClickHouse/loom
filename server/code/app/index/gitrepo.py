@@ -106,6 +106,15 @@ def is_local_remote(remote: str) -> bool:
     return bool(remote) and "://" not in remote and ":" not in remote.split("/", 1)[0]
 
 
+def job_remote(remote: str) -> str:
+    """`remote` as a repository job names it: a local path made absolute, as
+    `remote_access` mounts it, since a macOS job runs in its scratch directory."""
+    if not is_local_remote(remote):
+        return remote
+    path = remote.removeprefix("file://")
+    return remote[: len(remote) - len(path)] + os.path.abspath(path)
+
+
 def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, str]:
     """The environment every repository-job git runs with. It inherits nothing
     from the server but PATH, HOME, LANG and TMPDIR; no system or global git
@@ -270,9 +279,11 @@ async def _git(
     if timeout_s is None:
         timeout_s = settings.code_git_timeout_s
     if remote:
-        # A repository job runs in its scratch directory on macOS: a relative clone
-        # path would name a directory there.
+        # A repository job runs in its scratch directory on macOS: a relative path
+        # would name a directory there.
         git_dir = await asyncio.to_thread(os.path.abspath, git_dir)
+        named = await asyncio.to_thread(job_remote, remote)
+        args = tuple(named if a == remote else a for a in args)
     extra = upload_pack_args(remote)
     argv = ["git", *UNQUOTED_PATHS, "--git-dir", git_dir, args[0], *extra, *args[1:]]
     label = " ".join(args[:2])

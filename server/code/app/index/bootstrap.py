@@ -257,14 +257,19 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
     `pin`, a clone this call made then pins the ledger merges it lacks. An entry
     another Loom instance indexes is not cloned: no lock is taken and no directory made."""
     from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
-    from server.code.app.index.gitrepo import auth_env, remote_access, upload_pack_args
+    from server.code.app.index.gitrepo import (
+        auth_env,
+        job_remote,
+        remote_access,
+        upload_pack_args,
+    )
     from server.code.app.index.sandbox import SandboxRequiredError, run_job
 
     if externally_indexed(cfg):
         return INDEXED_ELSEWHERE
     git_dir = cfg.git_dir
     # Absolute: the macOS sandbox runs the job in its scratch directory, where a relative
-    # target would take the clone and leave this one empty.
+    # target would receive the clone and leave `tmp` empty.
     tmp = await asyncio.to_thread(os.path.abspath, partial_temp_dir(git_dir))
     lock = -1
     try:
@@ -286,7 +291,7 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
             # `--no-local`: a clone from a local path copies its loose objects as they
             # are, and a checkout shares only the mirror's packs.
             + ["--bare", "--quiet", "--no-local", *upload_pack_args(cfg.git_remote)]
-            + [cfg.git_remote, tmp],
+            + [await asyncio.to_thread(job_remote, cfg.git_remote), tmp],
             env=auth_env(cfg.github_token, cfg.git_remote),
             timeout_s=settings.code_bootstrap_clone_timeout_s,
             writable=[Path(tmp)],
