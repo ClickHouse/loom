@@ -66,7 +66,7 @@ const REVISION = 5151515151;
 
 /** A waiting thing that is not a memory row, of a kind the card has no name for. */
 const entry = (over: Partial<WorklistEntry> = {}): WorklistEntry => ({
-  kind: "report",
+  kind: "audit_note",
   target_kind: "document",
   target_key: "docs/runbook.md",
   agent: "-",
@@ -118,6 +118,21 @@ const draft = (name: string, revision: number): WorklistEntry =>
     revision,
     state: "draft",
     label: name,
+  });
+
+/** An open problem report, as the `report` kind lists it: its label is the report's
+ *  kind as the wire spells it, and it names a target only when the answer serves one. */
+const report = (ref: string, over: Partial<WorklistEntry> = {}): WorklistEntry =>
+  entry({
+    kind: "report",
+    target_kind: "memory",
+    target_key: "policy/refunds",
+    agent: "-",
+    ref,
+    revision: null,
+    state: "open",
+    label: "incorrect",
+    ...over,
   });
 
 const withheld = (name: string): WorklistNotListed => ({ kind: name, cause: "role", listing_role: "admin", code: "" });
@@ -516,14 +531,14 @@ describe("Assistant: the worklist card", () => {
   it("renders an entry with its label, state and age", async () => {
     const card = await openWorklist({
       ...WORKLIST,
-      kinds: [...WORKLIST.kinds, kind("report", 2, { reason: "A report waits for an admin." })],
+      kinds: [...WORKLIST.kinds, kind("audit_note", 2, { reason: "A report waits for an admin." })],
       entries: [entry(), entry({ ref: "r-2", label: "glossary/sla", target_key: "glossary/sla", agent: "docs-bot" })],
     });
     // A kind the card has no name for shows by its words, after the kinds of memory rows.
-    const report = section(card, "Report");
+    const report = section(card, "Audit note");
     expect(report).toHaveTextContent("A report waits for an admin.");
-    expect(report).toHaveTextContent("2 report");
-    const [first, second] = rowsOf(card, "Report");
+    expect(report).toHaveTextContent("2 audit note");
+    const [first, second] = rowsOf(card, "Audit note");
     expect(first).toHaveTextContent("Runbook is out of date");
     expect(first).toHaveTextContent("docs/runbook.md");
     // The state in words, then since when it waits.
@@ -538,7 +553,7 @@ describe("Assistant: the worklist card", () => {
     expect(second).toHaveTextContent("docs-bot");
     // A kind the card does not know opens nothing.
     expect(within(report).queryByRole("button")).toBeNull();
-    expect(cardLine("namespace.worklist", { ...WORKLIST, kinds: [...WORKLIST.kinds, kind("report", 2)] })).toBe(
+    expect(cardLine("namespace.worklist", { ...WORKLIST, kinds: [...WORKLIST.kinds, kind("audit_note", 2)] })).toBe(
       "Worklist: 15 waiting.",
     );
     expect(await axeViolations(card)).toEqual([]);
@@ -550,25 +565,25 @@ describe("Assistant: the worklist card", () => {
     const same = { target_key: "glossary/sla", label: "glossary/sla", ref: "", agent: "-" };
     const card = await openWorklist({
       ...WORKLIST,
-      kinds: [...WORKLIST.kinds, kind("report", 2)],
+      kinds: [...WORKLIST.kinds, kind("audit_note", 2)],
       entries: [entry({ ...same, target_kind: "memory" }), entry({ ...same, target_kind: "document" })],
     });
-    expect(rowsOf(card, "Report")).toHaveLength(2);
+    expect(rowsOf(card, "Audit note")).toHaveLength(2);
     const duplicates = errors.mock.calls.filter((call) => call.map(String).join(" ").includes("same key"));
     errors.mockRestore();
     expect(duplicates).toEqual([]);
   });
 
   it("names a kind not shown to the role with no count", async () => {
-    const answer = { ...WORKLIST, not_listed: [withheld("report"), withheld("review")] };
+    const answer = { ...WORKLIST, not_listed: [withheld("audit_note"), withheld("review")] };
     const card = await openWorklist(answer);
-    const line = within(card).getByText("Report: not shown to your role (needs admin).");
+    const line = within(card).getByText("Audit note: not shown to your role (needs admin).");
     // Nothing says whether anything of the kind waits: no digit follows its name.
     expect(line.textContent).not.toMatch(/\d/);
     // A kind the card knows is named by its label.
     expect(within(card).getByText("Reviews: not shown to your role (needs admin).")).toBeInTheDocument();
     // A line under the sections, not a section with a blank count.
-    expect(within(card).queryByRole("heading", { name: /^(Report|Reviews)$/ })).toBeNull();
+    expect(within(card).queryByRole("heading", { name: /^(Audit note|Reviews)$/ })).toBeNull();
     expect(section(card, "Proposals").compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(cardLine("namespace.worklist", answer)).toBe("Worklist: 13 waiting; some kinds are not shown to your role.");
   });
@@ -582,19 +597,19 @@ describe("Assistant: the worklist card", () => {
     expect(within(line).queryByRole("button")).toBeNull();
     expect(cardLine("namespace.worklist", answer)).toBe("Worklist: 13 waiting; some kinds could not be read.");
     // Both causes are said, the role first.
-    expect(cardLine("namespace.worklist", { ...WORKLIST, not_listed: [unread("review"), withheld("report")] })).toBe(
-      "Worklist: 13 waiting; some kinds are not shown to your role; some kinds could not be read.",
-    );
+    expect(
+      cardLine("namespace.worklist", { ...WORKLIST, not_listed: [unread("review"), withheld("audit_note")] }),
+    ).toBe("Worklist: 13 waiting; some kinds are not shown to your role; some kinds could not be read.");
   });
 
   it.each([
     [
       "not shown to the role",
-      withheld("report"),
-      "Report: not shown to your role (needs admin).",
+      withheld("audit_note"),
+      "Audit note: not shown to your role (needs admin).",
       "; some kinds are not shown to your role.",
     ],
-    ["unreadable", unread("report"), "Report: could not be read.", "; some kinds could not be read."],
+    ["unreadable", unread("audit_note"), "Audit note: could not be read.", "; some kinds could not be read."],
   ])("never says nothing waits while a kind is %s", async (_cause, missing, said, tail) => {
     const empty = {
       ...WORKLIST,
@@ -613,12 +628,12 @@ describe("Assistant: the worklist card", () => {
   });
 
   it("says at least for a capped kind", async () => {
-    const capped = kind("report", 40, { capped: true });
+    const capped = kind("audit_note", 40, { capped: true });
     const answer = { ...WORKLIST, kinds: [...WORKLIST.kinds, capped], entries: [entry()] };
     const card = await openWorklist(answer);
     // The read stopped at a cap: the total is a floor, and is not said as a count.
-    expect(section(card, "Report")).toHaveTextContent("at least 40");
-    expect(section(card, "Report")).not.toHaveTextContent("40 report");
+    expect(section(card, "Audit note")).toHaveTextContent("at least 40");
+    expect(section(card, "Audit note")).not.toHaveTextContent("40 audit note");
     expect(cardLine("namespace.worklist", answer)).toBe("Worklist: at least 53 waiting.");
     cleanup();
     resetInsights();
@@ -627,7 +642,7 @@ describe("Assistant: the worklist card", () => {
       kinds: [...WORKLIST.kinds, { ...capped, truncated: true }],
       entries: [entry(), entry({ ref: "r-2" })],
     });
-    expect(section(cut, "Report")).toHaveTextContent("2 of at least 40 listed");
+    expect(section(cut, "Audit note")).toHaveTextContent("2 of at least 40 listed");
   });
 
   it("shows five rows of a kind and the rest on request", async () => {
@@ -652,9 +667,13 @@ describe("Assistant: the worklist card", () => {
 
   it("moves the focus to a row that holds no link", async () => {
     const reports = Array.from({ length: 7 }, (_, n) => entry({ ref: `r-${n}`, label: `Report ${n}` }));
-    const card = await openWorklist({ ...WORKLIST, kinds: [...WORKLIST.kinds, kind("report", 7)], entries: reports });
-    await userEvent.click(within(section(card, "Report")).getByRole("button", { name: "Show the other 2 listed" }));
-    const rows = rowsOf(card, "Report");
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("audit_note", 7)],
+      entries: reports,
+    });
+    await userEvent.click(within(section(card, "Audit note")).getByRole("button", { name: "Show the other 2 listed" }));
+    const rows = rowsOf(card, "Audit note");
     expect(rows).toHaveLength(7);
     expect(rows[5]).toHaveFocus();
   });
@@ -857,5 +876,64 @@ describe("Assistant: the worklist card", () => {
       not_listed: [{ kind: "skill_draft", cause: "role", listing_role: "writer", code: "" }],
     });
     expect(within(withheldCard).getByText("Skill drafts: not shown to your role (needs writer).")).toBeInTheDocument();
+  });
+
+  // Fails when a report opens another tab, another report, or an address the Reports tab
+  // does not read.
+  it("opens a report on the Reports tab", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("report", 2, { settle_op: "knowledge.reports.update", listing_role: "admin" })],
+      entries: [report("r-41"), report("r-42", { label: "missing", target_kind: "report", target_key: "" })],
+    });
+    const [about, bare] = rowsOf(card, "Reports");
+    await userEvent.click(
+      within(about).getByRole("button", { name: "Open the report about policy/refunds in the Review queue" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "reports", report: "r-41" } });
+    // A report that names no target is opened by its kind.
+    await userEvent.click(within(bare).getByRole("button", { name: "Open the missing report in the Review queue" }));
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "reports", report: "r-42" } });
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
+  // Fails when a row shows the wire word of a report's kind or state, leaves out the key
+  // the entry names, or shows a key the entry does not name.
+  it("shows a report's kind and state in words", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("report", 4, { listing_role: "admin" })],
+      entries: [
+        report("r-1"),
+        report("r-2", { label: "outdated", state: "taken", target_kind: "document", target_key: "" }),
+        report("r-3", { label: "missing", state: "needs_evidence", target_kind: "report", target_key: "" }),
+        // A kind and a state a later server answers show as their own words.
+        report("r-4", { label: "disputed", state: "escalated" }),
+      ],
+    });
+    const [incorrect, outdated, missing, later] = rowsOf(card, "Reports");
+    expect(within(incorrect).getByRole("button")).toHaveTextContent(/^Incorrect$/);
+    expect(incorrect).toHaveTextContent("policy/refunds");
+    expect(incorrect).toHaveTextContent("Open · waiting since");
+    expect(within(outdated).getByRole("button")).toHaveTextContent(/^Outdated$/);
+    expect(outdated).toHaveTextContent("Taken · waiting since");
+    // An entry that names no key shows none.
+    expect(outdated).not.toHaveTextContent(/policy|docs\//);
+    expect(within(missing).getByRole("button")).toHaveTextContent(/^Missing$/);
+    expect(missing).toHaveTextContent("Needs evidence · waiting since");
+    expect(later).toHaveTextContent("disputed");
+    expect(later).toHaveTextContent("escalated · waiting since");
+    // No revision number and no agent: a report has neither.
+    expect(incorrect).not.toHaveTextContent(/revision/);
+    expect(incorrect.textContent).not.toMatch(/(^|\s)-(\s|$)/);
+    // A role below admin is told the kind is not shown, by its label and with no count.
+    cleanup();
+    resetInsights();
+    const withheldCard = await openWorklist({ ...WORKLIST, not_listed: [withheld("report")] });
+    const line = within(withheldCard).getByText("Reports: not shown to your role (needs admin).");
+    expect(line.textContent).not.toMatch(/\d/);
+    expect(within(withheldCard).queryByRole("heading", { name: "Reports" })).toBeNull();
   });
 });

@@ -6,6 +6,7 @@ import { AgentBadge, NameBadge } from "../../../components/AgentBadge";
 import { SectionHeading } from "../../../components/ui";
 import { ListTime } from "../../../components/ui/ListTime";
 import { sentenceCase } from "../../../lib/format";
+import { kindLabel as reportKindLabel, stateLabel as reportStateLabel } from "../../../lib/reportWords";
 import { isNamespaceAdmin } from "../../../lib/role";
 import { useStore, type View } from "../../../lib/state";
 import { stateLabel } from "../../../lib/stewardship";
@@ -21,9 +22,10 @@ import { useCardSection } from "./section";
  * entry, which is not a memory row, names its label, its state and since when it waits.
  * Neither carries a value. A conflict or a stale verification opens in the memory drawer
  * under the writer's identity; a proposal, a review and a disputed definition open their
- * address in the Review queue, and a skill draft opens its skill's page on Changes. A kind
- * the answer did not read for the caller is one line with no number. The card settles
- * nothing: it links to where a person does.
+ * address in the Review queue, a report opens the queue's Reports tab at the report, and a
+ * skill draft opens its skill's page on Changes. A kind the answer did not read for the
+ * caller is one line with no number. The card settles nothing: it links to where a person
+ * does.
  */
 
 /** Where an entry opens: the page, its query and the link's accessible name. */
@@ -34,14 +36,15 @@ interface EntryLink {
 }
 
 /** A kind the card knows: its section's heading, where a memory row's key opens, where
- *  an entry opens (null for an entry with no address), an entry's state in words and a
- *  fact shown before the state. A kind added later shows by its words, with rows that
- *  open nothing, until it is named here. `namespace` is the one the worklist was read
- *  in. */
+ *  an entry opens (null for an entry with no address), an entry's label in words when
+ *  the label is a wire word, its state in words and a fact shown before the state. A
+ *  kind added later shows by its words, with rows that open nothing, until it is named
+ *  here. `namespace` is the one the worklist was read in. */
 interface KindSpec {
   label: string;
   opens?: "drawer" | "proposal";
   link?: (entry: WorklistEntry, namespace: string) => EntryLink | null;
+  labelWords?: (label: string) => string;
   stateWords?: (state: string) => string;
   fact?: (entry: WorklistEntry) => string | null;
 }
@@ -66,6 +69,23 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: (state) => (Object.hasOwn(DISPUTE_STATE, state) ? DISPUTE_STATE[state] : kindWords(state)),
   },
   proposal: { label: "Proposals", opens: "proposal" },
+  report: {
+    label: "Reports",
+    // The Reports tab at the report, where an admin takes, resolves or dismisses it.
+    link: (e) =>
+      e.ref
+        ? {
+            view: "admin:review_queue",
+            query: { tab: "reports", report: e.ref },
+            name: e.target_key
+              ? `Open the report about ${e.target_key} in the Review queue`
+              : `Open the ${reportKindLabel(e.label).toLowerCase()} report in the Review queue`,
+          }
+        : null,
+    // The Reports tab's words for a report's kind and state.
+    labelWords: reportKindLabel,
+    stateWords: reportStateLabel,
+  },
   review: {
     label: "Reviews",
     // The Stewardship tab at the item. `target_agent`, not `agent`: the Runs page owns that key.
@@ -359,6 +379,7 @@ function EntryRow({
   const linked = useCardLinked();
   const link = spec?.link?.(entry, namespace) ?? null;
   const fact = spec?.fact?.(entry) ?? null;
+  const label = spec?.labelWords?.(entry.label) ?? entry.label;
   return (
     <li className="text-sm" data-row={rowKey} tabIndex={-1}>
       <div className="flex flex-wrap items-center gap-x-2">
@@ -371,10 +392,10 @@ function EntryRow({
             onClick={() => useStore.getState().navigate(link.view, { query: link.query })}
             aria-label={link.name}
           >
-            <span className="break-all text-left">{entry.label}</span>
+            <span className="break-all text-left">{label}</span>
           </Link>
         ) : (
-          <span className="break-all text-text">{entry.label}</span>
+          <span className="break-all text-text">{label}</span>
         )}
         {/* A label that holds the key, as a dispute's names hold the first, says it already. */}
         {!!entry.target_key && !entry.label.includes(entry.target_key) && (

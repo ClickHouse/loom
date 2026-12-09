@@ -122,8 +122,8 @@ bounded initial context before the first model request. Questions about what wai
 for a decision read `namespace.worklist`, and that rule is checked before the count
 rule; one that also asks for a count or a trend reads the analysis catalog after the
 worklist, because the SQL tools are offered only with the catalog and the worklist
-counts conflicts, disputed definitions, stale verifications, reviews, proposals and
-skill drafts alone. Named code questions use a symbol lookup;
+counts conflicts, disputed definitions, open reports, stale verifications, reviews,
+proposals and skill drafts alone. Named code questions use a symbol lookup;
 conceptual code questions use code search; Loom usage questions use help search;
 counts use the analysis catalog; other questions use memory and document search.
 Additional calls are adaptive, with a shared total bound and normalized query
@@ -144,10 +144,12 @@ it by key and version in plain words, and a memory citation written from a row r
 completion. What an answer says from the op counts as uncited support. A call found
 something when a kind it read has a total above 0, so an answer of totals alone is a find
 where something waits; an answer whose kinds all have a total of 0 is a miss, and a kind
-that was not read is no find. The worklist holds
-decisions that wait, not the curator's findings, so for an admin the instructions end the
-answer with one fixed sentence: "Facts reported as harmful or out of date are on the
-Review queue's Curator tab." The answer reads nothing for it.
+that was not read is no find. The worklist names an open report by its id, kind and
+state and holds no word of it, and it holds decisions that wait, not the curator's
+findings, so for an admin the instructions end the answer with two fixed sentences:
+"Reports that a fact is missing, incorrect or outdated are on the Review queue's Reports
+tab. Facts reported as harmful or out of date are on the Review queue's Curator tab."
+The answer reads nothing for them.
 
 ## Loom's documentation
 
