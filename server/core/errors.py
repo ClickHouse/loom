@@ -834,8 +834,10 @@ class AnalysisUnavailableError(LoomServerError):
 
 class AssistantUnavailableError(LoomServerError):
     """The native assistant cannot answer: it is disabled, or its provider, model
-    price or credentials are missing. `detail.reason` names
-    the refusal; `/v1/health` reports a configured assistant that cannot answer."""
+    price or credentials are missing. With auth off it also refuses while the
+    revocation list or signing keyring its answer tokens are checked against is not
+    fresh, retryable since the next refresh clears it. `detail.reason` names the
+    refusal; `/v1/health` reports a configured assistant that cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"
     status_code = 503
