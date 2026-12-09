@@ -5814,8 +5814,8 @@ settings:
   # Days `loom.agent_events` rows are kept; 0 = forever. [restart]
   # retention_agent_events_days: 0
 
-  # Days `loom.memory` rows are kept; 0 = forever. The Postgres authority refuses it.
-  # [restart]
+  # Days a memory key and its version history are kept, from the key's first write; 0 =
+  # forever. The Postgres authority refuses it. [restart]
   # retention_memory_days: 0
 
   # Days `loom.memory_embeddings` rows are kept; 0 = forever. The Postgres authority

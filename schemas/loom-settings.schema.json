@@ -6886,7 +6886,7 @@
         "retention_memory_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.memory` rows are kept; 0 = forever. The Postgres authority refuses it."
+          "description": "Days a memory key and its version history are kept, from the key's first write; 0 = forever. The Postgres authority refuses it."
         },
         "retention_memory_embeddings_days": {
           "default": 0,

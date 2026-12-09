@@ -313,7 +313,8 @@ def test_the_plan_runs_under_each_authority(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Fails when a run measures one storage authority only, when `--authority` does not
-    # narrow it to the one named, or when a failed authority leaves the exit code 0.
+    # narrow it to the one named, when a failed authority leaves the exit code 0, or when
+    # the report does not name the settings `--server-env` gave both builds.
     asked: list[str] = []
 
     def measured(authority: str, *a: Any) -> dict[str, Any]:
@@ -332,10 +333,13 @@ def test_the_plan_runs_under_each_authority(
     assert sorted(report["authorities"]) == ["clickhouse", "postgres"]
     # The report names the image of each store its figures were measured on.
     assert (report["image"], report["pg_image"]) == (store.gate.CH_IMAGE, store.PG_IMAGE)
-    assert write_parity.main(["--out", str(out), "--authority", "clickhouse"]) == 0
+    assert report["server_env"] == {}
+    window = "--server-env=LOOM_RETENTION_MEMORY_DAYS=3650"
+    assert write_parity.main(["--out", str(out), "--authority", "clickhouse", window]) == 0
     assert asked[2:] == ["clickhouse"]
     report = json.loads(out.read_text())
     assert list(report["authorities"]) == ["clickhouse"] and "pg_image" not in report
+    assert report["server_env"] == {"LOOM_RETENTION_MEMORY_DAYS": "3650"}
 
 
 def test_a_failed_round_keeps_the_report_of_the_authority_before_it(
@@ -374,6 +378,64 @@ def test_a_build_server_runs_the_postgres_authority_on_the_run_database(tmp_path
     server.pg_dsn = "postgres://loom:loomdev@127.0.0.1:5/loom"
     env = server.env()
     assert (env["LOOM_STORAGE_AUTHORITY"], env["LOOM_PG_DSN"]) == ("postgres", server.pg_dsn)
+
+
+def test_server_env_reaches_every_round_of_both_builds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when `--server-env` reaches one build alone, is dropped after the first
+    # round, or loses to a value the rig sets itself.
+    started: list[tuple[str, dict[str, str]]] = []
+
+    class Ch:
+        port = 8123
+
+        def __init__(self, *a: Any) -> None: ...
+        def start(self) -> None: ...
+        def remove(self) -> None: ...
+        def client(self) -> None: ...
+
+    class Server(store.BuildServer):
+        url = "http://127.0.0.1:1"
+
+        def start(self) -> None:
+            started.append((self.name, self.env()))
+
+        def stop(self) -> None: ...
+
+    monkeypatch.setattr(store, "restore", lambda snapshot, data: None)
+    monkeypatch.setattr(store, "Clickhouse", Ch)
+    monkeypatch.setattr(store, "BuildServer", Server)
+    monkeypatch.setattr(write_parity.Rig, "_measure", lambda self, ch, url: {})
+    p = argparse.ArgumentParser()
+    p.add_argument("--server-env", action="append", default=[], type=write_parity.server_setting)
+    args = p.parse_args(
+        [
+            "--server-env=LOOM_RETENTION_MEMORY_DAYS=3650",
+            "--server-env=LOOM_AUTH_REQUIRED=true",
+        ]
+    )
+    args.keys, args.calls_divisor = store.KEYS, 100
+    rig = write_parity.Rig(tmp_path, {"A": tmp_path, "B": tmp_path}, {"B": tmp_path}, args)
+    for build in "ABBA":
+        rig.run_round(build, "B")
+    assert [name for name, _ in started] == ["a1", "b2", "b3", "a4"]
+    for _, env in started:
+        assert env["LOOM_RETENTION_MEMORY_DAYS"] == "3650"
+        assert env["LOOM_AUTH_REQUIRED"] == "true"
+    # Without the option a round's server carries no setting of the kind.
+    args.server_env = []
+    write_parity.Rig(tmp_path, {"A": tmp_path}, {"B": tmp_path}, args).run_round("A", "B")
+    assert "LOOM_RETENTION_MEMORY_DAYS" not in started[-1][1]
+
+
+@pytest.mark.parametrize("text", ["LOOM_X", "PATH=/tmp", "=1", "LOOM_=1"])
+def test_server_env_takes_only_a_loom_setting(text: str) -> None:
+    # Fails when the option changes a variable of the run's environment that is no
+    # setting, or takes a name with no value.
+    with pytest.raises(argparse.ArgumentTypeError):
+        write_parity.server_setting(text)
+    assert write_parity.server_setting("LOOM_A=b=c") == ("LOOM_A", "b=c")
 
 
 def test_a_round_database_is_a_copy_of_the_template(monkeypatch: pytest.MonkeyPatch) -> None:
