@@ -194,28 +194,35 @@ def test_a_free_local_server_keeps_the_nonzero_check_for_an_explicit_price(confi
     assert service.configuration_error() == "model_price_unknown"
 
 
-def test_a_free_local_answer_is_a_priced_span(configured, monkeypatch):
-    # The ledger books a known $0 under `local`; the span must not call it unknown.
+def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, monkeypatch):
+    # The ledger books a known $0 under `local`; the span says the same, even when the
+    # local server serves its model under a name the price table holds.
+    import contextlib
+
+    from server.observability import genai
+
     monkeypatch.setattr(settings, "assistant_provider", "local")
-    monkeypatch.setattr(settings, "assistant_model", "qwen3:8b")
+    monkeypatch.setattr(settings, "assistant_model", "gpt-4o-mini")
     monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
-    accounted = []
+    attrs: dict = {}
+
+    class Span:
+        def set_attribute(self, key, value):
+            attrs[key] = value
+
+    @contextlib.contextmanager
+    def span(**kw):
+        yield genai._Generation(Span(), kw["model"])
 
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage = models.Usage(100, 10)
+            turn.usage = models.Usage(1000, 10)
             turn.stop, turn.text = "stop", "Hello!"
             yield turn.text
 
-    account = agent._account
-
-    def recorded(*args, **kwargs):
-        accounted.append(kwargs["span_priced"])
-        return account(*args, **kwargs)
-
     monkeypatch.setattr(models, "model_for", lambda provider, model: Replay())
-    monkeypatch.setattr(agent, "_account", recorded)
+    monkeypatch.setattr(genai, "generation_span", span)
 
     async def scenario():
         acc = cost_accumulator.begin_op()
@@ -226,7 +233,8 @@ def test_a_free_local_answer_is_a_priced_span(configured, monkeypatch):
         assert acc.cost_usd == 0 and state.spent == 0
 
     asyncio.run(scenario())
-    assert accounted == [True]
+    assert attrs["gen_ai.usage.cost"] == 0.0
+    assert "loom.llm.cost_unknown" not in attrs
 
 
 def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, monkeypatch):

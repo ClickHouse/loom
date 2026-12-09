@@ -61,8 +61,6 @@ def _account(
     model: str,
     reserve: float,
     generation: Any,
-    *,
-    span_priced: bool = True,
 ) -> None:
     if not turn.sent:
         generation.record_accounting(usage_status="not_sent", price_model=model)
@@ -98,13 +96,16 @@ def _account(
         cache_write_5m=usage.cache_write_5m,
         cache_write_1h=usage.cache_write_1h,
     )
+    # Priced under the name the ledger row is booked under (`model`), not the served
+    # model the span names, so the two agree.
     generation.record_usage(
         usage.total_input,
         usage.output,
-        priced=span_priced,
+        priced=cost_accumulator.is_priced_for(model, embedding=False),
         cached_input_tokens=usage.cache_read,
         cache_write_5m_tokens=usage.cache_write_5m,
         cache_write_1h_tokens=usage.cache_write_1h,
+        price_model=model,
     )
 
 
@@ -146,16 +147,7 @@ async def _model(
         finally:
             if turn.sent:
                 span.note_attempt()
-            _account(
-                state,
-                turn,
-                definition.price_model,
-                reserve,
-                span,
-                # A free local answer is a known $0, whatever its model's name.
-                span_priced=definition.free
-                or cost_accumulator.is_priced_for(definition.model, embedding=False),
-            )
+            _account(state, turn, definition.price_model, reserve, span)
     if state.spent > settings.assistant_answer_ceiling_usd:
         raise AssistantUpstreamError("the model exceeded its reserved cost")
     if state.input_tokens + state.output_tokens > settings.assistant_max_tokens:
