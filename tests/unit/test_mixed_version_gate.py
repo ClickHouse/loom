@@ -923,6 +923,7 @@ def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_
 
     env = mixed_version.Server("base", tmp_path, 0, tmp_path).env()
     embedder = FakeNGramEmbedder(dim=int(env["LOOM_EMBEDDING_MODEL"].rpartition("-")[2]))
+    assert embedder.model_name == env["LOOM_EMBEDDING_MODEL"]
     reach = 1.0 - float(env["LOOM_CONFLICT_THRESHOLD"])
     stored = {"facts/N-1": "by N-1", "facts/N": "by N"}
     shared: dict[str, list[float]] = {}
@@ -960,3 +961,6 @@ def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_
         ("N", "memory.promote"),
         ("N-1", "memory.demote"),
     ]
+    call("N-1", "memory.promote", {"memory_key": "facts/N-1"})
+    with pytest.raises(AssertionError, match="SHARED_CONFLICT"):
+        call("N", "memory.promote", {"memory_key": "facts/N"})

@@ -537,9 +537,8 @@ class Scenario:
         counted as written before it, and a key whose demote it did not receive as
         still arriving."""
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
-        # Each build promotes a fact of its own subject: a promote refuses a text that the
-        # builds' conflict threshold judges close to a shared copy under another key, as
-        # it judges `by N` under `facts/N` beside `by N-1` under `facts/N-1`.
+        # Each build promotes a fact on its own subject: a promote refuses a text the conflict
+        # threshold judges close to a shared copy under another key, as `by N` is to `by N-1`.
         facts = {
             "N-1": "The harbour pilot boards at the outer buoy.",
             "N": "Invoices are archived after seven years.",
