@@ -178,7 +178,14 @@ async def test_get_at_record_time_returns_text_of_then(client, me, ch_client) ->
             "level": "exact",
             "retained_from": None,  # reported only with LOOM_PAST_TIME_RETAINED_FROM
             "reason": None,
-        }
+        },
+        # A read by key returns no shared copy, with a time field as without one.
+        {
+            "kind": "shared",
+            "level": "none",
+            "retained_from": None,
+            "reason": "this op reads no shared copy",
+        },
     ]
     assert cov["todays"] == ["access"] and cov["namespace"] == me["namespace"]
     today = await _get(client, me, "plan")

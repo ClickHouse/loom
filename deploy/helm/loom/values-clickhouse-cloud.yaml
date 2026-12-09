@@ -24,10 +24,12 @@ postgres:
     key: ca.crt
   # The service runs two HA standbys, so commits wait for one.
   durability: synchronous
-  # 5 × (2 web processes × 3 pods + 1 workers process) × 2 during a rollout = 70
-  # connections, plus booting processes, erasures and CLI runs: fits a service whose
-  # max_connections leaves 100 for Loom.
-  poolMaxSize: 5
+  # At the chart's sizes the pods open at most 3 pods × 2 web processes × 8 + 13 for
+  # the workers pod = 61 connections, 2 × 61 during a rollout, plus 8 for a hook Job and
+  # 16 for operator commands: 146. Set connectionBudget to what the service's
+  # max_connections leaves for Loom, and the chart refuses values that do not fit
+  # (docs/operations/postgres.md#connection-budget).
+  connectionBudget: ""
 
 # What the image picks for the chart's 2-CPU limit, set so the count above is stated;
 # raise it together with resources.limits.cpu and memory (1 GiB per process).

@@ -47,7 +47,7 @@ PAST_HIT_FIELDS = {
     "withheld",
 }
 OPS = ("memory.search", "memory.ask", "search.query")
-NOT_READ = "this kind is not read at a past time"
+NOT_SEARCHED = "this search does not read this kind at a past time"
 
 
 @pytest.fixture
@@ -494,14 +494,16 @@ async def test_a_key_that_fills_the_judged_candidates_is_served_short_and_cut(
 # ---------------------------------------------------------------- one namespace, one ranking
 
 
-async def test_shared_copies_named_none_not_returned(client, me, ch_client) -> None:
-    """A search at another time returns no shared copy and names `shared` at level
-    `none` with the reason, with no gap for it."""
+async def test_a_namespace_that_shares_nothing_names_shared_exact(client, me, ch_client) -> None:
+    """A search at another time reads the namespace's shared copies: in a namespace that
+    shares none it names `shared` at level `exact`, undated, with no gap for it
+    (tests/integration/test_past_time_shared.py holds the copies it returns)."""
     now = _now()
     _put(ch_client, me, "k", "the Osaka office opens at nine", now - _h(3))
     out = await _search(client, me, "Osaka office", known_as_of=now - _h(2))
     kinds = {k["kind"]: k for k in out["coverage"]["kinds"]}
-    assert (kinds["shared"]["level"], kinds["shared"]["reason"]) == ("none", NOT_READ)
+    assert (kinds["shared"]["level"], kinds["shared"]["reason"]) == ("exact", None)
+    assert kinds["shared"]["retained_from"] is None
     assert kinds["memory"]["level"] == "exact"
     assert not [g for g in out["coverage"]["gaps"] if g["kind"] == "shared"]
     assert all(h["source"] == "fact" for h in out["results"])
@@ -578,7 +580,6 @@ async def test_unified_search_reads_the_addressed_namespace_only(
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("scope", "shared"),
         ("page", "p-123"),
         ("legs", ["sessions"]),
         ("bodies", "unit"),
@@ -612,8 +613,8 @@ async def test_search_trace_refuses_time_fields(client, me, field: str) -> None:
 
 
 async def test_unified_search_runs_memory_only_and_names_the_rest(client, me, ch_client) -> None:
-    """search.query with a time field returns memory hits alone and names every other
-    kind it returns today at level `none`."""
+    """search.query with a time field returns memory hits and shared copies alone and
+    names every other kind it returns today at level `none`."""
     now = _now()
     _put(ch_client, me, "k", "the Osaka office opens at nine", now - _h(3))
     r = await _call(client, me, "search.query", "Osaka office", known_as_of=now - _h(2))
@@ -623,9 +624,9 @@ async def test_unified_search_runs_memory_only_and_names_the_rest(client, me, ch
     assert "coverage" not in out["memory"]
     kinds = {k["kind"]: (k["level"], k["reason"]) for k in out["coverage"]["kinds"]}
     assert kinds.pop("memory") == ("exact", None)
-    assert kinds == {
-        kind: ("none", NOT_READ) for kind in ("shared", "documents", "conversations", "tracker")
-    }
+    assert kinds.pop("shared") == ("exact", None)
+    left_out = ("documents", "conversations", "tracker")
+    assert kinds == {kind: ("none", NOT_SEARCHED) for kind in left_out}
     for section in ("knowledge", "conversations", "tracker"):
         assert out.get(section, {}).get("results", []) == [], section
 

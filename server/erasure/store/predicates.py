@@ -190,6 +190,24 @@ COMMUNITY_ROWS_IN = (
 # table with a user_id column.
 LIVE = "tombstoned_at IS NULL"
 UID = "user_id = {uid:String}"
+# A shared row promoted from one of the user's memories: an entry of
+# `promoted_from` (`org/namespace/agent/user_id/session_id/memory_key`) whose
+# fourth segment is the user.
+PROMOTED_FROM_USER = "arrayExists(x -> splitByChar('/', x)[4] = {uid:String}, promoted_from)"
+# A shared row promoted from a summary built from the user's memories: an entry of
+# `promoted_from` that is the summary's whole source, which names the summary's identity
+# and not the user. The read form of the sources a step binds
+# (`scope_reads.user_summary_rows`).
+PROMOTED_FROM_USER_SUMMARY = (
+    "hasAny(promoted_from, (SELECT groupUniqArray(concat({org:String}, '/', "
+    "toString(namespace), '/', agent, '/', user_id, '/', session_id, '/', memory_key)) "
+    f"{SUMMARY_ROWS_FROM}))"
+)
+# A version of a shared copy that a re-verify of a completed erasure counts and deletes
+# from the history of shared copies: one stamped before the second the census finished in
+# (`verified_at`). The census found no live row in the scope, so a copy stamped from that
+# second on was promoted from a row written after the erasure.
+SHARED_VERSION_BEFORE = "version < toUInt64(toUnixTimestamp({verified_at:DateTime})) * 1000000000"
 # A miss the user asked, as its asker or as the end user it was filed under, under any
 # of the user's spellings (`spellings`, the user id among them, lower-cased). `asker` is
 # stored lower-cased; `user_id` keeps the case the token gave it, so it is lower-cased

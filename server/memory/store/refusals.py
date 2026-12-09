@@ -246,12 +246,22 @@ async def shared_retirement(ch: _CHClient, row: Mapping[str, Any]) -> AsyncItera
 
 
 async def _delete_old_shared(ch: _CHClient, row: Mapping[str, Any]) -> None:
+    """The key's rows below the retirement, in the table and in the history of shared
+    copies: a read at a past record time serves no copy whose source cannot be proved."""
     set_query_tag("memory.retire_orphan_shared")
+    params = {c: row[c] for c in ("org", "namespace", "memory_key", "version")}
     await ch.execute(
         "DELETE FROM loom.shared WHERE org={org:String} "
         "AND namespace={namespace:String} AND memory_key={memory_key:String} "
         "AND version < {version:UInt64}",
-        params={c: row[c] for c in ("org", "namespace", "memory_key", "version")},
+        params=params,
+        settings={"lightweight_deletes_sync": 2},
+    )
+    await ch.execute(
+        "DELETE FROM loom.shared_versions WHERE org = {org:String} "
+        "AND namespace = {namespace:String} AND memory_key = {memory_key:String} "
+        "AND version < {version:UInt64}",
+        params=params,
         settings={"lightweight_deletes_sync": 2},
     )
 

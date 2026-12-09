@@ -17305,7 +17305,7 @@ class MemorySearchHit(TypedDict, total=False):
     valid_from: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
     valid_basis: NotRequired[Optional[Literal["stated", "anchor", "first_write"]]]
-    since: NotRequired[Optional[Literal["current", "changed"]]]
+    since: NotRequired[Optional[Literal["current", "changed", "deleted"]]]
     status_dated: NotRequired[Optional[bool]]
     withheld: NotRequired[Optional[Literal["refused"]]]
     version: NotRequired[int]

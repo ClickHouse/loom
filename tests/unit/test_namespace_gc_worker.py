@@ -256,6 +256,23 @@ async def test_a_saga_that_does_not_complete_stops_the_pass(
 
 
 @pytest.mark.asyncio
+async def test_a_busy_long_session_leaves_the_candidates_to_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+
+    async def _busy(inp):
+        raise pg.PgSessionBusyError("every long Postgres session of this process is open")
+
+    import server.erasure.app.handlers as erasure_mod
+
+    monkeypatch.setattr(erasure_mod, "handle_erasure_request", _busy)
+    ch = _CH([_cand("dev", "lme-a"), _cand("dev", "lme-b")])
+    res = await gc.run_pass(gc.GcConfig(batch=1, sagas_per_pass=5), ch=ch)
+    assert res.sagas == 0 and res.erased == 0 and res.stopped_on == "long_session_busy"
+
+
+@pytest.mark.asyncio
 async def test_dry_run_submits_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.erasure.app.handlers as erasure_mod
 

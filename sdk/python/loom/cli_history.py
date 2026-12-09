@@ -60,8 +60,10 @@ resume from.
 line a hit (the key, when its version was recorded, `vector` or `words` for what matched
 it, what happened to the key since, the start of its text) and the coverage sentence
 last. Only this namespace is searched, and the ranking and the vectors are today's. The
-default searches every agent's, every user's and every session's keys. `--answer` asks
-`memory.ask` instead and prints the answer, or that it abstained, above the hits.
+default searches every agent's, every user's and every session's keys, and the copies
+the namespace shared then, each marked `(shared)` after its key; `--shared` searches
+those copies alone. `--answer` asks `memory.ask` instead and prints the answer, or that
+it abstained, above the hits.
 
 `loom history search --documents` searches the passages the namespace's documents
 held at `--known-as-of`, with `knowledge.search`: one line a hit (the document, when
@@ -141,6 +143,8 @@ GET_OP = "memory.get"
 GET_BY_ID_OP = "memory.get_by_id"
 LIST_OP = "memory.list"
 SEARCH_OP = "memory.search"
+# The agent a hit of a shared copy carries.
+_SHARED_AGENT = "_shared"
 ASK_OP = "memory.ask"
 CHANGES_OP = "memory.changes"
 VERSIONS_OP = "memory.history"
@@ -281,6 +285,11 @@ def _add_search(actions: Any) -> None:
         "--answer",
         action="store_true",
         help="ask memory.ask and print its answer above the hits it read",
+    )
+    search.add_argument(
+        "--shared",
+        action="store_true",
+        help="search only the copies the namespace shared then (not with --answer or --documents)",
     )
     search.add_argument(
         "--documents",
@@ -573,6 +582,8 @@ def search_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
         body["tags"] = list(args.tag)
     if args.stated_only:
         body["stated_dates_only"] = True
+    if args.shared:
+        body["scope"] = "shared"
     return (ASK_OP if args.answer else SEARCH_OP), body
 
 
@@ -584,8 +595,11 @@ def render_hit(hit: Mapping[str, Any]) -> str:
     else:
         whole = str(hit.get("content_excerpt") or "")
         text = _line(whole[:_TEXT_CHARS]) + ("…" if len(whole) > _TEXT_CHARS else "")
-    names = ("memory_key", "recorded_at", "matched_on", "since")
-    return "  ".join((*(_line(hit.get(name) or "") for name in names), text))
+    key = _line(hit.get("memory_key") or "")
+    if hit.get("agent") == _SHARED_AGENT:
+        key += " (shared)"
+    names = ("recorded_at", "matched_on", "since")
+    return "  ".join((key, *(_line(hit.get(name) or "") for name in names), text))
 
 
 def render_search(answer: Mapping[str, Any], asked: bool) -> str:
@@ -746,6 +760,7 @@ def run_document_search(args: argparse.Namespace, base_url: str | None) -> int:
             ("--as-of", args.as_of),
             ("--stated-only", args.stated_only),
             ("--answer", args.answer),
+            ("--shared", args.shared),
             ("--user-id", args.user_id),
             ("--session-id", args.session_id),
             ("--type", args.memory_type),
@@ -775,6 +790,13 @@ def run_search(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom history search`."""
     if args.documents:
         return run_document_search(args, base_url)
+    if args.shared and args.answer:
+        print(
+            "loom history search: --shared searches the shared copies alone and --answer "
+            "asks memory.ask, which has no scope; send one of them",
+            file=sys.stderr,
+        )
+        return 2
     if not args.known_as_of and not args.as_of:
         print(
             "loom history search: name a time with --known-as-of or --as-of "

@@ -12,20 +12,28 @@ scores the first 2,048 characters of each head (`value_preview`) in
 `loom.memory_versions`, so it reaches text that changed since. Each returns the key and
 the content hash of the version it matched; every field of a hit is read afterwards
 from the version row.
+
+The shared copies at the bound are ranked by two legs of their own
+(`shared_vector_leg`, `shared_words_leg`) over the pairs (key, version) the caller
+kept: the stored vector of a copy unchanged since, and the words of each copy's text
+in `loom.shared_versions`.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.patch_parts import fact_codes_first
 from server.core.vectors.search_settings import vector_search_settings
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.domain.search_sql import _build_where
-from server.memory.domain.search_types import SearchQuery
+from server.memory.domain.search_types import SHARED_AGENT, SearchQuery
 from server.memory.store.past_time import (
     _COUNTED,
     _KEY_COLS,
@@ -277,3 +285,125 @@ async def candidates(
         Candidate(_key_id(r), str(r["sha"]), float(r[measure]))
         for r in await ch.query_all(sql, params)
     ]
+
+
+# The identity a shared copy is ranked and served under.
+SHARED_IDENTITY = (SHARED_AGENT, "-", "-")
+
+
+def _shared_type_test(
+    column: str, memory_type: str | None, excluded_types: Sequence[str], params: dict[str, Any]
+) -> str:
+    """The search's type filter on a shared copy: the one type asked for, or none of
+    the types an unfiltered search leaves out."""
+    if memory_type is not None:
+        params["mt"] = memory_type
+        return f"toString({column}) = {{mt:String}}"
+    params["excluded_types"] = list(excluded_types)
+    return f"toString({column}) NOT IN {{excluded_types:Array(String)}}"
+
+
+def shared_vector_leg(
+    org: str,
+    namespace: str,
+    model: str,
+    vector: list[float],
+    limit: int,
+    memory_type: str | None = None,
+    excluded_types: Sequence[str] = (),
+) -> tuple[str, dict[str, Any]]:
+    """The vector leg over the shared copies at a record bound: the fact leg of a search
+    with no time field over `e.scope = 'shared'`, its live-state tests replaced by the
+    semi-join on `{pairs}`, each a shared key with its version at the bound. A promote
+    writes the copy and its search row with one version, and a demote or a later
+    promote writes a row above it, so a stored vector ranks only a copy unchanged
+    since. The search's type filter applies. The caller binds `pairs` and adds the
+    codes-first setting (`codes_settings`)."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "scope": "shared",
+        "model": model,
+        "q": vector,
+        "leg_limit": int(limit),
+    }
+    of_type = _shared_type_test("e.memory_type", memory_type, excluded_types, params)
+    sql = f"""
+        SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
+               e.memory_key AS memory_key, '' AS sha,
+               cosineDistance(e.embedding, {{q:Array(Float32)}}) AS value_distance
+        FROM loom.memory_embeddings AS e FINAL
+        PREWHERE e.org = {{org:String}} AND e.namespace = {{ns:String}}
+             AND e.scope = {{scope:String}}
+        WHERE e.embedding_model = {{model:String}} AND e.embedding_dim > 0
+          AND e.tombstoned_at IS NULL AND {of_type}
+          AND (e.memory_key, e.version) IN {{pairs:Array(Tuple(String, UInt64))}}
+        ORDER BY value_distance ASC
+        LIMIT {{leg_limit:UInt32}}
+        """
+    return sql, params
+
+
+def shared_words_leg(
+    org: str,
+    namespace: str,
+    score: str,
+    limit: int,
+    memory_type: str | None = None,
+    excluded_types: Sequence[str] = (),
+) -> tuple[str, dict[str, Any]]:
+    """The words leg over the shared copies at a record bound: `score`, the lexical
+    score of a search with no time field over a row `e` with `content_excerpt` and
+    `memory_key`, on the version `{pairs}` names for each shared key, its text the
+    first 2,048 characters of the stored value. A scrubbed value is never scored, and
+    the search's type filter applies. The best `limit` rows above 0, ties by key. The
+    caller binds `pairs` and adds the parameters `score` names."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "shared_agent": SHARED_AGENT,
+        "redacted": REDACTED_VALUE,
+        "leg_limit": int(limit),
+    }
+    of_type = _shared_type_test("memory_type", memory_type, excluded_types, params)
+    sql = f"""
+        SELECT {{shared_agent:String}} AS agent, '-' AS user_id, '-' AS session_id,
+               memory_key, '' AS sha, score
+        FROM (
+            SELECT memory_key, ({score}) AS score
+            FROM (
+                SELECT memory_key, substring(value, 1, 2048) AS content_excerpt
+                FROM loom.shared_versions FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND (memory_key, version) IN {{pairs:Array(Tuple(String, UInt64))}}
+                  AND value != {{redacted:String}} AND {of_type}
+            ) AS e
+        )
+        WHERE score > 0
+        ORDER BY score DESC, memory_key
+        LIMIT {{leg_limit:UInt32}}
+        """
+    return sql, params
+
+
+async def shared_candidates(
+    sql: str,
+    params: dict[str, Any],
+    pairs: Sequence[tuple[str, int]],
+    measure: str,
+    *,
+    ch: _CHClient | None = None,
+) -> list[Candidate]:
+    """The rows of one leg over the shared copies `pairs`, in its order. The pairs are
+    bound a slice at a time; when they fill more than one slice, each slice's rows are
+    put in the leg's order here, since no one statement ranked them all."""
+    ch = ch or _default_client()
+    slices = list(chunks([(key, int(version)) for key, version in pairs]))
+    out: list[Candidate] = []
+    for part in slices:
+        out += await candidates(sql, params | {"pairs": part}, measure, ch=ch)
+    if len(slices) > 1:
+        ascending = measure == "value_distance"
+        out.sort(key=lambda c: (c.measure if ascending else -c.measure, c.key))
+        out = out[: int(params["leg_limit"])]
+    return out

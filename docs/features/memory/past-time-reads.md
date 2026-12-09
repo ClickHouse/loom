@@ -389,22 +389,83 @@ to a search:
 - `todays` is `["ranking", "vectors", "access"]`: the order is computed with today's
   vectors and embedding model, and the caller's grants are checked as of now. Naming
   them leaves `complete` as it is.
-- `kinds` names every kind the op returns with no time field and does not read at
-  another time, at level `none` with its reason: shared copies on `memory.search` and
-  `memory.ask`, and documents, conversations and tracker records on `search.query`.
-  The sentence says that only this namespace was searched.
+- `kinds` names `shared` at level `exact`, with `retained_from` where the history of
+  the namespace's shared copies starts, and every kind the op returns with no time
+  field and does not read at another time at level `none`, with the reason
+  `this search does not read this kind at a past time`: documents, conversations and
+  tracker records on `search.query`. A read of the kind itself may answer at another
+  level. The coverage sentence says that only this namespace was searched.
 - The gap `cut` means candidates ran out before `top_k` hits were found although more
   may match, or the query could not be embedded and the words leg answered alone
-  (`degraded` names the provider).
+  (`degraded` names the provider). It is listed for the kind whose candidates may be
+  missing: `memory` for the private rows, `shared` for the shared copies. The two kinds
+  are judged apart, so `cut` is also listed for a kind when one of its candidates the
+  search did not judge ranks at or above the last hit, and when a leg returned as many
+  candidates of the kind as it may and a candidate it ranked after them could score,
+  from that leg alone, what the last hit scores. A candidate that only the vector leg
+  returned is scored by its vector rank alone, and one that only the words leg returned
+  by its words rank alone, although the leg that left it out may rank it just past its
+  limit. The gap does not answer for what a candidate's vector rank and words rank
+  together would place among the hits, whether one leg returned it or neither did.
 
 **One namespace.** `namespace_scope: "all_mine"` is refused beside a time field.
 `search.query` with a time field and no `namespace_scope` reads the addressed namespace
 only; over MCP, `loom_search` with a time field does the same.
 
+**Shared copies.** A search at a record time also returns the copies the namespace
+shared then, as a search with no time field adds today's, and `scope: "shared"` returns
+those copies alone. A shared hit carries the agent `_shared`, the version that was
+current at the time asked, who promoted it as `actor`, and `since`: `current` while that
+version is still the shared copy, `changed` when the key was promoted again since
+(`superseded_at` says when), `deleted` when the copy was demoted since. A demote records
+no request to remove content, so the copy of then is served. With `as_of` and no
+`known_as_of` the record time is now, and the copies are today's: a shared copy has no
+validity columns.
+
+The text comes from `loom.shared_versions`, which keeps every row written to
+`loom.shared` once the table exists; `retained_from` on the `shared` kind is the time of
+its first row in the namespace. Two gaps name what that history cannot answer for:
+
+- `before_retained_history` with no count when the time asked is before that first row,
+  and no copy is served; with a count, the number of live copies that were shared at the
+  time asked and have no row in the history, because they were promoted before it began
+  and not since.
+- `pending` with a count: the copies whose current row has not reached the history. A
+  key that was demoted at the time asked is counted too while its current row is live
+  and above the history's newest row of it, and the history holds no row of it after
+  that time: the rows missing may hold a promote at or before that time. A copy stays
+  counted, and unserved, after an erasure removed a later version of its key: the
+  erased version's current row stays above the history's newest row of the key, as a
+  demote the history has not received does, and a read does not tell the two apart. The
+  answer then reads incomplete although the copy of the time asked could be served.
+
+A copy counted in a gap is not served: its text at the time asked cannot be proved. A
+copy promoted before the history began and promoted again after the time asked is
+neither served nor counted, since no row held shows that it was shared then.
+
+The guards of a read of the past apply. A copy whose text matches a refusal is a hit
+with no text (`withheld: "refused"`), and so is a copy whose record of the rows it was
+promoted from names no user Loom can check a refusal for. A copy a redaction scrubbed is
+no hit and takes none of the `top_k` places: the next ranked copy is served.
+`candidates_total` counts the ranked copies, less each one read that the history no
+longer serves. A copy that is not served does not reduce the number of private rows the
+search judges.
+While an erasure that may reach the namespace is unfinished no shared copy is served,
+whoever it was promoted from, and the answer states the shared copies as for a
+namespace that shares nothing: no gap of theirs and none of them in
+`candidates_total`. The private hits keep the `rank_score` of the ranking the copies
+took part in. A request that filters by tag, run, user or session returns no shared
+copy: a copy lies under no user and carries no tag. A read by key (`memory.get`,
+`memory.get_by_id`, `memory.bulk_get`, `memory.list`) returns no shared copy with a time
+field, as without one, and names `shared` at level `none` with the reason
+`this op reads no shared copy`. `loom history search --shared` searches the copies
+alone and marks each `(shared)` after its key; the dashboard's Recall page labels a
+shared hit **Shared copy**.
+
 **One ranking.** The options that shape today's ranking (recipes, rerankers, boosts,
 the graph and summary legs, paging) are not read. An option the search cannot honour
 exactly is refused with `PAST_TIME_UNSUPPORTED`: `namespace_scope: "all_mine"`,
-`scope: "shared"`, `page`, `legs` with `sessions`, `bodies` `unit` or `source`,
+`page`, `legs` with `sessions`, `bodies` `unit` or `source`,
 `entity_filter`, a hard `category`, `quality_filter`, `min_similarity`,
 `min_body_chars` and `source_span_chars`. `memory.search_trace` refuses a time field:
 it scores today's vectors.
@@ -626,7 +687,7 @@ Each kind is answered at one level:
 | Kind            | Level        | Why the level is not exact                              |
 | --------------- | ------------ | ------------------------------------------------------- |
 | `memory`        | `exact`      |                                                         |
-| `shared`        | `none`       | this kind is not read at a past time                    |
+| `shared`        | `exact`      |                                                         |
 | `documents`     | `identified` | the passages recorded then, with today's title and tags |
 | `skills`        | `exact`      |                                                         |
 | `guides`        | `exact`      |                                                         |

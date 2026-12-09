@@ -343,6 +343,14 @@ flowchart TD
   and the consolidated summaries built from them, are tombstoned first and deleted in
   `memory.retire`, after every step that reads those keys. Refusal fingerprints are
   recorded before this content is removed and survive the erasure.
+- **The history of shared copies** (`loom.shared_versions`, every row written to
+  `loom.shared`): a namespace erasure deletes the namespace's rows, and a user erasure
+  the rows of every copy promoted from that user's rows, in `shared_versions.delete`,
+  the step after the one that retires the copies. The census counts the table. Until
+  the erasure finishes, a search at a past record time serves no shared copy of a
+  namespace it may reach. An erasure completed by a build without the table leaves the
+  rows: `loom erasure-re-verify --completed-since <ISO timestamp>` counts those stamped
+  before its census and, with `--resume`, deletes them.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and no other writer's live document shares,
@@ -584,8 +592,9 @@ failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga
 external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones: the erasures a previous build ran
 during an upgrade, and any erasure whose census a read receipt landed after. With
-`--resume` it deletes only their orphan row links and the read receipts that landed
-after their census ([maintenance](../../operations/maintenance.md#erasure)). See
+`--resume` it deletes only their orphan row links, the read receipts that landed after
+their census and the rows of the history of shared copies stamped before it
+([maintenance](../../operations/maintenance.md#erasure)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
 ### A mutation that keeps failing

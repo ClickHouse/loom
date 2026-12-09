@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime
 from typing import Any
 
 from server.core import object_store
@@ -20,6 +21,7 @@ from server.erasure.store.mutations import (
     count_then_mutate,
     delete_scoped,
     namespaces_of,
+    ns_list_predicate,
     purge_mode,
     purge_scope,
     tombstone_scoped,
@@ -32,6 +34,8 @@ from server.erasure.store.predicates import (
     ORG_NS,
     ORG_UID,
     PARENT_KEYS_IN,
+    PROMOTED_FROM_USER,
+    SHARED_VERSION_BEFORE,
     SUMMARY_CHUNKS_IN,
     UID,
 )
@@ -207,14 +211,10 @@ async def delete_last_seen_by_user(
     )
 
 
-# A shared row promoted from one of the user's memories: an entry of
-# `promoted_from` (`org/namespace/agent/user_id/session_id/memory_key`) whose
-# fourth segment is the user.
-_PROMOTED_FROM_USER = "arrayExists(x -> splitByChar('/', x)[4] = {uid:String}, promoted_from)"
-# Or from a summary of the user's memories, by the whole entry: a key or a session may
-# hold slashes.
+# A shared row promoted from one of the user's memories (`PROMOTED_FROM_USER`), or from
+# a summary of them, by the whole entry: a key or a session may hold slashes.
 _PROMOTED_FROM_SUMMARY = "hasAny(promoted_from, {sources:Array(String)})"
-_PROMOTED_FROM = f"({_PROMOTED_FROM_USER} OR {_PROMOTED_FROM_SUMMARY})"
+_PROMOTED_FROM = f"({PROMOTED_FROM_USER} OR {_PROMOTED_FROM_SUMMARY})"
 
 
 async def _promoted_slices(org: str, user_id: str, *, ch: _CHClient) -> list[dict[str, Any]]:
@@ -243,6 +243,39 @@ async def tombstone_shared_by_user(
     for params in await _promoted_slices(org, user_id, ch=ch):
         total += await tombstone_scoped(
             "loom.shared", org=org, scope_where=_PROMOTED_FROM, params=params, ch=ch
+        )
+    return total
+
+
+def _versions_before(
+    where: str, params: dict[str, Any], before: datetime | None
+) -> tuple[str, dict[str, Any]]:
+    """`where` over the history of shared copies: every version, or those stamped
+    before the second `before` falls in."""
+    if before is None:
+        return where, params
+    return f"({where} AND {SHARED_VERSION_BEFORE})", {**params, "verified_at": before}
+
+
+async def delete_shared_versions_by_user(
+    org: str,
+    user_id: str,
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """Hard-delete every version of a shared copy promoted from the user's memories, or
+    from a summary of them, in the history of shared copies (loom.shared_versions),
+    across namespaces: the rows `shared.tombstone` matches, by the same predicate. A
+    read at a past record time serves a shared copy from this history, so the rows go,
+    not a tombstone. With `before`, only the versions stamped before that second: the
+    step a re-verify of a completed erasure runs."""
+    ch = ch or _default_client()
+    total = 0
+    for slice_params in await _promoted_slices(org, user_id, ch=ch):
+        where, params = _versions_before(_PROMOTED_FROM, slice_params, before)
+        total += await delete_scoped(
+            "loom.shared_versions", org=org, scope_where=where, params=params, ch=ch
         )
     return total
 
@@ -316,6 +349,62 @@ async def tombstone_shared_by_namespace(
     return await tombstone_scoped(
         "loom.shared", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
+
+
+async def delete_shared_versions_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """Hard-delete the namespace's history of shared copies (loom.shared_versions); with
+    `before`, only the versions stamped before that second."""
+    where, params = _versions_before(NS_EQ, {"ns": namespace}, before)
+    return await delete_scoped(
+        "loom.shared_versions", org=org, scope_where=where, params=params, ch=ch
+    )
+
+
+async def count_shared_versions_before(
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    *,
+    verified_at: datetime,
+    ch: _CHClient | None = None,
+) -> int:
+    """The rows of the history of shared copies in a completed erasure's scope that its
+    bounded `shared_versions.delete` deletes: the versions stamped before `verified_at`,
+    of a namespace's copies or of the copies promoted from a user's memories or from a
+    summary of them. An erasure run by a build with no such step leaves them."""
+    ch = ch or _default_client()
+    if scope_type == "namespace":
+        where, params = _versions_before(NS_EQ, {"ns": scope_value}, verified_at)
+        if not isinstance(scope_value, str):  # as the step's own count rewrites it
+            where = ns_list_predicate(where)
+            params["ns"] = [str(x) for x in scope_value]
+        counted = [(where, params)]
+    else:
+        # A copy promoted from the user's own memory matches every slice: it is counted
+        # once, and a slice counts the copies of its summaries alone.
+        slices = await _promoted_slices(org, str(scope_value), ch=ch)
+        counted = [_versions_before(PROMOTED_FROM_USER, {"uid": str(scope_value)}, verified_at)]
+        counted += [
+            _versions_before(
+                f"({_PROMOTED_FROM_SUMMARY} AND NOT {PROMOTED_FROM_USER})", part, verified_at
+            )
+            for part in slices
+            if part["sources"]
+        ]
+    total = 0
+    for where, params in counted:
+        row = await ch.query_one(
+            f"SELECT count() AS n FROM loom.shared_versions WHERE org = {{org:String}} AND {where}",
+            params={"org": org, **params},
+        )
+        total += int((row or {}).get("n") or 0)
+    return total
 
 
 async def tombstone_working_memory_by_namespace(

@@ -346,15 +346,27 @@ const MATCHED_ON: Record<string, { text: string; tip: string }> = {
   words: { text: "by words", tip: "matched by the words of the text held then" },
 };
 
+// The agent a namespace's shared copies are held under.
+const SHARED_AGENT = "_shared";
+
+// What happened since to a shared copy served by a search at another time: a copy leaves
+// the shared set by a demotion.
+const SHARED_SINCE: typeof SINCE = {
+  current: { text: "current", state: "success" },
+  changed: { text: "changed since", state: "warning" },
+  deleted: { text: "demoted since", state: "danger" },
+};
+
 /** One scored row: the key opens the memory (a button, so the keyboard reaches it), the
  *  score draws Click UI's table bar against the top ranked hit, and the last cell asks the
  *  assistant about the result (its click, even an unavailable one, opens nothing). A hit of
  *  a search at another time also says what matched it, what happened to its key since and
- *  when the version shown was recorded. */
+ *  when the version shown was recorded, and a shared copy is labelled as one. */
 function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow) => void, query: string): TableRowType {
   const hit = row.hit;
   const matched = hit?.matched_on ? MATCHED_ON[hit.matched_on] : undefined;
-  const since = hit?.since ? SINCE[hit.since] : undefined;
+  const shared = hit?.agent === SHARED_AGENT && Boolean(hit.matched_on);
+  const since = hit?.since ? (shared ? SHARED_SINCE : SINCE)[hit.since] : undefined;
   const terms = whyTerms(hit?.score_components);
   const entity = terms.find((t) => t.label === ENTITY);
   const width = hit && top > 0 ? Math.max(0, Math.min(100, (hit.rank_score / top) * 100)) : 0;
@@ -384,6 +396,11 @@ function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow)
             {row.keyword && (
               <TipTarget tip="its text holds the query; the Memories list shows these first, newest first">
                 <Badge text="keyword match" state="neutral" size="sm" />
+              </TipTarget>
+            )}
+            {shared && (
+              <TipTarget tip="the namespace's shared copy of this key, as it was at the time chosen">
+                <Badge text="Shared copy" state="info" size="sm" />
               </TipTarget>
             )}
             {matched && (
