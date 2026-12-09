@@ -753,6 +753,43 @@ async def test_a_bad_line_fails_the_batch(env: Any, monkeypatch: pytest.MonkeyPa
     assert env.store.state_of(ORG, NS).get("git_head") is None
 
 
+@pytest.mark.parametrize("ends", ["in the part it began in", "in the next part"])
+async def test_a_line_over_the_record_limit_is_refused_before_it_is_parsed(
+    env: Any, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    """A line of the body is held to the record limit before its last fragment is
+    copied, wherever it ends: the fragment that ends in the newline counts as the ones
+    before it do. A line of exactly the limit is taken."""
+    record = _file("src/a.py", "f")
+    (line,) = fmt.encode_lines([record])
+    body = line + b"".join(fmt.encode_lines(fmt.live_path_lines([record.path])))
+    payloads = [fmt._encoded(body)]
+    if ends == "in the next part":
+        cut = len(line) // 2
+        payloads = [fmt._encoded(body[:cut]), fmt._encoded(body[cut:])]
+    head = kit.header(_cfg(), paths=1, total_parts=len(payloads))
+    parsed: list[bytes] = []
+    parse = fmt.parse_line
+
+    def parse_recorded(read: bytes) -> Any:
+        parsed.append(read)
+        return parse(read)
+
+    monkeypatch.setattr(fmt, "parse_line", parse_recorded)
+    monkeypatch.setattr(fmt, "MAX_RECORD_BYTES", len(line) - 2)  # the line is one byte over
+    env.store.stage(_id(1), head, payloads, at=1)
+    assert await _apply(env, _id(1)) == "failed"
+    assert env.store.batch(_id(1))["error"] == (
+        f"VALIDATION_FAILED: a line of the batch is longer than {len(line) - 2} bytes"
+    )
+    assert parsed == [] and env.store.written() == []
+
+    monkeypatch.setattr(fmt, "MAX_RECORD_BYTES", len(line) - 1)  # the line is at the limit
+    env.store.stage(_id(2), head, payloads, at=2)
+    assert await _apply(env, _id(2)) == "applied"
+    assert parsed[0] == line[:-1]
+
+
 async def test_a_pass_cut_by_its_budget_continues_at_the_cursor(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -168,7 +168,10 @@ class _Body:
         self._part, self._offset, self._data = self._part + 1, 0, None
 
     async def line(self) -> bytes | None:
-        """The next line without its newline; None at the end of the body."""
+        """The next line without its newline; None at the end of the body. A line is
+        held to `MAX_RECORD_BYTES` before each of its fragments is copied, the one that
+        ends it too: a line that ends in the part it began in is checked as one that
+        runs on into the next."""
         if self._pushed is not None:
             (line, _), self._pushed = self._pushed, None
             return line
@@ -178,18 +181,18 @@ class _Body:
             if self._data is None:
                 self._data = await self._decoded(self._part)
             end = self._data.find(b"\n", self._offset)
-            if end >= 0:
-                pieces.append(self._data[self._offset : end])
-                self._offset = end + 1
-                if self._offset >= len(self._data):
-                    self._next_part()
-                return b"".join(pieces)
-            pieces.append(self._data[self._offset :])
-            held += len(pieces[-1])
+            stop = end if end >= 0 else len(self._data)
+            held += stop - self._offset
             if held > path_snapshot.MAX_RECORD_BYTES:
                 raise ValidationError(
                     f"a line of the batch is longer than {path_snapshot.MAX_RECORD_BYTES} bytes"
                 )
+            pieces.append(self._data[self._offset : stop])
+            if end >= 0:
+                self._offset = end + 1
+                if self._offset >= len(self._data):
+                    self._next_part()
+                return b"".join(pieces)
             self._next_part()
         if held:
             raise ValidationError("the batch's body ends inside a line")
