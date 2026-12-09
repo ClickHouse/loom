@@ -454,7 +454,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 hits = await _ranked_at(input, query)
             restores = await _Restores.after(org, ns, asked)
             found = _Found(todays=list(_TODAYS_SEARCH), searched=True, cut=restores.cut)
-            kept, heads = await _kept(input, asked, embedder.model_name, hits, restores)
+            kept, heads = await _kept(input, asked, query.embedding_model, hits, restores)
             results = live._as_search_hits([(ns, kept)])
             results.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
             reranked_by = ""
@@ -533,10 +533,11 @@ async def _left_out(
     deleted since, without a row or fenced does not count, nor, under the Postgres
     authority, an ingestion a newer one stands for; under the ClickHouse authority an
     ingestion live then beside a newer one counts, as two live ingestions are both
-    served. An ingestion with chunks under the legs' model too is one they read, and
-    does not count. They are judged a step at a time and a kept one ends the judging.
-    More such ingestions than one read takes, none of them kept, is a read cut at its
-    bound. No address and no number of them reaches the answer."""
+    served. An ingestion with chunks under the legs' model too is one they read: it does
+    not count, but it takes a place among those judged. The ingestions are judged a step
+    at a time and a kept one ends the judging. More of them than one read takes, none
+    kept, is a read cut at its bound. No address and no number of them reaches the
+    answer."""
     ch = _default_client()
     where, params = await search._where(query, ch, other_models=True)
     unread = await store.other_model_ingestions(where, params, limit=store.UNREAD_BOUND + 1, ch=ch)
@@ -584,7 +585,7 @@ async def _kept(
         row = writer.get((h.source_uri, h.doc_version))
         if row is None or h.source_uri in restores.absent or h.source_uri not in heads:
             continue
-        if unread and int(row["searched"]):
+        if unread and int(row["read_by_legs"]):
             continue
         # Under the Postgres authority the newest ingestion at the time asked stands for
         # a document whatever its embedding model, as the present-time search serves the

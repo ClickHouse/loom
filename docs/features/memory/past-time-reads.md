@@ -559,18 +559,20 @@ ingestion by its number and is not combined with a time
   time of the ingestion that answers is.
 - **Another embedding model.** A search reads the passages stored under today's
   embedding model. When an ingestion live at the time asked is stored under another
-  model and a hit of it would be served, the block lists `cut`, and its sentence says
-  that documents live then hold passages under another embedding model. The ingestion
-  is judged as a hit is: it is inside the request's filters, and its document is live
-  now, was not deleted at the time asked, is no withheld copy and is under no
-  unfinished erasure. After `LOOM_EMBEDDING_MODEL` changed, a search at a time before
-  a document was written again under the new model does not find that document, and
-  `loom rechunk --apply` does not change that, since it writes a new ingestion. The
-  gap names no document and carries no count: `knowledge.list` gives the addresses of
-  the namespace's documents, and `knowledge.get` with the same `known_as_of` reads
-  each as it was, since it reads an ingestion's passages under whichever model stores
-  them. One search judges at most 256 ingestions under another model; when none of
-  them would be served and more follow, the block lists `cut` in the words of a read
+  model alone and a hit of it would be served, the block lists `cut`, and its sentence
+  says that documents live then hold passages under another embedding model. An
+  ingestion stored under today's model too, as a moved document's can be, is one the
+  search reads and lists nothing. The ingestion is judged as a hit is: it is inside the
+  request's filters, and its document is live now, was not deleted at the time asked, is
+  no withheld copy and is under no unfinished erasure. After `LOOM_EMBEDDING_MODEL`
+  changed, a search at a time before a document was written again under the new model
+  does not find that document, and `loom rechunk --apply` does not change that, since it
+  writes a new ingestion. The gap names no document and carries no count:
+  `knowledge.list` gives the addresses of the namespace's documents, and `knowledge.get`
+  with the same `known_as_of` reads each as it was, since it reads an ingestion's
+  passages under whichever model stores them. One search judges at most 256 ingestions
+  with passages under another model, those stored under today's model too included; when
+  it left none of them out and more follow, the block lists `cut` in the words of a read
   cut at its bound.
 - **Deleted and restored.** A document deleted at the time asked answers
   `found: false`, and so does one whose delete was undone later: the record a

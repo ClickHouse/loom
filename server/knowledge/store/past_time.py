@@ -153,9 +153,11 @@ async def ingestions_at(
 ) -> list[dict[str, Any]]:
     """The ingestions of these documents that were live at the stamp `k`, under any
     embedding model: each one's stamp, the user it was written for, the oldest write
-    time of its chunks, `newest`, the newest such stamp of its document, and `searched`,
-    whether it holds an embedded chunk under `model`, the one a search's legs read (a
-    move copies an ingestion's chunks under every model it has to one stamp)."""
+    time of its chunks, `newest`, the newest such stamp of its document, and
+    `read_by_legs`, whether a chunk of it live then is embedded under `model`, the one a
+    search's legs read (a move copies a document's live chunks under every model to one
+    stamp). The flag applies no request filter: an ingestion with a chunk under `model`
+    is read under `model` alone, as `passages_at` reads it."""
     if not source_uris:
         return []
     return await (ch or _default_client()).query_all(
@@ -163,7 +165,8 @@ async def ingestions_at(
         SELECT source_uri, doc_version, any(user_id) AS user_id,
                min(ingested_at) AS ingested_at,
                max(doc_version) OVER (PARTITION BY source_uri) AS newest,
-               countIf(embedding_model = {{em:String}} AND embedding_dim > 0) > 0 AS searched
+               countIf(embedding_model = {{em:String}} AND embedding_dim > 0) > 0
+                   AS read_by_legs
         FROM loom.chunks
         WHERE {_NS} AND source_uri IN {{uris:Array(String)}} AND {_LIVE_AT_DOCS}
         GROUP BY source_uri, doc_version
