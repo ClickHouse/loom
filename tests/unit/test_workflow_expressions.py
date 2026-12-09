@@ -21,8 +21,9 @@ CONTEXT = {"N": lambda job, field: OUTPUTS[job, field], "C": INPUTS.__getitem__}
         ("inputs.dry_run && 'x'", None),
         # needs.X.result and needs.X.outputs.Y read through N.
         ("needs.lite.outputs.engine_published == 'false'", True),
-        # A lite that did not succeed answers false before its output is read.
-        ("needs.lite.result == 'success' && needs.lite.outputs.engine_published", False),
+        # A lite that did not succeed answers false and never reads the output, which the
+        # strict lookup would refuse.
+        ("needs.lite.result == 'success' && needs.lite.outputs.unlisted", False),
         # `!=` stays a comparison; a lone `!` negates.
         ("github.event_name != 'workflow_dispatch'", True),
         ("!cancelled() && !inputs.dry_run", True),

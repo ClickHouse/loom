@@ -47,10 +47,8 @@ def run(
     prerelease: bool = False,
     engine: str = "true",
 ) -> set[str]:
-    """The jobs that run, every one that runs succeeding unless named in `fail`.
-
-    A missing output reads as '', as on GitHub; a push passes `dry_run=None`, where
-    GitHub's inputs read as null."""
+    """The jobs that run, every one that runs succeeding unless named in `fail`. A push
+    passes `dry_run=None`, where GitHub's inputs read as null."""
     result: dict[str, str] = {}
     outputs = {
         ("preflight", "outputs.images_published"): "true" if published and not dry_run else "",
@@ -67,7 +65,7 @@ def run(
         def lookup(job: str, field: str, direct: set[str] = direct) -> str | None:
             if job not in direct:
                 return None
-            return result[job] if field == "result" else outputs.get((job, field), "")
+            return result[job] if field == "result" else outputs[job, field]
 
         context = {"N": lookup, "C": plain.__getitem__}
         condition = JOBS[name].get("if", "")
