@@ -115,6 +115,68 @@ def test_past_time_get_across_checks_what_each_build_answers(
     assert scenario.failures[0].startswith("N answers a read at another time")
 
 
+def _time_field(body: dict) -> str:
+    return "known_as_of" if "known_as_of" in body else "as_of"
+
+
+def _date_filter(op: str, body: dict) -> bool:
+    """Whether a build with no search at another time reads the field as a date filter."""
+    return _time_field(body) == "as_of" and op != "search.query"
+
+
+def _names_the_field(op: str, body: dict) -> dict:
+    """A build with no time-field refusal: it names a field it has no argument for."""
+    return {"results": []} if _date_filter(op, body) else {"ignored_args": [_time_field(body)]}
+
+
+def _refuses_the_field(op: str, body: dict) -> dict:
+    if _date_filter(op, body):
+        return {"results": []}
+    raise AssertionError(f"{op}: 422 PAST_TIME_UNSUPPORTED")
+
+
+def _drops_the_field(_op: str, _body: dict) -> dict:
+    return {"results": []}
+
+
+def _refuses_for_another_reason(op: str, _body: dict) -> dict:
+    raise AssertionError(f"{op}: 422 BAD_CONFIG")
+
+
+@pytest.mark.parametrize(
+    ("old_answer", "failures"),
+    [
+        pytest.param(_names_the_field, 0, id="named-in-ignored-args"),
+        pytest.param(_refuses_the_field, 0, id="refused-as-a-time-field"),
+        pytest.param(lambda _op, _body: {"coverage": {"complete": True}}, 0, id="answers-as-N"),
+        # Today's rows for `known_as_of` on the three ops and for `as_of` on
+        # search.query, with nothing that says the time was not applied.
+        pytest.param(_drops_the_field, 4, id="dropped-silently"),
+        pytest.param(_refuses_for_another_reason, 6, id="refused-for-another-reason"),
+    ],
+)
+def test_past_time_search_across_checks_what_each_build_answers(
+    monkeypatch: pytest.MonkeyPatch, old_answer, failures: int
+) -> None:
+    """Fails when a base build that serves today's rows for a time field it has no
+    argument for passes without naming the field, or when one that names it fails."""
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+
+    class _Old:
+        def call(self, _token: str, op: str, body: dict) -> dict:
+            return dict(old_answer(op, body))
+
+    new = _Build({"coverage": {"complete": True}})
+    scenario = mixed_version.Scenario(_Old(), new, new, 0)  # type: ignore[arg-type]
+    scenario.past_time_search_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert [(op, _time_field(body)) for op, body in new.calls] == [
+        (op, field)
+        for op in ("memory.search", "memory.ask", "search.query")
+        for field in ("known_as_of", "as_of")
+    ]
+
+
 @pytest.mark.parametrize(
     ("answers", "failures"),
     [

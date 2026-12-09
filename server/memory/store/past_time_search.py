@@ -231,18 +231,24 @@ def words_leg(as_of: AsOfSet, score: str, limit: int) -> tuple[str, dict[str, An
     search with no time field over a row `e` with `content_excerpt` and `memory_key`,
     on the head version of each key of the as-of set, its text the first 2,048
     characters of the value. The best `limit` rows above 0, ties by key. The caller
-    adds the parameters `score` names."""
+    adds the parameters `score` names.
+
+    The score is computed one level below the filter on it, so `score` in that filter
+    names a column of the block it reads and no alias of its own level."""
     params = dict(as_of.params)
     params["leg_limit"] = int(limit)
     sql = f"""
-        SELECT agent, user_id, session_id, memory_key, sha, ({score}) AS score
+        SELECT agent, user_id, session_id, memory_key, sha, score
         FROM (
-            SELECT {_KEY_COLS}, toStringCutToZero(content_sha256) AS sha,
-                   value_preview AS content_excerpt
-            FROM loom.memory_versions
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND ({_KEY_COLS}, version) IN ({as_of.by_version()})
-        ) AS e
+            SELECT agent, user_id, session_id, memory_key, sha, ({score}) AS score
+            FROM (
+                SELECT {_KEY_COLS}, toStringCutToZero(content_sha256) AS sha,
+                       value_preview AS content_excerpt
+                FROM loom.memory_versions
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND ({_KEY_COLS}, version) IN ({as_of.by_version()})
+            ) AS e
+        )
         WHERE score > 0
         ORDER BY score DESC, {_KEY_COLS}
         LIMIT 1 BY {_KEY_COLS}
