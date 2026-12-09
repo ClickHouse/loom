@@ -783,7 +783,9 @@ def _entry_reach(
     e: dict[str, Any], ns: str, base: RepoConfig, errors: dict[str, str]
 ) -> tuple[str, bool]:
     """An entry's `(classification, org_readable)`. An unknown classification reads as
-    restricted, and a restricted entry is never org-readable."""
+    restricted, and a restricted entry is never org-readable; `errors` gets the reason
+    when either overrides a value the entry itself gave. `public` is narrowed at the
+    call site."""
     classification = str(e.get("classification") or "standard").strip().lower()
     if classification not in ("standard", "restricted"):
         errors[f"classification:{ns}"] = (
