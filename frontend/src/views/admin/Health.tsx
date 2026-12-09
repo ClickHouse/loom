@@ -37,6 +37,9 @@ import { ProjectionFailuresPanel } from "./ProjectionFailures";
 import { RepairsPanel } from "./Repairs";
 import { AssistantHealthRow } from "./AssistantHealthRow";
 
+// The worker whose row carries what its passes counted (`counts`, `counts_28d`).
+const RETIRE_WORKER = "knowledge_source_retire";
+
 // Friendly label + blurb per worker; unknown workers fall through to
 // a default rendering (raw name + "background worker").
 const WORKER_INFO: Record<string, { label: string; blurb: string }> = {
@@ -68,6 +71,10 @@ const WORKER_INFO: Record<string, { label: string; blurb: string }> = {
     label: "Sync requests",
     blurb: "Starts a source's sync when someone asks for it.",
   },
+  [RETIRE_WORKER]: {
+    label: "Source copy retirement",
+    blurb: "Removes the copies of removed sources and of sources nobody verified.",
+  },
 };
 
 interface WorkerRow {
@@ -96,6 +103,12 @@ interface WorkerRow {
   // ran ("manual" = an operator ran it).
   namespace?: string;
   trigger?: string;
+  // What the newest stored pass counted, and the reading of the passes of 28 days; each
+  // absent when the server sent none.
+  counts?: Record<string, number>;
+  counts_28d?: Record<string, number>;
+  // When the oldest pass of that reading started.
+  first_pass_at?: string;
 }
 
 type PassStatus = "ok" | "failed" | "timeout" | "partial" | "cancelled" | "idle";
@@ -111,6 +124,11 @@ interface WorkersStore {
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const isPassStatus = (v: unknown): v is PassStatus => typeof v === "string" && Object.hasOwn(PASS_PILL, v);
+// The numbers of an object; undefined for anything that is not an object.
+const numbers = (v: unknown): Record<string, number> | undefined =>
+  isRecord(v)
+    ? Object.fromEntries(Object.entries(v).filter((e): e is [string, number] => num(e[1]) !== undefined))
+    : undefined;
 
 function parseWorkerRow(name: string | undefined, b: unknown): WorkerRow | null {
   if (name === undefined || !isRecord(b)) return null;
@@ -131,7 +149,41 @@ function parseWorkerRow(name: string | undefined, b: unknown): WorkerRow | null 
     rows_written: num(b.rows_written),
     namespace: str(b.namespace),
     trigger: str(b.trigger),
+    counts: numbers(b.counts),
+    counts_28d: numbers(b.counts_28d),
+    first_pass_at: isRecord(b.counts_28d) ? str(b.counts_28d.first_pass_at) : undefined,
   };
+}
+
+/** What the retirement of source copies counted, as `loom workers status` words it: the
+ *  newest stored pass and the passes of 28 days, or that no count is recorded. */
+function RetirementCounts({ w }: { w: WorkerRow }) {
+  const last = w.counts;
+  const reading = w.counts_28d;
+  if (!last && !reading) return <span className="block mt-0.5">No counts recorded</span>;
+  return (
+    <>
+      {last && (
+        <span className="block mt-0.5">
+          Last pass: {last.expired_silent ?? 0} expired (worker stopped), {last.expired_waiting ?? 0} expired (waiting
+          for a person), {last.silent_over_day ?? 0} not verified for over a day
+        </span>
+      )}
+      {reading && (
+        <span className="block mt-0.5">
+          Last {reading.days ?? 28} days: at most {reading.silent_over_day_max ?? 0} not verified for over a day in one
+          pass; {reading.expired_silent ?? 0} and {reading.expired_waiting ?? 0} expired;{" "}
+          {(reading.passes ?? 0).toLocaleString()} passes
+          {w.first_pass_at && (
+            <>
+              {" "}
+              since <ListTime time={w.first_pass_at} quiet />
+            </>
+          )}
+        </span>
+      )}
+    </>
+  );
 }
 
 /** A `/v1/admin/workers.status` body: `workers` keyed by name (or a list of named rows),
@@ -604,6 +656,7 @@ export function WorkersPanel() {
                           {w.last_error && status !== "healthy" && (
                             <span className="block text-danger mt-0.5">Error: {w.last_error.slice(0, 200)}</span>
                           )}
+                          {w.name === RETIRE_WORKER && <RetirementCounts w={w} />}
                         </div>
                       ),
                   },
