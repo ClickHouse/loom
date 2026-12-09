@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+from collections import deque
 from dataclasses import asdict, dataclass
 
 from server.memory.domain import conflict_resolution as cr
@@ -106,7 +107,7 @@ def _scenario(
     scenario: Scenario, *, seed: int, captured_policy: bool
 ) -> dict[str, int | float | str]:
     m = Metrics(total_captured_rows=scenario.candidates_per_day * DAYS)
-    owed_queue: list[tuple[Case, int]] = []
+    owed_queue: deque[tuple[Case, int]] = deque()
     review_backlog = 0
     for day in range(DAYS):
         daily = _cases(seed, scenario.candidates_per_day, day)
@@ -126,19 +127,17 @@ def _scenario(
         calls = 0
         rng = random.Random(seed + day * 71 + scenario.candidates_per_day)
         while owed_queue and calls < call_budget:
-            c, attempts = owed_queue.pop(0)
+            c, failed_attempts = owed_queue.popleft()
             calls += 1
-            # Controlled transient response: one retry succeeds; it consumes a call slot.
-            failed_first = rng.random() < 0.01
-            if failed_first:
-                retries = min(MAX_ATTEMPTS - 1, 1)
-                if retries and calls < call_budget:
-                    calls += retries
-                    m.retries += retries
-                else:
-                    owed_queue.append((c, attempts + 1))
-                    continue
-            judged_today.append(c)
+            m.retries += int(failed_attempts > 0)
+            if rng.random() >= 0.01:
+                judged_today.append(c)
+            elif failed_attempts + 1 < MAX_ATTEMPTS:
+                owed_queue.appendleft((c, failed_attempts + 1))
+            else:
+                m.failed_resolver_jobs += 1
+                # The resolver gave up, leaving the pair open for human review.
+                review_backlog += 1
         m.resolver_judged += len(judged_today)
         m.processing_latency_seconds += (calls / CONCURRENCY) * 0.8
         for c in judged_today:
@@ -223,11 +222,11 @@ def run(seed: int = SEED, review_capacity_per_sitting: int = 2000) -> dict[str, 
     default = [_scenario(s, seed=seed, captured_policy=False) for s in scenarios]
     opted_in = [_scenario(s, seed=seed, captured_policy=True) for s in scenarios]
     for before, after in zip(default, opted_in, strict=True):
-        assert after["human_reviewable_pairs"] < before["human_reviewable_pairs"]
+        assert int(after["human_reviewable_pairs"]) < int(before["human_reviewable_pairs"])
         assert after["genuine_contradictions_settled"] == 0
         assert after["caller_auto_settled"] == before["caller_auto_settled"]
-        assert after["unknown_provenance_rows"] > 0
-        assert after["policy_automatically_settled"] <= after["audit_records_created"]
+        assert int(after["unknown_provenance_rows"]) > 0
+        assert int(after["policy_automatically_settled"]) <= int(after["audit_records_created"])
     return {
         "seed": seed,
         "days": DAYS,
