@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._eventually import acl_change_adopted, wait_until
+from tests.integration._eventually import acl_change_adopted
 from tests.integration._resources import unique_org
 
 _ROWS = (
@@ -213,10 +213,7 @@ def test_a_reporter_without_a_grant_on_the_namespace_gets_no_report_id(desk: _De
     assert desk.origins(rita) == {"refund-window": _as_served(origin)}
 
     desk.revoke("rita")
-    wait_until(
-        lambda: desk.origins(rita) == {"refund-window": []},
-        description="the revoked grant to stop serving the report id",
-    )
+    acl_change_adopted()  # every server process, not only the one that took the revoke
     read = desk.read(rita)
     assert read["found"] is True and report_id not in str(read)
     assert read["cases"] == [{**_case(), "withdrawn": "", "origin": []}]
