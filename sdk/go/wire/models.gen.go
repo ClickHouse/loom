@@ -15039,8 +15039,9 @@ type SuiteHead struct {
 
 // SuiteOrigin is a model used by Loom operations.
 type SuiteOrigin struct {
-	Namespace string `json:"namespace"`
-	RunID     string `json:"run_id"`
+	Namespace string  `json:"namespace"`
+	RunID     *string `json:"run_id,omitempty"`
+	ReportID  *string `json:"report_id,omitempty"`
 }
 
 // SyncedFrom is a model used by Loom operations.
