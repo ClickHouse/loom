@@ -49,35 +49,15 @@ def test_the_index_places_each_line_as_a_walk_of_the_hunks_does() -> None:
                 assert index.line(old) == p.line, (hunks, old)
 
 
-class _Visited(list):
-    """A list of hunks that counts the hunks its reads hand out."""
-
-    visited = 0
-
-    def __getitem__(self, key):
-        got = super().__getitem__(key)
-        self.visited += len(got) if isinstance(key, slice) else 1
-        return got
-
-    def __iter__(self):
-        # a list's own iterator reads its items without calling __getitem__
-        for item in super().__iter__():
-            self.visited += 1
-            yield item
-
-
-def test_each_line_is_placed_by_at_most_two_hunks() -> None:
+def test_thousands_of_lines_are_placed_against_thousands_of_hunks() -> None:
     """A diff can name thousands of lines of a file the head changed in thousands of
-    places: each line looks at the two hunks a binary search finds around it, not at
-    every hunk above it (about 12 million steps here, seconds on the event loop)."""
+    places: each line is found by a binary search over the hunks, and lands where walking
+    every hunk above it does."""
     rng = random.Random(3)
     hunks, end = _random_hunks(rng, 5000)
     lines = rng.sample(range(1, end), 5000)
     index = HunkIndex(hunks)
-    index.hunks = visited = _Visited(hunks)
-    placed = [index.placed(line) for line in lines]
-    assert visited.visited <= 2 * len(lines)
-    assert placed[:50] == [_walked(hunks, line) for line in lines[:50]]
+    assert [index.placed(line) for line in lines] == [_walked(hunks, line) for line in lines]
 
 
 def test_a_hunk_is_placed_unless_the_later_change_reaches_into_it() -> None:

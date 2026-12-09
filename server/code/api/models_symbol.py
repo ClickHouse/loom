@@ -83,11 +83,12 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
         pattern=r"^([0-9a-fA-F]{4,40})?$",
         json_schema_extra=MCP_HIDDEN,
     )
-    # A unified diff (at most 200,000 chars) in place of `names`: the call answers the
-    # first `code_edit_context_diff_reads` (64) definitions its runs of changed lines reach
-    # and lists the definitions it did not read in `names_not_read`, up to 256, each by its
-    # first run. Each run is named `path:line` by the file's old path and line, on the
-    # revision the index holds or at `at_commit` (for a merged PR's diff, its merge base);
+    # A unified diff (at most 200,000 chars) in place of `names`: the call takes the runs of
+    # changed lines in the first `code_edit_context_diff_reads` (64) files, answers the
+    # first 64 definitions they reach, and lists in `names_not_read`, up to 256, each
+    # definition it did not read by its first run and each run of a later file. Each run is
+    # named `path:line` by the file's old path and line, on the revision the index holds or
+    # at `at_commit` (for a merged PR's diff, its merge base);
     # docs/features/code-index/operations.md gives the bounds and the files that name no
     # line. Not with `name`, `names` or `clues`.
     diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)

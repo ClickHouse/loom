@@ -903,12 +903,11 @@ def _runs_by_read(
 ) -> tuple[dict[str, str], dict[str, str]]:
     """A diff's runs grouped by the read that answers them: each read mapped to its first
     run, and each first run to its last run. A run's read is the head name that reads its
-    definitions first (`read_of`, by default its own head name), or the path of a file the
-    head no longer holds."""
+    definitions first (`read_of`), or the path of a file the head no longer holds."""
     first_run: dict[str, str] = {}
     last_run: dict[str, str] = {}
     for name, head in zip(names, at_head, strict=True):
-        first = first_run.setdefault(read_of.get(head, head) or _name_path(name), name)
+        first = first_run.setdefault(read_of[head] if head else _name_path(name), name)
         last_run[first] = name
     return first_run, last_run
 
@@ -1366,7 +1365,10 @@ def _cut_to_reads(
                 read.append(name)
         elif keys[name] not in reads:
             reads.add(keys[name])
-            (read if len(reads) <= limit else unread).append(name)
+            if len(reads) <= limit:
+                read.append(name)
+            else:
+                unread.append(name)
     return read, unread, max(outside_answered - limit, 0)
 
 

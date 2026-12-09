@@ -246,7 +246,7 @@ def test_a_diffs_lines_are_read_at_the_head(mirror, monkeypatch) -> None:
     ) -> tuple[CodeSymbolOutput, dict[str, str]]:
         asked.append(list(input.names))
         targets = [CodeEditContextTarget(name=n, status="not_found") for n in input.names]
-        return CodeSymbolOutput(definitions=[], edit_targets=targets), {}
+        return CodeSymbolOutput(definitions=[], edit_targets=targets), {n: n for n in input.names}
 
     monkeypatch.setattr(handler, "_read_batch", batched)
     monkeypatch.setattr(handler, "CodeRepo", lambda: _HeadRepo([], mirror["head"]))
@@ -379,7 +379,11 @@ def test_runs_are_grouped_by_the_read_that_answers_them() -> None:
     run of their read; each first run maps to the last run of it."""
     names = ["a.cc:1", "a.cc:4", "gone.cc:2", "a.cc:9", "gone.cc:7", "b.cc:3"]
     at_head = ["a.cc:1", "a.cc:5", "", "a.cc:10", "", "b.cc:3"]
-    first_run, last_run = handler._runs_by_read(names, at_head, {"a.cc:10": "a.cc:1"})
+    first_run, last_run = handler._runs_by_read(
+        names,
+        at_head,
+        {"a.cc:1": "a.cc:1", "a.cc:5": "a.cc:5", "a.cc:10": "a.cc:1", "b.cc:3": "b.cc:3"},
+    )
     assert first_run == {
         "a.cc:1": "a.cc:1",
         "a.cc:5": "a.cc:4",
