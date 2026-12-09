@@ -462,11 +462,9 @@ sequenceDiagram
      delete, an unpin, an Undo and the conflict resolver among them) are held to that very
      version (compare-and-set). A writer of `insert_versions_over_heads` that read no head
      is held only to there being no live head, so a tombstone committed since does not send
-     it back. When the recheck fails, a `memory.set` or `memory.bulk_set` starts over; a
-     `memory.delete_version` call ([lifecycle](memory-architecture.md#lifecycle)) runs its
-     check again, which answers `version_changed` or `found=false`, and 503 only after a
-     second refusal, while a retry of the call or the background worker leaves a refused
-     check owed; any other write answers 503 `ADMISSION_CONTENDED`;
+     it back. When the recheck fails, a `memory.set` or `memory.bulk_set` starts over, a
+     `memory.delete_version` handles it as [lifecycle](memory-architecture.md#lifecycle)
+     describes, and any other write answers 503 `ADMISSION_CONTENDED`;
    - with these rechecks, the compare-and-set orders a conditional `memory.set`, a pin and
      a `memory.delete_version` (its tombstone, and a row it copies back above it only over
      that tombstone) against the other writes of the key. They also hold the key's lock,

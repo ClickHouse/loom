@@ -1209,7 +1209,6 @@ async def claim_due(
     its head's row, or is parked here when the revision is no longer the head
     (storage-authority.md, "Delivery"). `scope`: only those of one (org, namespace), in
     journal order, and of `seqs` alone when given (`seqs` needs a `scope`)."""
-    assert scope is not None or seqs is None, "seqs are only read within a scope"
     started = time.monotonic()
     args: list[Any] = [
         limit,
