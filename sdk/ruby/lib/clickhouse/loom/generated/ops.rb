@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 456
+      OP_COUNT = 457
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
