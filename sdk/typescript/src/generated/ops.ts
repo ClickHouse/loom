@@ -5638,6 +5638,7 @@ export interface KnowledgeSearchInput {
   formats?: string[];
   block_types?: string[];
   rerank?: string;
+  brute_force?: boolean;
   /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs  */
   live_sources?: LiveSourceRef[];
 }
@@ -5684,6 +5685,11 @@ export interface SyncedFrom {
   uploaded_by?: string;
 }
 
+export interface VectorIndexSkip {
+  namespace: string;
+  reason: string;
+}
+
 export interface KnowledgeLiveResults {
   results?: KnowledgeLiveHit[];
   sources?: LiveSourceOutcome[];
@@ -5713,6 +5719,8 @@ export interface KnowledgeSearchOutput {
   embedding_model: string;
   namespaces_skipped?: string[];
   stale_dropped?: number;
+  vector_methods?: string[];
+  vector_index_skipped?: VectorIndexSkip[];
   next_cursor?: string | null;
   live?: KnowledgeLiveResults | null;
 }

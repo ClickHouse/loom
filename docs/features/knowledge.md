@@ -1471,6 +1471,7 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `narrow_spans`      | `false`     | Also return the two-sentence `span` nearest the query, with its offsets and similarity.                                                                                                                                                          |
 | `top_k`             | `5`         | 1–100.                                                                                                                                                                                                                                           |
 | `rerank`            | `""`        | Reranker for the fused head; `""` = the deployment default, `"none"` = off.                                                                                                                                                                      |
+| `brute_force`       | `false`     | Rank this request by brute force even where a namespace's vector index is on: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                          |
 
 Each hit carries `source_uri`, `chunk_idx`, `content`, `section` (the breadcrumb as
 text) and `section_path`, `similarity`, `lexical_score`, `score` (the fused rank in
@@ -1479,6 +1480,48 @@ read: `revision` is the document revision the chunk was written as and `format` 
 document's format. A chunk of an [ingested file](#ingesting-files) also carries its
 `block_type` and its `locator` (its lines, a key path, a PDF's pages or a deck's slides,
 a sheet and its rows), so a caller opens the passage in the source.
+
+### How the vector leg was ranked
+
+The vector leg ranks a namespace's chunks by brute force: an exact scan of the
+namespace. A namespace whose document vector search method is `hnsw` has a vector
+index, and a search reads it when the index is verified and the request is one it can
+answer in full. The index proposes the nearest chunks and Loom reads those chunks from
+the namespace's documents before it returns them, so a retired, deleted or moved
+document is never served from the index. The answer says what ranked the leg:
+
+| Field                  | Holds                                                                                                                                                                           |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vector_methods`       | The methods that ranked the vector leg: `brute_force`, `hnsw` or both, when the search read several namespaces. Empty when no vector leg ran (`lexical` mode, `order: recent`). |
+| `vector_index_skipped` | Each searched namespace whose method is `hnsw` that this search ranked by brute force, as `{namespace, reason}`.                                                                |
+
+`hnsw` in `vector_methods` says the vector ranking is approximate: a graph search can
+miss a near chunk that the scan finds. Send `brute_force: true` for the exact ranking;
+a request can only ask for the more exact method.
+
+| `reason`     | The search was ranked by brute force because                                                                   | In `degraded` |
+| ------------ | -------------------------------------------------------------------------------------------------------------- | ------------- |
+| `building`   | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model  | no            |
+| `merging`    | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both | no            |
+| `filtered`   | the request carries a filter                                                                                   | no            |
+| `page_size`  | the request asks for more rows than an index read returns (a vector leg over 125 rows)                         | no            |
+| `requested`  | the request sent `brute_force`                                                                                 | no            |
+| `unverified` | nothing vouched for the index in the last ten minutes, or its state could not be read                          | yes           |
+| `failed`     | a read of the index failed, passed its one-second limit or could not fill the page; the index is left for 30 s | yes           |
+
+A filtered search is always ranked by the scan, which filters before it ranks and is
+exact. The filters are `tags`, `since_seconds`, `since`, `until`, `uri_prefix`,
+`session_ids`, `source_classes`, `formats` and `block_types`: an index would apply
+them to the rows its graph returned and give short pages. The vector leg reads more
+rows than `top_k`: three times as many with `collapse_sections`, three times that
+again in hybrid mode, and at least a reranker's head. A hybrid search with the default
+`collapse_sections` therefore passes 125 rows from a `top_k` of 14.
+
+`unverified` and `failed` also add `knowledge: vector_index_fallback (<reason>)` to
+the answer's `degraded` list: the answer is whole and exact, and slower than the index
+would have made it. The other reasons are how the method works and add no note.
+[The search's read of the index](../architecture/clickhouse.md#a-search-through-the-index)
+has the statements and the rule for when an index is read.
 
 ### Searching named live sources
 

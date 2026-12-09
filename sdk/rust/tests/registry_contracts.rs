@@ -3582,6 +3582,16 @@ fn knowledge_search() {
         "knowledge.search:stale_dropped"
     );
     assert_eq!(
+        encoded["vector_methods"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.search:vector_methods"
+    );
+    assert_eq!(
+        encoded["vector_index_skipped"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.search:vector_index_skipped"
+    );
+    assert_eq!(
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.search:next_cursor"

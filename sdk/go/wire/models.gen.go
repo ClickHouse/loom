@@ -6890,22 +6890,25 @@ type KnowledgeSearchInput struct {
 	Formats          *[]string        `json:"formats,omitempty"`
 	BlockTypes       *[]string        `json:"block_types,omitempty"`
 	Rerank           *string          `json:"rerank,omitempty"`
+	BruteForce       *bool            `json:"brute_force,omitempty"`
 	LiveSources      *[]LiveSourceRef `json:"live_sources,omitempty"`
 }
 
 // KnowledgeSearchOutput is the response from knowledge.search.
 type KnowledgeSearchOutput struct {
-	IgnoredArgs       *[]string                      `json:"ignored_args,omitempty"`
-	DidYouMean        *map[string]string             `json:"did_you_mean,omitempty"`
-	Mirrored          *bool                          `json:"mirrored,omitempty"`
-	Degraded          *[]string                      `json:"degraded,omitempty"`
-	Results           []SearchHit                    `json:"results"`
-	RerankedBy        *string                        `json:"reranked_by,omitempty"`
-	EmbeddingModel    string                         `json:"embedding_model"`
-	NamespacesSkipped *[]string                      `json:"namespaces_skipped,omitempty"`
-	StaleDropped      *int64                         `json:"stale_dropped,omitempty"`
-	NextCursor        Optional[string]               `json:"next_cursor,omitempty"`
-	Live              Optional[KnowledgeLiveResults] `json:"live,omitempty"`
+	IgnoredArgs        *[]string                      `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string             `json:"did_you_mean,omitempty"`
+	Mirrored           *bool                          `json:"mirrored,omitempty"`
+	Degraded           *[]string                      `json:"degraded,omitempty"`
+	Results            []SearchHit                    `json:"results"`
+	RerankedBy         *string                        `json:"reranked_by,omitempty"`
+	EmbeddingModel     string                         `json:"embedding_model"`
+	NamespacesSkipped  *[]string                      `json:"namespaces_skipped,omitempty"`
+	StaleDropped       *int64                         `json:"stale_dropped,omitempty"`
+	VectorMethods      *[]string                      `json:"vector_methods,omitempty"`
+	VectorIndexSkipped *[]VectorIndexSkip             `json:"vector_index_skipped,omitempty"`
+	NextCursor         Optional[string]               `json:"next_cursor,omitempty"`
+	Live               Optional[KnowledgeLiveResults] `json:"live,omitempty"`
 }
 
 // KnowledgeSourceAccessRule is a model used by Loom operations.
@@ -15983,6 +15986,12 @@ type ValidBasis struct {
 	Stated     *int64 `json:"stated,omitempty"`
 	Anchor     *int64 `json:"anchor,omitempty"`
 	FirstWrite *int64 `json:"first_write,omitempty"`
+}
+
+// VectorIndexSkip is a model used by Loom operations.
+type VectorIndexSkip struct {
+	Namespace string `json:"namespace"`
+	Reason    string `json:"reason"`
 }
 
 // WebhookDeliveriesInput is the request to webhook.deliveries.
