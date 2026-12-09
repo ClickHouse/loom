@@ -4593,12 +4593,23 @@ type DefinitionClaim struct {
 	AppliesTo     *map[string]string `json:"applies_to,omitempty"`
 }
 
+// DefinitionConfirmation is a model used by Loom operations.
+type DefinitionConfirmation struct {
+	MemoryKeyA  string `json:"memory_key_a"`
+	MemoryKeyB  string `json:"memory_key_b"`
+	ConfirmedAt string `json:"confirmed_at"`
+	ConfirmedBy string `json:"confirmed_by"`
+	Reason      string `json:"reason"`
+	Current     bool   `json:"current"`
+}
+
 // DefinitionDispute is a model used by Loom operations.
 type DefinitionDispute struct {
-	Names      []string               `json:"names"`
-	Claims     []DefinitionClaim      `json:"claims"`
-	State      *string                `json:"state,omitempty"`
-	Exceptions *[]DefinitionException `json:"exceptions,omitempty"`
+	Names         []string                  `json:"names"`
+	Claims        []DefinitionClaim         `json:"claims"`
+	State         *string                   `json:"state,omitempty"`
+	Exceptions    *[]DefinitionException    `json:"exceptions,omitempty"`
+	Confirmations *[]DefinitionConfirmation `json:"confirmations,omitempty"`
 }
 
 // DefinitionDisputeDetail is a model used by Loom operations.

@@ -18,7 +18,9 @@ The operations are
 [`knowledge.vector_search_status`](../reference/operations/knowledge.md#knowledgevector_search_status),
 for a viewer of the namespace, and
 [`knowledge.vector_search_set`](../reference/operations/knowledge.md#knowledgevector_search_set),
-for an administrator of it. Both are experimental.
+for an administrator of it. Both are experimental. In the dashboard, the namespace's
+**Settings** dialog reads and sets the method in its
+[**Document vector search** block](dashboard.md#the-pages).
 
 ## When to choose `hnsw`
 
