@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.memory.domain.ask_definitions import claim_chars
+from server.memory.domain.ask_definitions import claim_chars, is_definition, other_claims
 
 # Measured chars-per-token rates (Markdown 4.23; Python 4.20; JSON 4.75).
 CHARS_PER_TOKEN_PROSE = 4.2
@@ -37,9 +37,32 @@ def estimate_memory_tokens(m: Any) -> int:
     excerpt = str(getattr(m, "content_excerpt", "") or "")[:_EXCERPT_CHARS]
     key = str(getattr(m, "memory_key", "") or "")
     chars = len(excerpt) + len(key) + _LINE_OVERHEAD_CHARS
-    # The other definitions of its names are printed under a definition, a line each.
-    chars += sum(_LINE_OVERHEAD_CHARS + n for n in claim_chars(m))
     return max(1, int(round(chars / CHARS_PER_TOKEN_PROSE)))
+
+
+def window_tokens(memories: list[Any]) -> list[int]:
+    """Tokens each memory adds to the window of the memories before it: its line, and
+    under a definition a line for each other definition of its names that is no row so
+    far. A definition that such a line was printed for takes that line back: it is
+    printed once, as its row (`ask_definitions.window_claims`)."""
+    costs: list[int] = []
+    rows: set[str] = set()
+    printed: dict[str, int] = {}  # by a claim's key: the tokens of the lines printed for it
+    for m in memories:
+        cost = estimate_memory_tokens(m)
+        if is_definition(m):
+            rows.add(str(m.memory_key))
+            cost -= printed.pop(str(m.memory_key), 0)
+            for other in other_claims(m):
+                if other.memory_key in rows:
+                    continue
+                line = int(
+                    round((_LINE_OVERHEAD_CHARS + claim_chars(other)) / CHARS_PER_TOKEN_PROSE)
+                )
+                printed[other.memory_key] = printed.get(other.memory_key, 0) + line
+                cost += line
+        costs.append(cost)
+    return costs
 
 
 def trim_to_token_budget(
@@ -55,13 +78,13 @@ def trim_to_token_budget(
 
     if not memories:
         return [], 0, 0
+    costs = window_tokens(memories)
     if token_budget is None or int(token_budget) <= 0:
-        return list(memories), sum(estimate_memory_tokens(m) for m in memories), 0
+        return list(memories), sum(costs), 0
     budget = int(token_budget)
     kept: list[Any] = []
     spent = 0
-    for m in memories:
-        cost = estimate_memory_tokens(m)
+    for m, cost in zip(memories, costs, strict=True):
         if kept and spent + cost > budget:
             break
         kept.append(m)

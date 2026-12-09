@@ -125,9 +125,9 @@ def window_claims(window: list[Any]) -> WindowClaims:
     return claims
 
 
-def claim_chars(m: Any) -> list[int]:
-    """The characters of each claim a window may print under row `m`: its key and text."""
-    return [len(o.memory_key) + len(o.body or _NO_TEXT) for o in other_claims(m)]
+def claim_chars(other: OtherClaim) -> int:
+    """The characters of the key and text in the line a window prints for `other`."""
+    return len(other.memory_key) + len(other.body or _NO_TEXT)
 
 
 def evidence_rows(window: list[Any], cited: list[str]) -> list[Any]:

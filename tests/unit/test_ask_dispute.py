@@ -255,18 +255,29 @@ async def test_the_claims_are_counted_with_their_definitions_row(
     namespace: dict[str, Any],
 ) -> None:
     """Fails when the token budget of the window sizes a definition without the lines
-    printed under it."""
-    from server.memory.domain.ask_budget import estimate_memory_tokens, trim_to_token_budget
+    printed under it, or counts a line for a claim that is a row of the window, which is
+    printed once."""
+    from server.memory.domain.ask_budget import trim_to_token_budget
 
     _put(namespace, (A, THIRTY), (B, NINETY))
-    alone = _definition(A, THIRTY)
-    [marked] = await _attach(_definition(A, THIRTY))
-    extra = estimate_memory_tokens(marked) - estimate_memory_tokens(alone)
-    assert extra >= len(NINETY["body"]) // 5
-    budget = estimate_memory_tokens(marked) + estimate_memory_tokens(alone) - 1
-    kept, _, dropped = trim_to_token_budget([marked, alone], budget)
-    assert (len(kept), dropped) == (1, 1)
-    assert trim_to_token_budget([alone, alone], budget)[2] == 0
+    first, second = await _attach(_definition(A, THIRTY), _definition(B, NINETY))
+    unmarked = [_definition(A, THIRTY), _definition(B, NINETY)]
+    rows = trim_to_token_budget(unmarked, None)[1]
+    row = trim_to_token_budget(unmarked[:1], None)[1]
+
+    # Alone in the window, a definition is sized with the line of its other claim.
+    alone = trim_to_token_budget([first], None)[1]
+    assert alone - row >= len(NINETY["body"]) // 5
+    # With both in the window each is printed once, as its row.
+    kept, sized, dropped = trim_to_token_budget([first, second], rows)
+    assert (len(kept), sized, dropped) == (2, rows, 0)
+    assert (
+        trim_to_token_budget([first, _plain("m1", "x"), second], None)[1]
+        == (trim_to_token_budget([*unmarked, _plain("m1", "x")], None)[1])
+    )
+    # A budget that cuts the second leaves the first with the line it prints for it.
+    kept, sized, dropped = trim_to_token_budget([first, second], rows - 1)
+    assert (len(kept), sized, dropped) == (1, alone, 1)
 
 
 # ---- citations and the evidence check
