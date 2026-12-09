@@ -1,6 +1,6 @@
-"""`memory.ask` over definitions of one name: the answering model reads every definition
-the caller may read, is told to prefer none and that a later date replaces nothing, the
-mark is read once for the whole ask, and such an ask neither reuses nor stores an answer.
+"""`memory.ask` over definitions of one name: the answering model reads each definition
+its hits list, is told to prefer none and that a later date replaces nothing, the mark is
+read once for the whole ask, and such an ask neither reuses nor stores an answer.
 """
 
 from __future__ import annotations

@@ -1,10 +1,11 @@
 """The definitions of one name in a memory.ask window.
 
 A definition a search served carries the other live definitions of its names
-(`use_guidance.definition_dispute`). The answering model reads every one of them, is told
-to prefer none, and is told that a later date replaces nothing: a second definition of a
-name is another team's or an open disagreement, never a correction of the first. The
-policy is fixed. Pure; no I/O.
+(`use_guidance.definition_dispute`). The answering model reads each one the hit lists, by
+its key alone when the ask holds such a row out of its pool, is told when the list is cut,
+is told to prefer none, and is told that a later date replaces nothing: a second
+definition of a name is another team's or an open disagreement, never a correction of the
+first. The policy is fixed. Pure; no I/O.
 """
 
 from __future__ import annotations
