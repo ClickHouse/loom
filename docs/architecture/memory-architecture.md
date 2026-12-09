@@ -1757,7 +1757,9 @@ stepped aside. Configured external backends (Langfuse traces and ClickStack rows
 are steps too and fail the saga closed. A namespace erasure tombstones the namespace's
 promoted rows in `loom.shared` (`shared.tombstone`) and deletes their history in
 `loom.shared_versions` (`shared_versions.delete`); a user erasure matches both by
-provenance. A namespace scope that holds a document mirror is erased as a purge, in one
+provenance, and its census counts the history rows of the copies promoted from the
+user's memories or from a summary of them. A namespace scope that holds a document
+mirror is erased as a purge, in one
 pass over the named namespaces and their mirrors, whatever the request asked. After the
 Loom steps that erase the mirrors' rows, `knowledge_mirrors.forget` writes the mirrors
 `deleted` ([document sources](document-sources.md#the-mirror)).
