@@ -83,8 +83,7 @@ _temp_dir: Path | None = None
 
 class ChdbUnavailable(RuntimeError):
     """The installed chDB cannot run Loom: missing, or older than `MIN_CHDB_CORE`.
-    `reason` is the message, in Loom's words: it names the fix and quotes no engine
-    text."""
+    `reason` is the message, in Loom's words: it quotes no engine text."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -194,10 +193,10 @@ def require_capabilities(client: Any) -> None:
     try:
         client.query("SELECT stem('running', 'english'), lowerUTF8('Ä')")
     except Exception as e:  # noqa: BLE001 — any refusal means the same fix
-        log.warning("chDB refused stem() or lowerUTF8(): %s", str(e)[:300])
+        log.error("chDB refused stem() or lowerUTF8(): %s", str(e)[:300])
         raise ChdbUnavailable(
-            f"the installed chDB lacks stem() or lowerUTF8() ({caller_text(e)}; the log has "
-            f"the engine's text): pip install 'chdb-core>={MIN_CHDB_CORE}'"
+            f"the installed chDB lacks stem() or lowerUTF8() ({caller_text(e)}; the line logged "
+            f"before this has the engine's text): pip install 'chdb-core>={MIN_CHDB_CORE}'"
         ) from None
     rows = client.query(
         "SELECT count() FROM system.tables "

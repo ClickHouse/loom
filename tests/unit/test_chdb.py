@@ -6,9 +6,11 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import os
+import sys
 import tempfile
 import threading
 import time
+import types
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -102,9 +104,10 @@ class _Refusing:
 def test_a_refused_capability_probe_names_the_fix_and_keeps_no_engine_text(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    with caplog.at_level("WARNING"), pytest.raises(chdb.ChdbUnavailable) as refused:
+    with caplog.at_level("ERROR"), pytest.raises(chdb.ChdbUnavailable) as refused:
         chdb.require_capabilities(_Refusing())
     assert "lacks stem() or lowerUTF8() (RuntimeError;" in refused.value.reason
+    assert f"pip install 'chdb-core>={chdb.MIN_CHDB_CORE}'" in refused.value.reason
     assert "secret" not in refused.value.reason and str(refused.value) == refused.value.reason
     assert "SELECT secret FROM other.rows" in caplog.text
 
@@ -127,6 +130,28 @@ def test_a_failed_start_the_engine_explains_is_refused_in_looms_words(
 
 def test_a_failed_start_of_another_kind_is_left_to_its_own_error(tmp_path: Path) -> None:
     assert chdb._start_refusal(RuntimeError("Code: 241. Memory limit exceeded"), tmp_path) is None
+
+
+def test_a_failed_start_keeps_its_own_error_unless_the_engine_names_a_known_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import clickhouse_connect
+
+    said = "Code: 241. Memory limit exceeded"
+
+    def refuse(**_: Any) -> Any:
+        raise RuntimeError(said)
+
+    monkeypatch.setitem(sys.modules, "chdb", types.ModuleType("chdb"))
+    monkeypatch.setattr(chdb.settings, "chdb_path", str(tmp_path))
+    monkeypatch.setattr(clickhouse_connect, "get_client", refuse)
+    with pytest.raises(RuntimeError, match="Code: 241") as other:
+        chdb.sync_client()
+    assert other.traceback[-1].name == "refuse"
+    said = "Code: 76. DB::Exception: Cannot lock file"
+    with pytest.raises(chdb.ChdbUnavailable, match="is already running there") as locked:
+        chdb.sync_client()
+    assert locked.value.__suppress_context__
 
 
 @pytest.mark.parametrize(
