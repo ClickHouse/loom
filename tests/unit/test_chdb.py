@@ -424,6 +424,24 @@ async def test_a_close_closes_every_connection_and_raises_a_failed_one() -> None
     assert second.closed and not first.closed
 
 
+def test_a_failed_close_after_a_force_close_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    client = chdb.AsyncChdbClient(size=1)
+
+    def fail() -> None:
+        raise RuntimeError("close failed")
+
+    conn = _Recording(on_close=fail)
+    client._open.append(conn)
+    with caplog.at_level("WARNING", logger="server.core.chdb"):
+        client._force_close()
+        for thread in threading.enumerate():
+            if thread.name == "chdb-close":
+                thread.join(10)
+    assert [r.getMessage() for r in caplog.records] == [
+        "could not close a chDB connection: close failed"
+    ]
+
+
 async def test_a_cancelled_close_still_closes_every_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

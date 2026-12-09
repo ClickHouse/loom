@@ -255,19 +255,6 @@ def _closed_client() -> ProgrammingError:
     return ProgrammingError("The client has been closed")
 
 
-def _close_each(clients: list[Any]) -> None:
-    """Close each connection, every one even when one fails, and raise the first failure;
-    one with a running statement closes once it ends."""
-    failed: Exception | None = None
-    for client in clients:
-        try:
-            client.close()
-        except Exception as e:  # noqa: BLE001 — the connections after it must still close
-            failed = failed or e
-    if failed is not None:
-        raise failed
-
-
 class AsyncChdbClient:
     """The part of clickhouse-connect's AsyncClient that `server.core.ch` calls, over its
     synchronous chDB client. Each call takes an idle client, each one a chDB connection
@@ -642,12 +629,19 @@ class AsyncChdbClient:
             return done
 
         def close_each() -> None:
-            try:
-                _close_each(open_)
-            except Exception as e:  # noqa: BLE001 — handed to close(), which raises it
-                done.set_exception(e)
-            else:
+            # Every connection, even after one fails; one with a running statement closes
+            # once it ends. A failure is logged, since a force close has no caller to tell.
+            failed: Exception | None = None
+            for client in open_:
+                try:
+                    client.close()
+                except Exception as e:  # noqa: BLE001 — the connections after it must still close
+                    log.warning("could not close a chDB connection: %s", str(e)[:200])
+                    failed = failed or e
+            if failed is None:
                 done.set_result(None)
+            else:
+                done.set_exception(failed)  # close() raises it
 
         threading.Thread(target=close_each, name="chdb-close").start()
         return done
