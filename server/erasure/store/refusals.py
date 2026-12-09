@@ -137,8 +137,9 @@ async def _scopes(
     ch: _CHClient, table: str, org: str, kind: str, value: str
 ) -> list[tuple[str, dict[str, Any]]]:
     """The predicates that select the scope's rows of `table`, with their bound values.
-    A user's own rows match by `user_id`; the summaries another user holds of them are
-    read here once and bound, not read by a subquery on every page."""
+    A user's own rows match by `user_id`; for memory rows and search documents, the
+    summaries another user holds of them are read here once and bound, not read by a
+    subquery on every page."""
     if kind != "user_id":
         return [(f"{kind}={{scope:String}}", {})]
     if table == "loom.memory_chunks":

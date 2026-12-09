@@ -969,20 +969,20 @@ cover what lands before the census. A delivery another holder took over and fini
 kept settled until that bound has passed after both its lease and its `fenced_until`,
 since the publisher it replaced may still be sending, so the erasure waits for it too;
 a parked delivery is waited for by its `fenced_until`, the last moment a holder that no
-longer holds it may send (the lease of its last holder when a claim parks it, or the time of
-a failed publish). The ClickHouse steps run after that wait, which is part of
-`erasure.request`'s answer when it runs the saga: about 80 s past the latest such lease with
-the default settings. Between the wait and those steps, `memory.refusals.delivered` records
-refusals again from the scope's memory rows and search documents in ClickHouse, which a send
-that started before the refusal step's read may have landed after it. A replay after a
-restore does not run it: after a Postgres restore ClickHouse holds what was written after
-the erasure, and after a ClickHouse restore the replay's `memory.refusals` reads the same
-tables. A resumed saga that runs `pg_memory.delete` again runs it again too. Each removed
-id's evidence in `loom.erased_memories` keeps `quiet_at`, when no publisher of what that run
-removed can still land a row: a run that finds the rows already gone (an earlier one deleted
-them and stopped before its wait) waits until then: for a namespace scope, that namespace's
-evidence; for a user's, the org's, which names no user, so another erasure's wait in the org
-is waited out too.
+longer holds it may send (the lease of its last holder when a claim parks it, or the
+time of a failed publish). The ClickHouse steps run after that wait, which is part of
+`erasure.request`'s answer when it runs the saga: about 80 s past the latest such lease
+with the default settings. Between the wait and those steps, `memory.refusals.delivered`
+records refusals again from the scope's memory rows and search documents in ClickHouse,
+which a send that started before the refusal step's read may have landed after it. A
+replay after a restore does not run it: after a Postgres restore ClickHouse holds what
+was written after the erasure, and after a ClickHouse restore the replay's
+`memory.refusals` reads the same tables. A resumed saga that runs `pg_memory.delete`
+again runs it again too. Each removed id's evidence in `loom.erased_memories` keeps
+`quiet_at`, when no publisher of what that run removed can still land a row: a run
+that finds the rows already gone (an earlier one deleted them and stopped before its
+wait) waits until then: for a namespace scope, that namespace's evidence; for a user's,
+the org's, which names no user, so another erasure's wait in the org is waited out too.
 The idempotency step fences the org's claims in flight (a new token: none of them
 stores an answer) and records when in `loom.idempotency_fences`, holding the org's claim
 lock for those two statements only; a request that meets the lock answers
