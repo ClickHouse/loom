@@ -578,7 +578,7 @@ function RecordFacetLine({
               onClick={() => actions.onLeave(n)}
               disabled={busy}
             >
-              Leave · {leaving.length > 1 ? n.label : RECORD_NOUN}
+              Leave · {r.joined.length > 1 ? n.label : RECORD_NOUN}
             </Button>
           ))}
           {waiting.map((n) => (
@@ -589,7 +589,7 @@ function RecordFacetLine({
               onClick={() => actions.onCancel(n)}
               disabled={busy}
             >
-              Withdraw request · {waiting.length > 1 ? n.label : RECORD_NOUN}
+              Withdraw request · {r.joined.length > 1 ? n.label : RECORD_NOUN}
             </Button>
           ))}
         </div>

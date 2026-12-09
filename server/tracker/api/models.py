@@ -577,8 +577,8 @@ class TrackerSourceListInput(BaseModel):
     """The tracker sources of an org: every configured source with
     its contract verdict, breaker and freshness, and the tracker namespaces reading
     it — each with the directory row's effective join rule and the caller's
-    own standing there (`member_role`, `pending_role`), and the role it reads it with
-    through its creator (`inherited_role`), so a card can
+    own standing there (`member_role`, `pending_role`) and, for a caller that reads
+    through a creator, the creator's role there (`inherited_role`), so a card can
     offer Join / Request / Open without another call. Org-level: any signed-in
     principal of the org may read it; no user or password is ever returned."""
 

@@ -31,9 +31,10 @@ export interface TrackerSourceNamespace {
   registered: boolean;
   member_role: TrackerMemberRole;
   pending_role: TrackerPendingRole;
-  /** The creator's role an inheriting service account reads the namespace with, where it
-   *  holds no grant of its own; "" otherwise, and on a restricted namespace. A leave cannot
-   *  end it. Absent from a server that predates it. */
+  /** The creator's role the caller reads the namespace with, where it holds no grant of
+   *  its own: an inheriting service account's creator's, or a delegated token's creator's
+   *  capped at its claim; "" otherwise, and on a restricted namespace. A leave cannot end
+   *  it. Absent from a server that predates it. */
   inherited_role?: TrackerMemberRole;
 }
 

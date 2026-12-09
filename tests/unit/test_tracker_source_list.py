@@ -228,17 +228,33 @@ async def test_a_delegated_token_reads_its_creators_role_capped_at_its_own_claim
 
     creator = GrantMap(ranks={PUB: 3, PRIV: 3, "tracker-clickstack": 1})
     # A list token naming PUB alone, at viewer: nothing where its claim does not reach.
-    scoped = dataclasses.replace(_auth("sa:child"), creator="ann")
-    ns = await _listed_as_inheriting_account(monkeypatch, [], creator, scoped)
+    listed = dataclasses.replace(_auth("sa:child"), creator="ann")
+    ns = await _listed_as_inheriting_account(monkeypatch, [], creator, listed)
     assert ns[PUB]["inherited_role"] == "viewer"
     assert ns["tracker-clickstack"]["inherited_role"] == "" and ns[PRIV]["inherited_role"] == ""
     # A `*` token minted from a writer session: writer at most, the creator's role below it.
-    flat = dataclasses.replace(scoped, namespaces=("*",), roles=(Role.WRITER,))
+    flat = dataclasses.replace(listed, namespaces=("*",), roles=(Role.WRITER,))
     ns = await _listed_as_inheriting_account(monkeypatch, [], creator, flat)
     assert ns[PUB]["inherited_role"] == "writer"
     assert (
         ns["tracker-clickstack"]["inherited_role"] == "viewer" and ns[PRIV]["inherited_role"] == ""
     )
+    # The dashboard's usual list token: its `ns_roles` entry is the ceiling.
+    mapped = dataclasses.replace(listed, ns_roles=((PUB, "writer"),))
+    ns = await _listed_as_inheriting_account(monkeypatch, [], creator, mapped)
+    assert (
+        ns[PUB]["inherited_role"] == "writer" and ns["tracker-clickstack"]["inherited_role"] == ""
+    )
+    # An admin `*` token whose write claim leaves PUB out reads PUB, and administers it not.
+    narrow = dataclasses.replace(
+        flat, roles=(Role.ADMIN,), write_namespaces=("tracker-clickstack",)
+    )
+    ns = await _listed_as_inheriting_account(monkeypatch, [], creator, narrow)
+    assert ns[PUB]["inherited_role"] == "viewer"
+    # Beside a grant of the account's own, the listing names that grant (`member_role`).
+    own = [{"namespace": PUB, "role": "viewer", "status": "active", "pending_role": ""}]
+    ns = await _listed_as_inheriting_account(monkeypatch, own, creator, flat)
+    assert ns[PUB]["member_role"] == "viewer" and ns[PUB]["inherited_role"] == ""
 
 
 @pytest.mark.asyncio

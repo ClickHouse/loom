@@ -1917,7 +1917,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "contract verdict, breaker state and freshness, and the tracker namespaces "
         "reading it — every namespace with its effective join rule (open / "
         "approval / closed) and your own standing there (`member_role`, "
-        "`pending_role`), so you know whether to join, request or open. "
+        "`pending_role`, and `inherited_role` where you read it through your "
+        "creator's grant), so you know whether to join, request or open. "
         "Org-level; never returns a user or password."
     ),
     "tracker.similar": (

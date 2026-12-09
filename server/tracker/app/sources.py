@@ -325,8 +325,6 @@ def _namespace_view(
         "registered": registered,
         "member_role": (grant or {}).get("role", ""),
         "pending_role": (grant or {}).get("pending_role", ""),
-        # The creator's role the caller reads the namespace with, where it holds no grant
-        # of its own, off a restricted one (`authz._lookup_grant`, `_check_delegated`).
         "inherited_role": _inherited(org, entry.namespace, classification, grant, creator_grants),
     }
 
@@ -340,7 +338,8 @@ def _inherited(
 ) -> str:
     """`_namespace_view`'s `inherited_role`: "" without a creator, beside an active grant
     of the caller's own, or on a restricted namespace. A delegated token's own claim caps
-    it, as its gate does (`delegation.ceiling_role`)."""
+    it as its gate does (`authz._check_delegated`): a read at the claim's read ceiling,
+    writer and admin also at its write ceiling (`delegation.ceiling_role`)."""
     from server.auth.delegation import ceiling_role
     from server.identity.app.namespace_classification import is_restricted_cached
 
@@ -351,8 +350,11 @@ def _inherited(
     role = rank_role(creator_grants.rank(namespace) or 0)
     auth = current_auth()
     if role is not None and auth is not None and auth.creator:
-        ceiling = ceiling_role(auth, org, namespace)
-        role = None if ceiling is None else min(role, ceiling)
+        read = ceiling_role(auth, org, namespace)
+        write = ceiling_role(auth, org, namespace, write=True)
+        role = None if read is None else min(role, read)
+        if role is not None and role > Role.VIEWER:
+            role = Role.VIEWER if write is None else min(role, write)
     return "" if role is None else role.name.lower()
 
 
