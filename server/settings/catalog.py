@@ -6043,10 +6043,12 @@ class StorageSettings(BaseModel):
     # Seconds an original must have gone unwritten before the sweep may remove
     # it. A write stores its original before the document row that names it, so
     # a younger original may belong to a write still in flight. Erasure ignores
-    # it and deletes every original of its scope. With a bucket, the settings refuse
-    # one under a minimum: a write's upload budget plus its row insert's retries
-    # (906 s at the defaults; a much larger value leaves room for what the minimum
-    # does not count), or an unbounded write timeout, read timeout or pool wait.
+    # it: a namespace's erasure deletes every original of its scope, and a user's
+    # every object of their originals but another user's write of the same bytes.
+    # With a bucket, the settings refuse one under a minimum: a write's upload
+    # budget plus its row insert's retries (906 s at the defaults; a much larger
+    # value leaves room for what the minimum does not count), or an unbounded write
+    # timeout, read timeout or pool wait.
     document_blob_min_age_seconds: int = 3600
     # Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an
     # object in document_s3_bucket); an original is read from where its row says.

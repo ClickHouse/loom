@@ -113,11 +113,14 @@ class CatalogCH:
 
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
+        self.uploads: list[dict[str, Any]] = []
         self.uploads_deleted: list[str] = []
 
     async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
         if table == "loom.document_blobs":
             self.rows.extend(dict(r) for r in rows)
+        if table == "loom.blob_uploads":
+            self.uploads.extend(dict(r) for r in rows)
 
     def _latest(self, p: dict[str, Any]) -> dict[str, Any] | None:
         hits = [
@@ -477,13 +480,16 @@ def test_a_slash_in_a_name_cannot_reach_another_namespace(s3: FakeS3) -> None:
 class EraseCH:
     """The erasure statements: the scope's rows naming objects count `stored`,
     those outside the configured bucket and prefix `elsewhere`; the user's own
-    (namespace, sha) pairs are `own`."""
+    (namespace, sha) pairs are `own`; other users' upload records are `uploads`
+    (namespace, sha, location)."""
 
     def __init__(self, stored: int, own: list[dict[str, Any]], elsewhere: int = 0) -> None:
         self.stored, self.own, self.elsewhere = stored, own, elsewhere
         self.executed: list[tuple[str, dict[str, Any]]] = []
         self.counted: list[tuple[str, dict[str, Any]]] = []
         self.own_reads = 0
+        self.uploads: list[dict[str, str]] = []
+        self.upload_reads = 0
 
     async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
         self.counted.append((sql, dict(params or {})))
@@ -498,6 +504,13 @@ class EraseCH:
         if sql.startswith("SELECT namespace, sha FROM ("):  # read again before the delete
             pairs = set(params["pairs"])
             return [r for r in self.own if (r["namespace"], r["sha"]) in pairs]
+        if "FROM loom.blob_uploads" in sql:  # other users' records, with a location
+            assert "user_id != {uid:String}" in sql and "location != ''" in sql
+            self.upload_reads += 1
+            pairs = set(params["pairs"])
+            return [
+                u for u in self.uploads if (u["namespace"], u["sha"]) in pairs and u["location"]
+            ]
         return []
 
     async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
@@ -553,7 +566,9 @@ def test_user_erasure_goes_in_batches_each_with_its_own_mutation_tag(
     class _RowsToDelete(EraseCH):
         async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
             out = await super().query_one(sql, params, **kw)
-            return {"n": 1} if out == {"n": 0} and "pairs" in (params or {}) else out
+            if out != {"n": 0} or "pairs" not in (params or {}):
+                return out
+            return {"n": 0 if "gone" in params else 1}  # no row naming a deleted object
 
     async def no_wait(*args: Any, **kw: Any) -> None:
         return None
@@ -583,7 +598,7 @@ def test_a_write_of_the_users_bytes_during_the_step_leaves_no_object(
     real = steps_memory.count_then_mutate
 
     async def write_lands_first(table: str, **kw: Any) -> int:
-        if table == "loom.document_blobs" and "pairs" in kw["params"]:
+        if table == "loom.document_blobs" and "gone" not in kw["params"]:
             s3.objects[(BUCKET, f"loom/originals/o/ns/{sha}/again")] = (b"x", datetime.now(UTC))
         return await real(table, **kw)
 
@@ -619,6 +634,228 @@ def test_a_users_upload_whose_row_survives_the_mutation_keeps_its_object(
     ch = _LateRow(0, [{"namespace": "ns", "sha": sha}])
     asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
     assert s3.keys() == [late], "the first write's object goes; the surviving row's stays"
+
+
+def _key(sha: str, write: str) -> str:
+    return f"loom/originals/o/ns/{sha}/{write}"
+
+
+def _uri(key: str) -> str:
+    return f"s3://{BUCKET}/{key}"
+
+
+def _store(s3: FakeS3, key: str) -> None:
+    s3.objects[(BUCKET, key)] = (b"abc", datetime.now(UTC))
+
+
+def _bobs(sha: str, key: str) -> dict[str, str]:
+    """Bob's upload record of `sha`, locating `key`."""
+    return {"namespace": "ns", "sha": sha, "location": _uri(key)}
+
+
+class _Deletes(EraseCH):
+    """Every count of the batch's catalog rows finds one, so each delete is sent; the
+    count of rows naming an object the step deleted finds `late` of them."""
+
+    late = 0
+
+    async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
+        out = await super().query_one(sql, params, **kw)
+        if out != {"n": 0} or "pairs" not in (params or {}):
+            return out
+        return {"n": self.late if "gone" in params else 1}
+
+
+def _no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.erasure.store import mutations
+
+    async def no_wait(*args: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(mutations, "wait_for_mutation", no_wait)
+
+
+def _blob_deletes(ch: EraseCH) -> list[tuple[str, dict[str, Any]]]:
+    return [(sql, p) for sql, p in ch.executed if "ALTER TABLE loom.document_blobs" in sql]
+
+
+def test_an_upload_record_carries_the_location_its_row_names(
+    s3: FakeS3, settings_override: Any
+) -> None:
+    ch = CatalogCH()
+    order: list[str] = []
+    real_put, real_insert = s3.put_object, ch.insert
+
+    def put_object(**kw: Any) -> dict:
+        order.append("object")
+        return real_put(**kw)
+
+    async def insert(table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
+        order.append(table)
+        await real_insert(table, rows, settings)
+
+    s3.put_object = put_object  # type: ignore[method-assign]
+    ch.insert = insert  # type: ignore[method-assign]
+    asyncio.run(blobs.put("o", "ns", b"abc", uploader="bob", ch=ch))
+    [record], [row] = ch.uploads, ch.rows
+    assert record["location"] == row["location"] != ""
+    assert order == ["loom.blob_uploads", "object", "loom.document_blobs"]
+    # A service's write records nothing; bytes held in ClickHouse locate no object.
+    asyncio.run(blobs.put("o", "ns", b"svc", ch=ch))
+    assert len(ch.uploads) == 1
+    settings_override(document_object_store="clickhouse")
+    asyncio.run(blobs.put("o", "ns", b"abc", uploader="bob", ch=ch))
+    assert ch.uploads[-1]["location"] == ""
+
+
+def test_user_erasure_keeps_another_users_upload_in_flight(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bob stores alice's bytes while her erasure runs: his record and object are in,
+    his catalog row is not. Both deletes keep his object, so his row, once in, names a
+    stored object and his download answers."""
+    sha = hashlib.sha256(b"abc").hexdigest()
+    alices, bobs = _key(sha, "alice"), _key(sha, "bob")
+    _store(s3, alices)
+    _store(s3, bobs)
+    ch = EraseCH(0, [{"namespace": "ns", "sha": sha}])
+    ch.uploads = [_bobs(sha, bobs)]
+    asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
+    assert s3.keys() == [bobs]
+    catalog = CatalogCH()
+    catalog.rows = [
+        {"org": "o", "namespace": "ns", "sha256": sha, "size": 3, "location": _uri(bobs)}
+    ]
+    assert _download(monkeypatch, catalog, sha).content == b"abc"
+
+
+def test_user_erasure_keeps_another_users_catalog_row_whose_document_is_not_in(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bob's catalog row is in and his document row is not, so the original counts as
+    alice's alone: the mutation keeps his row by the location his record carries,
+    bound by value, and his object stays."""
+    _no_wait(monkeypatch)
+    sha = hashlib.sha256(b"abc").hexdigest()
+    alices, bobs = _key(sha, "alice"), _key(sha, "bob")
+    _store(s3, alices)
+    _store(s3, bobs)
+    ch = _Deletes(0, [{"namespace": "ns", "sha": sha}])
+    ch.uploads = [_bobs(sha, bobs)]
+    asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
+    [(sql, params)] = _blob_deletes(ch)
+    assert params["kept"] == [_uri(bobs)] and "location NOT IN {kept:Array(String)}" in sql
+    assert "SELECT" not in sql
+    assert s3.keys() == [bobs]
+    catalog = CatalogCH()
+    catalog.rows = [
+        {"org": "o", "namespace": "ns", "sha256": sha, "size": 3, "location": _uri(bobs)}
+    ]
+    assert _download(monkeypatch, catalog, sha).content == b"abc"
+
+
+def test_the_mutation_keeps_a_record_read_right_before_it(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bob's record lands after the first delete: the read right before the mutation
+    has it, so his catalog row, if in by then, stays."""
+    _no_wait(monkeypatch)
+    sha = "a" * 64
+    _store(s3, _key(sha, "alice"))
+    bobs = _key(sha, "bob")
+
+    class _LateRecord(_Deletes):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+            if "FROM loom.blob_uploads" in sql and self.upload_reads == 1:
+                self.uploads = [_bobs(sha, bobs)]
+            return await super().query_all(sql, params, **kw)
+
+    ch = _LateRecord(0, [{"namespace": "ns", "sha": sha}])
+    asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
+    [(_, params)] = _blob_deletes(ch)
+    assert params["kept"] == [_uri(bobs)]
+
+
+def test_another_users_object_does_not_fail_the_recount(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bob's write is stored under the prefix between the delete and its recount: the
+    recount checks only the keys it deleted, and the second delete keeps his."""
+    sha = "b" * 64
+    _store(s3, _key(sha, "alice"))
+    bobs = _key(sha, "bob")
+    ch = EraseCH(0, [{"namespace": "ns", "sha": sha}])
+    real = s3.delete_objects
+
+    def then_bob_writes(**kw: Any) -> dict:
+        out = real(**kw)
+        if not ch.uploads:
+            ch.uploads = [_bobs(sha, bobs)]
+            _store(s3, bobs)
+        return out
+
+    monkeypatch.setattr(s3, "delete_objects", then_bob_writes)
+    asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
+    assert s3.keys() == [bobs]
+
+
+def test_a_row_naming_an_object_the_step_deleted_goes(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Alice's write is listed and deleted, and its catalog row lands after the
+    mutation: left, it would be the original's latest row naming a deleted object, so
+    every document of those bytes, another user's too, would answer 410."""
+    _no_wait(monkeypatch)
+    sha = "c" * 64
+    alices = _key(sha, "alice")
+    _store(s3, alices)
+    ch = _Deletes(0, [{"namespace": "ns", "sha": sha}])
+    ch.late = 1
+    asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
+    _, (sql, params) = _blob_deletes(ch)
+    assert "location IN {gone:Array(String)}" in sql and params["gone"] == [_uri(alices)]
+    # No such row: the count finds none and no delete is sent.
+    _store(s3, alices)
+    ch = _Deletes(0, [{"namespace": "ns", "sha": sha}])
+    asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
+    assert len(_blob_deletes(ch)) == 1
+
+
+@pytest.mark.parametrize("listing", [1, 2, 3], ids=["first", "recount", "second"])
+def test_the_record_read_comes_after_the_listing(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch, listing: int
+) -> None:
+    """Bob's record and object land while a listing runs, so the listing returns his
+    object: the record read that decides it comes after, and keeps it."""
+    sha = "d" * 64
+    _store(s3, _key(sha, "alice"))
+    bobs = _key(sha, "bob")
+    ch = EraseCH(0, [{"namespace": "ns", "sha": sha}])
+    calls = {"n": 0}
+    real = s3.list_objects_v2
+
+    def bob_writes(**kw: Any) -> dict:
+        calls["n"] += 1
+        if calls["n"] == listing:
+            ch.uploads = [_bobs(sha, bobs)]
+            _store(s3, bobs)
+        return real(**kw)
+
+    monkeypatch.setattr(s3, "list_objects_v2", bob_writes)
+    asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
+    assert s3.keys() == [bobs]
+
+
+def test_a_record_without_a_location_keeps_nothing(s3: FakeS3) -> None:
+    """A record written before the location column, or by N-1, locates no object:
+    bob's object under alice's prefix goes, as before (the rollout case)."""
+    sha = "e" * 64
+    _store(s3, _key(sha, "alice"))
+    _store(s3, _key(sha, "bob"))
+    ch = EraseCH(0, [{"namespace": "ns", "sha": sha}])
+    ch.uploads = [{"namespace": "ns", "sha": sha, "location": ""}]
+    asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
+    assert s3.keys() == []
 
 
 def test_with_a_bucket_an_original_another_writer_named_since_the_first_read_keeps_its_object(

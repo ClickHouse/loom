@@ -13,7 +13,7 @@ from typing import Any
 from server.core import object_store
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
@@ -1098,60 +1098,153 @@ async def _listed(
     return prefixes, found
 
 
-async def _erase_user_objects(org: str, pairs: list[tuple[str, str]], bucket: str) -> None:
-    """Delete every object holding bytes of the originals `pairs` names (each
-    write of them, named by a row or not), and check the store kept none."""
+# The objects other users' uploads of the same bytes stored or are about to store.
+# A record is in before its object, so a read that starts after a listing holds the
+# record of every object listed. A record with no location (an older build's) keeps
+# nothing.
+_OTHERS_UPLOADS = (
+    "SELECT DISTINCT namespace, toString(sha256) AS sha, location FROM loom.blob_uploads"
+    " WHERE org = {org:String} AND user_id != {uid:String}"
+    " AND (namespace, toString(sha256)) IN {pairs:Array(Tuple(String, String))}"
+    " AND location != ''"
+)
+
+_Kept = dict[tuple[str, str], set[str]]
+
+
+async def _others_uploads(
+    org: str, user_id: str, pairs: list[tuple[str, str]], ch: _CHClient
+) -> _Kept:
+    """The locations other users' upload records of `pairs` carry, by original."""
+    rows = await ch.query_all(_OTHERS_UPLOADS, params={"org": org, "uid": user_id, "pairs": pairs})
+    kept: _Kept = {}
+    for r in rows:
+        kept.setdefault((str(r["namespace"]), str(r["sha"])), set()).add(str(r["location"]))
+    return kept
+
+
+def _locations(kept: _Kept, pairs: list[tuple[str, str]] | None = None) -> set[str]:
+    wanted = None if pairs is None else set(pairs)
+    return {loc for pair, locs in kept.items() if wanted is None or pair in wanted for loc in locs}
+
+
+async def _erase_user_objects(
+    org: str, user_id: str, pairs: list[tuple[str, str]], bucket: str, ch: _CHClient
+) -> tuple[_Kept, list[str]]:
+    """Delete every object holding bytes of the originals `pairs` names (each write
+    of them, named by a row or not) but those another user's upload record locates,
+    and check the store kept none it deleted. Returns those records' locations and the
+    locations deleted."""
     prefixes, found = await _listed(org, pairs, bucket)
-    await object_store.delete(bucket, [k for listed in found for k in listed])
-    # A prefix that listed nothing has nothing to recount.
-    left = sum(
-        await gather_or_cancel(
-            *(
-                object_store.count_under(bucket, p)
-                for p, listed in zip(prefixes, found, strict=True)
-                if listed
-            )
-        )
-    )
+    kept = await _others_uploads(org, user_id, pairs, ch)  # after the listing it decides
+    keep = _locations(kept)
+    doomed = [
+        k for keys in found for k in keys if object_store.Location(bucket, k).uri() not in keep
+    ]
+    await object_store.delete(bucket, doomed)
+    # Only the deleted keys are recounted: another user's write may land under a prefix.
+    gone = set(doomed)
+    touched = [p for p, keys in zip(prefixes, found, strict=True) if gone.intersection(keys)]
+    again = await gather_or_cancel(*(object_store.keys_under(bucket, p) for p in touched))
+    left = len(gone.intersection(k for keys in again for k in keys))
     if left:
         raise object_store.ObjectStoreError(
             f"the object store still holds {left} erased object(s)", operation="erase"
         )
+    return kept, [object_store.Location(bucket, k).uri() for k in doomed]
+
+
+async def _delete_user_rows(
+    org: str, user_id: str, pairs: list[tuple[str, str]], kept: _Kept, bucket: str, ch: _CHClient
+) -> int:
+    """Delete the catalog rows of `pairs` but those naming an object another user's
+    upload record locates, read before the objects' delete and again right before
+    each mutation, so that user's row stays while their document is still to land.
+    The locations are bound by value: a replicated table refuses a subquery in a
+    mutation. A batch splits where its locations outgrow one parameter."""
+
+    def widths(pair: tuple[str, str]) -> tuple[int, int]:
+        return rendered_width(pair), sum(rendered_width(loc) for loc in kept.get(pair, ()))
+
+    where = _USERS_OWN_BLOBS + " AND location NOT IN {kept:Array(String)}"
+    n = 0
+    for part in chunks_multi(pairs, widths=widths):
+        keep = _locations(kept, part)
+        if bucket:
+            keep |= _locations(await _others_uploads(org, user_id, part, ch))
+        # A mutation: a row from before a store switch holds its bytes in `data`.
+        n += await count_then_mutate(
+            "loom.document_blobs",
+            count_where=where,
+            mutation="DELETE",
+            mutation_where=where,
+            params={"org": org, "pairs": part, "kept": sorted(keep)},
+            final=False,
+            ch=ch,
+        )
+    return n
 
 
 async def _clear_unnamed_user_objects(
-    org: str, pairs: list[tuple[str, str]], bucket: str, ch: _CHClient
-) -> None:
+    org: str, user_id: str, pairs: list[tuple[str, str]], bucket: str, ch: _CHClient
+) -> list[str]:
     """After the batch's rows are gone: delete the objects under `pairs`' prefixes
-    that no catalog row names. A write whose row the mutation took is one; a write
-    whose row is in by the read below keeps its object. A write of those bytes still in
-    flight, by anyone (object stored, row not yet in), loses its object, and its row,
-    when it lands, names a deleted one: its download answers 410."""
+    that no catalog row names and no other user's upload record locates. A write
+    whose row the mutation took is one; a write whose row is in by the read below
+    keeps its object, and so does another user's write still in flight. Returns the
+    locations deleted."""
     _, found = await _listed(org, pairs, bucket)
     keys = [k for listed in found for k in listed]
     if not keys:
-        return
+        return []
+    # Both reads after the listing they decide.
     rows = await ch.query_all(
         "SELECT DISTINCT location FROM loom.document_blobs"
         f" WHERE {_USERS_OWN_BLOBS} AND location != ''",
         params={"org": org, "pairs": pairs},
     )
-    named = {str(r["location"]) for r in rows}
-    unnamed = [k for k in keys if object_store.Location(bucket, k).uri() not in named]
+    keep = {str(r["location"]) for r in rows}
+    keep |= _locations(await _others_uploads(org, user_id, pairs, ch))
+    unnamed = [k for k in keys if object_store.Location(bucket, k).uri() not in keep]
     await object_store.delete(bucket, unnamed)
+    return [object_store.Location(bucket, k).uri() for k in unnamed]
+
+
+async def _delete_rows_naming(
+    org: str, pairs: list[tuple[str, str]], gone: list[str], ch: _CHClient
+) -> int:
+    """Delete the catalog rows of `pairs` naming an object the step deleted: a write
+    of the user's bytes, or one with no record, whose row landed after the mutation.
+    Left, it would be the original's latest row, and every document of those bytes,
+    another user's too, would answer 410. Usually none: no mutation is sent."""
+    where = _USERS_OWN_BLOBS + " AND location IN {gone:Array(String)}"
+    n = 0
+    for part in chunks(gone):
+        n += await count_then_mutate(
+            "loom.document_blobs",
+            count_where=where,
+            mutation="DELETE",
+            mutation_where=where,
+            params={"org": org, "pairs": pairs, "gone": part},
+            final=False,
+            ch=ch,
+        )
+    return n
 
 
 async def erase_blobs_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     """Delete the user's uploaded originals no other writer shares (their
     objects first, then the rows naming them), stamp `blob_erased_at` on every
     document of the user's that had one, then delete the record of their
-    uploads. Returns the originals deleted.
+    uploads. Returns the catalog rows deleted.
 
     The originals are the user's while no other writer's live document names
     the same bytes; each batch is read again right before its delete. Another
-    writer storing the same bytes in the same namespace between that read and the
-    delete can lose them, as with the ClickHouse store, where the bytes are the
-    row the step deletes.
+    user's upload of the same bytes whose document has not landed yet keeps its
+    object and its catalog row, which that user's upload record locates. A write
+    with no record (a service's, or one by a build that wrote none) loses them, as
+    does any write with the ClickHouse store, where the bytes are the row the step
+    deletes.
 
     Every read runs with sequential consistency: the pairs decide what is
     deleted and the counts decide whether a delete is sent, while the upload
@@ -1228,8 +1321,10 @@ async def _others_owed_originals(
 
 async def _erase_user_originals_by_batch(org: str, user_id: str, ch: _CHClient) -> int:
     """The user's originals, read, then a batch at a time, each batch read again right
-    before it is deleted, so an original another writer's document named since stays;
-    with a bucket, its objects go before and after its rows."""
+    before it is deleted, so an original another writer's document named since stays.
+    With a bucket, its objects go before and after its rows, but for the writes other
+    users' upload records locate, which keep their objects and rows; a row left naming
+    a deleted object goes last."""
     rows = await ch.query_all(_USERS_OWN_ORIGINALS, params={"org": org, "uid": user_id})
     pairs = sorted((str(r["namespace"]), str(r["sha"])) for r in rows)
     n = 0
@@ -1238,22 +1333,15 @@ async def _erase_user_originals_by_batch(org: str, user_id: str, ch: _CHClient) 
         batch = await _still_own(org, user_id, part, ch)
         if not batch:
             continue
-        batch_params: dict[str, object] = {"org": org, "pairs": batch}
-        bucket = await _erasure_bucket(_USERS_OWN_BLOBS, batch_params, ch)
+        bucket = await _erasure_bucket(_USERS_OWN_BLOBS, {"org": org, "pairs": batch}, ch)
+        kept: _Kept = {}
+        gone: list[str] = []
         if bucket:
-            await _erase_user_objects(org, batch, bucket)
-        # A mutation: a row from before a store switch holds its bytes in `data`.
-        n += await count_then_mutate(
-            "loom.document_blobs",
-            count_where=_USERS_OWN_BLOBS,
-            mutation="DELETE",
-            mutation_where=_USERS_OWN_BLOBS,
-            params=batch_params,
-            final=False,
-            ch=ch,
-        )
+            kept, gone = await _erase_user_objects(org, user_id, batch, bucket, ch)
+        n += await _delete_user_rows(org, user_id, batch, kept, bucket, ch)
         if bucket:
-            await _clear_unnamed_user_objects(org, batch, bucket, ch)
+            gone += await _clear_unnamed_user_objects(org, user_id, batch, bucket, ch)
+            n += await _delete_rows_naming(org, batch, gone, ch)
     return n
 
 

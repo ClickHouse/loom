@@ -192,6 +192,53 @@ async def test_user_erasure_deletes_their_objects_and_keeps_another_writers(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("paused", ["object stored", "catalog row in"])
+async def test_user_erasure_keeps_an_in_flight_upload_of_the_same_bytes_live(
+    s3: Any, ch: Any, monkeypatch: pytest.MonkeyPatch, paused: str
+) -> None:
+    """Bob uploads alice's bytes while her erasure runs, paused with his object stored
+    and his catalog row not in, or with his catalog row in and his document row not
+    (the embedding call of `knowledge.add`): his document, once in, reads back, and
+    alice's objects, rows and records are gone."""
+    org, ns, raw = unique_org("objstore-erase-inflight"), "docs", b"the same file"
+    sha = await blobs.put(org, ns, raw, uploader="alice", ch=ch)
+    prefix = object_store.original_prefix(org, ns, sha)
+    alices = _keys(s3, prefix)
+    stored, release = asyncio.Event(), asyncio.Event()
+    real_put = object_store.put
+
+    async def put_then_wait(*args: Any, **kw: Any) -> None:
+        await real_put(*args, **kw)
+        stored.set()
+        await release.wait()
+
+    if paused == "object stored":
+        monkeypatch.setattr(object_store, "put", put_then_wait)
+        bobs = asyncio.create_task(blobs.put(org, ns, raw, uploader="bob", ch=ch))
+        await stored.wait()
+    else:
+        await blobs.put(org, ns, raw, uploader="bob", ch=ch)
+    (bobs_key,) = set(_keys(s3, prefix)) - set(alices)
+    await steps_memory.erase_blobs_by_user(org, "alice", ch=ch)
+    if paused == "object stored":
+        release.set()
+        await bobs
+    await _document(ch, org, ns, sha, user="bob")
+    assert await _read(ch, org, ns, sha) == raw
+    assert _keys(s3, prefix) == [bobs_key]
+    assert [r["location"] for r in await _rows(ch, org, ns)] == [f"s3://{s3[1]}/{bobs_key}"]
+    assert await _records(ch, org, "alice") == []
+
+
+async def _records(ch: Any, org: str, user: str) -> list[str]:
+    rows = await ch.query_all(
+        "SELECT location FROM loom.blob_uploads WHERE org = {org:String} AND user_id = {u:String}",
+        params={"org": org, "u": user},
+    )
+    return [str(r["location"]) for r in rows]
+
+
+@pytest.mark.asyncio
 async def test_erasure_refuses_a_row_laid_out_under_a_former_nested_prefix(
     s3: Any, ch: Any
 ) -> None:
