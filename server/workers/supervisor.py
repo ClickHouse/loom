@@ -40,7 +40,7 @@ from server.workers.registry import (
     WorkerSpec,
     enabled_workers,
 )
-from server.workers.status import get_registry, set_worker_identity
+from server.workers.status import get_registry, public_counts_of, set_worker_identity
 
 log = logging.getLogger(__name__)
 
@@ -773,7 +773,11 @@ def _record_status_row(
             resume_cursor=state.cursor if state is not None else "",
             namespace=ctx.namespace if ctx is not None else "",
             partial_failures=noted,
-            detail=status_store.detail_text(outcome, {"degraded": True} if degraded else None),
+            # The counts the pass declared (pass_context.public_counts) ride beside its
+            # outcome, so one declared by a pass that did no private work is kept too.
+            detail=status_store.detail_text(
+                outcome, {**({"degraded": True} if degraded else {}), **public_counts_of(ctx)}
+            ),
         )
         if state is not None:
             state.trigger = "interval" if success else "retry_backoff"
@@ -793,6 +797,10 @@ def _record_private_status(
     try:
         failed = not success or bool(ctx.count) or error is not None or cancelled
         at, _ = status_store.wall_from_monotonic(started)
+        # The declared counts and the code, never a duration, an outcome or an error's
+        # text; a pass that declared none leaves the detail empty.
+        counts = public_counts_of(ctx)
+        code = "SYNC_FAILED" if failed else "ok"
         status_store.record_pass(
             name,
             status="failed" if failed else "ok",
@@ -804,6 +812,7 @@ def _record_private_status(
             resume_cursor=state.cursor if state is not None else "",
             namespace=ctx.namespace,
             trigger=state.trigger if state is not None else "",
+            detail=status_store.detail_text({"code": code, **counts}) if counts else "",
         )
         if state is not None:
             state.trigger = "interval" if success else "retry_backoff"

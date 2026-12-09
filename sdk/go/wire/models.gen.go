@@ -3739,6 +3739,8 @@ type CopyRule struct {
 	Readable      *bool                      `json:"readable,omitempty"`
 	Schedule      Optional[CopyRuleSchedule] `json:"schedule,omitempty"`
 	ExecutedAs    *string                    `json:"executed_as,omitempty"`
+	LastRun       Optional[CopyRuleLastRun]  `json:"last_run,omitempty"`
+	NextDue       Optional[string]           `json:"next_due,omitempty"`
 }
 
 // CopyRuleConditions is a model used by Loom operations.
@@ -3751,6 +3753,19 @@ type CopyRuleConditions struct {
 	Verified          Optional[bool]   `json:"verified,omitempty"`
 	UpdatedWithinDays Optional[int64]  `json:"updated_within_days,omitempty"`
 	Agent             Optional[string] `json:"agent,omitempty"`
+}
+
+// CopyRuleLastRun is a model used by Loom operations.
+type CopyRuleLastRun struct {
+	Revision   int64            `json:"revision"`
+	Trigger    string           `json:"trigger"`
+	StartedAt  string           `json:"started_at"`
+	FinishedAt string           `json:"finished_at"`
+	Outcome    string           `json:"outcome"`
+	Reason     Optional[string] `json:"reason,omitempty"`
+	Applied    int64            `json:"applied"`
+	Failed     int64            `json:"failed"`
+	Pending    int64            `json:"pending"`
 }
 
 // CopyRuleRow is a model used by Loom operations.
@@ -6863,22 +6878,25 @@ type KnowledgeSearchInput struct {
 	Formats          *[]string        `json:"formats,omitempty"`
 	BlockTypes       *[]string        `json:"block_types,omitempty"`
 	Rerank           *string          `json:"rerank,omitempty"`
+	BruteForce       *bool            `json:"brute_force,omitempty"`
 	LiveSources      *[]LiveSourceRef `json:"live_sources,omitempty"`
 }
 
 // KnowledgeSearchOutput is the response from knowledge.search.
 type KnowledgeSearchOutput struct {
-	IgnoredArgs       *[]string                      `json:"ignored_args,omitempty"`
-	DidYouMean        *map[string]string             `json:"did_you_mean,omitempty"`
-	Mirrored          *bool                          `json:"mirrored,omitempty"`
-	Degraded          *[]string                      `json:"degraded,omitempty"`
-	Results           []SearchHit                    `json:"results"`
-	RerankedBy        *string                        `json:"reranked_by,omitempty"`
-	EmbeddingModel    string                         `json:"embedding_model"`
-	NamespacesSkipped *[]string                      `json:"namespaces_skipped,omitempty"`
-	StaleDropped      *int64                         `json:"stale_dropped,omitempty"`
-	NextCursor        Optional[string]               `json:"next_cursor,omitempty"`
-	Live              Optional[KnowledgeLiveResults] `json:"live,omitempty"`
+	IgnoredArgs        *[]string                      `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string             `json:"did_you_mean,omitempty"`
+	Mirrored           *bool                          `json:"mirrored,omitempty"`
+	Degraded           *[]string                      `json:"degraded,omitempty"`
+	Results            []SearchHit                    `json:"results"`
+	RerankedBy         *string                        `json:"reranked_by,omitempty"`
+	EmbeddingModel     string                         `json:"embedding_model"`
+	NamespacesSkipped  *[]string                      `json:"namespaces_skipped,omitempty"`
+	StaleDropped       *int64                         `json:"stale_dropped,omitempty"`
+	VectorMethods      *[]string                      `json:"vector_methods,omitempty"`
+	VectorIndexSkipped *[]VectorIndexSkip             `json:"vector_index_skipped,omitempty"`
+	NextCursor         Optional[string]               `json:"next_cursor,omitempty"`
+	Live               Optional[KnowledgeLiveResults] `json:"live,omitempty"`
 }
 
 // KnowledgeSourceAccessRule is a model used by Loom operations.
@@ -6952,6 +6970,12 @@ type KnowledgeSourceCheckOutput struct {
 	Sampled     *bool              `json:"sampled,omitempty"`
 	Summary     *string            `json:"summary,omitempty"`
 	CheckedAt   *string            `json:"checked_at,omitempty"`
+}
+
+// KnowledgeSourceCopyCounts is a model used by Loom operations.
+type KnowledgeSourceCopyCounts struct {
+	ExpiredSourcesWeek *int64 `json:"expired_sources_week,omitempty"`
+	SilentSources      *int64 `json:"silent_sources,omitempty"`
 }
 
 // KnowledgeSourceCrawlOptions is a model used by Loom operations.
@@ -7053,14 +7077,15 @@ type KnowledgeSourceListInput struct {
 
 // KnowledgeSourceListOutput is the response from knowledge.source.list.
 type KnowledgeSourceListOutput struct {
-	IgnoredArgs    *[]string               `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string      `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                   `json:"mirrored,omitempty"`
-	Degraded       *[]string               `json:"degraded,omitempty"`
-	Sources        *[]KnowledgeSourceEntry `json:"sources,omitempty"`
-	Enabled        *bool                   `json:"enabled,omitempty"`
-	AcceptsSources *bool                   `json:"accepts_sources,omitempty"`
-	SelfService    *bool                   `json:"self_service,omitempty"`
+	IgnoredArgs    *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                      `json:"mirrored,omitempty"`
+	Degraded       *[]string                  `json:"degraded,omitempty"`
+	Sources        *[]KnowledgeSourceEntry    `json:"sources,omitempty"`
+	CopyCounts     *KnowledgeSourceCopyCounts `json:"copy_counts,omitempty"`
+	Enabled        *bool                      `json:"enabled,omitempty"`
+	AcceptsSources *bool                      `json:"accepts_sources,omitempty"`
+	SelfService    *bool                      `json:"self_service,omitempty"`
 }
 
 // KnowledgeSourceLiveDocument is a model used by Loom operations.
@@ -7191,6 +7216,7 @@ type KnowledgeSourceSync struct {
 	Reason             *string           `json:"reason,omitempty"`
 	VerifiedAt         *string           `json:"verified_at,omitempty"`
 	CopiesExpiredAt    *string           `json:"copies_expired_at,omitempty"`
+	Silent             *bool             `json:"silent,omitempty"`
 	NextDueAt          *string           `json:"next_due_at,omitempty"`
 	DocumentsSeen      *int64            `json:"documents_seen,omitempty"`
 	Changed            *int64            `json:"changed,omitempty"`
@@ -15901,6 +15927,12 @@ type ValidBasis struct {
 	Stated     *int64 `json:"stated,omitempty"`
 	Anchor     *int64 `json:"anchor,omitempty"`
 	FirstWrite *int64 `json:"first_write,omitempty"`
+}
+
+// VectorIndexSkip is a model used by Loom operations.
+type VectorIndexSkip struct {
+	Namespace string `json:"namespace"`
+	Reason    string `json:"reason"`
 }
 
 // WebhookDeliveriesInput is the request to webhook.deliveries.

@@ -20,7 +20,7 @@ import hashlib
 import json
 import logging
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -49,6 +49,7 @@ from server.identity.app.restricted_access import note_restricted_access
 from server.identity.app.reviewers import person
 from server.memory.api.models_copy_rules import (
     CopyRule,
+    CopyRuleLastRun,
     CopyRuleRow,
     CopyRuleSchedule,
     MemoryCopyRuleDeleteInput,
@@ -71,13 +72,16 @@ from server.memory.domain.copy_rules import (
     STOPPED_LISTED,
     CopyRuleConditions,
     canonical,
+    counted_run,
     matches,
+    next_due,
     schedule_live,
     stored_conditions,
 )
 from server.memory.domain.delete_marks import copy_rule_trace
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.trust import hash_is_set
+from server.memory.store import copy_rule_runs as run_repo
 from server.memory.store import copy_rules as repo
 from server.operations.base import Role
 
@@ -86,6 +90,9 @@ log = logging.getLogger(__name__)
 # The migration that made loom.memory_copy_rules: a build below it has no erasure step
 # for a rule, so none is stored while such a build can run an erasure.
 COPY_RULES_MIGRATION = 134  # tests/unit/test_copy_rule_ops.py ties it to the file
+# The migration that made loom.memory_copy_rule_runs: a build below it has no erasure
+# step for a run row, so a writer of the table checks `fleet_at` with it first.
+COPY_RULE_RUNS_MIGRATION = 161  # tests/unit/test_copy_rule_ops.py ties it to the file
 
 
 def _claim(org: str, namespace: str) -> str:
@@ -230,13 +237,63 @@ def _schedule_left(
 
 
 async def handle_copy_rule_list(input: MemoryCopyRuleListInput) -> MemoryCopyRuleListOutput:
-    """The namespace's live rules by id, or the one named."""
+    """The namespace's live rules by id, or the one named, each with its last
+    unattended run and when it is next due. One read of the run rows serves the call,
+    by the ids listed, and a namespace with no rule makes none. A run read that fails
+    fails the call: a rule whose run state could not be read is never answered as one
+    that never ran."""
     if input.rule_id is None:
         rows = await repo.list_live(input.org, input.namespace, MAX_RULES)
     else:
         row = await repo.find(input.org, input.namespace, input.rule_id)
         rows = [row] if row is not None and row["tombstoned_at"] is None else []
-    return MemoryCopyRuleListOutput(rules=[_view(row) for row in rows])
+    if not rows:
+        return MemoryCopyRuleListOutput()
+    ids = [str(row["rule_id"]) for row in rows]
+    stored = {
+        str(run["rule_id"]): run
+        for run in await run_repo.for_namespace(input.org, input.namespace, ids)
+    }
+    runs = [counted_run(stored.get(str(row["rule_id"])), row["created_at"]) for row in rows]
+    reads = await _reason_readers(input.org, rows, runs)
+    return MemoryCopyRuleListOutput(
+        rules=[
+            _listed(row, run, reason_served=served)
+            for row, run, served in zip(rows, runs, reads, strict=True)
+        ]
+    )
+
+
+async def _reason_readers(
+    org: str, rows: Sequence[Mapping[str, Any]], runs: Sequence[Mapping[str, Any] | None]
+) -> list[bool]:
+    """For each rule of `rows`, whether the caller is served the reason of its last run
+    in `runs`. A reason can say that the rule's source is restricted or what its owner
+    can no longer reach, so it is the owner's and the source's to read: served to the
+    rule's owner, to a caller who reads the rule's source, and with sign-in off. Each
+    distinct source of another person's rule that ran takes one scope check, and a check
+    that cannot be made withholds."""
+    caller = current_auth()
+    if caller is None:
+        return [True] * len(rows)
+    own = [row["owner"] == caller.subject for row in rows]
+    asked = {
+        str(row["from_namespace"])
+        for row, run, mine in zip(rows, runs, own, strict=True)
+        if run is not None and not mine
+    }
+    readable: set[str] = set()
+    for source in sorted(asked):
+        try:
+            if await row_in_scope(org, source, Role.VIEWER, hides_answer=False):
+                readable.add(source)
+        except LoomServerError as e:
+            log.warning(
+                "memory.copy_rule.list: the caller's reach of a copy rule's source could "
+                "not be checked (%s); the reason of its last run is withheld",
+                type(e).__name__,
+            )
+    return [mine or row["from_namespace"] in readable for row, mine in zip(rows, own, strict=True)]
 
 
 async def handle_copy_rule_delete(input: MemoryCopyRuleDeleteInput) -> MemoryCopyRuleDeleteOutput:
@@ -603,3 +660,32 @@ def _view(row: dict[str, Any]) -> CopyRule:
         schedule=schedule,
         executed_as=copy_rule_trace(str(row["rule_id"]), int(row["revision"])),
     )
+
+
+def _listed(row: dict[str, Any], run: Mapping[str, Any] | None, *, reason_served: bool) -> CopyRule:
+    """`row` as the list answers it: with `run`, its last unattended run, and when it
+    is next due. Every viewer of the destination reads the run's outcome, times and
+    counts, which are the destination's; the reason only when `reason_served`."""
+    last = (
+        None
+        if run is None
+        else CopyRuleLastRun(
+            revision=int(run["revision"]),
+            trigger=str(run["trigger"]),
+            started_at=run["started_at"],
+            finished_at=run["finished_at"],
+            outcome=str(run["outcome"]),
+            reason=str(run["reason"]) if reason_served else None,
+            applied=int(run["applied"]),
+            failed=int(run["failed"]),
+            pending=int(run["pending"]),
+        )
+    )
+    due = next_due(
+        live=schedule_live(row),
+        every_hours=int(row["schedule_hours"]),
+        consented_at=row["schedule_consented_at"],
+        last_started_at=run["started_at"] if run is not None else None,
+        last_outcome=str(run["outcome"]) if run is not None else "",
+    )
+    return _view(row).model_copy(update={"last_run": last, "next_due": due})

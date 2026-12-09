@@ -120,6 +120,7 @@ _DATA_TABLES = frozenset(
         "loom.memory_chunks",
         "loom.memory_code_link_queue",
         "loom.memory_code_links",
+        "loom.memory_copy_rule_runs",
         "loom.memory_copy_rules",
         "loom.memory_doc_stats",
         "loom.memory_drops",
