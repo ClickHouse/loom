@@ -133,7 +133,7 @@ _SUMMARY_VERSIONS_IN = (
 )
 
 
-async def _scopes(
+async def _predicates(
     ch: _CHClient, table: str, org: str, kind: str, value: str
 ) -> list[tuple[str, dict[str, Any]]]:
     """The predicates that select the scope's rows of `table`, with their bound values.
@@ -146,8 +146,10 @@ async def _scopes(
         return [(f"({USER_CHUNKS} OR {USER_SUMMARY_CHUNKS})", {})]
     if table == "loom.memory_versions":
         found = await ch.query_all(_SUMMARY_VERSIONS, params={"org": org, "uid": value})
-        cols = ("ns", "agent", "user_id", "session_id", "memory_key")
-        rows = sorted({(*(str(r[c]) for c in cols), int(r["version"])) for r in found})
+        rows = sorted(
+            (r["ns"], r["agent"], r["user_id"], r["session_id"], r["memory_key"], int(r["version"]))
+            for r in found
+        )
         return [(UID, {}), *[(_SUMMARY_VERSIONS_IN, {"rows": part}) for part in chunks(rows)]]
     if table == "loom.memory_embeddings":
         identities = (await user_summary_rows(org, value, ch=ch)).identities
@@ -209,8 +211,8 @@ async def _capture_source(
     params = {"org": org, "scope": value, "uid": value, "empty_text": '""'}
     count = 0
     set_query_tag(tag)
-    for scope, bound in await _scopes(ch, table, org, kind, value):
-        where = f"org={{org:String}} AND {scope}"
+    for predicate, bound in await _predicates(ch, table, org, kind, value):
+        where = f"org={{org:String}} AND {predicate}"
         if table != "loom.memory_versions":
             where += " AND value != {empty_text:String}"
         async for rows in _pages(ch, table, projection, where, {**params, **bound}, tag):
