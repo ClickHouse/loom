@@ -102,7 +102,7 @@ class Clickhouse:
 
     def remove(self) -> None:
         if self.created:
-            subprocess.run(["docker", "rm", "-f", self.name], capture_output=True)
+            subprocess.run(["docker", "rm", "-f", "-v", self.name], capture_output=True)
             self.created = False
 
 
@@ -155,7 +155,9 @@ class Postgres:
 
     def remove(self) -> None:
         if self.created:
-            subprocess.run(["docker", "rm", "-f", self.name], capture_output=True)
+            # -v: the image keeps its data in an anonymous volume, which holds the
+            # store and outlives a container removed without it.
+            subprocess.run(["docker", "rm", "-f", "-v", self.name], capture_output=True)
             self.created = False
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 from typing import Any
@@ -216,7 +217,58 @@ def test_a_container_docker_made_and_could_not_start_removes_itself(
     monkeypatch.setattr(store.subprocess, "run", docker)
     with pytest.raises(store.subprocess.CalledProcessError):
         store.Clickhouse("wp-test", tmp_path).start()
-    assert ran[0][:2] == ["docker", "run"] and "--rm" in ran[0][: ran[0].index(store.gate.CH_IMAGE)]
+    with pytest.raises(store.subprocess.CalledProcessError):
+        store.Postgres("wp-pg-test").start()
+    for cmd, image in zip(ran, (store.gate.CH_IMAGE, store.PG_IMAGE), strict=True):
+        assert cmd[:2] == ["docker", "run"] and "--rm" in cmd[: cmd.index(image)]
+
+
+def test_a_removed_container_takes_its_anonymous_volumes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a container the run made is removed without `-v`: the Postgres image
+    # declares its data directory as a volume, and `docker rm -f` alone leaves that
+    # volume, with the loaded store, on the host.
+    ran: list[list[str]] = []
+
+    def docker(cmd: list[str], **kw: Any) -> Any:
+        ran.append(cmd)
+        return store.subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(store.subprocess, "run", docker)
+    made: list[store.Clickhouse | store.Postgres] = [
+        store.Clickhouse("wp-test", tmp_path),
+        store.Postgres("wp-pg-test"),
+    ]
+    for container in made:
+        container.created = True
+        container.remove()
+    assert ran == [
+        ["docker", "rm", "-f", "-v", "wp-test"],
+        ["docker", "rm", "-f", "-v", "wp-pg-test"],
+    ]
+
+
+def test_a_postgres_that_never_answers_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the run leaves its Postgres container behind after a start that ran
+    # `docker run` and then timed out.
+    removed: list[str] = []
+
+    class NeverUp(store.Postgres):
+        def start(self) -> None:
+            raise RuntimeError("Postgres did not start")
+
+        def remove(self) -> None:
+            removed.append(self.name)
+
+    monkeypatch.setattr(store, "Postgres", NeverUp)
+    monkeypatch.setenv("LOOM_PG_CONTAINER", "wp-pg-test")
+    args = argparse.Namespace(schema_pair=False)
+    with pytest.raises(RuntimeError, match="did not start"):
+        write_parity.measured("postgres", tmp_path, {"B": tmp_path}, args)
+    assert removed == ["wp-pg-test"]
 
 
 def test_the_plan_runs_under_each_authority(
@@ -238,10 +290,42 @@ def test_the_plan_runs_under_each_authority(
     out = tmp_path / "report.json"
     assert write_parity.main(["--out", str(out)]) == 1
     assert asked == ["clickhouse", "postgres"]
-    assert sorted(json.loads(out.read_text())["authorities"]) == ["clickhouse", "postgres"]
+    report = json.loads(out.read_text())
+    assert sorted(report["authorities"]) == ["clickhouse", "postgres"]
+    # The report names the image of each store its figures were measured on.
+    assert (report["image"], report["pg_image"]) == (store.gate.CH_IMAGE, store.PG_IMAGE)
     assert write_parity.main(["--out", str(out), "--authority", "clickhouse"]) == 0
     assert asked[2:] == ["clickhouse"]
-    assert list(json.loads(out.read_text())["authorities"]) == ["clickhouse"]
+    report = json.loads(out.read_text())
+    assert list(report["authorities"]) == ["clickhouse"] and "pg_image" not in report
+
+
+def test_a_failed_round_keeps_the_report_of_the_authority_before_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Fails when a round that failed under the second authority discards the finished
+    # report of the first, or leaves the exit code 0.
+    def measured(authority: str, *a: Any) -> dict[str, Any]:
+        if authority == "postgres":
+            raise write_parity.RoundFailed("memory.set answered 503")
+        return {"exit_code": 0, "noise": {"spread": {}, "valid": True}}
+
+    monkeypatch.setattr(write_parity, "measured", measured)
+    monkeypatch.setattr(store, "docker_reachable", lambda: True)
+    monkeypatch.setattr(write_parity, "_git", lambda *a: "base")
+    monkeypatch.setattr(write_parity.gate, "base_tree", lambda rev, into: into)
+    monkeypatch.setattr(write_parity.gate, "worktree_copy", lambda into: into)
+    out = tmp_path / "report.json"
+    assert write_parity.main(["--out", str(out)]) == 1
+    report = json.loads(out.read_text())
+    assert list(report["authorities"]) == ["clickhouse"] and report["exit_code"] == 1
+    assert report["failed"] == {"postgres": "memory.set answered 503"}
+    printed = capsys.readouterr().out
+    assert "memory.set answered 503" in printed and "rig valid" in printed
+    # With no authority finished there is nothing to write.
+    out.unlink()
+    assert write_parity.main(["--out", str(out), "--authority", "postgres"]) == 1
+    assert not out.exists()
 
 
 def test_a_build_server_runs_the_postgres_authority_on_the_run_database(tmp_path: Path) -> None:

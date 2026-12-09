@@ -24,20 +24,25 @@ round's database is created from the template.
 - The bar: the median of the six ratios. A hot path (every op but the two below) is
   inside it at 1.03 for p50 and 1.05 for p95; an administrative act
   (`memory.promote`, `memory.demote`) at 1.25 for both.
-- The cross-check: the same ratios from the server side, from the summed duration of
-  each request's statements in `system.query_log`, read in microseconds. Where the
-  two medians differ by more than 0.02 the op is `inconclusive` and the run exits 1.
-  The server side holds the statements under the request's tag: not the ones
-  `memory.demote` sends after it replaces its tag, and not, under the Postgres
-  authority, the inserts its publication batch sends.
+- The cross-check: the ratios of the same pairs from the server side, from the summed
+  duration of each request's statements in `system.query_log`, read in microseconds.
+  Where the two medians differ by more than 0.02 the op is `inconclusive` and the run
+  exits 1. The server side holds the ClickHouse statements under the request's tag:
+  not the ones `memory.demote` sends after it replaces its tag, and, under the
+  Postgres authority, neither the inserts its publication batch sends nor any
+  statement sent to Postgres: under that authority a slower commit moves the
+  client-side ratio alone, and an op that is `over` there reads `inconclusive`.
 - `--schema-pair` adds one pair of A on A's schema against A on B's schema, for a
   branch that adds a migration.
 
 The output is one JSON file: for each authority every round's p50, p95 and p99, the
 pair ratios, their medians, the noise spreads and each verdict (`pass`, `fail`,
-`inconclusive`), and the image tag. The run stops every server and removes the
-containers and the folders it started, each by its exact name; without docker it
-exits 2 before any round.
+`inconclusive`), and the image tags: ClickHouse's and, when that authority ran,
+Postgres's. A round with a call answered by an error is discarded and ends the run
+with exit 1: the file then holds the authorities that finished and, under `failed`,
+the one that did not. The run stops every server and removes the containers, their
+volumes and the folders it started, each by its exact name; without docker it exits
+2 before any round.
 
     PYTHONPATH=$PWD .venv/bin/python bench/write_parity.py --out bench/out/write_parity.json \\
         [--base REV] [--authority clickhouse|postgres] [--schema-pair] \\
@@ -537,18 +542,27 @@ def main(argv: list[str] | None = None) -> int:
     base = args.base or _git("merge-base", "HEAD", "origin/main")
     work = Path(tempfile.mkdtemp(prefix="loom-write-parity-"))
     reports: dict[str, dict[str, Any]] = {}
+    failed: dict[str, str] = {}
     try:
         (work / "logs").mkdir()
         trees = {"A": gate.base_tree(base, work / "a"), "B": gate.worktree_copy(work / "b")}
         for authority in (args.authority,) if args.authority else store.AUTHORITIES:
-            reports[authority] = measured(authority, work, trees, args)
-    except RoundFailed as e:
-        print(f"write-parity failed, the round is discarded: {e}")
-        return 1
+            try:
+                reports[authority] = measured(authority, work, trees, args)
+            except RoundFailed as e:  # the authorities measured before it keep their report
+                print(f"write-parity failed under {authority}, the round is discarded: {e}")
+                failed[authority] = str(e)
+                break
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    if not reports:
+        return 1
     report: dict[str, Any] = {"authorities": reports, "image": gate.CH_IMAGE, "keys": args.keys}
-    report["exit_code"] = max(int(r["exit_code"]) for r in reports.values())
+    if "postgres" in reports:
+        report["pg_image"] = store.PG_IMAGE
+    if failed:
+        report["failed"] = failed
+    report["exit_code"] = max([int(bool(failed)), *(int(r["exit_code"]) for r in reports.values())])
     report.update(versions_per_key=args.versions_per_key, calls_divisor=args.calls_divisor)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")

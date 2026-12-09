@@ -4,9 +4,8 @@ one line a statement with its tables, written rows, fired views, settings and sh
 
 A change that adds a statement, a view, a row or a setting to one of these ops changes
 its file, so the diff shows it. `make write-shapes` (`LOOM_UPDATE_WRITE_SHAPES=1`)
-rewrites the files of the storage authority the server under test runs. Under the
-Postgres authority a file holds the ClickHouse statements of the request and of the
-publication it ran; the statements sent to Postgres are in no ClickHouse log.
+rewrites the files. The ClickHouse storage authority is the one whose statements are
+read (`_AUTHORITY`); against a server of another authority the test skips.
 
 A queued insert is one line, its own; the flush ClickHouse runs later for the queue,
 and the views that flush fires, belong to no single request and are not in a file.
@@ -17,9 +16,7 @@ line.
 A request that retires an orphan row or reads a shared row's consent replaces its
 query tag (`_SWITCHED_TAGS`), and its later statements carry no request id. They are
 read by the tag and by the time between the send and the answer, so `memory.demote`'s
-file holds its writes. Under the Postgres authority a write's inserts are sent by its
-process's publication batch (`_PUBLICATION_TAGS`), which may start after the answer:
-they are read by the tag and from the send on.
+file holds its writes.
 
 An op is sent in a fresh org: once to fill the per-process caches (a table's column
 types are read once per process), then again with a request id of its own. A cache
@@ -205,25 +202,23 @@ _SWITCHED_TAGS = [
     "memory.shared_consent",
     "memory.retire_orphan_shared",
 ]
-# The tag of the batch that publishes a commit under the Postgres authority
-# (server/memory/store/pg_batch.py): a context of its own, no request's tag.
-_PUBLICATION_TAGS = ["pg_batch.flush"]
+# The storage authority whose statements are read. Under the Postgres authority a
+# write's inserts are sent by its process's publication batch
+# (server/memory/store/pg_batch.py), under a tag that names no request.
+_AUTHORITY = "clickhouse"
 
 
 def _tagged(q: str = "") -> str:
-    """The statements of a request: the ones under its tag, the ones under a tag it
-    switched to that started between its send and its answer, and the publication
-    batch's from its send on. A flush ClickHouse runs for queued inserts is not one:
-    it holds the rows of whichever requests queued before it ran, under the tag of
-    one of them."""
+    """The statements of a request: the ones under its tag, and the ones under a tag
+    it switched to that started between its send and its answer. A flush ClickHouse
+    runs for queued inserts is not one: it holds the rows of whichever requests
+    queued before it ran, under the tag of one of them."""
     word, started = f"splitByChar(' ', {q}log_comment)[1]", f"{q}query_start_time_microseconds"
     return (
         f"({q}log_comment = {{tag:String}} OR startsWith({q}log_comment, {{tag_sp:String}}) "
         f"OR (has({{switched:Array(String)}}, {word}) "
         f"AND {started} >= fromUnixTimestamp64Micro({{sent:Int64}}) "
-        f"AND {started} <= fromUnixTimestamp64Micro({{answered:Int64}})) "
-        f"OR (has({{publication:Array(String)}}, {word}) "
-        f"AND {started} >= fromUnixTimestamp64Micro({{sent:Int64}}))) "
+        f"AND {started} <= fromUnixTimestamp64Micro({{answered:Int64}}))) "
         f"AND {q}query_kind != 'AsyncInsertFlush'"
     )
 
@@ -258,7 +253,6 @@ async def _logged(ch_client: Any, tag: str, sent: float, answered: float) -> lis
     # A statement digest may follow the tag.
     params = {"tag": tag, "tag_sp": f"{tag} ", "switched": _SWITCHED_TAGS}
     params.update(sent=_micros(sent), answered=_micros(answered))
-    params["publication"] = _PUBLICATION_TAGS
     deadline = time.monotonic() + _SETTLE_S
     seen, quiet_since = -1, time.monotonic()
     while True:
@@ -302,13 +296,13 @@ async def _sent_once(op: str, http: httpx.AsyncClient, ch_client: Any) -> Counte
 
 async def _check(op: str, http: httpx.AsyncClient, ch_client: Any) -> None:
     authority = str((await http.get("/v1/health")).json()["storage_authority"])
+    if authority != _AUTHORITY:
+        pytest.skip(
+            f"the server runs the {authority} storage authority: the statements read "
+            f"and the snapshot files are those of the {_AUTHORITY} authority"
+        )
     update = bool(os.environ.get("LOOM_UPDATE_WRITE_SHAPES"))
     folder, name = SNAPSHOTS / authority, f"{op}.txt"
-    if not update and not folder.is_dir():
-        pytest.skip(
-            f"no snapshot folder tests/snapshots/write_statement_shapes/{authority}: "
-            f"`make write-shapes` against a server of the {authority} authority writes it"
-        )
     path = folder / name
     assert update or path.is_file(), (
         f"tests/snapshots/write_statement_shapes/{authority}/{name} is missing: "

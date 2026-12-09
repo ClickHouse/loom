@@ -183,9 +183,9 @@ test-sdk-adapter-%:
 test-mixed-version:
 	$(PYTHON) scripts/gates/mixed_version.py $(if $(BASE),--base $(BASE),) $(if $(REQUIRE),--require,)
 
-# Rewrites the statement-shape snapshots (tests/snapshots/write_statement_shapes/) of
-# the storage authority the server at LOOM_BASE_URL runs: the ClickHouse statements of
-# each write and of each read sent with no time field.
+# Rewrites the statement-shape snapshots (tests/snapshots/write_statement_shapes/)
+# against the server at LOOM_BASE_URL, which runs the ClickHouse storage authority:
+# the ClickHouse statements of each write and of each read sent with no time field.
 write-shapes:
 	LOOM_UPDATE_WRITE_SHAPES=1 $(PYTHON) -m pytest tests/integration/test_write_statement_shapes.py -q
 
