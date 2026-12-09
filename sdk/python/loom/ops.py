@@ -25271,6 +25271,15 @@ class SkillSaveInput(TypedDict, total=False):
     note: NotRequired[str]
     source: NotRequired["SkillSource"]
     source_class: NotRequired[Optional[str]]
+    evidence: NotRequired[list["SkillEvidence"]]
+
+
+class SkillEvidence(TypedDict, total=False):
+    "One row a draft was built from, named by its id. No text of the row is stored."
+
+    kind: Required[Literal["run", "memory"]]
+    namespace: Required[str]
+    id: Required[str]
 
 
 class SkillSaveBody(TypedDict, total=False):
@@ -25283,6 +25292,7 @@ class SkillSaveBody(TypedDict, total=False):
     note: NotRequired[str]
     source: NotRequired["SkillSource"]
     source_class: NotRequired[Optional[str]]
+    evidence: NotRequired[list["SkillEvidence"]]
 
 
 class SkillSaveOutput(TypedDict, total=False):

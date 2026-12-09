@@ -189,11 +189,18 @@ save would write, the revision it would replace and the command that saves it.
 when the flag is absent (a new skill). The server refuses the save when the skill has
 moved past N, and the command prints the revision it holds.
 
+--evidence KIND:NAMESPACE:ID names a run or a memory the draft was built from, as
+run:<namespace>:<run id> or memory:<namespace>:<memory id>; repeat it, 50 times at most.
+The server stores the ids alone, refuses the save when one names no row this token can
+read, and publishes the revision only while each row still exists. To drop an entry,
+save the same folder again without its flag.
+
 A saved revision is a draft: the namespace's writers read it, and no session is served
 it until an administrator other than its author, signed in as a person, publishes it.
 
-Exit 0 when the save would be accepted or was stored, 1 on a refusal or a conflict, 2
-when the folder cannot be read or the server does not serve skill.save.
+Exit 0 when the save would be accepted or was stored, 1 on a refusal or a conflict or
+when the server did not record the evidence, 2 when the folder cannot be read, an
+--evidence value is malformed or the server does not serve skill.save.
 """
 
 _DIFF_HELP = """Compare two revisions of a namespace's skill, or a revision and a folder.
@@ -364,6 +371,13 @@ def add_parser(sub: Any) -> None:
     save.add_argument("--source-repo", metavar="R", help="the repository the folder is from")
     save.add_argument("--source-path", metavar="P", help="the folder's path in that repository")
     save.add_argument("--source-commit", metavar="C", help="the commit the files are from")
+    save.add_argument(
+        "--evidence",
+        action="append",
+        default=[],
+        metavar="KIND:NAMESPACE:ID",
+        help="a run or a memory the draft was built from (repeatable)",
+    )
     save.add_argument("--apply", action="store_true", help="save the draft (default: only read)")
     _caller_flags(save)
     delete = _action(actions, "delete", "delete a revision or a whole skill", _DELETE_HELP)
@@ -840,7 +854,33 @@ def _replaced(args: argparse.Namespace, server: str | None, name: str) -> dict[s
     }
 
 
-def render_plan(folder: str, namespace: str, replaced: dict[str, Any]) -> str:
+# The entries one draft cites, as the server bounds them.
+EVIDENCE_MAX = 50
+_EVIDENCE_KINDS = ("run", "memory")
+
+
+def evidence_entries(values: list[str]) -> list[dict[str, str]] | str:
+    """The `--evidence` values as the entries `skill.save` takes, in order, or the
+    sentence that says why they are not. A value is split at its first two colons: the
+    id is everything after the second."""
+    if len(values) > EVIDENCE_MAX:
+        return f"a draft cites at most {EVIDENCE_MAX} entries"
+    entries: list[dict[str, str]] = []
+    for value in values:
+        kind, _, rest = value.partition(":")
+        namespace, _, id = rest.partition(":")
+        if kind not in _EVIDENCE_KINDS or not namespace or not id:
+            return "name evidence as run:<namespace>:<run id> or memory:<namespace>:<memory id>"
+        entries.append({"kind": kind, "namespace": namespace, "id": id})
+    return entries
+
+
+def render_plan(
+    folder: str,
+    namespace: str,
+    replaced: dict[str, Any],
+    evidence: list[dict[str, str]] | None = None,
+) -> str:
     """What a save would do, and the command that does it."""
     command = f"loom skill save {folder} --namespace {namespace} --apply"
     if not replaced:
@@ -852,6 +892,13 @@ def render_plan(folder: str, namespace: str, replaced: dict[str, Any]) -> str:
             f"{replaced['author']} at {replaced['saved_at']}",
         ]
         command += f" --expected-revision {replaced['revision']}"
+    if evidence:
+        lines.append(f"evidence: {len(evidence)} entries")
+        for entry in evidence:
+            cited = f"{entry['kind']}:{entry['namespace']}:{entry['id']}"
+            lines.append(f"  {cited}")
+            command += f" --evidence {cited}"
+        lines.append("The server checks at the save that each exists and that this token reads it.")
     lines += ["nothing was saved. To save this folder as a draft:", f"  {command}"]
     return "\n".join(_shown(line) for line in lines)
 
@@ -892,8 +939,12 @@ def _save(args: argparse.Namespace, server: str | None) -> int:
     except (FolderError, OSError) as e:
         print(f"loom skill save: {_shown(e)}; nothing was sent", file=sys.stderr)
         return 2
+    evidence = evidence_entries(args.evidence)
+    if isinstance(evidence, str):
+        print(f"loom skill save: {evidence}; nothing was sent", file=sys.stderr)
+        return 2
     if not args.apply:
-        return _plan(args, server, folder, files)
+        return _plan(args, server, folder, files, evidence)
     # The number the caller gave, never one read here: a save replaces only a revision
     # its writer has seen.
     expected = args.expected_revision or 0
@@ -903,15 +954,31 @@ def _save(args: argparse.Namespace, server: str | None) -> int:
     source = {"repo": args.source_repo, "path": args.source_path, "commit": args.source_commit}
     if any(source.values()):
         fields["source"] = {key: value for key, value in source.items() if value}
+    if evidence:
+        fields["evidence"] = evidence
     answer, _ = _ask(args, server, SAVE_OP, fields, args.namespace)
     if answer is None:
         return 2
     print(json.dumps(answer, indent=2) if args.json else render_saved(answer, expected))
     refused = bool(answer.get("conflict") or answer.get("refusals"))
+    if "evidence" in (answer.get("ignored_args") or []):
+        # A server without the field serves the save and stores no evidence.
+        print(
+            "This server did not record the evidence: it is one release behind. Save again "
+            "after the upgrade.",
+            file=sys.stderr,
+        )
+        return 1
     return 1 if refused else 0
 
 
-def _plan(args: argparse.Namespace, server: str | None, folder: Path, files: FolderFiles) -> int:
+def _plan(
+    args: argparse.Namespace,
+    server: str | None,
+    folder: Path,
+    files: FolderFiles,
+    evidence: list[dict[str, str]],
+) -> int:
     """`save` without `--apply`: reads only."""
     answer, build = _ask(args, server, OP, {"files": list(files)}, args.namespace)
     if answer is None:
@@ -924,11 +991,12 @@ def _plan(args: argparse.Namespace, server: str | None, folder: Path, files: Fol
             return 2
     if args.json:
         report = {**answer, "findings": [*answer.get("findings", []), *local]}
-        print(json.dumps({"check": report, "replaces": replaced or None}, indent=2))
+        plan = {"check": report, "replaces": replaced or None}
+        print(json.dumps({**plan, **({"evidence": evidence} if evidence else {})}, indent=2))
     else:
         print(render(answer, local, build))
         if answer.get("ok"):
-            print(render_plan(args.dir, args.namespace, replaced or {}))
+            print(render_plan(args.dir, args.namespace, replaced or {}, evidence))
     return 0 if answer.get("ok") else 1
 
 

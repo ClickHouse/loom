@@ -69353,6 +69353,36 @@ impl SkillSaveInputSkillSource {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkillEvidenceKind {
+    #[serde(rename = "run")]
+    Run,
+    #[serde(rename = "memory")]
+    Memory,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillEvidence {
+    pub kind: SkillEvidenceKind,
+    pub namespace: String,
+    pub id: String,
+}
+impl SkillEvidence {
+    pub fn new(
+        kind: SkillEvidenceKind,
+        namespace: impl Into<String>,
+        id: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind,
+            namespace: namespace.into(),
+            id: id.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SkillSaveInput {
@@ -69393,6 +69423,12 @@ pub struct SkillSaveInput {
         deserialize_with = "present_nullable"
     )]
     pub source_class: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub evidence: Option<Vec<SkillEvidence>>,
 }
 impl SkillSaveInput {
     pub fn new(files: Vec<SkillFile>) -> Self {
@@ -69404,6 +69440,7 @@ impl SkillSaveInput {
             note: None,
             source: None,
             source_class: None,
+            evidence: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -69432,6 +69469,10 @@ impl SkillSaveInput {
     }
     pub fn source_class_null(mut self) -> Self {
         self.source_class = Some(None);
+        self
+    }
+    pub fn evidence(mut self, evidence: Vec<SkillEvidence>) -> Self {
+        self.evidence = Some(evidence);
         self
     }
     pub async fn send(
