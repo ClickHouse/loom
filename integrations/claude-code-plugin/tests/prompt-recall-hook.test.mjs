@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { cachePathFor } from "../lib/repo-scope.mjs";
+import { repoIdentity } from "../lib/loom-client.mjs";
 import { changeCommit } from "../lib/session-memory.mjs";
 import { hostEnv } from "./host-env.mjs";
 
@@ -470,4 +471,37 @@ test("a record of another repository that has a file at the same path is recalle
     JSON.stringify(entry),
   );
   assert.match(recalled(await other.run(QUESTIONS[0])), /dropped the last row of a file with no final newline/);
+});
+
+test("in a checkout the recall asks for the repository's two rows more and leaves them out", async (t) => {
+  const origin = "https://git.example/acme/app.git";
+  const repo = repoIdentity(origin).id;
+  const pack = {
+    section_meta: { memories: { abstain: false, retrieval_confidence: 0.8 } },
+    blocks: [
+      {
+        section: "memories",
+        label: "recall.memories",
+        rendered: "- a whole run takes 140 s\n- of 5 sessions, 4 ran mypy with a flag\n- fixed the loader",
+        citations: [
+          `memory:n/repo:${repo}/test-cost/pytest`,
+          `memory:n/repo:${repo}/command-flags/shell`,
+          "memory:n/k",
+        ],
+      },
+    ],
+  };
+  const { requests, run, tmp } = await fixture(t, pack);
+  execFileSync("git", ["init", "-q"], { cwd: tmp });
+  execFileSync("git", ["remote", "add", "origin", origin], { cwd: tmp });
+  const context = recalled(await run("why did this test fail?"));
+  assert.match(context, /- fixed the loader/);
+  assert.doesNotMatch(context, /140 s|ran mypy/);
+  assert.deepEqual([requests[0].body.top_k, requests[0].body.token_budget], [5, 800]);
+});
+
+test("outside a repository the recall asks for its three rows", async (t) => {
+  const { requests, run } = await fixture(t, PACK);
+  await run("why did this test fail?");
+  assert.deepEqual([requests[0].body.top_k, requests[0].body.token_budget], [3, 600]);
 });

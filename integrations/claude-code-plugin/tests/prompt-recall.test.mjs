@@ -958,3 +958,31 @@ test("recallBody carries the hook's bound as the pack's deadline, and none when 
   assert.equal(recallBody(scope, {}, "q", { deadlineMs: 3000 }).deadline_ms, 3000);
   assert.equal("deadline_ms" in recallBody(scope, {}, "q"), false);
 });
+
+test("a row the plugin hands in its own lines is left out of the recall, and a plane adds no more records than asked", () => {
+  const rows = ["repo:abc/test-cost/pytest", "repo:abc/command-flags/shell"];
+  const lines = [
+    "- a whole run takes 140 s",
+    "- of 5 sessions, 4 ran mypy with a flag",
+    "- fixed the loader",
+    "- b",
+    "- c",
+    "- d",
+  ];
+  const cites = [...rows, "k1", "k2", "k3", "k4"].map((key) => `memory:ns/${key}`);
+  const pack = {
+    section_meta: { memories: { abstain: false, retrieval_confidence: 0.8 } },
+    blocks: [{ section: "memories", label: "recall.memories", rendered: lines.join("\n"), citations: cites }],
+  };
+  const { text, seen } = renderRecall(pack, [], { own: rows, most: 3 });
+  assert.match(text, /\n- fixed the loader\n- b\n- c\n<\/loom-recalled-data/);
+  assert.deepEqual(seen, cites.slice(2, 5));
+  // A pack that holds nothing but those rows adds no block.
+  const only = {
+    ...pack,
+    blocks: [{ ...pack.blocks[0], rendered: lines.slice(0, 2).join("\n"), citations: cites.slice(0, 2) }],
+  };
+  assert.equal(renderRecall(only, [], { own: rows, most: 3 }).text, "");
+  // Without `own` the rows are records like any other.
+  assert.match(renderRecall(pack, []).text, /140 s/);
+});
