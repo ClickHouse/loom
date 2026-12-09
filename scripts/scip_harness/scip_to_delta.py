@@ -627,10 +627,18 @@ def _direct_targets(targets: set[str], ancestors: dict[str, set[str]]) -> set[st
     return direct or targets
 
 
+class _AncestorsIncomplete(Exception):
+    """A symbol related to several bases in a run whose ancestor scan skipped a document:
+    the skipped document may show that one base reaches another, so which of them the
+    source declares is unknown."""
+
+
 def _relationship_edges(
     doc_symbols,
     def_lines: dict[str, int],
     ancestors: dict[str, set[str]] | None = None,
+    *,
+    ancestors_complete: bool = True,
 ) -> list[dict]:
     """`overrides` / `inherits` edges from SCIP relationships.
 
@@ -653,6 +661,10 @@ def _relationship_edges(
         line = def_lines.get(si.symbol, 0)
         targets = {rel.symbol for rel in rels if getattr(rel, "is_implementation", False)}
         if ancestors is not None:
+            if len(targets) > 1 and not ancestors_complete:
+                raise _AncestorsIncomplete(
+                    f"{si.symbol} names several bases, and the ancestor scan skipped a document"
+                )
             targets = _direct_targets(targets, ancestors)
         for rel in rels:
             if not getattr(rel, "is_implementation", False) or rel.symbol not in targets:
@@ -1193,6 +1205,7 @@ class _Run:
         *,
         is_python: bool = False,
         ctors_complete: bool = True,
+        ancestors_complete: bool = True,
     ) -> None:
         self.src = src
         self.is_ts = is_ts
@@ -1201,6 +1214,7 @@ class _Run:
         self.ctors = ctors
         self.ctors_complete = ctors_complete
         self.ancestors = ancestors
+        self.ancestors_complete = ancestors_complete
         self.exclude_generated = exclude_generated
         self.factory_edges = 0
         self.skipped_generated = 0
@@ -1248,6 +1262,7 @@ def _prepare(
         failed = skips.failures
         ctors = _ctor_overloads(data, scip_pb2, skips)
         complete = skips.failures == failed
+    failed = skips.failures
     ancestors = _implementation_targets(data, scip_pb2, skips)
     return _Run(
         src,
@@ -1258,6 +1273,7 @@ def _prepare(
         exclude_generated,
         is_python=scheme == "scip-python",
         ctors_complete=complete,
+        ancestors_complete=skips.failures == failed,
     )
 
 
@@ -1455,7 +1471,11 @@ def _convert_document(doc, run: _Run) -> dict | None:
     for occ in doc.occurrences:
         if occ.symbol_roles & 0x1 and occ.symbol not in def_lines:
             def_lines[occ.symbol] = _line_of(occ.range)
-    edges.extend(_relationship_edges(doc.symbols, def_lines, run.ancestors))
+    edges.extend(
+        _relationship_edges(
+            doc.symbols, def_lines, run.ancestors, ancestors_complete=run.ancestors_complete
+        )
+    )
     seen = set()
     uniq_edges = []
     for e in edges:
