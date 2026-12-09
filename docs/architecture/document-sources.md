@@ -1540,9 +1540,9 @@ reads the switch on and finds it absent, so neither a lost write nor a restore o
 without it lifts the refusal. Only the mirror-erase command deletes the row, last, once
 no namespace of the `acl-` form holds rows in any store, and it refuses while any live
 process reports the switch on. The check fails closed: a process that cannot read the
-row refuses within 5 seconds of its last read of it (below), and the first mirrored
-`add` waits until every live process reports the switch on, as the schema check does.
-Since the refusal lifts only then, it says nothing of when another org's mirrors went.
+row refuses within 5 seconds of its last read of it (below), and the first mirrored `add`
+waits until every live process reports the switch on, as the schema check does. Since the
+refusal lifts only then, it says nothing of when another org's mirrors went.
 
 A process with the switch on confirms durable protection before startup can admit
 clients or start workers. Its existing instance heartbeat reasserts that state, so a
@@ -1569,11 +1569,10 @@ refuses that request too, before the body is read, with 503 `BACKEND_UNAVAILABLE
 code and class. The answers differ because their remedies do: a 409 resent unchanged
 cannot pass, while a busy store clears and the same request can then be admitted. The
 hint is the proof's own deadline, because a resend waits for a whole new proof. Neither
-answer admits the request or is kept for a later one. Worker setup and a live source
-read, which require the same protection inside their handlers, answer the 503 for the
-same condition. A proof's stages are timed, whatever it decides: the wait for a proof
-slot, the channel open and the statements are the `stage` of
-`loom.knowledge.session_proof.duration`
+answer admits the request or is kept for a later one. Worker setup and a live source read,
+which require the same protection inside their handlers, answer the 503 for the same
+condition. A proof's stages are timed, whatever it decides: the wait for a proof slot, the
+channel open and the statements are the `stage` of `loom.knowledge.session_proof.duration`
 ([telemetry](../features/observability/telemetry.md#session-protection)), recorded after
 the decision, and a refusal's log line names the stage it ended in.
 
@@ -1591,22 +1590,25 @@ waits for one more proof, which also starts after it arrived, and takes that pro
 answer.
 
 For each kind of proof, `enabled` or `ensure`, a process keeps the last answer a proof
-decided, absent or set, the heartbeat's `ensure` included, with the arrival of the
-latest request that proof was started for. A proof whose latest request arrived no
-later, one that began earlier and decided later, does not replace it. A request that
-arrives within 5 seconds of that arrival takes the kept answer at once; any other
-request waits for a proof as above, so a stalled proof delays only the requests it was
-started for. An `ensure` proof answers only `set`, so `ensure` never takes an absence. A
-refused proof is not kept.
+decided, absent or set, the heartbeat's `ensure` included, with the arrival of the latest
+request that proof was started for. A proof that decides later but whose latest request
+arrived no later than the kept one does not replace it. A request that arrives within 5
+seconds of that arrival takes the kept answer at once; any other request waits for a proof
+as above, so a stalled proof delays only the requests it was started for. An `ensure`
+proof answers only `set`, so `ensure` never takes an absence. A refused proof is not kept.
 
-With this window, the requests of a process start proofs only while no kept answer
-covers them: after each expiry, at most one in each of the four slots and one waiting
-for a slot, whatever their rate, and more only after a refused proof.
-`loom.knowledge.session_proof.kept` counts the requests that took the kept answer
+With this window, the requests of a process start proofs only while no kept answer covers
+them. After each expiry they start at most one `enabled` proof in each of the four slots
+and one waiting for a slot, whatever their rate, and more only after a refused proof. An
+`ensure` proof gives its slot back while it sends the latch write between its two
+sessions, so the waiting group can take that slot and a later request start another: after
+an expiry, a process with the switch on can start one more `ensure` proof each time a slot
+is freed that way, until the first of them decides. `loom.knowledge.session_proof.kept`
+counts the requests that took the kept answer
 ([telemetry](../features/observability/telemetry.md#session-protection)). A process with
-the switch on writes the latch for its requests on the same terms, and on every
-heartbeat whatever it read. A proof that reads the latch absent sends five statements
-with two KeeperMap writes; the window bounds them per process.
+the switch on writes the latch for its requests only through those `ensure` proofs, and on
+every heartbeat whatever it read. A proof that reads the latch absent sends five
+statements with two KeeperMap writes; the window bounds them per process.
 
 A latch another process sets is read by every request that arrives 5 seconds or more
 after the write was acknowledged, and a latch the mirror-erase command deletes refuses
@@ -1627,14 +1629,15 @@ traffic class, quota key or cancellation reaches it. A request that disconnects 
 the proof to the others; a group whose requests have all left before its proof started
 runs none, and a proof that has started finishes, answering nobody. A request under an
 analyst identity, or inside a coordination session, is refused with the 409 before it
-joins a group. A proof task that ends without a decision, as when the process
-disconnects from ClickHouse, answers its requests the 503. Because a proof needs one of
-the four slots, a process runs at most four proofs at a time at any request rate, and
-`loom.knowledge.session_proof.members` records the requests each proof was started for
-that still waited when it decided ([why it drops while traffic does
-not](../features/observability/telemetry.md#session-protection)).
+joins a group. A proof task that ends without a decision, as when the process disconnects
+from ClickHouse, answers its requests the 503. Each coordination session of a proof needs
+one of the four slots, so a process holds at most four proof sessions at a time at any
+request rate: at most four `enabled` proofs, and more `ensure` proofs only while some send
+their latch write, which holds no slot. `loom.knowledge.session_proof.members` records the
+requests each proof was started for that still waited when it decided ([why it drops while
+traffic does not](../features/observability/telemetry.md#session-protection)).
 
-A proof holds its slot from its coordination session's entry to its exit. A group
+A proof holds a slot from the entry of each coordination session to its exit. A group
 waits for a slot outside its proof's deadline and inside each of its requests' own, so a
 request that gets no proof in time is refused with the 503 above. No other work holds
 those slots: streamed reads, which keep theirs for as long as their clients read, the

@@ -33,7 +33,7 @@ from functools import partial
 from time import monotonic
 from typing import Any
 
-from server.core.ch import CHClient, CoordinationSessionLost, get_client, query_tag
+from server.core.ch import CHClient, CoordinationSessionLost, KeptAnswer, get_client, query_tag
 from server.core.ch_errors import error_code, is_shared_memory_limit, is_too_many_queries
 from server.core.ch_names import database, qualify
 from server.core.errors import OverloadedError
@@ -166,7 +166,7 @@ class _ProofProgress:
 
 _PROOF_SECONDS: Any = None
 _PROOF_MEMBERS: Any = None
-_KEPT_ANSWERS: Any = None
+_PROOF_KEPT: Any = None
 _RECORD_FAILED = False
 
 
@@ -191,16 +191,16 @@ def _meter() -> Any:
 def _count_kept(proof: str, outcome: str) -> None:
     """One `loom.knowledge.session_proof.kept` count for a request that took the kept
     answer, by that answer. Never raises."""
-    global _KEPT_ANSWERS
+    global _PROOF_KEPT
     try:
-        if _KEPT_ANSWERS is None:
-            _KEPT_ANSWERS = _meter().create_counter(
+        if _PROOF_KEPT is None:
+            _PROOF_KEPT = _meter().create_counter(
                 name="loom.knowledge.session_proof.kept",
                 description="Requests that took the kept session-protection answer, by "
                 "outcome (absent|set) and proof (enabled|ensure)",
                 unit="{request}",
             )
-        _KEPT_ANSWERS.add(1, attributes={"outcome": outcome, "proof": proof})
+        _PROOF_KEPT.add(1, attributes={"outcome": outcome, "proof": proof})
     except Exception as error:  # noqa: BLE001 — a metric must not change an admission
         _record_failed(error)
 
@@ -357,9 +357,9 @@ async def _member(ch: CHClient, proof: str, *, reuse_kept: bool) -> str:
         raise LatchUnavailable()
     arrived = monotonic()
     kept = ch.kept_answers.get(proof)
-    if reuse_kept and kept is not None and arrived - kept[0] < KEPT_SECONDS:
-        _count_kept(proof, kept[1])
-        return kept[1]
+    if reuse_kept and kept is not None and arrived - kept.arrival < KEPT_SECONDS:
+        _count_kept(proof, kept.answer)
+        return kept.answer
     # A proof logs its own refusal without a request id, and none when its task is lost:
     # a request refused while it waited logs once, in its own context.
     waited = _ProofProgress(proof + ".wait")
@@ -461,8 +461,8 @@ def _keep(ch: CHClient, proof: str, arrival: float, outcome: str) -> None:
     """Keeps a decided answer for the window from `arrival`. A proof that began earlier
     can decide later: it does not replace an answer kept for later requests."""
     kept = ch.kept_answers.get(proof)
-    if kept is None or kept[0] < arrival:
-        ch.kept_answers[proof] = (arrival, outcome)
+    if kept is None or kept.arrival < arrival:
+        ch.kept_answers[proof] = KeptAnswer(arrival, outcome)
 
 
 def _starting(

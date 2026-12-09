@@ -424,8 +424,7 @@ async def test_requests_that_arrive_together_after_an_expiry_share_one_proof(
     monkeypatch, kept_clock, mirror_latch_world, switch
 ):
     """Fails when requests that arrive together while the refreshing proof runs start a
-    proof each: with nothing decided in the window they share one proof, so an expiry
-    costs at most `PROOF_SLOTS + 1` proofs."""
+    proof each: with nothing decided in the window they share one proof."""
     world = mirror_latch_world
     from server.settings import settings
 

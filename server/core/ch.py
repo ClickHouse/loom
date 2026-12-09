@@ -22,7 +22,7 @@ from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import FrameType
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import clickhouse_connect
 from clickhouse_connect.driver.asyncclient import AsyncClient
@@ -199,6 +199,13 @@ def _apply_statement_ceilings(out: dict[str, Any], cls: str) -> None:
 _analyst_var: ContextVar[tuple[str, str, dict[str, Any]] | None] = ContextVar(
     "ch_analyst", default=None
 )
+
+
+class KeptAnswer(NamedTuple):
+    """A decided latch answer and the arrival its window counts from."""
+
+    arrival: float
+    answer: str
 
 
 class CoordinationSessionLost(RuntimeError):
@@ -1055,9 +1062,9 @@ class CHClient:
     # proof the group whose proof has not taken a slot yet, and every proof task alive.
     proof_waiting: dict[str, Any]
     proof_tasks: set[asyncio.Task[None]]
-    # For each kind of proof, the arrival its window counts from and the decided answer
-    # kept for later requests (`mirror_latch`'s window).
-    kept_answers: dict[str, tuple[float, str]]
+    # For each kind of proof, the decided answer kept for later requests
+    # (`mirror_latch`'s window).
+    kept_answers: dict[str, KeptAnswer]
     _reconnect_lock: asyncio.Lock
     _coordination_idle: list[_CoordinationTransport]
     _disconnecting: bool

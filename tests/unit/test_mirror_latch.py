@@ -356,7 +356,7 @@ async def test_the_proof_instruments_have_units_and_buckets_that_tell_proofs_apa
     monkeypatch.setattr(metrics, "get_meter", provider.get_meter)
     monkeypatch.setattr(store, "_PROOF_SECONDS", None)
     monkeypatch.setattr(store, "_PROOF_MEMBERS", None)
-    monkeypatch.setattr(store, "_KEPT_ANSWERS", None)
+    monkeypatch.setattr(store, "_PROOF_KEPT", None)
     monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
     try:
         world = KeeperWorld()
