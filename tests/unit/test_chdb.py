@@ -139,12 +139,15 @@ async def test_a_guarded_insert_carries_its_callers_query_id(
 class _Recording:
     """A chDB connection that records each statement's text and settings."""
 
-    def __init__(self, on_insert: Any = None) -> None:
+    def __init__(self, on_insert: Any = None, on_create: Any = None) -> None:
         self.sent: list[tuple[str, dict[str, Any] | None]] = []
         self._on_insert = on_insert
+        self._on_create = on_create
 
     def command(self, sql: str, settings: dict[str, Any] | None = None) -> None:
         self.sent.append((sql, settings))
+        if sql.startswith("CREATE") and self._on_create:
+            self._on_create()
 
     def insert(
         self, table: str, data: Any, settings: dict[str, Any] | None = None, **_: Any
@@ -173,6 +176,23 @@ def test_every_statement_of_a_guarded_insert_carries_its_id(cancelled_while_stag
     for sql, sent in conn.sent:
         if not sql.startswith("DROP"):
             assert sent is not None and sent[chdb.QUERY_ID] == "loom-carry/p1/q1", sql
+
+
+def test_a_guarded_insert_cancelled_while_its_table_is_made_stages_nothing() -> None:
+    # The kill matched the CREATE and stopped there: the staging insert must not run,
+    # and the table is dropped so the connection goes back to the pool without it.
+    client = chdb.AsyncChdbClient(size=1)
+    settings, query_id = chdb._with_query_id({})
+    statement = chdb._Statement(query_id)
+    conn = _Recording(on_create=lambda: setattr(statement, "cancelled", True))
+    client._client = lambda: conn  # type: ignore[method-assign]
+    assert (
+        client._fenced_insert(statement, "loom.t", [[1]], ["k"], ["UInt8"], "1", settings) is None
+    )
+    assert [sql.split(" (")[0] for sql, _ in conn.sent] == [
+        "CREATE TEMPORARY TABLE _loom_fenced_rows",
+        "DROP TEMPORARY TABLE IF EXISTS _loom_fenced_rows",
+    ]
 
 
 def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(

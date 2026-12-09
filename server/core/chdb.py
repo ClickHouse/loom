@@ -434,11 +434,12 @@ class AsyncChdbClient:
             for c, t in zip(column_names, column_type_names, strict=True)
         )
         client = self._client()
-        made = False
         try:
             # Staged under the call's id too, so a kill or the carry finds it while it runs.
+            # A kill ends at the first statement it matches: each step after it looks.
             client.command(f"CREATE TEMPORARY TABLE {staged} ({structure})", settings=settings)
-            made = True
+            if statement.cancelled:
+                return None
             client.insert(
                 staged,
                 data,
@@ -453,7 +454,8 @@ class AsyncChdbClient:
                 settings=settings,
             )
         finally:
-            self._release(client, [staged] if made else [])
+            # Even after a failed CREATE: one killed once it ran may have made the table.
+            self._release(client, [staged])
 
     def _release(self, client: Any, tables: list[str]) -> None:
         """Back to the idle clients once `tables` (this connection's temporary tables)

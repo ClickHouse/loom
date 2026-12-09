@@ -46,12 +46,12 @@ def published(version: str) -> bool:
         raise
 
 
-def _output(published: str) -> None:
+def _output(state: str) -> None:
     """The step output `published` (`true`, `false`, or `unknown` when PyPI did not
     answer), in a GitHub Actions step."""
     if path := os.environ.get("GITHUB_OUTPUT"):
         with open(path, "a") as f:
-            f.write(f"published={published}\n")
+            f.write(f"published={state}\n")
 
 
 def main(argv: list[str]) -> int:

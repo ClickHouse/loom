@@ -55,9 +55,9 @@ on:
         type: boolean
         default: false
     outputs:
-      # Whether the chdb-core release Lite pins is on PyPI (true or false): until it is,
-      # a release publishes no Lite and does not hold the Python SDK for it. When PyPI
-      # does not answer, a release's engine check fails.
+      # Whether the chdb-core release Lite pins is on PyPI: true, false, or unknown when
+      # PyPI did not answer. On false a release publishes no Lite and does not hold the
+      # Python SDK for it; on unknown a release's engine check fails.
       engine_published:
         value: ${{ jobs.engine.outputs.published }}
   schedule:
