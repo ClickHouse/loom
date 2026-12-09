@@ -19,8 +19,7 @@
 //   LOOM_PROMPT_CONTEXT=off            never, whatever the mode above (the install
 //                                      option `prompt_context`)
 //   LOOM_PROMPT_RECALL_MIN_CONF=0.5    skip below this retrieval_confidence
-//   LOOM_PROMPT_RECALL_TOP_K=3         hits per plane, beside the repository rows the
-//                                      session has in the plugin's own lines
+//   LOOM_PROMPT_RECALL_TOP_K=3         hits per plane
 //   LOOM_PROMPT_RECALL_BUDGET=600      context.pack token_budget
 //   LOOM_PROMPT_RECALL_MAX_CHARS=1600  injected text cap; a record that does not fit is left
 //                                      out, and the first is cut to the cap, at a sentence,
@@ -108,16 +107,16 @@ function fileHookDefers(res, prompt, cwd, scope, asksMemory) {
   return (cite) => leftToFileHook(places[cite], prompt, isFile);
 }
 
-/** The citations of the repository's rows that this prompt's session has in the
+/** The keys of the repository's rows that this prompt's session has in the
  *  plugin's own lines (hooks/loom-prompt-rows.mjs), under that hook's conditions:
  *  a bug report of a Claude Code session with an id, in a checkout whose
  *  repository has an id, with the test report on; the test cost row where the
  *  session has the report, the command conventions row where the session is told
  *  them (`conventionsOn`). The rows are memories of the namespace the recall
- *  searches and match every prompt about the repository: the pack is asked for
- *  one hit more for each, and the recall leaves them out (renderRecall). A row
- *  that gives no line (lib/test-cost.mjs, lib/command-flags.mjs) is left out
- *  too. The libraries are loaded only for such a prompt. */
+ *  searches and match every prompt about the repository: the pack is asked to
+ *  leave them out (`exclude_keys`), so its hits are the next ones. A row that
+ *  gives no line (lib/test-cost.mjs, lib/command-flags.mjs) is left out too.
+ *  The libraries are loaded only for such a prompt. */
 async function rowsInOwnLines(payload, prompt, token, scope) {
   const sessionId = payload.session_id;
   if (hookClient() !== "claude-code" || !testReportOn() || !sessionId || !scope.repo?.id) return [];
@@ -126,9 +125,7 @@ async function rowsInOwnLines(payload, prompt, token, scope) {
     import("../lib/test-cost.mjs"),
     import("../lib/command-flags.mjs"),
   ]);
-  return [seenReport(sessionId) && costKey(scope), conventionsOn() && flagsKey(scope)]
-    .filter(Boolean)
-    .map((key) => `memory:${scope.namespace}/${key}`);
+  return [seenReport(sessionId) && costKey(scope), conventionsOn() && flagsKey(scope)].filter(Boolean);
 }
 
 export function firstPromptDone(sessionId) {
@@ -172,13 +169,13 @@ async function main() {
 
   const cwd = payload.cwd || process.cwd();
   const scope = resolveScope(cwd);
-  const ownRows = await rowsInOwnLines(payload, prompt, token, scope);
+  const excludeKeys = await rowsInOwnLines(payload, prompt, token, scope);
   // One number for both ends: the hook stops waiting at `bound`, and the server
   // answers with the sections that finished by three quarters of it (`deadline_ms`).
   const bound = Math.min(MAX_DEADLINE_MS, Math.max(1, Math.round(requestTimeoutMs())));
   const res = await postBounded(
     "context.pack",
-    recallBody(scope, payload, prompt, { budget: BUDGET, topK: TOP_K + ownRows.length, deadlineMs: bound }),
+    recallBody(scope, payload, prompt, { budget: BUDGET, topK: TOP_K, deadlineMs: bound, excludeKeys }),
     { token, serverUrl: resolveServerUrl(), timeoutMs: bound },
   );
   if (!acceptPack(res, MIN_CONF)) {
@@ -201,9 +198,6 @@ async function main() {
     maxChars: MAX_CHARS,
     holds,
     defer,
-    ownRows,
-    // A pack asked for the rows' hits too gives the records one asked for TOP_K would.
-    perSearch: ownRows.length ? TOP_K : Infinity,
   });
   writeJsonFile(sp, nextSeen);
   // A record given whole here is not printed again at a read of its file.

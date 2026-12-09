@@ -91,6 +91,7 @@ Retrieve task context by passing the task as `query`.
 | `procedure_explore_rate` | `float \| None` | `None` | Exploration rate for the procedures section; None = 0 (never). |
 | `token_budget` | `int` | `2000` | Size cap of the rendered pack in tokens (about 4 characters each), not counting the `skills` section, which adds at most 200 tokens, and the `other_namespaces` section, which adds at most 400; a longer pack is cut and `truncated` is set. |
 | `top_k` | `int` | `5` | How many hits each search-backed section asks for (procedures and the stack's knowledge layer cap it at 5). |
+| `exclude_keys` | `list[str]` | *(computed)* | Memory keys the caller already holds: the search behind the memories and decisions sections drops them before it cuts its `top_k` hits, so the next hits take their places. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | Same semantics as memory.search.read_scope; binds to this op's user_id / session_id. |
 | `mode` | `Literal['startup', 'task', 'debug', 'handoff']` | `'task'` | Section budgets and search recipe, with no LLM call in any mode: `startup` (fast recall; with no query it serves pins and recent memories), `task` and `handoff` (balanced), `debug` (quality). |
 | `include_knowledge` | `bool` | `False` | Add a `knowledge` section of matching document chunks; needs a `query`. |

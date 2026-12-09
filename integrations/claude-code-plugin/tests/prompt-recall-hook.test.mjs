@@ -474,42 +474,38 @@ test("a record of another repository that has a file at the same path is recalle
   assert.match(recalled(await other.run(QUESTIONS[0])), /dropped the last row of a file with no final newline/);
 });
 
-test("the recall leaves out the repository's rows that the session has in the plugin's own lines", async (t) => {
+test("the recall asks the pack to leave out the repository's rows that the session has in the plugin's own lines", async (t) => {
   const origin = "https://git.example/acme/app.git";
   const repo = repoIdentity(origin).id;
-  const pack = {
-    section_meta: { memories: { abstain: false, retrieval_confidence: 0.8 } },
-    blocks: [
-      {
-        section: "memories",
-        label: "recall.memories",
-        rendered: "- a whole run takes 140 s\n- of 5 sessions, 4 ran mypy with a flag\n- fixed the loader",
-        citations: [
-          `memory:n/repo:${repo}/test-cost/pytest`,
-          `memory:n/repo:${repo}/command-flags/shell`,
-          "memory:n/k",
-        ],
-      },
-    ],
-  };
-  /** What a first prompt of a session in a checkout of the repository gets, and the hits it asked for. */
-  const asked = async (prompt, { client = "", report = false, switches = {} } = {}) => {
-    const { requests, start, tmp } = await fixture(t, pack, "first", { LOOM_REPO_REMOTE: origin, ...switches });
+  const cost = `repo:${repo}/test-cost/pytest`;
+  // The session is told the command conventions on a POSIX host only (`conventionsOn`).
+  const flags = process.platform === "win32" ? [] : [`repo:${repo}/command-flags/shell`];
+  /** The keys a first prompt of a session in a checkout of the repository asks the pack to leave out. */
+  const excluded = async (prompt, { client = "", report = false, switches = {}, payload = {} } = {}) => {
+    const { requests, start, tmp } = await fixture(t, PACK, "first", { LOOM_REPO_REMOTE: origin, ...switches });
     execFileSync("git", ["init", "-q"], { cwd: tmp });
     if (report) {
       const state = sessionStatePath("test-report", "session", { tmp });
       fs.writeFileSync(state, JSON.stringify({ mtimeMs: 1, size: 1 }), { mode: 0o600 });
     }
-    const context = recalled(await start(HOOK, "UserPromptSubmit", { prompt }, client));
-    return [requests[0].body.top_k, requests[0].body.token_budget, context.match(/^- .*/gm).join(" | ")];
+    await start(HOOK, "UserPromptSubmit", { prompt, ...payload }, client);
+    assert.deepEqual([requests[0].body.top_k, requests[0].body.token_budget], [3, 600]);
+    return requests[0].body.exclude_keys ?? null;
   };
   const bug = "the loader raises an error on a file with no final newline";
-  const all = "- a whole run takes 140 s | - of 5 sessions, 4 ran mypy with a flag | - fixed the loader";
   // A bug report of a Claude Code session: the command conventions row, and the test cost row where it has the report.
-  assert.deepEqual(await asked(bug, { report: true }), [5, 600, "- fixed the loader"]);
-  assert.deepEqual(await asked(bug), [4, 600, "- a whole run takes 140 s | - fixed the loader"]);
-  // No line of the rows hook: another client, a prompt that is no bug report, the test report off.
-  assert.deepEqual(await asked(bug, { client: "codex", report: true }), [3, 600, all]);
-  assert.deepEqual(await asked("which test should I run?", { report: true }), [3, 600, all]);
-  assert.deepEqual(await asked(bug, { report: true, switches: { LOOM_TEST_REPORT: "off" } }), [3, 600, all]);
+  assert.deepEqual(await excluded(bug, { report: true }), [cost, ...flags]);
+  assert.deepEqual(await excluded(bug), flags.length ? flags : null);
+  // No line of the rows hook: another client, a prompt that is no bug report, the test report off, no session id.
+  assert.equal(await excluded(bug, { client: "codex", report: true }), null);
+  assert.equal(await excluded("which test should I run?", { report: true }), null);
+  assert.equal(await excluded(bug, { report: true, switches: { LOOM_TEST_REPORT: "off" } }), null);
+  assert.equal(await excluded(bug, { payload: { session_id: "" } }), null);
+});
+
+test("a checkout whose repository has no id asks the pack to leave nothing out", async (t) => {
+  const { requests, run, tmp } = await fixture(t, PACK);
+  execFileSync("git", ["init", "-q"], { cwd: tmp });
+  await run("the loader raises an error on a file with no final newline");
+  assert.equal("exclude_keys" in requests[0].body, false);
 });

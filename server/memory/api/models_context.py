@@ -49,6 +49,11 @@ class ContextPackInput(_Identity):
     # How many hits each search-backed section asks for (procedures and the stack's
     # knowledge layer cap it at 5).
     top_k: int = Field(default=5, ge=1, le=20)
+    # Memory keys the caller already holds: the search behind the memories and decisions
+    # sections drops them before it cuts its `top_k` hits, so the next hits take their places.
+    exclude_keys: list[str] = Field(
+        default_factory=list, max_length=200, json_schema_extra=MCP_HIDDEN
+    )
     # Same semantics as memory.search.read_scope; binds to this op's user_id /
     # session_id. The token's claim is the ceiling.
     read_scope: Literal["namespace", "own_user", "own_session"] = "namespace"

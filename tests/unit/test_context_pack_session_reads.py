@@ -145,6 +145,15 @@ def test_a_named_user_still_reads_only_that_users_rows(monkeypatch: pytest.Monke
     assert "fix/d" not in body, "another namespace's row"
 
 
+def test_the_keys_a_caller_holds_go_to_the_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The search drops them before it cuts its hits (`_drop_excluded_keys`), so the pack
+    names them to it and trims nothing itself."""
+    seen = _install(monkeypatch)
+    _pack(exclude_keys=["repo:abc/test-cost/pytest"])
+    _pack()
+    assert [s.exclude_keys for s in seen] == [["repo:abc/test-cost/pytest"], []]
+
+
 @pytest.mark.parametrize(
     ("auth", "read_scope"),
     [(None, "own_session"), (_token(read_scope="own_session"), "namespace")],
