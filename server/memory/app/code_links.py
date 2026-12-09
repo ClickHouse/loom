@@ -107,12 +107,12 @@ async def _link_org(
         existing[a["memory_id"]].append(a)
     todo: dict[str, list[dict[str, Any]]] = defaultdict(list)
     stale: list[LinkRow] = []
-    unlinkable: set[str] = set()
     for r in rows:
         links = existing.get(r["mid"], [])
         if r.get("tombstoned_at") is not None or is_observation(r):
-            if links:
-                unlinkable.add(r["mid"])  # its links go outright, not as tombstones
+            # tombstoned in the one insert below: the sweep deletes them in pages, so a
+            # memory.delete costs no DELETE here
+            stale.extend(links)
             continue
         tags = [str(t) for t in r.get("tags") or []]
         cns = code_namespace_for(org, str(r["namespace"]), tags)
@@ -127,8 +127,6 @@ async def _link_org(
             todo[cns].append(r)
         else:
             stale.extend(links)
-    if unlinkable:
-        result.unlinked += await store.drop_unlinkable(org, unlinkable)
     out = store.tombstones(stale)
     result.unlinked += len(stale)
     linked: list[str] = []
