@@ -301,9 +301,10 @@ class _Git:
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
         self.blame_text = _porcelain([(C1, 10, "a();"), (C1, 11, "b();"), (C2, 12, "c();")])
-        self.blame_error = ""
+        self.blame_error: str | GitError = ""
         self.times = {BASE: 1769000000, TO: 1771000000}
         self.fail: dict[str, GitError] = {}  # git command -> the error it raises
+        self.branch_tip = ""  # the mirror's refs/heads/master; '' when it lacks the branch
 
     async def __call__(self, git_dir: str, *args: str, timeout_s: float = 20.0) -> str:
         self.calls.append(args)
@@ -311,6 +312,8 @@ class _Git:
         if cmd in self.fail:
             raise self.fail[cmd]
         if cmd == "for-each-ref":
+            if "refs/heads/master" in args:
+                return f"refs/heads/master {self.branch_tip}\n" if self.branch_tip else ""
             if "refs/tags/v*.1.1-new" in args:
                 return f"v26.2.1.1-new {BASE} 1769452776\nv26.3.1.1-new {'3' * 40} 1771937490\n"
             if any("26.2" in a for a in args):
@@ -328,8 +331,9 @@ class _Git:
             return REV_LIST + "\n"
         if cmd == "blame":
             if self.blame_error:
-                timed_out = "timed out" in self.blame_error
-                raise (GitTimedOut if timed_out else GitError)(self.blame_error)
+                if isinstance(self.blame_error, GitError):
+                    raise self.blame_error
+                raise GitError(self.blame_error)
             return self.blame_text
         if cmd == "diff":
             return "@@ -1 +1 @@\n-old();\n+new_thing(1);\n"
@@ -621,7 +625,7 @@ async def test_blame_failure_falls_back_to_the_ledger_floor_and_names_the_cause(
     assert out.epistemic == "lower_bound" and not out.path_indexed and out.candidates == []
     assert out.window["from_ref"] == "v26.2.1.1-new" and out.window["sources"]["from"] == "default"
 
-    git.blame_error = "git blame timed out after 5.0s"
+    git.blame_error = GitTimedOut("git blame: past its limit")  # the type, not the words
     repo.rows[NS] = [
         {
             "pr_number": 300,
@@ -863,6 +867,27 @@ async def test_a_mirror_without_the_branch_and_nothing_indexed_notes_nothing(wir
     assert out.window["error"] == "to did not resolve: (namespace head)"
     assert out.window["sources"]["to"] == "namespace_head"  # no tip, so not `mirror_ref`
     assert [c for c in git.calls if c[0] == "for-each-ref"]  # the tip was read
+
+
+@pytest.mark.asyncio
+async def test_with_nothing_indexed_the_window_ends_at_the_mirror_branch_tip(wired) -> None:
+    repo, git, _ = wired
+    repo.state.clear()
+    git.branch_tip = TO
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                from_sha=BASE,
+            )
+        )
+        assert degradations.current() == []
+    assert out.window["to_sha"] == TO and out.window["sources"]["to"] == "mirror_ref"
 
 
 @pytest.mark.asyncio

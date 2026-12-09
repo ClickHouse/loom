@@ -277,13 +277,15 @@ async def test_pass_cancelled_inside_an_entry_resumes_after_it() -> None:
     assert ctx.cursor == "code-c"
 
 
-def _mirror_reads(monkeypatch: pytest.MonkeyPatch, *, tip: Any, failing: str = "") -> None:
-    """The mirror's git reads: `tip` the branch tip (an exception when its read fails), and
-    `failing` the read that fails for PR 1's head."""
+def _mirror_reads(
+    monkeypatch: pytest.MonkeyPatch, *, tip: Any, failing: str = "", pulls: bool = True
+) -> None:
+    """The mirror's git reads: `tip` the branch tip (an exception when its read fails),
+    `failing` the read that fails for PR 1's head, and `pulls` whether it has pull heads."""
     from server.code.app.index import gitrepo
 
     async def heads(git_dir: str) -> dict[int, str]:
-        return {1: "1" * 40, 2: "2" * 40}
+        return {1: "1" * 40, 2: "2" * 40} if pulls else {}
 
     async def branch_tip(git_dir: str, branch: str) -> str:
         if isinstance(tip, Exception):
@@ -373,3 +375,16 @@ async def test_a_failed_branch_tip_read_leaves_every_row_out(
     written, to_github, result = await _fill_heads(monkeypatch)
     assert written == [] and to_github == [1, 2]
     assert result.errors == [f"{_Cfg().label} pr heads: GitError"]
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_with_no_pull_heads_reads_no_branch_tip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing to fill from the mirror: its tip is not read, so a tip it cannot read is no
+    error of the pass."""
+    from server.code.app.index import gitrepo
+
+    _mirror_reads(monkeypatch, tip=gitrepo.GitError("bad pack", 128), pulls=False)
+    written, to_github, result = await _fill_heads(monkeypatch)
+    assert written == [] and to_github == [1, 2] and result.errors == []

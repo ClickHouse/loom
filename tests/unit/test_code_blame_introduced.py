@@ -382,7 +382,7 @@ class _Git:
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
         self.blame_text = _porcelain([(C1, 10, "a();"), (C1, 11, "b();"), (C2, 12, "c();")])
-        self.blame_error = ""
+        self.blame_error: str | GitError = ""
         self.diffs: dict[str, str] = {}
         self.diff_error: set[str] = set()
 
@@ -406,8 +406,9 @@ class _Git:
             return REV_LIST + "\n"
         if cmd == "blame":
             if self.blame_error:
-                timed_out = "timed out" in self.blame_error
-                raise (GitTimedOut if timed_out else GitError)(self.blame_error)
+                if isinstance(self.blame_error, GitError):
+                    raise self.blame_error
+                raise GitError(self.blame_error)
             return self.blame_text
         if cmd == "diff":
             sha = args[-3]
@@ -617,7 +618,7 @@ async def test_blameless_range_falls_back_to_the_file_record(wired) -> None:
     assert [c["pr_number"] for c in out.candidates] == [200, 400, 300, 100]
 
     # the blame leg failed: the ledger floor, blame_failed named, introduced unknown
-    git.blame_error = "git blame timed out after 5.0s"
+    git.blame_error = GitTimedOut("git blame timed out after 5.0s")
     h.reset_cache_for_tests()
     out = await h.handle_code_blame_range(_input())
     assert out.verdict == "introduced_unknown" and out.causes == ["blame_failed"]
