@@ -80,6 +80,7 @@ from server.code.app.index.gitrepo import (
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.tier_health import error_text, note_unavailable
+from server.code.domain.index.compiler_tiers import owns_path
 from server.code.domain.index.tier_health import (
     REFUSAL_HELD,
 )
@@ -157,7 +158,11 @@ def modules_for_window(changed: list[str], module_dirs: list[str]) -> list[str]:
     out: set[str] = set()
     for path in changed:
         base = path.rsplit(".", 1)[-1]
-        if not (path.endswith(".go") or posixpath.basename(path) in _MODULE_FILES) and base != "go":
+        # the suffix in upper or lower case, as the freshness read assigns a file its tier
+        if (
+            not (owns_path("go", path) or posixpath.basename(path) in _MODULE_FILES)
+            and base != "go"
+        ):
             continue
         for d in dirs:
             if d == "" or path.startswith(d + "/"):

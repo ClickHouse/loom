@@ -81,6 +81,8 @@ def test_modules_for_window_maps_paths_to_their_nearest_module() -> None:
     assert w.modules_for_window(changed, mods) == [".", "lib", "svc", "svc/internal/tool"]
     assert w.modules_for_window(["docs/x.md", "svc/ui/App.vue"], mods) == []
     assert w.modules_for_window(["other/x.go"], ["svc"]) == []  # no module above it
+    # a `.GO` file reads against the Go watermark (`owns_path`), so its module runs
+    assert w.modules_for_window(["svc/x.GO", "lib/y.Go"], mods) == ["lib", "svc"]
 
 
 def test_watermark_key_and_registry_field() -> None:
