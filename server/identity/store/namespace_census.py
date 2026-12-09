@@ -43,11 +43,11 @@ WHERE kind = 'bench' AND created_at < now() - INTERVAL {idle:UInt32} HOUR
 
 # Of the bench names in {names}, those that still hold live memory and have not been
 # written to for {idle:UInt32} hours: both the newest write mark and the newest live
-# memory row must be older than the window. `unmarked` drops the names with a recent
+# memory row must be older than the window. `quiet` drops the names with a recent
 # write mark first, so the memory read covers only names that can still qualify.
-# `unmarked` is evaluated twice, a bounded cost: one slice of names and their marks.
+# ClickHouse evaluates `quiet` twice per slice: one slice of names and their marks.
 BENCH_GC_CANDIDATES_SQL = """
-WITH unmarked AS (
+WITH quiet AS (
     SELECT b.org AS org, b.namespace AS namespace,
            ifNull(w.last_write, toDateTime64(0, 3)) AS last_mark
     FROM (SELECT n.1 AS org, n.2 AS namespace
@@ -59,16 +59,16 @@ WITH unmarked AS (
       ON b.org = w.org AND b.namespace = w.namespace
     WHERE last_mark < now64(3) - INTERVAL {idle:UInt32} HOUR
 )
-SELECT u.org AS org, u.namespace AS namespace, live.live_rows AS live_rows,
-       greatest(u.last_mark, toDateTime64(live.last_created, 3)) AS last_write
-FROM unmarked AS u
+SELECT q.org AS org, q.namespace AS namespace, live.live_rows AS live_rows,
+       greatest(q.last_mark, toDateTime64(live.last_created, 3)) AS last_write
+FROM quiet AS q
 INNER JOIN (SELECT org, namespace, count() AS live_rows, max(created_at) AS last_created
             FROM loom.memory FINAL
-            WHERE (org, namespace) IN (SELECT org, namespace FROM unmarked)
+            WHERE (org, namespace) IN (SELECT org, namespace FROM quiet)
               AND tombstoned_at IS NULL
             GROUP BY org, namespace
             HAVING max(created_at) < now() - INTERVAL {idle:UInt32} HOUR) AS live
-  ON u.org = live.org AND u.namespace = live.namespace"""
+  ON q.org = live.org AND q.namespace = live.namespace"""
 
 
 async def unregistered_live(
