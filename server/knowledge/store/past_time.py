@@ -29,6 +29,8 @@ _PASSAGE = "chunk_idx, content, chunk_metadata, doc_version, ingested_at, user_i
 RESTORES_BOUND = 10_000  # not a setting: a bound on one read's rows, flagged when reached
 # The most ingestions under another embedding model one search judges; one more means cut.
 UNREAD_BOUND = 256  # not a setting: a bound on one read's rows, flagged when reached
+# The ingestions under another model judged in one step; a kept one ends the judging.
+UNREAD_STEP = 32  # not a setting: bounds the fence reads of one step
 # The most ingestions of one document a report lists.
 REVISIONS_LISTED = 50  # not a setting: a bound on one report's rows, flagged when reached
 

@@ -318,9 +318,27 @@ async def test_more_unread_ingestions_than_one_read_judges_is_a_read_cut_at_its_
     world.deleted = {uri for uri, _version in world.unread}
     assert _block(await world.run()) == ([("cut", None)], _CUT)
     # The one past the bound is not judged, and a kept one decides whatever follows.
-    assert [len(uris) for uris in world.heads_read] == [past_store.UNREAD_BOUND]
+    assert sum(len(uris) for uris in world.heads_read) == past_store.UNREAD_BOUND
     world.deleted.discard(world.unread[0][0])
     assert _block(await world.run()) == ([("cut", None)], _UNSEARCHED)
+
+
+async def test_a_kept_ingestion_ends_the_judging_at_its_step(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search goes on judging ingestions under another model after one of
+    them is kept, or judges more than one step's worth in one read."""
+    world = _Search(monkeypatch, now)
+    world.unread = [(f"kept/{n:04d}.md", world.k - 5) for n in range(past_store.UNREAD_BOUND)]
+    first_step = [uri for uri, _version in world.unread[: past_store.UNREAD_STEP]]
+    assert _block(await world.run()) == ([("cut", None)], _UNSEARCHED)
+    assert world.heads_read == [first_step]
+    assert world.judged == [("", first_step)]
+    # A kept one in the second step ends the judging there.
+    world.heads_read.clear()
+    world.deleted = set(first_step)
+    assert _block(await world.run()) == ([("cut", None)], _UNSEARCHED)
+    assert [len(uris) for uris in world.heads_read] == [past_store.UNREAD_STEP] * 2
 
 
 def _chunk(
@@ -358,12 +376,13 @@ def _retired(uri: str, version: int, model: str, at: datetime) -> str:
 async def test_a_filter_that_excludes_the_document_under_another_model_lists_no_gap(
     now: datetime, monkeypatch: pytest.MonkeyPatch, filters: dict[str, Any], left_out: bool
 ) -> None:
-    """The statements on the real tables. One document, in `other/`, has its passages
-    of the time asked under the earlier model. Under `docs/` are documents under
+    """The statements on the real tables. Under `other/`, one document has its passages
+    of the time asked under the earlier model, and one has an ingestion live then under
+    each model, which counts as both are served. Under `docs/` are documents under
     today's model, and under the earlier one a document of another org, one of another
     namespace, one retired by the time asked and one written after it. Fails when a
-    search whose filters exclude the document in `other/` lists `cut`, when one whose
-    filters admit it does not, or when any document under `docs/` counts."""
+    search whose filters exclude the documents in `other/` lists `cut`, when one whose
+    filters admit them does not, or when any document under `docs/` counts."""
     at = now - timedelta(days=1)
     written = record_bound_ns(at) - 5
     tables = LocalCH(
@@ -371,6 +390,8 @@ async def test_a_filter_that_excludes_the_document_under_another_model_lists_no_
         ddl("chunks"),
         ddl("chunk_supersessions"),
         _chunk("other/ledger.md", written, EARLIER, tags="['ledger']"),
+        _chunk("other/both.md", written - 1, EARLIER, tags="['ledger']"),
+        _chunk("other/both.md", written, TODAYS, tags="['ledger']"),
         _chunk("docs/tides.md", written, TODAYS, tags="['harbour']"),
         _chunk("docs/pilots.md", written, TODAYS, tags="['harbour', 'ledger']"),
         _chunk("docs/elsewhere.md", written, EARLIER, org="globex", tags="['ledger']"),
@@ -383,5 +404,5 @@ async def test_a_filter_that_excludes_the_document_under_another_model_lists_no_
     assert _block(await world.run(**filters)) == (
         ([("cut", None)], _UNSEARCHED) if left_out else ([], "complete from 1970-01-01.")
     )
-    # Only the one document is ever judged, and only when the filters admit it.
-    assert world.heads_read == ([["other/ledger.md"]] if left_out else [])
+    # Only the two documents are ever judged, and only when the filters admit them.
+    assert world.heads_read == ([["other/both.md", "other/ledger.md"]] if left_out else [])

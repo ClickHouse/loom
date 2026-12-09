@@ -536,9 +536,12 @@ async def _left_out(
     read the chunks under one embedding model; the ingestions live at the time asked
     under any other, inside the request's filters and outside the withheld copies
     (`search._where`), are judged as hits are (`_kept`), so a document absent then,
-    deleted since, without a row or fenced does not count, nor an ingestion a newer one
-    stands for. More such ingestions than one read takes, none of them kept, is a read
-    cut at its bound. No address and no number of them reaches the answer."""
+    deleted since, without a row or fenced does not count, nor, under the Postgres
+    authority, an ingestion a newer one stands for; under the ClickHouse authority an
+    ingestion live then beside a newer one counts, as two live ingestions are both
+    served. They are judged a step at a time and a kept one ends the judging. More such
+    ingestions than one read takes, none of them kept, is a read cut at its bound. No
+    address and no number of them reaches the answer."""
     ch = _default_client()
     where, params = await search._where(query, ch, other_models=True)
     unread = await store.other_model_ingestions(where, params, limit=store.UNREAD_BOUND + 1, ch=ch)
@@ -548,7 +551,13 @@ async def _left_out(
         search.ChunkHit(input.namespace, uri, 0, "", [], 1.0, doc_version=version)
         for uri, version in unread[: store.UNREAD_BOUND]
     ]
-    kept, _heads = await _kept(input, asked, "", keys, restores)
+    kept: list[Any] = []
+    for start in range(0, len(keys), store.UNREAD_STEP):
+        kept, _heads = await _kept(
+            input, asked, "", keys[start : start + store.UNREAD_STEP], restores
+        )
+        if kept:
+            break
     found.unsearched = bool(kept)
     found.cut = found.cut or (not kept and len(unread) > store.UNREAD_BOUND)
 

@@ -265,7 +265,7 @@ def _day(instant: datetime) -> str:
     return f"{as_aware_utc(instant).astimezone(UTC):%Y-%m-%d}"
 
 
-def _gap_phrase(gap: Gap, retained_from: datetime | None, said: Mapping[str, str]) -> str:
+def _gap_phrase(gap: Gap, retained_from: datetime | None, said: Mapping[GapReason, str]) -> str:
     if gap.reason in said:
         return said[gap.reason]
     if gap.reason == "before_retained_history" and retained_from is not None:
@@ -291,7 +291,7 @@ def summary_sentence(
     gaps: list[Gap],
     todays: list[str],
     searched: bool = False,
-    gap_phrases: Mapping[str, str] | None = None,
+    gap_phrases: Mapping[GapReason, str] | None = None,
 ) -> str:
     """The coverage block as one line: the question, whether the answer is complete,
     the level of each further kind a read of the past reads, what is today's, and the
@@ -343,7 +343,7 @@ def build_coverage(
     retention_days: int | None,
     valid_basis: ValidBasis | None = None,
     searched: bool = False,
-    gap_phrases: Mapping[str, str] | None = None,
+    gap_phrases: Mapping[GapReason, str] | None = None,
 ) -> Coverage:
     """The coverage block of an answer read at `instants`; `searched` for a search's,
     and `gap_phrases` as `summary_sentence` takes them."""
