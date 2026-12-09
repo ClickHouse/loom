@@ -176,8 +176,8 @@ _MARKS_SQL = f"""
 """
 
 # Tries before BACKEND_UNAVAILABLE when a refresh lands between the marks read and the scan.
-SUMMARY_ATTEMPTS = 3
-SUMMARY_LIMIT = 5000
+SUMMARY_ATTEMPTS = 3  # not a setting: past these the call answers retryable
+SUMMARY_LIMIT = 5000  # not a setting: the row cap the op's wire model states
 _ZERO = datetime(1970, 1, 1, tzinfo=UTC)
 
 Marks = dict[date, tuple[datetime, datetime]]
