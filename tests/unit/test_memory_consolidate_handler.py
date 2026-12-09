@@ -658,6 +658,73 @@ async def test_a_dry_run_asks_the_model_per_cluster_and_records_no_run(
     assert "also under `dry_run`" in texts["description"]
 
 
+_MERGED = json.dumps({"canonical_key": "dog", "canonical_value": "Bowie eats Acana kibble."})
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_carries_the_hash_and_the_members_with_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A preview without the members' ids and hashes, or with a hash over other parts
+    # than the ones an apply sends back, cannot be applied.
+    from server.memory.domain.consolidate_hash import cluster_hash
+
+    rows = _two_row_cluster()
+    rows[0]["value"] = "Bowie eats Acana. " + "x" * 600  # dog_food, the newer row
+    rows[0]["content_sha256"] = b"c" * 64  # as the native client reads a FixedString
+    rows[1]["value"] = json.dumps('The dog is named "Bowie".')  # as memory.set stores it
+    ch = _CH(rows)
+    _wire(monkeypatch, ch, _LLM(_MERGED))
+    out = await handle_memory_consolidate(_input(dry_run=True))
+    (previewed,) = out.consolidated
+    assert (
+        [m.model_dump() for m in previewed.members]
+        == [  # oldest first
+            {
+                "memory_key": "dog_name",
+                "memory_id": _NAME_ID,
+                "content_sha256": "a" * 64,
+                "value": 'The dog is named "Bowie".',
+                "value_truncated": False,
+            },
+            {
+                "memory_key": "dog_food",
+                "memory_id": _FOOD_ID,
+                "content_sha256": "c" * 64,
+                "value": ("Bowie eats Acana. " + "x" * 600)[:600],
+                "value_truncated": True,
+            },
+        ]
+    )
+    assert previewed.cluster_hash == cluster_hash(
+        consolidate._hash_key(),
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="u",
+        members=[(_FOOD_ID, "dog_food", "c" * 64), (_NAME_ID, "dog_name", "a" * 64)],
+        canonical_key="dog",
+        canonical_value="Bowie eats Acana kibble.",
+    )
+    assert re.fullmatch(r"[0-9a-f]{64}", previewed.cluster_hash)
+    assert (previewed.merged_keys, previewed.cluster_size) == (["dog_name", "dog_food"], 2)
+
+
+@pytest.mark.asyncio
+async def test_a_merging_call_carries_no_hash(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Its result is written: a hash there would offer an apply of what is already merged.
+    async def _no_emb_tomb(*_a: Any, **_k: Any) -> int:
+        return 0
+
+    monkeypatch.setattr("server.memory.store.tombstone_embeddings_for_key", _no_emb_tomb)
+    ch = _CH(_two_row_cluster())
+    _wire(monkeypatch, ch, _LLM(_MERGED))
+    out = await handle_memory_consolidate(_input())
+    (merged,) = out.consolidated
+    assert (merged.cluster_hash, merged.members) == ("", [])
+    assert merged.merged_keys == ["dog_name", "dog_food"]
+
+
 def test_canonical_row_inherits_the_most_sensitive_source() -> None:
     """A 'medium' source (an email) merged into a canonical row must not come
     out unlabelled — the label rides with the content it describes."""
@@ -1148,9 +1215,12 @@ async def _retire(
     retired = await consolidate._retire_merged(
         _CH([]), _input(), cluster, canonical_key=canonical_key, now_naive=_T0
     )
-    assert retired.complete == (contended < settings.pg_admission_rounds and not held)
+    kept = consolidate._canonical_member(cluster, canonical_key)
     if contended >= settings.pg_admission_rounds:
         assert retired.ids == []  # no round wrote
+        assert retired.left_live == [r["memory_key"] for r in cluster if r is not kept]
+    else:  # the keys held since the read, and no key of a row retired or gone
+        assert retired.left_live == [r["memory_key"] for r in cluster if r["memory_id"] in held]
     return batches
 
 
@@ -1466,7 +1536,7 @@ async def test_the_key_a_summary_gave_way_to_is_the_one_reported_and_kept(
 
     async def _retire(*_a, canonical_key, **_k):
         kept.append(canonical_key)
-        return consolidate._Retired([], True)
+        return consolidate._Retired([], [])
 
     monkeypatch.setattr(consolidate, "_write_canonical", _written)
     monkeypatch.setattr(consolidate, "_retire_merged", _retire)

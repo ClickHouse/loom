@@ -285,6 +285,7 @@ OpName = Literal[
     "memory.changes",
     "memory.clear",
     "memory.consolidate",
+    "memory.consolidate_apply",
     "memory.copy_rule.delete",
     "memory.copy_rule.list",
     "memory.copy_rule.run",
@@ -746,6 +747,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.changes",
     "memory.clear",
     "memory.consolidate",
+    "memory.consolidate_apply",
     "memory.copy_rule.delete",
     "memory.copy_rule.list",
     "memory.copy_rule.run",
@@ -3873,6 +3875,18 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "stable",
         15000,
+        True,
+        False,
+    ),
+    "memory.consolidate_apply": OpSpec(
+        "memory.consolidate_apply",
+        "MemoryConsolidateApplyInput",
+        "MemoryConsolidateApplyBody",
+        "MemoryConsolidateApplyOutput",
+        True,
+        "writer",
+        "experimental",
+        35000,
         True,
         False,
     ),
@@ -17841,6 +17855,71 @@ class MemoryConsolidateResult(TypedDict, total=False):
     canonical_value: Required[str]
     merged_keys: Required[list[str]]
     cluster_size: Required[int]
+    cluster_hash: NotRequired[str]
+    members: NotRequired[list["ConsolidateMember"]]
+
+
+class ConsolidateMember(TypedDict, total=False):
+    "One memory of a previewed cluster, as the merge read it."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    content_sha256: Required[str]
+    value: Required[str]
+    value_truncated: NotRequired[bool]
+
+
+class MemoryConsolidateApplyInput(TypedDict, total=False):
+    "Write the clusters a `memory.consolidate` dry run previewed, with no model call."
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    clusters: Required[list["ConsolidateApplyCluster"]]
+
+
+class ConsolidateApplyCluster(TypedDict, total=False):
+    "One `consolidated` entry of a `memory.consolidate` dry run, as it was answered."
+
+    cluster_hash: Required[str]
+    canonical_key: Required[str]
+    canonical_value: Required[str]
+    members: Required[list["ConsolidateApplyMember"]]
+
+
+class ConsolidateApplyMember(TypedDict, total=False):
+    "A member of a previewed cluster, as the preview answered it; `value` is not read."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    content_sha256: Required[str]
+
+
+class MemoryConsolidateApplyBody(TypedDict, total=False):
+    "Write the clusters a `memory.consolidate` dry run previewed, with no model call."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    clusters: Required[list["ConsolidateApplyCluster"]]
+
+
+class MemoryConsolidateApplyOutput(TypedDict, total=False):
+    clusters: NotRequired[list["ConsolidateApplyResult"]]
+
+
+class ConsolidateApplyResult(TypedDict, total=False):
+    cluster_hash: Required[str]
+    status: Required[str]
+    reason: NotRequired[str]
+    canonical_key: NotRequired[str]
+    retired_keys: NotRequired[list[str]]
 
 
 class MemoryCopyRuleDeleteInput(TypedDict, total=False):
