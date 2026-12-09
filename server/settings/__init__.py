@@ -12,10 +12,11 @@ over all of them while Loom runs.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from pydantic import PrivateAttr, model_validator
+from pydantic import BaseModel, PrivateAttr, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 from pydantic_settings.sources import DotEnvSettingsSource
 
@@ -126,6 +127,15 @@ class Settings(
         LOADING.clear()
         super().__init__(**values)
         self._loaded_from = dict(LOADING)
+
+    @classmethod
+    def validated(cls, values: Mapping[str, Any]) -> Settings:
+        """`values` (every field) validated as one object under the rules a load runs,
+        reading no source: the environment and the files were read at load and may have
+        changed or broken since. `model_validate` would run `__init__`, which reads them."""
+        out = cls.__new__(cls)
+        BaseModel.__init__(out, **values)
+        return out
 
     def loaded_from(self, source: str) -> frozenset[str]:
         """The fields `source` (env, env_file, env_copied_from_env_file, settings_file,

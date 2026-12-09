@@ -173,6 +173,123 @@ def test_adopt_judges_the_assistant_with_the_overrides_stored_beside_it(
     assert [r for r in caplog.records if "assistant_provider ignored" in r.message]
 
 
+def test_adopt_takes_an_override_once_those_it_needs_are_taken(
+    no_assistant: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The set refuses as a whole (the URL never holds), and the provider, read before the
+    model it needs, holds only once the model is taken: it is taken on a later round."""
+    so.adopt(
+        {
+            so.KIND: {
+                ("assistant_provider",): "local",
+                ("assistant_model",): "qwen3:4b",
+                ("local_llm_base_url",): "ftp://x",  # a str, refused by the gateway check
+            }
+        }
+    )
+    assert (settings.assistant_provider, settings.assistant_model) == ("local", "qwen3:4b")
+    assert settings.local_llm_base_url == "http://localhost:11434/v1"
+    ignored = [r.message for r in caplog.records if "ignored" in r.message]
+    assert len(ignored) == 1 and "local_llm_base_url ignored" in ignored[0]
+    assert "must be an http(s) URL" in ignored[0]
+
+
+@pytest.fixture
+def settings_file(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """LOOM_SETTINGS_FILE pointed at a file after `settings` loaded."""
+    path = tmp_path / "loom.yaml"
+    path.write_text("version: 1\nsettings: {}\n")
+    monkeypatch.setenv("LOOM_SETTINGS_FILE", str(path))
+    return path
+
+
+async def test_a_check_reads_no_source_again(
+    stored: dict, no_assistant: None, settings_file: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A change and adopt judge the values in force, not the settings file as it is now."""
+    settings_file.unlink()
+    await so.change(LIVE, 0.5)
+    assert settings.memory_ask_recency_weight == 0.5
+    with pytest.raises(ValidationError, match="needs LOOM_ASSISTANT_MODEL"):
+        so.check("assistant_provider", "local")
+    so.adopt({so.KIND: {("assistant_provider",): "local", ("assistant_model",): "qwen3:4b"}})
+    assert (settings.assistant_provider, settings.assistant_model) == ("local", "qwen3:4b")
+    assert not [r for r in caplog.records if "ignored" in r.message]
+
+
+def test_a_check_logs_nothing_about_the_settings_file(
+    settings_file: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings_file.write_text("version: 1\nsettings:\n  no_such_setting: 1\n")
+    so.check(LIVE, 0.3)
+    so.adopt({so.KIND: {(LIVE,): 0.4}})
+    assert settings.memory_ask_recency_weight == 0.4
+    assert not caplog.records
+
+
+def test_adopt_of_no_override_builds_no_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    def build(values: Any) -> Any:
+        raise AssertionError("a settings object was built")
+
+    monkeypatch.setattr(settings.__class__, "validated", build)
+    so.adopt({})
+    so.adopt({so.KIND: {}})
+
+
+async def test_a_base_that_does_not_hold_is_named_not_the_change(
+    stored: dict, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Settings in force that the startup rules refuse, whatever made them so, refuse every
+    change and every stored override, and the refusal names them, not the setting changed."""
+    monkeypatch.setattr(settings, "assistant_provider", "local")
+    monkeypatch.setattr(settings, "assistant_model", "")
+    with pytest.raises(ValidationError, match="the settings in force do not hold") as refused:
+        await so.change(LIVE, 0.5)
+    assert "needs LOOM_ASSISTANT_MODEL" in refused.value.message
+    assert stored == {} and settings.memory_ask_recency_weight == 0.2
+    so.adopt({so.KIND: {(LIVE,): 0.4}})
+    assert settings.memory_ask_recency_weight == 0.2
+    (ignored,) = [r.message for r in caplog.records if "ignored" in r.message]
+    assert "the settings in force do not hold" in ignored
+
+
+async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None) -> None:
+    """A live value is stored, audited and named in refusals: a credential stays in the
+    environment."""
+    for url in ("http://user:s3cret@127.0.0.1:8080/v1", "https://:s3cret@models.internal"):
+        with pytest.raises(ValidationError, match="in the environment") as refused:
+            await so.change("local_llm_base_url", url)
+        assert "s3cret" not in refused.value.message
+    assert stored == {} and settings.local_llm_base_url == "http://localhost:11434/v1"
+    await so.change("local_llm_base_url", "http://127.0.0.1:8080/v1?user=a@b")
+    assert settings.local_llm_base_url == "http://127.0.0.1:8080/v1?user=a@b"
+
+
+def test_adopt_drops_an_override_startup_would_refuse(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A stored override once taken on its field alone is dropped, with a log line, when the
+    settings in force refuse it as startup does."""
+    from pydantic import ValidationError as PydanticValidationError
+
+    gateway = {
+        "inference_gateway_required": True,
+        "inference_gateway_hosts": "gw.example",
+        "openai_base_url": "https://gw.example/v1",
+        "anthropic_base_url": "https://gw.example",
+    }
+    for name, value in gateway.items():
+        monkeypatch.setattr(settings, name, value)
+    name = "knowledge_search_rerank_default"
+    monkeypatch.setattr(settings, name, "")
+    so.adopt({so.KIND: {(name,): "builtin:cohere"}})
+    assert settings.knowledge_search_rerank_default == ""
+    refusal = "LOOM_INFERENCE_GATEWAY_REQUIRED refuses LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT"
+    assert [r for r in caplog.records if f"{name} ignored" in r.message and refusal in r.message]
+    with pytest.raises(PydanticValidationError, match=refusal):
+        settings.__class__(_env_file=None, **gateway, **{name: "builtin:cohere"})
+
+
 def test_rows_say_where_each_value_came_from(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:

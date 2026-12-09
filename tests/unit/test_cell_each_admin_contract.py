@@ -316,6 +316,31 @@ async def test_a_global_regex_within_the_program_budget_passes_the_argument_chec
     held.assert_awaited_once_with("global", "*", "*")
 
 
+async def test_a_setting_the_state_in_force_refuses_passes_the_argument_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whether a value holds beside the other settings depends on the stored state, which
+    the change itself judges: the argument check refuses only what the field cannot take."""
+    from fastapi import HTTPException
+
+    from server.insights.app import cell_admin_actions as actions
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "assistant_provider", "")
+    monkeypatch.setattr(settings, "assistant_model", "")
+    models = importlib.import_module("server.insights.api.models_cell_admin")
+
+    def body(value: str) -> Any:
+        return models.CellSettingsSetInput.model_validate(
+            {"context": _context(), "name": "assistant_provider", "value": value}
+        )
+
+    await actions.check_arguments(body("local"))  # needs a model, which a change may set
+    with pytest.raises(HTTPException) as refused:
+        await actions.check_arguments(body("no-such-provider"))
+    assert refused.value.status_code == 422
+
+
 def test_a_newer_defaulted_argument_keeps_the_digest_of_a_body_that_omits_it() -> None:
     from server.core.hashing import sha256_value
     from server.insights.app import cell_admin_routes as routes

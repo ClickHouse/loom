@@ -67,7 +67,7 @@ async def check_arguments(input: CellActionInput) -> None:
             if not _selected(input.name):
                 raise ValidationError(f"{input.name} is not a non-secret live setting")
         if isinstance(input, CellSettingsSetInput) and not input.clear:
-            value = settings_overrides.check(input.name, input.value)
+            value = settings_overrides.check_field(input.name, input.value)
             json.dumps(to_json(Settings, input.name, value), allow_nan=False)
         elif isinstance(input, CellRatelimitNamespaceSetInput):
             if input.op_class not in DEFAULT_LIMITS:

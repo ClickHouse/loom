@@ -6,14 +6,20 @@ lays the stored values over its own settings on each refresh (`adopt`), so an
 override binds the whole deployment within `runtime_overrides_refresh_seconds`
 and outlives a restart. Only a LIVE field takes one (`server.settings._live`);
 clearing it puts back the value the process started with (from the environment,
-the dotenv file, the settings file or the default). A build that no longer has
-the field, no longer reads it live, or whose field refuses the stored value, logs the
-row once and ignores it.
+the dotenv file, the settings file or the default). A change, and a reset's
+started-with value, is judged with the settings in force under the rules that join
+settings at startup, and refused when it breaks one. A build that no longer has the
+field, no longer reads it live, or whose field refuses the stored value, logs the row
+once and ignores it, as it does an override that does not hold beside the others
+stored. A check judges the values in force in the process that runs it: a
+`loom settings set` from a CLI started with another environment than the servers' is
+judged against the CLI's, and each server judges the stored set again when it adopts it.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
@@ -42,6 +48,8 @@ _warned: set[tuple[str, str]] = set()
 _adopted = False
 # source -> the fields code outside this module set on `settings` (`register_source`).
 _assigned: dict[str, Callable[[], Iterable[str]]] = {}
+# A URL with userinfo, which httpx sends as Basic auth.
+_USERINFO = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*@")
 
 
 class SettingMovedError(LoomServerError):
@@ -53,15 +61,20 @@ class SettingMovedError(LoomServerError):
 
 
 def check(name: str, value: Any) -> Any:
-    """`value` validated for LIVE field `name`, and with the settings in force under the
-    rules that join it to others, as at startup (a local assistant needs a model, Vertex
-    its route, a required inference gateway every host); ValidationError otherwise."""
-    checked = _field(name, value)
-    return _whole({name: checked}, name, value)[name]
+    """`value` for LIVE field `name` (`check_field`), validated with the settings in force
+    under the rules that join it to others, as at startup (a local assistant needs a model,
+    Vertex its route, a required inference gateway every host); ValidationError otherwise."""
+    checked = check_field(name, value)
+    try:
+        return _whole({name: checked})[name]
+    except PydanticValidationError as e:
+        raise _refusal(name, value, e, {}) from e
 
 
-def _field(name: str, value: Any) -> Any:
-    """`value` validated for LIVE field `name` alone."""
+def check_field(name: str, value: Any) -> Any:
+    """`value` validated for LIVE field `name` alone, which no other setting can make
+    valid. A live value is stored in loom.runtime_overrides and the setting.changed audit,
+    so a URL in it may not carry userinfo, which is a credential."""
     field = Settings.model_fields.get(name)
     if field is None:
         raise ValidationError(f"no setting is named {name!r}")
@@ -69,20 +82,42 @@ def _field(name: str, value: Any) -> Any:
         raise ValidationError(
             f"{name} is read once at startup: set LOOM_{name.upper()} and restart instead"
         )
+    if isinstance(value, str) and _USERINFO.match(value.strip()):
+        raise ValidationError(
+            f"{name}: a live value is stored and audited, so it carries no credential: set "
+            f"LOOM_{name.upper()} with the URL's userinfo in the environment instead"
+        )
     try:
         return coerce(Settings, name, value)
     except PydanticValidationError as e:
-        raise ValidationError(f"{name}: {e.errors()[0]['msg']}, not {value!r}") from e
+        raise ValidationError(f"{name}: {_rule(e)}, not {value!r}") from e
 
 
-def _whole(values: Mapping[str, Any], name: str, value: Any) -> dict[str, Any]:
-    """`values` laid over the settings in force and validated as a whole, as the values
-    the validators settle on; a refusal names `name` and its `value`."""
-    try:
-        whole = Settings.model_validate({**settings.model_dump(), **values})
-    except PydanticValidationError as e:
-        raise ValidationError(f"{name}: {e.errors()[0]['msg']}, not {value!r}") from e
+def _whole(values: Mapping[str, Any]) -> dict[str, Any]:
+    """`values` laid over the settings in force and validated as one object, reading no
+    source again (`Settings.validated`): the values the validators settle on for the
+    names in `values`. Raises pydantic's ValidationError."""
+    whole = Settings.validated({**settings.model_dump(), **values})
     return {n: getattr(whole, n) for n in values}
+
+
+def _refusal(
+    name: str, value: Any, e: PydanticValidationError, base: Mapping[str, Any]
+) -> ValidationError:
+    """Why `value` of `name`, laid over `base` and the settings in force, is refused: the
+    rule it breaks, or, when those settings refuse without it, theirs, so the change is not
+    blamed for them. No change is taken on settings that do not hold."""
+    try:
+        _whole(base)
+    except PydanticValidationError as broken:
+        return ValidationError(
+            f"{name}: not judged, the settings in force do not hold together ({_rule(broken)})"
+        )
+    return ValidationError(f"{name}: {_rule(e)}, not {value!r}")
+
+
+def _rule(e: PydanticValidationError) -> str:
+    return str(e.errors()[0]["msg"])
 
 
 async def refresh(*, ch: _CHClient | None = None) -> ro.Snapshot:
@@ -128,7 +163,10 @@ async def change(
             raise ValidationError(f"{name} has no override to reset")
         if name in _applied:
             # The started-with value it goes back to holds with the others, as a set must.
-            _whole({name: _started_with[name]}, name, _started_with[name])
+            try:
+                _whole({name: _started_with[name]})
+            except PydanticValidationError as e:
+                raise _refusal(name, _started_with[name], e, {}) from e
         await ro.clear(KIND, (name,), ch=ch)
         _restore(name)
     else:
@@ -156,12 +194,12 @@ def adopt(snapshot: ro.Snapshot) -> None:
     fields: dict[str, Any] = {}
     for name, raw in stored.items():
         try:
-            fields[name] = _field(name, raw)
+            fields[name] = check_field(name, raw)
         except ValidationError as e:
             _ignored(name, raw, e)
-    # An override no longer stored is judged as its started-with value, not as applied.
-    base = {n: _started_with[n] for n in _applied if n not in fields}
-    wanted = _together(base, fields, stored)
+    # Every override is judged over the value this process started with, not the applied one.
+    origin = {n: _started_with[n] for n in _applied}
+    wanted = _together(origin, fields, stored)
     for name, value in wanted.items():
         _apply(name, value)
     for name in _applied.keys() - wanted.keys():
@@ -170,32 +208,38 @@ def adopt(snapshot: ro.Snapshot) -> None:
 
 
 def _together(
-    base: Mapping[str, Any], fields: Mapping[str, Any], stored: Mapping[str, Any]
+    origin: Mapping[str, Any], fields: Mapping[str, Any], stored: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """The overrides `fields` that hold together over `base`, as the validators settle
+    """The overrides `fields` that hold together over `origin`, as the validators settle
     them. When the whole set refuses, each is taken once it holds beside those taken
     already (a provider stored before the model it needs is taken after it); one that
     never holds is logged and left out."""
+    if not fields:
+        return {}
     try:
-        whole = _whole({**base, **fields}, "", None)
+        whole = _whole({**origin, **fields})
         return {n: whole[n] for n in fields}
-    except ValidationError:
+    except PydanticValidationError:
         pass
     taken: dict[str, Any] = {}
     pending = dict(fields)
     while pending:
-        refused: dict[str, ValidationError] = {}
+        refused: dict[str, PydanticValidationError] = {}
         for name, value in pending.items():
             try:
-                taken |= _whole({**base, **taken, name: value}, name, stored[name])
-            except ValidationError as e:
+                settled = _whole({**origin, **taken, name: value})
+            except PydanticValidationError as e:
                 refused[name] = e
+                continue
+            taken = {n: settled[n] for n in (*taken, name)}
         if len(refused) == len(pending):
             for name, error in refused.items():
-                _ignored(name, stored[name], error)
+                _ignored(
+                    name, stored[name], _refusal(name, stored[name], error, {**origin, **taken})
+                )
             break
         pending = {n: fields[n] for n in refused}
-    return {n: v for n, v in taken.items() if n in fields}
+    return taken
 
 
 def _ignored(name: str, raw: Any, e: ValidationError) -> None:
