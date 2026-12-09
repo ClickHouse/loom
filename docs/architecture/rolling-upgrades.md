@@ -2610,7 +2610,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      its old counts until then. `tests/integration/test_pg_authority.py` checks N's side,
      and the mixed-version gate does not check this rule.
 
-142. **A skill's fork** (`skill.fork`, the `forked_from` key of the `origin` of a
+143. **A skill's fork** (`skill.fork`, the `forked_from` key of the `origin` of a
      `loom.skills` row, and `forked` and `forked_from` on `skill.get`; no migration):
      N-1 serves no `skill.fork` and answers an unknown operation. It serves a fork to
      the writers of its namespace as a draft, answers neither field on `skill.get`, and
