@@ -1296,7 +1296,8 @@ async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
     statements: list[tuple[str, dict[str, Any]]] = [
         (IDENTITY_STATEMENT, _scope_params([("o", "n", ids[0])])),
         (_AGENT_LABELS_SQL, {"kinds": list(AGENT_LABEL_EVENT_TYPES)}),
-        (_RETENTION_SQL, {"stale": RETENTION_STALE_DAYS}),
+        # One org a statement, as the census sends it.
+        (_RETENTION_SQL, {"org": "o", "stale": RETENTION_STALE_DAYS}),
     ]
     ch = StubCH()
     ch.query_all_returns.append(
