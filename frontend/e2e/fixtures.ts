@@ -1423,7 +1423,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           estimate: { storage_bytes: 0, memory_bytes: 0, build_seconds: 0 },
           reference: null,
           eligible: false,
-          refusal: "This namespace has 0 chunks.",
+          refusal: "This namespace has 0 chunks. The index is offered from 200,000.",
         });
       default:
         break;
