@@ -173,7 +173,8 @@ async def _copy(copy: Marker, org: str) -> AsyncIterator[Any]:
             "a `loom authority migrate` pre-copy exists: set LOOM_PG_DSN to its Postgres "
             "so this erasure or redaction removes what it erases from the copy too"
         )
-    async with pg.dedicated() as conn, conn.transaction():
+    # Whole-namespace deletes with no statement timeout: a long place.
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
         await _bound(conn, copy)
         await lock_org(conn, org)
         yield conn

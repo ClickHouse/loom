@@ -82,11 +82,20 @@ timeout, and a connect that fails answers 503 `POSTGRES_UNAVAILABLE`, never
 
 Sessions outside the pool take a place of their class first, waiting as above:
 
-| Class | Cap                                   | Sessions                                                                |
-| ----- | ------------------------------------- | ----------------------------------------------------------------------- |
-| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, the capacity read                       |
-| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps, the boot migration                                  |
-| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process |
+| Class | Cap                                   | Sessions                                                                                  |
+| ----- | ------------------------------------- | ----------------------------------------------------------------------------------------- |
+| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, the capacity read, a CLI command's sessions               |
+| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps, a removal from a pre-copy, the boot migration, a pre-copy pass's lock |
+| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                   |
+
+A CLI process answers no request, so its sessions take the short class even when they
+have no statement timeout, as the reads and copies of a `loom authority migrate`
+pre-copy do; the pass holds its lock on a long place, so they still open under a short
+cap of 1. Under the ClickHouse authority, an erasure or a redaction removes what it
+erases from a pre-copy ([authority migration](../architecture/authority-migration.md))
+on a long place: with every long session of the process open, it answers 503
+`OVERLOADED`. The `loom.pg.*` gauges are exported whenever `LOOM_PG_DSN` is set, under
+either authority.
 
 `loom.pg.overloaded_total` counts each wait that ran out by `kind`: `pool` and a class
 name for requests and background work, and `proof` for a retirement proof that waited

@@ -453,9 +453,8 @@ def _register_process_gauges(meter: Any) -> None:
             description=desc,
             unit="1",
         )
-    from server.core import pg
-
-    if pg.enabled():  # under the ClickHouse authority a process opens no Postgres connection
+    # Under the ClickHouse authority too: an erasure reaches a pre-copy's Postgres.
+    if _settings.pg_dsn:
         _register_pg_pool_gauges(meter)
 
 

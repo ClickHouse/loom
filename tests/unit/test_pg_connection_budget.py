@@ -17,7 +17,7 @@ import asyncpg
 import pytest
 from pydantic import ValidationError
 
-from server.core import background, pg
+from server.core import background, pg, request_work
 from server.erasure.app import saga
 from server.erasure.app.saga_steps import ErasureStepError
 from server.memory.app import after_write
@@ -96,12 +96,15 @@ async def test_a_request_that_finds_the_pool_full_answers_overloaded_after_its_w
             pass
 
     started = pg_clock()
-    task = asyncio.create_task(checkout(), context=_answering())
+    ctx = _answering()
+    bag = ctx.run(request_work.begin)
+    task = asyncio.create_task(checkout(), context=ctx)
     await asyncio.sleep(0.01)
     assert pg.pool_reading()["waiters"] == 1 and pg.pool_reading()["in_use"] == 2
     with pytest.raises(pg.PgPoolBusyError) as refused:
         await task
     assert pg_clock() - started == pytest.approx(0.05)
+    assert bag.pg_wait_ms == pytest.approx(50)  # the request's bag keeps the refused wait
     assert refused.value.status_code == 503 and refused.value.code == "OVERLOADED"
     assert refused.value.extra["retry_after_s"] >= 1
     assert pg.pool_reading()["overloaded_total"]["pool"] == 1
@@ -471,9 +474,11 @@ def test_every_reading_names_its_process(monkeypatch) -> None:
     assert caps == {"short": 3, "long": 2, "proof": 1}, caps
 
 
-def test_a_process_under_the_clickhouse_authority_exports_no_postgres_gauges(
+def test_a_process_with_a_postgres_dsn_exports_the_postgres_gauges(
     monkeypatch,
 ) -> None:
+    """Under either authority: one under the ClickHouse authority opens sessions on a
+    pre-copy's Postgres (`authority_copy`)."""
     from server.observability import metrics_gauges
 
     names: list[str] = []
@@ -482,11 +487,12 @@ def test_a_process_under_the_clickhouse_authority_exports_no_postgres_gauges(
         def create_observable_gauge(self, *, name: str, **_: Any) -> None:
             names.append(name)
 
-    for enabled in (False, True):
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    for dsn in ("", "postgresql://loom@pg/loom"):
         names.clear()
-        monkeypatch.setattr(pg, "enabled", lambda enabled=enabled: enabled)
+        monkeypatch.setattr(settings, "pg_dsn", dsn)
         metrics_gauges._register_process_gauges(_Meter())
-        assert ("loom.pg.pool.in_use" in names) is enabled, names
+        assert ("loom.pg.pool.in_use" in names) is bool(dsn), names
 
 
 def _calls(path: Path) -> list[str]:

@@ -6545,13 +6545,13 @@
           "default": 1,
           "minimum": 1,
           "type": "integer",
-          "description": "Postgres sessions a process opens outside the pool for work with no statement timeout (an erasure's steps, the boot migration) at once; more wait."
+          "description": "Postgres sessions a process opens outside the pool for work with no statement timeout (an erasure's steps, a removal from a pre-copy, the boot migration, a pre-copy pass's lock) at once; more wait."
         },
         "pg_dedicated_max_sessions": {
           "default": 4,
           "minimum": 1,
           "type": "integer",
-          "description": "Postgres sessions a process opens outside the pool for request-bounded work (a document source write's lock, the capacity read) at once; more wait."
+          "description": "Postgres sessions a process opens outside the pool for request-bounded work (a document source write's lock, the capacity read) and a CLI command's work at once; more wait."
         },
         "pg_delivery_batch_rows": {
           "default": 500,

@@ -3280,10 +3280,11 @@ async def test_a_connection_is_closed_only_when_it_is_lost(
 
 
 @pytest.mark.asyncio
-async def test_a_wait_that_got_no_connection_still_counts_its_time(
+async def test_a_connect_that_fails_still_counts_its_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An exhausted pool answers POSTGRES_UNAVAILABLE; the request's bag keeps the wait."""
+    """A pooled connect that fails answers POSTGRES_UNAVAILABLE; the request's bag keeps
+    the wait."""
     from server.core import pg, request_work
 
     class _Pool:

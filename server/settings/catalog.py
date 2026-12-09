@@ -6116,10 +6116,12 @@ class StorageSettings(BaseModel):
     # session when every one is in use, before it answers 503 OVERLOADED.
     pg_acquire_wait_ms: Annotated[int, LIVE] = Field(default=250, ge=1)
     # Postgres sessions a process opens outside the pool for request-bounded work (a
-    # document source write's lock, the capacity read) at once; more wait.
+    # document source write's lock, the capacity read) and a CLI command's work at once;
+    # more wait.
     pg_dedicated_max_sessions: int = Field(default=4, ge=1)
     # Postgres sessions a process opens outside the pool for work with no statement
-    # timeout (an erasure's steps, the boot migration) at once; more wait.
+    # timeout (an erasure's steps, a removal from a pre-copy, the boot migration, a
+    # pre-copy pass's lock) at once; more wait.
     pg_dedicated_long_max_sessions: int = Field(default=1, ge=1)
     # pg_pool_max_size of the workers child this process starts (server/workers/child.py):
     # 0 = this process's own, else at least 2.

@@ -5927,11 +5927,13 @@ settings:
   # pg_acquire_wait_ms: 250
 
   # Postgres sessions a process opens outside the pool for request-bounded work (a
-  # document source write's lock, the capacity read) at once; more wait. [restart]
+  # document source write's lock, the capacity read) and a CLI command's work at once;
+  # more wait. [restart]
   # pg_dedicated_max_sessions: 4
 
   # Postgres sessions a process opens outside the pool for work with no statement
-  # timeout (an erasure's steps, the boot migration) at once; more wait. [restart]
+  # timeout (an erasure's steps, a removal from a pre-copy, the boot migration, a
+  # pre-copy pass's lock) at once; more wait. [restart]
   # pg_dedicated_long_max_sessions: 1
 
   # pg_pool_max_size of the workers child this process starts (server/workers/child.py):
