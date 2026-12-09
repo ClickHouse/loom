@@ -159,9 +159,9 @@ says what taking a namespace up is).
 - **What drops a hit.** Its namespace's own verdict abstains; its similarity is below
   that namespace's abstain threshold; its current row is graded `high`, redacted,
   expired, no longer live, not an accepted row (a proposal, a rejected, superseded or
-  duplicate row), or another revision or body than the one the hit read; under the
-  Postgres memory authority, the authority no longer serves it; or its content is that
-  of a hit of `results` or of a taken-up hit with a higher similarity.
+  duplicate row), or holds another body than the one the hit read; under the Postgres
+  memory authority, the authority no longer serves it; or its content is that of a hit
+  of `results` or of a taken-up hit with a higher similarity.
 - **What a hit carries.** Its `namespace`, its excerpt and `author`: the recorded writer
   of its row, `""` when the row names none. `bodies`, `include_usage`, `explain`,
   `include_proposed`, `include_superseded` and `include_duplicates` do not apply to it.
@@ -173,9 +173,9 @@ says what taking a namespace up is).
   the hits fails or takes more than 300 ms (`taken_up_rows_unread`), no taken-up hit is
   answered. The search itself answers in each case.
 - **Who gets none.** A token bounded to one user or session, a request whose
-  `read_scope` is below `namespace`, and a request for a parked `page`. A request that
-  sends a time field with the value is refused with 422 `PAST_TIME_UNSUPPORTED`, as with
-  `all_mine`.
+  `read_scope` is below `namespace`, a request whose `scope` is `shared`, and a request
+  for a parked `page`. A request that sends a time field with the value is refused with
+  422 `PAST_TIME_UNSUPPORTED`, as with `all_mine`.
 - **Under an `all_mine` default.** Where the deployment's default scope is `all_mine`
   the value reads as `all_mine`: the hits of every namespace the caller reads are in
   `results`, and `taken_up_results` is empty.

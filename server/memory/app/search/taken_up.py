@@ -64,12 +64,14 @@ class _Read:
 def launch_take_up_read(input: MemorySearchInput) -> asyncio.Task[list[str]] | None:
     """Start the read of which memory namespaces the caller took up, for the settled
     `input`. None when the request gets no taken-up hit: another scope, a read below the
-    whole namespace, or a pass its parent merges."""
+    whole namespace, a promoted-scope read, whose rows have no head `_writers` reads, or a
+    pass its parent merges."""
     from server.identity.app.namespace_membership import taken_up_memory_namespaces
 
     if (
         input.namespace_scope != "taken_up"
         or input.read_scope != "namespace"
+        or input.scope == "shared"
         or request_narrowed()
         or input._merged_into_parent
     ):
@@ -214,10 +216,11 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
 
 
 async def _writers(input: MemorySearchInput, hits: list[_MemorySearchHit]) -> dict[int, str]:
-    """The recorded writer of each hit, by its position, whose current row is the
-    accepted revision the hit read. A hit is left out when its leg read no row identity,
-    when its row is gone, expired, redacted, graded high or of a status a search does not
-    serve, and when the row is another revision or holds another body."""
+    """The recorded writer of each hit, by its position, whose current row is accepted and
+    holds the body the hit read. A hit is left out when its leg read no row identity, when
+    its row is gone, expired, redacted, graded high or of a status a search does not
+    serve, and when the row holds another body, or is another revision of a hit whose
+    vector row carries no hash."""
     keys: dict[int, IdentityKey] = {
         i: (input.org, *pg_validation.doc_key(h, input.namespace))
         for i, h in enumerate(hits)

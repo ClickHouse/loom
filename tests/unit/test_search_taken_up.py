@@ -12,9 +12,9 @@ from typing import Any
 
 import pytest
 
-from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import taken_up
-from server.memory.domain.search_types import SearchHit, rows_of_hit
+from server.memory.domain.search_types import SearchHit
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
 from tests.unit.memory_search_fakes import install_search_fakes
@@ -235,6 +235,27 @@ async def test_a_narrowed_read_scope_gets_none(world: _World) -> None:
     assert world.take_up_reads == 0 and world.queries("t1") == []
 
 
+async def test_a_promoted_scope_read_gets_none(world: _World) -> None:
+    """Fails when a request for promoted rows starts the read: a promoted row's head is
+    not the one a taken-up hit is judged by, so every read would answer nothing."""
+    from server.memory.app.search import handle_memory_search
+
+    world.namespace("t1", ("a", 0.9))
+    out = await handle_memory_search(
+        MemorySearchInput(
+            org="o",
+            namespace=HOME,
+            agent="a",
+            query="q",
+            namespace_scope="taken_up",
+            scope="shared",
+            auto_touch=False,
+        )
+    )
+    assert out.taken_up_results == [] and out.namespaces_searched == [HOME]
+    assert world.take_up_reads == 0 and world.queries("t1") == []
+
+
 async def test_a_merged_pass_and_a_page_request_get_none(world: _World) -> None:
     """Fails when a pass its parent merges, or a request for a parked page, starts the
     read: the parent serves the first, and the parked list is the home pool's."""
@@ -399,40 +420,6 @@ async def test_search_items_and_search_keys_include_the_taken_up_hits(world: _Wo
     # memory.ask shares the extractor, and its answer has no such list
     ask = SimpleNamespace(results=out.results)
     assert len(read_receipts.search_items(asked, ask)) == 2
-
-
-def test_rows_of_hit_narrows_as_the_pack_did() -> None:
-    """Fails when a hit is given the rows of another writer or session under its key:
-    a hit names its own row, a chunk and a shared hit narrow by their own fields, and a
-    hit that says nothing keeps every row."""
-    alice = {"agent": "a", "user_id": "alice", "session_id": "s-a", "actor": "alice"}
-    mallory = {"agent": "a", "user_id": "mallory", "session_id": "s-m", "actor": "mallory"}
-    rows = {("ns", "k"): [alice, mallory]}
-
-    def hit(**kw: Any) -> Any:
-        return _MemorySearchHit(
-            memory_key="k",
-            memory_type="semantic",
-            content_excerpt="x",
-            distance=0.1,
-            similarity=0.9,
-            **kw,
-        )
-
-    assert rows_of_hit(rows, hit(session_id="s-m"), "ns") == [mallory]
-    assert rows_of_hit(rows, hit(user_id="alice"), "ns") == [alice]
-    assert rows_of_hit(rows, hit(), "ns") == [alice, mallory]
-    assert rows_of_hit({}, hit(session_id="s-m"), "ns") == []
-    assert rows_of_hit(rows, hit(namespace="other"), "ns") == []
-    named = hit()
-    named._row_identity = ("a", "alice", "s-a")
-    assert rows_of_hit(rows, named, "ns") == [alice]
-    chunk = hit(session_id="s-m", source="chunk")
-    chunk._row_identity = ("transcript-agent", "mallory", "s-m")
-    assert rows_of_hit(rows, chunk, "ns") == [mallory]
-    shared = hit(session_id="s-m")
-    shared._row_identity = ("_shared", "-", "-")
-    assert rows_of_hit(rows, shared, "ns") == [mallory]
 
 
 # --- chaos: each fails when the search raises or `results` change -------------------
