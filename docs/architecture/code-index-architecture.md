@@ -588,7 +588,9 @@ twice fails by the number: its list is a path short of its records.
 `code.paths_ingest` (writer on the namespace) stores one part. Part 0 carries the header
 as a typed field and starts the batch; each later part carries a slice of the body. A
 stored header and a stored part never change: the same content again is accepted and
-other content is refused, so the apply reads a batch that cannot move under it.
+other content is refused, so the apply reads a batch that cannot move under it. A batch
+whose apply has begun takes no part at all: a part of it that is missing by then has
+expired, and no hash is left to hold an upload to.
 `code.paths_status` (viewer) reports the parts stored and missing and how far the batch
 is applied. The batch row is in `code_paths_batches` and the parts are in
 `code_paths_parts` (`server/code/store/index/paths_staging.py`); both expire by TTL.

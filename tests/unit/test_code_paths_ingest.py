@@ -372,6 +372,32 @@ def test_a_replayed_part_changes_nothing_and_other_content_is_refused(repo: _Rep
     assert repo.part_inserts == 1 and repo.batches[(ORG, NS, BATCH)]["status"] == "failed"
 
 
+def test_a_batch_whose_apply_has_begun_takes_no_part(repo: _Repo) -> None:
+    """A stored part expires before its batch row and the row's cursor do. A begun batch
+    whose part is gone has no hash left to hold an upload of that number to, and its
+    cursor was counted in the bytes that are gone: it takes no part, with the content
+    it had or with other. A batch that has not begun still takes a part it lacks."""
+    first, last = _payloads()
+    key = (ORG, NS, BATCH)
+    _ingest(0, first)
+    assert _ingest(1, last).complete
+    del repo.parts[key][1]  # the part expired
+    assert _ingest(1, last).complete  # not begun: the missing part is taken again
+    assert repo.part_inserts == 3
+
+    repo.batches[key]["cursor"] = "0:0:" + "0" * 64  # the apply began
+    del repo.parts[key][1]
+    for payload in (last, fmt._encoded(b"other bytes\n")):
+        refused = _refused("BATCH_CONFLICT", seq=1, payload=payload)
+        assert refused.message == (
+            f"batch {BATCH} is being applied and part 1 of it is no longer stored; "
+            "start a new batch"
+        )
+    assert repo.part_inserts == 3 and sorted(repo.parts[key]) == [0]
+    # a part that is still stored is a replay, as for any batch
+    assert _ingest(0, first).parts_received == 1 and repo.part_inserts == 3
+
+
 def test_a_part_over_the_cap_or_not_gzip_is_refused(
     repo: _Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:

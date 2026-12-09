@@ -1119,7 +1119,7 @@ What `code.paths_ingest` refuses, and what the uploader does:
 | 422 `INDEXER_MISMATCH`               | the header's build, extractor stamps or row-shaping settings differ from this deployment's; the message names the first difference with both values | run the indexer instance at this deployment's build with the same entry settings, then ship a complete snapshot |
 | 503 `OVERLOADED`, `retry_after_s` 1  | another batch of the namespace is being started, another upload of the same part is being stored, or the lease of either is not available           | send the same part again after the delay                                                                        |
 | 422 `BATCH_NOT_STARTED`              | a part arrived before part 0                                                                                                                        | send part 0 first                                                                                               |
-| 422 `BATCH_CONFLICT`                 | another header for the batch, other content for a stored part, or a part for a batch that is applied or failed                                      | start another batch under another id                                                                            |
+| 422 `BATCH_CONFLICT`                 | another header for the batch, other content for a stored part, or a part for a batch that is applied, failed or being applied                       | start another batch under another id                                                                            |
 
 The one-second retry can repeat for up to a minute after an upload was cut off while
 its row was being written: the lease it held stands until it expires.
