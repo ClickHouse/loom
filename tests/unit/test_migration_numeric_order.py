@@ -81,8 +81,9 @@ def test_journals_leave_no_new_gap(directory: Path, old_gaps: set[int]) -> None:
     numbers = []
     for p in directory.glob("*.sql"):
         # 3 digits, or 4 from 1000 up: 0163_x.sql is refused.
-        assert re.fullmatch(r"(\d{3}|[1-9]\d{3})_\w+\.sql", p.name), f"misnamed: {p.name}"
-        numbers.append(int(p.name.partition("_")[0]))
+        name = re.fullmatch(r"(\d{3}|[1-9]\d{3})_\w+\.sql", p.name)
+        assert name, f"misnamed: {p.name}"
+        numbers.append(int(name.group(1)))
     renumber = (
         "take the number one above the highest on current origin/main; of two open pull "
         "requests with one number, the one that merges second renumbers"
