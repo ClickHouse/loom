@@ -361,7 +361,7 @@ async def test_the_proof_instruments_have_units_and_buckets_that_tell_proofs_apa
     try:
         world = KeeperWorld()
         assert not await store.enabled(ch=world)
-        # The kept proof answers this one.
+        # The kept answer serves this one.
         assert not await store.enabled(ch=world)
         exported = [
             metric

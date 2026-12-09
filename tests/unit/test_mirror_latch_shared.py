@@ -1,6 +1,6 @@
 """Requests that wait together share a proof, and each is answered only by a proof that
 started after it arrived. The window is off here (`KEPT_SECONDS` 0), so no call takes a
-kept proof's answer; the window's own tests set it back.
+kept answer; the window's own tests set it back.
 
 Time is the manual clock of `clock_fake.idle_time`: a wait advances it to the next timer
 at once, so a 3.5-second proof takes no wall time and a deadline expires only while every
@@ -530,9 +530,9 @@ async def test_disconnect_cancels_a_running_proof(client):
     assert not client.proof_tasks and len(client.channels) == 1
 
 
-async def test_disconnect_forgets_the_kept_proof(client, monkeypatch):
-    """Fails when a proof that decided before a disconnect outlives it: `connect` may
-    reach another server or database, which that proof says nothing about."""
+async def test_disconnect_forgets_the_kept_answer(client, monkeypatch):
+    """Fails when an answer decided before a disconnect outlives it: `connect` may
+    reach another server or database, which that answer says nothing about."""
     # A stopped clock: every call is inside the window.
     monkeypatch.setattr(store, "KEPT_SECONDS", WINDOW)
     monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)

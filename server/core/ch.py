@@ -1055,8 +1055,9 @@ class CHClient:
     # proof the group whose proof has not taken a slot yet, and every proof task alive.
     proof_waiting: dict[str, Any]
     proof_tasks: set[asyncio.Task[None]]
-    # For each kind of proof, the one kept for later requests (`mirror_latch`'s window).
-    kept_proofs: dict[str, Any]
+    # For each kind of proof, the arrival its window counts from and the decided answer
+    # kept for later requests (`mirror_latch`'s window).
+    kept_proofs: dict[str, tuple[float, str]]
     _reconnect_lock: asyncio.Lock
     _coordination_idle: list[_CoordinationTransport]
     _disconnecting: bool
@@ -1200,7 +1201,7 @@ class CHClient:
         self._disconnecting = True
         idle, self._coordination_idle = self._coordination_idle, []
         # A later connect() may reach another server or database; _reconnect keeps the kept
-        # proofs.
+        # answers.
         self.kept_proofs.clear()
         proofs = list(self.proof_tasks)
         for proof in proofs:

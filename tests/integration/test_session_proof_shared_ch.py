@@ -132,17 +132,16 @@ async def test_undeclared_search_at_ten_and_at_a_hundred_a_second_is_never_refus
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Fails when the session gate refuses an undeclared call at either rate, when a
-    hundred calls a second start more than one proof a window or a call is not answered
-    once, or when more proofs run at once than the gate has slots: with `S` the seconds
-    one proof takes, the proofs a second are at most `PROOF_SLOTS / S` in each server
-    process.
+    hundred calls a second start more than `PROOF_SLOTS + 1` proofs a window or a call is
+    not answered once, or when more proofs run at once than the gate has slots: with `S`
+    the seconds one proof takes, the proofs a second are at most `PROOF_SLOTS / S` in each
+    server process.
 
     Ten a second are searches over HTTP. A hundred a second are the gate's own calls in a
     child process: a hundred whole requests a second are more than one server process
     answers on a small machine, and a process that busy has no time for a proof either,
     which is the store's limit and not the gate's. The child holds each Keeper statement
-    20 ms, so calls arrive while a proof runs and wait for it, yet no proof outlasts the
-    1-second kept wait."""
+    100 ms, so calls arrive while proofs run and share them."""
     org = unique_org("proof-shared")
     token = mint_test_token(org=org, namespaces=["*"])
     probes = 0
@@ -448,10 +447,9 @@ async def _drained(client: CHClient) -> bool:
 
 
 async def _hundred_a_second(client: CHClient, relay: _Relay) -> dict[str, Any]:
-    # The window shares the proofs; the calls waiting on a proof that runs past
-    # `KEPT_WAIT_SECONDS` start proofs of their own, so a proof's five statements are
-    # held 20 ms each, 0.1 s in all, a tenth of that wait.
-    relay.keeper_delay = 0.02
+    # Five held statements make a proof at least 0.5 s: calls that arrive while the proofs
+    # of an expiry run, with nothing decided in the window, share them.
+    relay.keeper_delay = 0.1
     proofs: list[tuple[str, int, float]] = []
     kept: list[str] = []
     record, count_kept = mirror_latch._record, mirror_latch._count_kept
@@ -482,14 +480,13 @@ async def _hundred_a_second(client: CHClient, relay: _Relay) -> dict[str, Any]:
         answer: sum(call.answer == answer for call in calls)
         for answer in {call.answer for call in calls}
     }
-    # A call whose kept wait timed out is answered by a newer proof it is no member of.
-    assert kept.count("timeout") == 0, "a proof ran past the kept wait"
-    # Every call was answered once: by a proof it waited for, or by the kept proof.
+    # Every call was answered once: by a proof it waited for, or by the kept answer.
     answered = sum(members for outcome, members, _ in proofs if outcome == "absent")
     assert answered + kept.count("absent") == len(calls), (answered, kept.count("absent"))
-    # A proof starts only for a call that arrived a window after the kept proof's latest
-    # call.
-    assert len(proofs) <= int(SECONDS / mirror_latch.KEPT_SECONDS) + 1, len(proofs)
+    # Proofs start only while nothing decided is kept: after each expiry, one a slot and
+    # one waiting for a slot.
+    expiries = int(SECONDS / mirror_latch.KEPT_SECONDS) + 1
+    assert len(proofs) <= expiries * (PROOF_SLOTS + 1), len(proofs)
     assert relay.delayed > 0
     # The proofs together held at most `PROOF_SLOTS` slots for the whole window.
     proof_seconds = sum(seconds for _, _, seconds in proofs)
@@ -502,7 +499,6 @@ async def _hundred_a_second(client: CHClient, relay: _Relay) -> dict[str, Any]:
         "window_seconds": round(window, 1),
         "most_calls_a_proof": max(members for _, members, _ in proofs),
         "kept": len(kept),
-        "kept_timeouts": kept.count("timeout"),
         "delayed": relay.delayed,
     }
 
@@ -566,7 +562,7 @@ async def _fault(client: CHClient, relay: _Relay, mode: str) -> dict[str, Any]:
     first = began + mirror_latch.KEPT_SECONDS
     inside = [call for call in calls if first <= call.arrived < ended - DEADLINE]
     assert inside and not [call for call in inside if call.answer == "absent"]
-    # No call waits past its deadline, a wait for a stalled kept proof included.
+    # No call waits past its deadline.
     slowest = max(call.took for call in calls)
     assert slowest < DEADLINE + 1, slowest
     # The refusals end with the arrivals of one deadline after the fault; a second is

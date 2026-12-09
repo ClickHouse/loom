@@ -449,20 +449,20 @@ first exchange, up to `--max-agents` ([bots and CI](../../operations/sso.md#bots
 ### Session protection
 
 A request to an op that reads session content, sent without the session-protection
-declaration, is answered by the `enabled` proof its process began last when the latest
-request that proof was started for arrived less than 5 seconds earlier. Otherwise it waits
-for a proof of its own, which requests that wait at the same time share ([the session
-rule](../../architecture/document-sources.md#the-session-rule)). With
+declaration, takes the answer its process's last decided `enabled` proof kept when the
+latest request that proof was started for arrived less than 5 seconds earlier. Otherwise
+it waits for a proof of its own, which requests that wait at the same time share ([the
+session rule](../../architecture/document-sources.md#the-session-rule)). With
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, a declared request waits for no proof and
-records nothing. A process with it on runs `ensure` at startup and on its heartbeat. For the
-requests to such an op, declared or not, the `ensure` its process began last answers on the
-same 5-second terms; otherwise the request runs `ensure`.
+records nothing. A process with it on runs `ensure` at startup and on its heartbeat. For
+the requests to such an op, declared or not, the answer its last decided `ensure` kept
+serves on the same 5-second terms; otherwise the request runs `ensure`.
 
-| Metric                                  | Type      | Meaning                                                                                                                                   |
-| --------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.knowledge.session_proof.duration` | histogram | seconds one proof spent in each stage it reached, by `stage`, `outcome` and `proof`; one sample per stage                                 |
-| `loom.knowledge.session_proof.members`  | histogram | requests the proof was started for that still waited when it decided, by `outcome` and `proof`; one sample per proof                      |
-| `loom.knowledge.session_proof.kept`     | counter   | requests answered by the kept proof (`outcome` is its answer), or `timeout` for one that stopped waiting for it, by `outcome` and `proof` |
+| Metric                                  | Type      | Meaning                                                                                                              |
+| --------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------- |
+| `loom.knowledge.session_proof.duration` | histogram | seconds one proof spent in each stage it reached, by `stage`, `outcome` and `proof`; one sample per stage            |
+| `loom.knowledge.session_proof.members`  | histogram | requests the proof was started for that still waited when it decided, by `outcome` and `proof`; one sample per proof |
+| `loom.knowledge.session_proof.kept`     | counter   | requests that took the kept answer, by `outcome` (that answer) and `proof`                                           |
 
 - `stage`: `gate_wait` (the wait for one of the process's four proof slots, which only
   proofs hold), `channel_open` (taking the coordination session's connection: an idle
@@ -471,11 +471,11 @@ same 5-second terms; otherwise the request runs `ensure`.
   to a refused proof's cleanup of its own key).
 - `outcome`: `absent` (its requests are admitted), `set` (the latch is set: a 409 for a
   request, the confirmed write for `ensure`), `unreadable` (the proof passed its
-  deadline or met a store too busy to run a statement), `unavailable` (every other
-  refusal), and `lost` and `timeout` (`kept` only, below). A request answered
-  `unreadable` or `unavailable` waits for one more proof while it has time left, and
-  answers 503 or 409 by the last proof it waited for. A cancelled proof reached no
-  decision and records nothing.
+  deadline or met a store too busy to run a statement) and `unavailable` (every other
+  refusal). A request answered `unreadable` or `unavailable` waits for one more proof
+  while it has time left, and answers 503 or 409 by the last proof it waited for. A
+  cancelled proof reached no decision and records nothing. `kept` counts only `absent`
+  and `set`: a refusal is never kept.
 - `proof`: `enabled` (the check requests wait for) or `ensure` (a process writing the
   latch and confirming it, which enters two sessions and adds them up).
 
@@ -483,14 +483,8 @@ same 5-second terms; otherwise the request runs `ensure`.
 decided. A request that stopped waiting first, at its own 5-second deadline or because
 its client disconnected, is not counted, so a proof that outlived every request records
 a 0. The proofs a process runs are the count of this histogram. A request that takes the
-answer of a proof it did not join is in no sample, so a drop in `members` is not a drop in
-traffic. Those requests are counted by `loom.knowledge.session_proof.kept`, whose
-`outcome` is the kept proof's (`lost` for a proof task that ended without a decision), or
-`timeout` for a request that waited 1 second for a kept proof still running and then took
-a newer proof's answer or started a proof of its own. A rise in `timeout` is a stalled
-kept proof adding about 1 second to the requests of its window. A request refused after
-waiting on a kept proof logs the time it spent there as the `.kept` stage of
-`completed_ms`, apart from the `.wait` for its own proof.
+kept answer is in no sample, so a drop in `members` is not a drop in traffic. Those
+requests are counted by `loom.knowledge.session_proof.kept`.
 
 The 5-second deadline bounds a proof's `channel_open` and `statements`, the cleanup
 aside. The wait for a proof's first slot is outside it: a group of requests waits for a

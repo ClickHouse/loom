@@ -1525,7 +1525,8 @@ the flag, or whose session's state records it.
 The refusal: from the first time `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until
 it is off again and the mirror-erase command has run, every session-content op refuses a
 client that does not declare the flag, in every org, whatever mix of clients and tokens
-a session runs; the declaration is the client's promise, carried by the transport and
+a session runs (a process with the switch off sees the row written or deleted within 5
+seconds, below); the declaration is the client's promise, carried by the transport and
 never by an op argument a model fills in. The exact transport declaration is one
 `X-Loom-Session-Protection: v1` header; missing, repeated or unknown values declare
 nothing. An assistant answer token carries its caller's declaration in the Boolean
@@ -1589,27 +1590,23 @@ proof that reached no decision, or distrusted what it read, a request with time 
 waits for one more proof, which also starts after it arrived, and takes that proof's
 answer.
 
-For each kind of proof, `enabled` or `ensure`, a process keeps the one it began last, the
-heartbeat's `ensure` included. The kept proof also answers every request of its kind that
-arrives within 5 seconds of the latest request it was started for. A request that arrives
-after the kept proof decided takes that answer, absent or set, at once. One that arrives
-while it runs waits up to 1 second for it. Then it takes the answer of a proof that has
-become the kept one meanwhile, which began after it arrived, or else joins a proof of its
-own: a stalled or slow proof costs it 1 second and at most one proof, which the requests
-that stopped waiting for it share. An `ensure` proof answers only `set`, so `ensure` never
-takes an absence. A refused proof is not kept: a request that takes its refusal counts it
-as its first proof and waits for one more of its own, and a later request waits for a
-proof of its own as above.
+For each kind of proof, `enabled` or `ensure`, a process keeps the last answer a proof
+decided, absent or set, the heartbeat's `ensure` included, with the arrival of the
+latest request that proof was started for. A proof whose latest request arrived no
+later, one that began earlier and decided later, does not replace it. A request that
+arrives within 5 seconds of that arrival takes the kept answer at once; any other
+request waits for a proof as above, so a stalled proof delays only the requests it was
+started for. An `ensure` proof answers only `set`, so `ensure` never takes an absence. A
+refused proof is not kept.
 
-With this window, the requests of a process start at most one proof in 5 seconds
-whatever their rate, and more only after a refused proof or one that runs past 1 second.
-`loom.knowledge.session_proof.kept` counts the requests that took the kept proof's
-answer and the ones that stopped waiting for it
+With this window, the requests of a process start proofs only while no kept answer
+covers them: after each expiry, at most one in each of the four slots and one waiting
+for a slot, whatever their rate, and more only after a refused proof.
+`loom.knowledge.session_proof.kept` counts the requests that took the kept answer
 ([telemetry](../features/observability/telemetry.md#session-protection)). A process with
-the switch on writes the latch for its requests at most once in 5 seconds, a refused
-write or one that runs past 1 second aside, and on every heartbeat whatever it read. A
-proof that reads the latch absent sends five statements with two KeeperMap writes; the
-window bounds them per process.
+the switch on writes the latch for its requests on the same terms, and on every
+heartbeat whatever it read. A proof that reads the latch absent sends five statements
+with two KeeperMap writes; the window bounds them per process.
 
 A latch another process sets is read by every request that arrives 5 seconds or more
 after the write was acknowledged, and a latch the mirror-erase command deletes refuses
