@@ -422,9 +422,9 @@ its first row in the namespace. Two gaps name what that history cannot answer fo
   time asked and have no row in the history, because they were promoted before it began
   and not since.
 - `pending` with a count: the copies whose current row has not reached the history. A
-  key that was demoted at the time asked is counted too while its current row is above
-  the history's newest row of it: the rows missing may hold a promote at or before that
-  time.
+  key that was demoted at the time asked is counted too while its current row is live
+  and above the history's newest row of it: the rows missing may hold a promote at or
+  before that time.
 
 A copy counted in a gap is not served: its text at the time asked cannot be proved. A
 copy promoted before the history began and promoted again after the time asked is
@@ -435,7 +435,8 @@ with no text (`withheld: "refused"`), and so is a copy whose record of the rows 
 promoted from names no user Loom can check a refusal for. A copy a redaction scrubbed is
 no hit and takes none of the `top_k` places: the next ranked copy is served.
 `candidates_total` counts the ranked copies, less each one read that the history no
-longer serves. While an erasure that may reach the namespace is unfinished no shared
+longer serves. The private rows and the shared copies are judged apart, so a copy that
+is not served takes no place from a private hit. While an erasure that may reach the namespace is unfinished no shared
 copy is served, whoever it was promoted from, and the answer is that of a namespace
 that shares nothing: no gap of the shared copies and none in `candidates_total`. A
 request that filters by tag, run, user or session returns no shared

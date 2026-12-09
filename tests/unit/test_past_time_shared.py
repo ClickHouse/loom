@@ -87,14 +87,18 @@ def test_a_promote_the_history_did_not_receive_after_a_demote_is_counted() -> No
     key's current row is above it: the rows the history lacks may hold a promote at or
     below the bound, so the key is counted as `pending`, whether its current row is
     below the bound or above it. A key whose history holds a row above the bound holds
-    every row at or below it: it was not shared then and is not counted. Fails when a
-    key that is not shared at the bound by the rows held is never compared with its
-    current row: the search then reads as complete without the copy promoted again."""
+    every row at or below it: it was not shared then and is not counted. Nor is a key
+    whose current row is retired: an erasure stamps the current row in place and deletes
+    its row from the history, and that state must not read as a promote still arriving.
+    Fails when a key that is not shared at the bound by the rows held is never compared
+    with its current row: the search then reads as complete without the copy promoted
+    again."""
     arriving = [Gap(kind="shared", reason="pending", count=1)]
     demoted = [_key("k", 400, 400, retired_at_k=True, retired_now=True)]
     for bound in (1000, K):
         again = judge_shared(demoted, {"k": (900, False)}, bound)
         assert again.copies == {} and again.gaps() == arriving, bound
+        assert judge_shared(demoted, {"k": (900, True)}, bound) == SharedSet(oldest=100)
     promoted_since = [_key("k", 400, 700, retired_at_k=True, next_after=700)]
     assert judge_shared(promoted_since, {"k": (900, False)}, K) == SharedSet(oldest=100)
     first_after = [_key("k", 0, 700, next_after=700, first=700), _key("old", 300, 300)]

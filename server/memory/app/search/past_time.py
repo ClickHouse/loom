@@ -80,7 +80,7 @@ log = logging.getLogger(__name__)
 # The constant of reciprocal-rank fusion, as the `rrf` mode of a search with no time
 # field has it.
 _RRF_K = 60.0
-# The most candidates one search judges: what one read of keys walks at once.
+# The most candidates of a kind one search judges: what one read of keys walks at once.
 # not a setting: bounds the versions one search holds in this process
 _JUDGED_MAX = 4096
 # The kinds memory.search and memory.ask return with no time field and not with one:
@@ -490,10 +490,11 @@ class _Ranked:
     """The candidates of a search at another time, fused."""
 
     fused: list[_Fused]
-    # The first of `fused` the guards judge.
+    # The candidates the guards judge: the first of each kind, the private rows and the
+    # shared copies, up to the judged reach.
     judged: list[_Fused]
-    # Per kind, the private rows and the shared copies: a leg over the kind returned as
-    # many candidates as it may, or candidates of the kind stayed unjudged.
+    # Per kind: a leg over the kind returned as many candidates as it may, or
+    # candidates of the kind stayed unjudged.
     full_private: bool
     full_shared: bool
 
@@ -503,7 +504,7 @@ class _Ranked:
 
     def unjudged(self, *, shared: bool) -> int:
         """The private candidates, or the shared copies, past the judged reach."""
-        return sum(_is_shared(c.key) == shared for c in self.fused[len(self.judged) :])
+        return sum(_is_shared(c.key) == shared and c.key not in self._by_key for c in self.fused)
 
     @functools.cached_property
     def _by_key(self) -> dict[KeyId, _Fused]:
@@ -536,14 +537,17 @@ async def _ranked(
     by_words = sorted([*private[1], *found[3]], key=lambda c: -c.measure)
     fused = fuse(by_vector, by_words, _rrf_lexical_weight(_words_query(input, model)))
     # About the record alone the as-of set has applied the rule, so the guards turn few
-    # candidates down; about a world time the rule judges every candidate.
+    # candidates down; about a world time the rule judges every candidate. Each kind is
+    # judged to its own reach: a shared copy takes no judged place from a private row,
+    # so a copy the fence hides or the history no longer serves moves no private hit.
     reach = _JUDGED_MAX if instants.world is not None else max(2 * input.top_k, input.top_k + 20)
-    ranked = _Ranked(fused, fused[:reach], False, False)
-    return replace(
-        ranked,
-        full_private=any(len(leg) >= limit for leg in found[:2])
-        or ranked.unjudged(shared=False) > 0,
-        full_shared=any(len(leg) >= limit for leg in found[2:]) or ranked.unjudged(shared=True) > 0,
+    rows = [c for c in fused if not _is_shared(c.key)]
+    copies = [c for c in fused if _is_shared(c.key)]
+    return _Ranked(
+        fused,
+        [*rows[:reach], *copies[:reach]],
+        full_private=any(len(leg) >= limit for leg in found[:2]) or len(rows) > reach,
+        full_shared=any(len(leg) >= limit for leg in found[2:]) or len(copies) > reach,
     )
 
 

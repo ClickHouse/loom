@@ -493,9 +493,11 @@ def _copies_held(
     gone: Sequence[str] = (),
     erasure: bool = False,
     embedder: _Embedder | None = None,
+    best: float = 1.0,
 ) -> list[list[tuple[str, int]]]:
     """A namespace that holds one private key and shares `count` copies, `s00` upward.
-    The words leg returns the copies in that order, below the private key. The history
+    The words leg returns the copies in that order from the score `best` down: below
+    the private key, whose score is 2, unless `best` is above it. The history
     serves no row of the copies in `gone`: it no longer holds them, or a redaction
     scrubbed them. With `erasure` an unfinished erasure may reach the namespace. The
     pairs each read of the copies' text asks for are appended to the list returned."""
@@ -517,7 +519,7 @@ def _copies_held(
         if measure != "score":
             return []
         ranked = [
-            Candidate((*store.SHARED_IDENTITY, name), "", 1.0 - rank / 1000)
+            Candidate((*store.SHARED_IDENTITY, name), "", best - rank / 1000)
             for rank, name in enumerate(copies)
         ]
         return ranked[: int(params["leg_limit"])]
@@ -636,6 +638,37 @@ async def test_a_fenced_namespace_answers_as_one_that_shares_nothing(
     ]
 
 
+@pytest.mark.parametrize(
+    ("held", "hits", "gaps", "pool"),
+    [
+        ({}, [f"s{n:02d}" for n in range(10)], [], 41),
+        ({"erasure": True}, ["k"], [], 1),
+        ({"gone": [f"s{n:02d}" for n in range(40)]}, ["k"], [("shared", "cut")], 11),
+    ],
+    ids=["served", "fenced", "gone"],
+)
+async def test_a_shared_copy_takes_no_judged_place_from_a_private_row(
+    monkeypatch: pytest.MonkeyPatch,
+    held: dict[str, Any],
+    hits: list[str],
+    gaps: list[tuple[str, str]],
+    pool: int,
+) -> None:
+    """Forty copies outrank the one private key in a search by words for ten. Each kind
+    is judged to its own reach, so the private key is judged behind them: the copies
+    are the hits when the history serves them, and the private key is the hit when an
+    erasure fences the copies or the history no longer serves them. Fenced, the answer
+    is that of a namespace that shares nothing. Fails when one reach bounds both kinds:
+    the copies fill it, the private key is never judged, and the answer is empty with
+    `cut` listed on the memory."""
+    _copies_held(monkeypatch, 40, best=3.0, **held)
+    with degradations.unit():
+        out = await past_time.search_at(_asked(top_k=10, search_mode="lexical"), INSTANTS)
+    assert [h.memory_key for h in out.results] == hits
+    assert _gaps(out) == gaps
+    assert out.candidates_total == pool
+
+
 async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -666,9 +699,11 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
         return ranked.full_private, ranked.full_shared
 
     assert await full(rows[:3], copies[:3]) == (False, False)
-    # 25 candidates are judged: those that rank last stay unjudged.
-    assert await full(rows[:20], copies[:20]) == (False, True)
+    # 25 candidates of each kind are judged, whichever kind ranks first.
+    assert await full(rows[:20], copies[:20]) == (False, False)
     assert await full(below[:40], copies[:3]) == (True, False)
+    assert await full(rows[:40], copies[:3]) == (True, False)
+    assert await full(rows[:3], copies[:40]) == (False, True)
     # A leg that is full, with every candidate of the other kind judged.
     assert await full(below, copies[:3]) == (True, False)
     assert await full(rows[:3], copies) == (False, True)

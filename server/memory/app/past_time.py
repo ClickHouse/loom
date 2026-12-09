@@ -1730,9 +1730,11 @@ def judge_shared(
     current row above the history's newest is counted as `pending`.
 
     A key the history's rows do not share at the bound is counted as `pending` too when
-    its current row is above the history's newest and that newest is at or below the
-    bound: the rows the history lacks may hold a promote at or below the bound. A
-    history that holds a row of the key above the bound holds every row below it.
+    its current row is live and above the history's newest, and that newest is at or
+    below the bound: the rows the history lacks may hold a promote at or below the
+    bound. A history that holds a row of the key above the bound holds every row below
+    it. A retired current row is not counted: an erasure stamps the current row in
+    place and deletes its row from the history, which leaves this state for good.
 
     A time before the history's first row in the namespace serves nothing, and so does
     an empty history beside a live copy. After it, a live copy at or below the bound
@@ -1755,7 +1757,7 @@ def judge_shared(
             continue
         version, retired = head
         if not k.at_k or k.retired_at_k:
-            pending += version > k.newest and k.newest == k.at_k
+            pending += not retired and version > k.newest and k.newest == k.at_k
         elif version > k.newest:
             pending += 1
         elif version == k.newest and retired == k.retired_now:
