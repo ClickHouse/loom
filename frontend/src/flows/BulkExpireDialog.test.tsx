@@ -11,9 +11,13 @@ import { BulkExpireDialog } from "./BulkExpireDialog";
 const WAIT = { timeout: 5000 };
 const LEFT_OUT = "Pinned and verified memories are left out and not counted.";
 
+// 2^53 + 1: a version a JSON number rounds, so it travels as text.
+const VERSION = "9007199254740993";
+
 const row = (memory_key: string, status: MemoryApplyRow["status"] = "would_apply", over = {}): MemoryApplyRow => ({
   memory_key,
   status,
+  version_text: VERSION,
   detail: "",
   pinned: false,
   verified: false,
@@ -53,7 +57,8 @@ interface Sent {
   org: string;
   namespace: string;
   agent: string;
-  target: { filter: Record<string, unknown> };
+  /** A preview names a filter and a write names rows. */
+  target: { filter: Record<string, unknown>; rows?: unknown };
   dry_run: boolean;
   [field: string]: unknown;
 }
@@ -278,18 +283,24 @@ describe("BulkExpireDialog", () => {
     expect(writeButton()).not.toBeInTheDocument();
   });
 
-  // Fails when the write sends another request than the one previewed, shows the preview's
-  // rows as the result, or leaves the list unread.
-  it("Expire sends the previewed request with dry_run false and shows each row's result", async () => {
+  // Fails when the write selects by the filter again, names a row the preview refused or
+  // left unchanged, sends a version as a number or a row cap, changes the action, the expiry
+  // or the reason, shows the preview's rows as the result, or leaves the list unread.
+  it("Expire sends the previewed rows with their versions as text and shows each row's result", async () => {
     answers = [
-      ok(PREVIEW),
+      ok(
+        answerOf([
+          row("notes/a"),
+          row("notes/b", "would_apply", { has_files: true, version_text: "9007199254740995" }),
+          row("notes/c", "refused", { detail: "locked read_only: audit hold" }),
+          row("notes/d", "noop"),
+        ]),
+      ),
       ok(
         answerOf(
           [
-            row("notes/a", "applied"),
+            row("notes/a", "applied", { version_text: "9007199254740997" }),
             row("notes/b", "failed", { has_files: true, detail: "OVERLOADED: try again" }),
-            row("notes/c", "refused", { detail: "locked read_only: audit hold" }),
-            row("notes/d", "noop"),
           ],
           { dry_run: false },
         ),
@@ -299,14 +310,28 @@ describe("BulkExpireDialog", () => {
     fill();
     await preview();
     await userEvent.click(writeButton() as HTMLElement);
-    expect(await screen.findByText("1 set to expire, 1 refused, 1 unchanged, 1 failed", {}, WAIT)).toBeInTheDocument();
+    expect(await screen.findByText("1 set to expire, 0 refused, 0 unchanged, 1 failed", {}, WAIT)).toBeInTheDocument();
     expect(sent()).toHaveLength(2);
-    expect(sent()[1]).toEqual({ ...sent()[0], dry_run: false });
+    const { target: _filter, limit: _cap, dry_run: _dry, ...stated } = sent()[0];
+    expect(sent()[1]).toEqual({
+      ...stated,
+      target: {
+        rows: [
+          { memory_key: "notes/a", version: VERSION },
+          { memory_key: "notes/b", version: "9007199254740995" },
+        ],
+      },
+      dry_run: false,
+    });
+    // The versions leave as text: the body's own characters, not a parsed number.
+    const written = fetchMock.mock.calls[1][1].body;
+    expect(written).toContain(`"version":"${VERSION}"`);
     const table = screen.getByRole("table");
     expect(cellsOf(table, "notes/a")).toEqual(["notes/a", "", "Set to expire"]);
     expect(cellsOf(table, "notes/b")).toEqual(["notes/b", "File rules", "Failed: OVERLOADED: try again"]);
-    expect(cellsOf(table, "notes/c").at(-1)).toBe("Refused: locked read_only: audit hold");
-    expect(cellsOf(table, "notes/d").at(-1)).toBe("Unchanged");
+    // The answer lists the rows that were sent, and only them.
+    expect(within(table).queryByText("notes/c")).not.toBeInTheDocument();
+    expect(within(table).queryByText("notes/d")).not.toBeInTheDocument();
     expect(onExpired).toHaveBeenCalledTimes(1);
     // Done is the only action left, and the form is gone.
     const dialog = screen.getByRole("dialog");
@@ -321,21 +346,55 @@ describe("BulkExpireDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  // Fails when the result is read as the preview's rows: the server selects again.
-  it("a row that no longer matched is listed as such", async () => {
+  // Fails when a row the server refused reads as expired, loses the server's reason or its
+  // mark, or is told apart from any other refusal by words the dialog made up.
+  it("a row changed since the preview is listed as refused", async () => {
+    const changed = "PRECONDITION_FAILED: the row changed since the preview";
+    const gone = "NOT_FOUND: no live memory of this key under this identity";
     answers = [
-      ok(PREVIEW),
-      ok(answerOf([row("notes/a", "applied"), row("notes/z", "applied", { pinned: true })], { dry_run: false })),
+      ok(answerOf([row("notes/a"), row("notes/b"), row("notes/e")])),
+      ok(
+        answerOf(
+          [
+            row("notes/a", "applied"),
+            row("notes/b", "refused", { pinned: true, detail: changed }),
+            row("notes/e", "refused", { version_text: "", detail: gone }),
+          ],
+          { dry_run: false, matched: 2 },
+        ),
+      ),
     ];
     open();
     fill();
     await preview();
     await userEvent.click(writeButton() as HTMLElement);
-    const table = await screen.findByRole("table", {}, WAIT);
-    await waitFor(() => expect(cellsOf(table, "notes/a").at(-1)).toBe("Set to expire"), WAIT);
-    expect(cellsOf(table, "notes/z")).toEqual(["notes/z", "Pinned", "Set to expireNot in the preview"]);
-    expect(cellsOf(table, "notes/b")).toEqual(["notes/b", "File rules", "No longer matched"]);
-    expect(cellsOf(table, "notes/c").at(-1)).toBe("No longer matched");
+    expect(await screen.findByText("1 set to expire, 2 refused, 0 unchanged, 0 failed", {}, WAIT)).toBeInTheDocument();
+    const table = screen.getByRole("table");
+    expect(cellsOf(table, "notes/a").at(-1)).toBe("Set to expire");
+    expect(cellsOf(table, "notes/b")).toEqual(["notes/b", "Pinned", `Refused: ${changed}`]);
+    expect(cellsOf(table, "notes/e").at(-1)).toBe(`Refused: ${gone}`);
+    expect(screen.queryByText("No longer matched")).not.toBeInTheDocument();
+    expect(screen.queryByText("Not in the preview")).not.toBeInTheDocument();
+  });
+
+  // Fails when the write is offered for a preview of a server one release behind, whose
+  // rows carry no version to name them by, or when a click on it sends a request.
+  it("a preview without versions cannot be applied", async () => {
+    const rows: MemoryApplyRow[] = [
+      { memory_key: "notes/a", status: "would_apply", detail: "" },
+      { memory_key: "notes/b", status: "would_apply", detail: "", version_text: "" },
+    ];
+    answers = [ok(answerOf(rows))];
+    open();
+    fill();
+    const table = await preview();
+    expect(cellsOf(table, "notes/a").at(-1)).toBe("Will expire");
+    const write = writeButton() as HTMLElement;
+    expect(write).toHaveAttribute("aria-disabled", "true");
+    expect(write).toHaveAccessibleDescription("This server cannot apply a reviewed preview yet.");
+    await userEvent.click(write);
+    expect(sent()).toHaveLength(1);
+    expect(onExpired).not.toHaveBeenCalled();
   });
 
   // Fails when a server one release behind reads as a namespace with no protected rows.
@@ -403,11 +462,11 @@ describe("BulkExpireDialog", () => {
     answers = [
       ok(PREVIEW),
       refuse(503, { code: "BACKEND_UNAVAILABLE", message: "the store did not answer" }),
-      // A server that answers the write and does not know the predicate a ticked box sends.
+      // A server one release behind answers the write: it does not know `target.rows`.
       refuse(422, {
         code: "VALIDATION_FAILED",
         message: "Input validation failed",
-        errors: [{ loc: ["target", "filter", "pinned"], msg: "Extra inputs are not permitted" }],
+        errors: [{ loc: ["target", "rows"], msg: "Extra inputs are not permitted" }],
       }),
     ];
     open();
@@ -423,7 +482,7 @@ describe("BulkExpireDialog", () => {
 
     await userEvent.click(writeButton() as HTMLElement);
     await waitFor(
-      () => expect(screen.getByRole("alert")).toHaveTextContent("target.filter.pinned: Extra inputs are not permitted"),
+      () => expect(screen.getByRole("alert")).toHaveTextContent("target.rows: Extra inputs are not permitted"),
       WAIT,
     );
     expect(sent().map((body) => body.dry_run)).toEqual([true, false, false]);

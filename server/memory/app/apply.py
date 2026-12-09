@@ -10,17 +10,20 @@ tagged q3-migration" or "lock every runbook I wrote last week".
 
 `memory.apply` is that one grammar over loom's existing write paths:
 
-    target   keys | filter | search   (exactly one; `all` is memory.clear)
-    limit    required for filter and search; keys are their own limit
+    target   keys | filter | search | rows   (exactly one; `all` is memory.clear)
+    limit    required for filter and search; keys and rows are their own limit
     action   delete | expire | lock | label | demote
-    dry_run  True by default — the enforcing call says dry_run=false
+    dry_run  True by default — the enforcing call says dry_run=false and names
+             `rows`, the rows a preview answered, each with its version
     reason   required; carried where a column exists (lock_reason,
              expire_reason) and into the trace for every row
 
 Resolution is one primary-key-pinned read (org, namespace, agent[, user,
 session]) with the filters and `LIMIT n + 1` so truncation is reported,
 or one search call, over-fetched per key, read up to one past `limit` of
-the caller's rows. Execution goes through the same
+the caller's rows, or for `rows` one bulk read of the named keys under the
+call's exact identity, or one per part when the keys exceed one statement
+parameter. Execution goes through the same
 handlers a single-row call uses — the versioned delete, touch, lock — so every
 guard (locks, policy, blacklist) fires per row; a 423 becomes a `refused` row,
 never a failed batch. Label and demote are the two writes loom had no
@@ -30,7 +33,10 @@ loom.memory.
 
 Each write lands only over the head `resolve` returned (`resolved_head`): a row
 written since is `refused`, not written over and not `failed`, which a client
-retries.
+retries. A row named in `rows` is acted on only while that head carries the
+version the caller names (`apply_named`), so the write changes the rows a
+preview showed, at the versions it showed, and nothing is kept between the
+two calls.
 """
 
 from __future__ import annotations
@@ -41,6 +47,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now, to_naive_utc_second
 from server.core.datetimes import to_naive_utc as _naive
 from server.core.errors import LoomServerError, caller_text
@@ -54,6 +61,7 @@ from server.memory.api.models_apply import (
     ApplyLabel,
     ApplyLock,
     ApplyRow,
+    ApplyRowRef,
     ApplyTarget,
 )
 from server.memory.api.models_crud import MemoryDeleteVersionInput, MemoryTouchInput
@@ -61,7 +69,11 @@ from server.memory.api.models_lock import MemoryLockInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust
-from server.memory.domain.resolved_head import ROW_CHANGED_DETAIL
+from server.memory.domain.resolved_head import (
+    NO_LIVE_HEAD_DETAIL,
+    ROW_CHANGED_DETAIL,
+    ROW_CHANGED_SINCE_PREVIEW_DETAIL,
+)
 from server.memory.domain.search_types import hit_row_key, names_row
 from server.memory.store.pg_memory import AdmissionContendedError
 
@@ -157,7 +169,9 @@ def _matches(f: ApplyFilter, row: Any) -> bool:
 
 async def resolve(input: Any) -> tuple[list[Any], bool]:
     """Return (rows, truncated). One PK-pinned read for keys/filter; one
-    search call for search. Rows are hydrated MemoryRow objects."""
+    search call for search; for rows one bulk read under the call's exact identity,
+    or one per part when the keys exceed one statement parameter.
+    Rows are hydrated MemoryRow objects."""
     import server.memory.store as memory_repo
 
     identity = memory_repo.Identity(
@@ -176,6 +190,17 @@ async def resolve(input: Any) -> tuple[list[Any], bool]:
             )
             if row is not None:
                 rows.append(row)
+        return rows, False
+    if target.rows:
+        # Only by key under the call's identity, never by `memory_id`: a row no preview
+        # of this identity could show cannot be named.
+        rows = []
+        # One read when the keys fit one statement parameter, as 1,000 keys of 60 bytes
+        # do; ClickHouse refuses a longer parameter, so longer keys are read in parts.
+        for part in chunks([ref.memory_key for ref in target.rows]):
+            rows += await memory_repo.get_many_by_keys(
+                identity, part, strong=True, scope=WHOLE_NAMESPACE
+            )
         return rows, False
     limit = int(input.limit)
     if target.filter:
@@ -363,21 +388,48 @@ async def _mirror(row: Any, **overrides: Any) -> None:
         log.warning("memory.apply: embeddings mirror failed for %s: %s", row.memory_key, e)
 
 
+def _selected(row: Any) -> dict[str, Any]:
+    """What every answer row says of the head the call read, before any write: its
+    identity, its version and its marks."""
+    return {
+        "memory_key": row.memory_key,
+        "memory_id": str(row.memory_id),
+        "agent": row.agent,
+        "user_id": row.user_id,
+        "session_id": row.session_id,
+        "version": row.version,
+        **_marks(row),
+    }
+
+
+async def apply_named(head: Any | None, ref: ApplyRowRef, input: Any) -> ApplyRow:
+    """Apply `input.action` to one row of `target.rows`: only while `head`, the key's
+    live head under the call's identity, carries the version the caller named. A key
+    with no such head answers the same whether it was never written, is erased or is
+    held by another identity."""
+    if head is None:
+        return ApplyRow(
+            memory_key=ref.memory_key,
+            agent=input.agent,
+            user_id=input.user_id,
+            session_id=input.session_id,
+            status="refused",
+            detail=NO_LIVE_HEAD_DETAIL,
+        )
+    if head.version != ref.version:
+        return ApplyRow(
+            **_selected(head), status="refused", detail=ROW_CHANGED_SINCE_PREVIEW_DETAIL
+        )
+    return await apply_one(head, input)
+
+
 async def apply_one(row: Any, input: Any) -> ApplyRow:
     """Apply `input.action` to one resolved row through the single-row
     handlers, each held to `row.version`, translating a refusal into a row status."""
     from server.memory.app.handlers import handle_memory_delete_version, handle_memory_touch
     from server.memory.app.lock import handle_memory_lock
 
-    base = {
-        "memory_key": row.memory_key,
-        "memory_id": str(row.memory_id),
-        "agent": row.agent,
-        "user_id": row.user_id,
-        "session_id": row.session_id,
-        # the row as the call selected it, before any write
-        **_marks(row),
-    }
+    base = _selected(row)
     ident = {
         "org": row.org,
         "namespace": row.namespace,
@@ -401,7 +453,7 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
                 MemoryDeleteVersionInput(**ident, memory_key=row.memory_key, version=row.version)
             )
             if out.tombstoned:
-                return ApplyRow(**base, status="applied", version=out.version)
+                return ApplyRow(**{**base, "version": out.version}, status="applied")
             if out.reason == "version_changed":
                 return ApplyRow(**base, status="refused", detail=ROW_CHANGED_DETAIL)
             # `found: false`: the key holds no live row, which is what a delete asks for.
@@ -418,7 +470,7 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
                 ),
                 expected_version=row.version,
             )
-            return ApplyRow(**base, status="applied", version=out_t.version)
+            return ApplyRow(**{**base, "version": out_t.version}, status="applied")
         if input.action == "lock":
             spec_l: ApplyLock = input.lock
             out_l = await handle_memory_lock(
@@ -432,12 +484,14 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
                 ),
                 expected_version=row.version,
             )
-            return ApplyRow(**base, status="applied", version=out_l.version)
+            return ApplyRow(**{**base, "version": out_l.version}, status="applied")
         if input.action == "label":
             v = await _label(row, input.label, reason=input.reason)
-            return ApplyRow(**base, status="applied" if v else "noop", version=v or None)
-        v = await _demote(row, input.demote, reason=input.reason)
-        return ApplyRow(**base, status="applied" if v else "noop", version=v or None)
+        else:
+            v = await _demote(row, input.demote, reason=input.reason)
+        if v:
+            return ApplyRow(**{**base, "version": v}, status="applied")
+        return ApplyRow(**base, status="noop")
     except HTTPException as e:
         detail = e.detail if isinstance(e.detail, dict) else {"message": str(e.detail)}
         code = str(detail.get("code", e.status_code))

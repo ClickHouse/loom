@@ -2,11 +2,19 @@
 // waits, or the one reason neither is offered. The server decides who may publish. The
 // reasons here only spare a call it would refuse, and its refusal is shown when the two
 // disagree.
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
-import { ApiError, decideSkill, getSkill, heldRevisions, type SkillDetail, type WhoAmI } from "../../api";
+import {
+  ApiError,
+  decideSkill,
+  getSkill,
+  heldRevisions,
+  type SkillDetail,
+  type SkillOperation,
+  type WhoAmI,
+} from "../../api";
 import { toast } from "../../components/Toast";
 import { Alert, SectionHeading, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
@@ -60,6 +68,12 @@ function contributorReason(whoami: WhoAmI | null, detail: SkillDetail): string |
     return "Written by a token you created, or on top of a draft you saved. Another administrator publishes it.";
   return null;
 }
+
+/** The operations and tools of a report that the server does not serve, in the order answered. */
+const unserved = (operations: SkillOperation[] | undefined) => (operations ?? []).filter((o) => !o.known);
+
+/** "1 operation" or "N operations": how many names the server does not serve. */
+const counted = (n: number) => `${n} ${n === 1 ? "operation" : "operations"}`;
 
 /** The published revision's declared source, read for the notice: its line ("" for none),
  *  or that it could not be read. */
@@ -145,12 +159,15 @@ export function ReviewBar({
     setBusy(true);
     try {
       // The hash of the answer drawn: never one read at the press, or taken from a refusal.
-      await decideSkill({ org, namespace }, name, {
+      const answer = await decideSkill({ org, namespace }, name, {
         decision: "publish",
         revision,
         approvedSha256: detail.content_sha256 ?? "",
       });
-      toast(`Published revision ${revision} of ${name}`, "ok");
+      // The publish answer's own report: the build that published judged the names.
+      const missing = unserved(answer.operations).length;
+      const names = missing ? `. It names ${counted(missing)} this server does not serve.` : "";
+      toast(`Published revision ${revision} of ${name}${names}`, "ok");
       onDecided();
     } catch (e) {
       onRefused(e);
@@ -182,6 +199,8 @@ export function ReviewBar({
   const neverPublished = !(detail.history ?? []).some((h) => h.act === "publish" && h.revision === latest);
   const published = servedNow && "source" in servedNow ? servedNow.source : "";
   const drafted = sourceLine(detail.origin?.source);
+  // Of the revision drawn: the report the page read with it.
+  const unknown = unserved(detail.operations);
   return (
     <section aria-labelledby={DECISION_HEADING_ID} className="space-y-3 rounded border border-border p-3">
       <SectionHeading id={DECISION_HEADING_ID} level={2} label="Decision" focusable />
@@ -229,6 +248,26 @@ export function ReviewBar({
                 drafted
                   ? "This draft declares a source and the published revision declares none: publishing it replaces text that was edited in Loom."
                   : `The published revision declares a source (${published}) and this draft declares none: publishing it makes the skill Loom-managed, and the declared repository no longer matches it.`
+              }
+            />
+          )}
+          {unknown.length > 0 && (
+            // Information, and Publish stays live: a skill may name an operation of another
+            // server version, or a tool of its host.
+            <Alert
+              state="info"
+              text={
+                <span>
+                  {`Names ${counted(unknown.length)} this server does not serve: `}
+                  {unknown.map((o, i) => (
+                    <Fragment key={`${o.kind}:${o.name}`}>
+                      {i > 0 && ", "}
+                      <code className="code-inline break-all">{o.name}</code>
+                    </Fragment>
+                  ))}
+                  {`. A session that follows this skill is told to call ${unknown.length === 1 ? "it" : "them"}. `}
+                  The Checks tab lists every operation it names.
+                </span>
               }
             />
           )}

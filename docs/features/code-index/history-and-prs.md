@@ -265,8 +265,12 @@ values are tried in this order:
   `symbol_with_regressions` (a fix PR that names a touched definition, a revert that
   touched it, or an issue traced back to a PR that touched it; without the tracker record,
   a revert that touched its file counts),
-  `randomized_setting` (CI randomizes a touched setting), `rationale_check`.
-- `unsettled`, when what the brief is of was not read in full:
+  `randomized_setting` (CI randomizes a touched setting), `rationale_check`. After the
+  gaps come the causes of what the brief did not read in full, as `unsettled` names them
+  below (`symbols:not_read:46`), and the causes of `tests` (`tests:cooccurrence_only:<n>`
+  too), `history` and `settings`: a gap found in what was read says nothing of the rest.
+- `unsettled`, when what the brief is of was not read in full, the paths causes first,
+  then the symbols causes led by `symbols:not_read:<n>`:
   - `paths:no_paths`, `paths:diff_unread`, `paths:diff_empty` (git read the diff and it
     holds no line of the changed files, so impact is sent none of them), `paths:diff_cut`
     (a source path with hunks past the 200,000 characters of the diff impact reads),
@@ -291,7 +295,8 @@ values are tried in this order:
   - `symbols:index_error:<n>` for changed source files, or files in no language, whose
     file row records an index error (a file over the size cap, a failed chunking or
     parse), whose symbol rows are an older commit's or none;
-  - `symbols:not_read:<n>` for touched definitions past the first 30;
+  - `symbols:not_read:<n>` for touched definitions the section did not read, named in its
+    `not_read` unless impact's list left them out (below);
   - `overlay:<reason>` for an open PR whose overlay was off (`no_repo_entry`,
     `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `no_git_history`, `error`) and
     `overlay:partial` for one that did not read every changed file (its parse time was
@@ -327,15 +332,30 @@ values are tried in this order:
   rests on a coverage run or a test that names or includes its subject.
 - `""`: no brief was found (`source` is `missing`).
 
-The brief caps its fan-out: coverage claims for the first six touched definitions and
-four settings, regression records for the first six touched definitions (a name in two
-files is two; hubs last, as above), facts for the first eight settings, and the first 30
-touched definitions. Each cap that leaves a subject out is a cause of its section, so the
-verdict stays `unsettled`; so is a subject an op refuses to read, such as a compiler-tier
-name past a field's 300 characters, since every build refuses it the same way. The paths
-section stores its first 200 changed paths as rows; its `rows_total`, verdict and causes
-count every changed path. The `rationale` section is never stored, so a read that does
-not serve it (the trivial tier, or `sections` without it) answers `gaps`, `unsettled`
+The brief caps its fan-out: coverage claims for the first six touched definitions and four
+settings, regression records for the first six touched definitions (a name in two files is
+two; hubs last, as above), facts for the first eight settings, and 50 touched definitions in
+the symbols section's rows. The rows are picked from every touched definition
+`code.impact` lists, one definition per changed file before a second from any, each file's
+most-called first. The claims and records take the rows in that order. The settings caps
+take the settings in the diff's order.
+
+The symbols section names each touched definition it did not read in `not_read`, by file
+(`{path, definitions_left_out, definitions: [[qualified_name, start_line], ...]}`), and
+`symbols:not_read:<n>` counts every one, those `code.impact`'s list left out (its
+`touched_source_left_out`) included, which have no names to store. The brief stores the
+list beside its sections and serves it in the symbols section. A request `token_budget`
+drops each file's `definitions` and keeps its count, then trims rows from the end, adding
+each to its file's count, so every changed file stays named until the budget drops the
+counts, last first. The wiring the PR adds that the section folds is counted in `collapsed`,
+by kind: a file whose touched definitions are all such wiring is named in neither the rows
+nor `not_read`. Each cap that leaves a subject out is a cause of its section, so the verdict
+is never settled; so is a subject an op refuses to read, such as a compiler-tier name past a
+field's 300 characters, since every build refuses it the same way.
+
+The paths section stores its first 200 changed paths as rows; its `rows_total`, verdict and
+causes count every changed path. The `rationale` section is never stored, so a read that
+does not serve it (the trivial tier, or `sections` without it) answers `gaps`, `unsettled`
 with `rationale:not_requested`, or `no_source_change`: `covered_no_gaps` needs
 `rationale` in `sections` (or `sections` empty) on the standard or full tier. A brief one
 of whose reads raised is served and not stored, and the next read builds it again (the
@@ -359,22 +379,13 @@ build that replaces an out-of-date brief is tried again unless it found nothing 
 nothing, as described below.
 
 A change to what a brief stores or how its verdict reads it raises the payload version (`v`
-in the payload), unless only some stored briefs need it and a marker rebuilds those on read,
-as below. A stored brief of the current version is served as it was built, unless it is a
-merged PR's brief stored by a build before a rule it needs: with a drifted file by a build
-that does not place drifted lines (its payload has no `drift_placed`), or, by a build that
-does not rank its rows by the blamed lines and hubs (no `history_ranked`), with history
-verdict `regressions` or a `not_read` history cause, as when the section's cap left
-functions unread. Every merged build sets both, and `history_named` too, which a build
-before the ranking reads in place of `history_ranked`, so it serves these briefs as stored.
-Any other merged brief keeps the functions it read, and an open PR's brief is built again
-only at a new head or payload version. A read of that brief, or of a brief of an older
-version, builds it again, a merged PR's from its own merge commit and an open PR's at the
-same head, and stores the new brief in its place (`source` names the build); a read after
-that serves it as stored. The old brief is served instead, its verdict `gaps`, or
-`unsettled` with the cause that left it out of date (`brief:v<n>`, `symbols:drifted:<n>`,
-`history:not_read:<n>`), and `degraded` names `code.review_brief: stale_brief_served` with
-the reason. That happens when:
+in the payload). A stored brief of the current version is served as it was built, and an
+open PR's brief is built again only at a new head or payload version. A read of a brief of
+an older version builds it again, a merged PR's from its own merge commit and an open PR's
+at the same head, and stores the new brief in its place (`source` names the build); a read
+after that serves it as stored. The old brief is served instead, its verdict `gaps` or
+`unsettled`, with `brief:v<n>` among its causes, and `degraded` names
+`code.review_brief: stale_brief_served` with the reason. That happens when:
 
 - the read does not store (`store: false`, a measurement consumer, a posted diff);
 - the host has no mirror of the repository, its mirror does not hold the merge commit

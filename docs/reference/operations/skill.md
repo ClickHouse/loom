@@ -59,6 +59,7 @@ Publish or reject a revision of a namespace's skill, or archive the skill.
 | `state` | `Literal['published', 'unpublished', 'archived']` | The skill's state after the call: `published`, `unpublished` or `archived`. |
 | `revision_state` | `Literal['', 'draft', 'published', 'rejected', 'superseded', 'withdrawn']` | The state of `revision` after the call; empty when `revision` is 0. |
 | `published_revision` | `int` | The served revision's number after the call; 0 when none is served. |
+| `operations` | `list[SkillOperation]` | The operations and MCP tools the published revision's text named when it was saved, judged against the build that answers; empty for `reject` and `archive`. |
 
 ## `skill.delete`
 

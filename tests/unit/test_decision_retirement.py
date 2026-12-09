@@ -307,17 +307,14 @@ async def test_a_memory_apply_delete_retires_the_record(local: KeptCH) -> None:
     from server.memory.app.apply_ops import handle_memory_apply
 
     await _write_decision_rows(local, "claude")
-    await handle_memory_apply(
-        MemoryApplyInput(
-            org="o",
-            namespace="n",
-            agent="claude",
-            target=ApplyTarget(keys=[_KEY]),
-            action="delete",
-            reason="r",
-            dry_run=False,
-        )
+    call = {"org": "o", "namespace": "n", "agent": "claude", "action": "delete", "reason": "r"}
+    preview = await handle_memory_apply(MemoryApplyInput(**call, target=ApplyTarget(keys=[_KEY])))
+    rows = [{"memory_key": r.memory_key, "version": r.version_text} for r in preview.rows]
+    assert [r.status for r in preview.rows] == ["would_apply"]
+    out = await handle_memory_apply(
+        MemoryApplyInput(**call, target=ApplyTarget(rows=rows), dry_run=False)
     )
+    assert [r.status for r in out.rows] == ["applied"]
     assert await _history() == ["tombstoned", "active"]
 
 
