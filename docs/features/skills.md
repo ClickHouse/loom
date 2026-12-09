@@ -371,7 +371,7 @@ loom skill archive team/deploy-notes --apply
 
 Who may publish:
 
-- **An administrator of the namespace, signed in as a person.** A service account's token and a call with no sign-in are refused with HTTP 403. A deployment with sign-in off publishes nothing.
+- **An administrator of the namespace, signed in as a person.** A service account's token and a call with no sign-in are refused with HTTP 403. A deployment with sign-in off publishes nothing, except a single-user server only its own machine reaches ([the one user](../architecture/security.md#the-one-user)): there the one user publishes from the dashboard, the CLI or an SDK, never over MCP.
 - **Not a contributor.** `contributors` on `skill.get` names who saved the unpublished text: each saver, and for a token the person who made it. A caller it names, under any alias the org's directory ties to them, is refused with HTTP 403 and told which entries match. Another administrator publishes.
 - **Of the text they read.** An `approved_sha256` that is not the revision's hash answers HTTP 409: read the revision again.
 

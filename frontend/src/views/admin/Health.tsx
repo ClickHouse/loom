@@ -71,6 +71,10 @@ const WORKER_INFO: Record<string, { label: string; blurb: string }> = {
     label: "Sync requests",
     blurb: "Starts a source's sync when someone asks for it.",
   },
+  copy_rule_runs: {
+    label: "Copy rule schedules",
+    blurb: "Runs each scheduled copy rule when it is due.",
+  },
   [RETIRE_WORKER]: {
     label: "Source copy retirement",
     blurb: "Removes the copies of removed sources and of sources nobody verified.",

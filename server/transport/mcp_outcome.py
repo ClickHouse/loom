@@ -140,7 +140,7 @@ async def _success_response(
     # Budget violation, audit and idempotency rows in one concurrent round,
     # not three awaited writes in a row.
     from server.transport import post_rows
-    from server.transport._common import ANONYMOUS_ACTOR
+    from server.transport._common import op_audit_actor
 
     await post_rows.post_handler_rows(
         op,
@@ -151,7 +151,7 @@ async def _success_response(
         org=rl_org or "-",
         namespace=rl_ns or "-",
         agent=str(getattr(input_obj, "agent", "-") or "-"),
-        actor=(auth.subject if auth is not None else ANONYMOUS_ACTOR),
+        actor=op_audit_actor(auth),
         input_obj=input_obj,
         elapsed_ms=elapsed_ms,
         response_body=result_dict,

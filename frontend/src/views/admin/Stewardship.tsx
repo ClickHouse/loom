@@ -24,6 +24,7 @@ import { RowMenu } from "../../components/ui/RowMenu";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { isSingleUser } from "../../api";
 import { STEWARDSHIP_ITEM_KEYS, useIdentity, useStore } from "../../lib/state";
 import {
   ABSENT,
@@ -135,8 +136,10 @@ export function StewardshipPanel() {
   const assignReason = useOpReason("stewardship.assign", identity.namespace);
   const reviewRole = useOpReason("stewardship.review", identity.namespace);
   // A review is a person's: the server refuses a service account, and with sign-in off a
-  // call carries no principal.
-  const noPerson = useStore((s) => s.whoami?.authenticated === false || s.whoami?.is_service_account === true);
+  // call carries no principal, except the single user's on a server only this machine reaches.
+  const noPerson = useStore(
+    (s) => (s.whoami?.authenticated === false && !isSingleUser()) || s.whoami?.is_service_account === true,
+  );
   const reviewReason = reviewRole ?? (noPerson ? NEEDS_PERSON : null);
   const [mine, setMine] = useState(false);
   const [problemsOnly, setProblemsOnly] = useState(false);

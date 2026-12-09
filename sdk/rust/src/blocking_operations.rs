@@ -136,6 +136,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemoryRestoreOutput>, crate::CallFailure> {
         self.call("memory.restore", &request, options)
     }
+    /// Call `memory.amend`.
+    pub fn memory_amend(
+        &self,
+        request: crate::MemoryAmendInput,
+    ) -> Result<crate::MemoryAmendOutput, crate::Error> {
+        self.memory_amend_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.amend` with per-request options and metadata.
+    pub fn memory_amend_with_options(
+        &self,
+        request: crate::MemoryAmendInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryAmendOutput>, crate::CallFailure> {
+        self.call("memory.amend", &request, options)
+    }
     /// Call `memory.statuses`.
     pub fn memory_statuses(
         &self,

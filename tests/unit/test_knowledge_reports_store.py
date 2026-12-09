@@ -67,3 +67,40 @@ def test_the_copies_at_an_address_are_read_from_every_acknowledged_report() -> N
     [sql] = ch.sql
     assert f"FROM {reports_store.TABLE} FINAL" in sql
     assert sql.endswith("SETTINGS select_sequential_consistency = 1")
+
+
+def _list_statement(**kw: Any) -> str:
+    ch = _CH()
+    asyncio.run(
+        reports_store.list_reports(
+            "o",
+            "ns",
+            states=["open"],
+            kinds=[],
+            target_kind="",
+            target_key="",
+            assignee="",
+            reporter="",
+            limit=50,
+            ch=ch,
+            **kw,
+        )
+    )
+    [sql] = ch.sql
+    return sql
+
+
+def test_oldest_first_orders_by_filing_time() -> None:
+    """Fails when the default order changed, or when the flag orders by the last change:
+    a report taken long ago would fall behind one filed today."""
+    newest_change = _list_statement()
+    assert " ORDER BY updated_at DESC, report_id LIMIT {limit:UInt32}" in newest_change
+    oldest = _list_statement(oldest_first=True)
+    assert " ORDER BY created_at ASC, report_id LIMIT {limit:UInt32}" in oldest
+    assert "updated_at" not in oldest.split(" ORDER BY ", 1)[1]
+    # Nothing else of the statement differs.
+    assert oldest.replace("created_at ASC", "updated_at DESC") == newest_change
+    for sql in (newest_change, oldest):
+        assert f"FROM {reports_store.TABLE} FINAL" in sql
+        assert "WHERE org = {org:String} AND namespace = {ns:String}" in sql
+        assert sql.endswith("SETTINGS select_sequential_consistency = 1")

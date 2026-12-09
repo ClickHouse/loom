@@ -47,18 +47,37 @@ loom settings reset memory_ask_recency_weight
 
 The value is written as its environment variable would be and validated the same way: a
 value out of range, or a setting that is not live, is refused and nothing is stored. The
-override is one row of `loom.runtime_overrides`. The process that stores it applies it at
-once; every other process, the workers included, applies it within
-`LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10). It outlives a restart and wins over
-the environment and the settings file until it is reset; resetting puts back each
+change is also judged with the settings in force under the rules that join settings at
+startup, and refused with the startup message when it breaks one:
+`assistant_provider=local` with no `assistant_model` is refused, so set the model first.
+Another live setting those rules fill in from the change changes with it, stores nothing
+and goes back when the override is reset: `assistant_provider=vertex` routes the
+assistant's model (`gemini-3.1-flash-lite` runs as `vertex:gemini-3.1-flash-lite`), and the
+listing shows that model's source as `inferred`. A provider set live away from a Vertex
+provider the environment set keeps the routed model it started with, so set
+`assistant_model` with it. A value that holds a URL with userinfo, `***` included, is
+refused: a live value is stored and audited, so a credential stays in the environment. A
+listing, the audit and a refusal show a URL's userinfo as `***` (`http://***@host/v1`),
+whichever source set it. The check uses the values in force in the
+process that runs it: a `loom settings set` from a CLI whose environment differs from the
+servers' is judged against the CLI's values, and each server judges the stored overrides
+again when it adopts them. The override is one row of `loom.runtime_overrides`. The process
+that stores it applies it at once; every other process, the workers included, applies it
+within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10). It outlives a restart and
+wins over the environment and the settings file until it is reset; resetting puts back each
 process's own value or the default. `reset` refuses a setting with no stored override, and
-removes the override of a setting a later build no longer has. Each change writes a
-`setting.changed` audit row with the value before and after.
+one whose started-with value does not hold with the settings in force (resetting
+`assistant_model` while `assistant_provider=local` is overridden: reset the provider
+first). It removes the override of a setting a later build no longer has. Each change
+writes a `setting.changed` audit row with the value before and after.
 
 `--expect <value>` (`expected` over HTTP) changes nothing unless that is the value in
 force after a fresh read of the stored overrides, and answers `409 PRECONDITION_FAILED`
 with the value it found: a change made since through another replica or the CLI is not
-overwritten unseen. Two changes sent in the same instant can still both pass.
+overwritten unseen. Two changes sent in the same instant can still both pass. A URL's
+userinfo shows as `***` in a listing, and the value shown matches as `--expect` (the
+dashboard sends it): it hides only a credential from the environment, since no override
+holds one.
 
 ## See and undo past changes
 
@@ -101,7 +120,16 @@ has `agent.deployment.settings()`, `set_setting(name, value, expected=...)`,
 
 A build that does not have a setting, does not read it live, or whose field refuses the
 stored value, logs the stored override once and ignores it; the other processes keep
-applying it. A build from before runtime settings existed ignores the stored overrides
-without a word, so while one still serves, an override applies on the newer replicas
-only. Ranking settings change what `memory.search` returns: measure a change with a
-benchmark before you keep it ([running a benchmark](../benchmarks/running.md)).
+applying it. A process does the same with a stored override that does not hold beside the
+others stored and its own started-with values under the startup rules (an override made
+under another environment, such as a `builtin:cohere` rerank default where the inference
+gateway is required), and keeps its started-with value. When two overrides each hold alone
+but not together, the one first in name order is kept on every process. When a process's
+started-with values do not hold together even with no override, it cannot judge the stored
+set: it applies every override its field takes, as a build without that check does, so the
+startup rules, the inference gateway's included, are not enforced on the stored overrides
+in that state; it logs that once, and refuses every new change until its settings hold
+again. A build from before runtime settings existed ignores
+the stored overrides without a word, so while one still serves, an override applies on the
+newer replicas only. Ranking settings change what `memory.search` returns: measure a change
+with a benchmark before you keep it ([running a benchmark](../benchmarks/running.md)).

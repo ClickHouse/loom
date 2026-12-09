@@ -363,6 +363,35 @@ async def test_a_copy_address_is_hidden_exactly_when_its_source_is_withheld() ->
     assert _reads(ch) == (1, 1)
 
 
+async def test_a_list_of_addresses_reads_the_withheld_sources_once() -> None:
+    """Fails when `served` keeps a withheld copy or drops another address, reads a
+    stamp for a list that holds no copy address, or asks a store that cannot be read
+    once for each address of the list."""
+    plain = ["ledgers/ballast.md", "ledgers/keel.md"]
+    idle = RecordingCH()
+    assert await copy_freshness.served(ORG, "docs", plain, ch=idle) == plain
+    assert not idle.calls and not copy_freshness._cache
+
+    ch = _store(
+        [
+            _source("docs", "stale", ONE, timedelta(days=30)),
+            _source("docs", "fresh", TWO, timedelta(days=30)),
+        ],
+        [_state("docs", "stale", timedelta(days=2)), _state("docs", "fresh", timedelta(hours=1))],
+    )
+    stale, fresh = (assigned_source.assigned_uri(source, "page") for source in (ONE, TWO))
+    asked = [stale, plain[0], fresh]
+    assert await copy_freshness.served(ORG, "docs", asked, ch=ch) == [plain[0], fresh]
+
+    def refused(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("store down")
+
+    down = RecordingCH().on(REGISTRY, refused)
+    copies = [assigned_source.assigned_uri(ONE, f"page-{n}") for n in range(5)]
+    assert await copy_freshness.served(ORG, "wiki", [*copies, plain[0]], ch=down) == [plain[0]]
+    assert len(down.statements(REGISTRY)) == 1
+
+
 def test_the_clause_is_built_from_the_prefix_constant(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the prefix or the offset of the source id is written into the term,
     when an empty set yields a term, or when the term names a source without its

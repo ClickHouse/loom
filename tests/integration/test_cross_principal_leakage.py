@@ -357,6 +357,8 @@ class _Seed:
         self.read_key = ""
         # A memory under stewardship that was never reviewed: its key holds a nonce.
         self.review_key = ""
+        # An open `incorrect` report on that memory, which the worklist names by its key.
+        self.report_id = ""
         # A name two namespace-wide definitions of namespace A disagree on, folded as a
         # dispute names it: it holds a nonce.
         self.dispute_name = ""
@@ -848,6 +850,24 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
             control_plane_url, tok_a, op, {"org": org, "namespace": s.ns_a, "agent": "a", **fields}
         )
         assert r.status_code == 200, r.text
+    # The worklist names an open report by its target: an `incorrect` report on the
+    # memory under stewardship, whose key holds a nonce.
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "knowledge.reports.submit",
+        {
+            "org": org,
+            "namespace": s.ns_a,
+            "agent": "a",
+            "kind": "incorrect",
+            "target_kind": "memory",
+            "target_key": s.review_key,
+            "problem": "The checklist is monthly now.",
+        },
+    )
+    assert r.status_code == 200, r.text
+    s.report_id = r.json()["report_id"]
     # The worklist names a disputed name and a skill draft: two namespace-wide
     # definitions of one name that holds a nonce, with different bodies, and a skill
     # whose name holds a nonce, saved and never decided.
@@ -3280,6 +3300,26 @@ def test_positive_control_tenant_a_finds_its_canaries_on_the_worklist(
     named = {seed.review_key, seed.dispute_name, seed.draft_skill}
     found = seed.leaked(r.text)
     assert all(any(nonce in name for nonce in found) for name in named), found
+
+
+def test_positive_control_tenant_a_admin_finds_its_report_in_the_worklist(
+    control_plane_url, seed, tokens
+) -> None:
+    """The worklist's report canary is real: an admin of namespace A reads its open
+    report among the worklist's entries, by its id and with the key of the memory it is
+    about, which holds a nonce the walk looks for."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    worklist = next(op for op in ALL_OPERATIONS if op.name == "namespace.worklist")
+    body = _synth_payload(worklist.input_model, seed=seed, namespace=seed.ns_a)
+    assert body is not None
+    r = _post(control_plane_url, tokens["a_writer"], "namespace.worklist", body)
+    assert r.status_code == 200, f"{r.status_code} {r.text[:300]}"
+    reports = {e["ref"]: e for e in r.json()["entries"] if e["kind"] == "report"}
+    assert seed.report_id and seed.report_id in reports, r.text[:600]
+    entry = reports[seed.report_id]
+    assert (entry["target_kind"], entry["target_key"]) == ("memory", seed.review_key), entry
+    assert any(nonce in entry["target_key"] for nonce in seed.leaked(r.text)), entry
 
 
 def test_positive_control_tenant_a_finds_its_canary_through_the_five_reports(

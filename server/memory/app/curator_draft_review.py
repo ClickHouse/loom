@@ -20,7 +20,7 @@ from server.identity.app.reviewers import NotAReviewer, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.api.models_learnings import LearningsReviewInput
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import deciding_actor
 from server.memory.domain.definitions import CURATOR_DRAFT_MIGRATION
 from server.tasks.domain.session_runs import PASS_AGENT
 
@@ -87,11 +87,12 @@ def refuse_other_decision(input: LearningsReviewInput, row: dict[str, Any]) -> N
 
 async def require_acceptance(input: LearningsReviewInput, row: dict[str, Any]) -> None:
     """Refuse a promotion unless a person who administers the namespace accepts, under
-    their own name, the text `learnings.list` served them. Writes nothing."""
+    their own name, the text `learnings.list` served them (on a single-user server only
+    this machine reaches, the one user, `reviewers.reviewer_subjects`). Writes nothing."""
     if (input.destination or "memory") != "memory":
         raise ValidationError("a curator draft is promoted only to memory")
     try:
-        await reviewer_subjects(input.org, input.namespace, writer_actor())
+        await reviewer_subjects(input.org, input.namespace, deciding_actor())
     except NotAReviewer as e:
         raise AuthInsufficientError("A human administrator must review the draft.") from e
     if not input.approved_sha256 or input.approved_sha256 != content_sha256(row):
@@ -108,7 +109,8 @@ async def require_acceptance(input: LearningsReviewInput, row: dict[str, Any]) -
 def fact(org: str, namespace: str, row: dict[str, Any]) -> MemorySetInput:
     """The write that makes an accepted draft a fact: the curator's namespace-wide row
     under the draft's key, written only where no row is, resting on the document the
-    draft cites. The row's `actor` is the reviewer, stamped from the review's token."""
+    draft cites. The row's `actor` is the reviewer: the review's token, else the single
+    user deciding from the HTTP op transport (`provenance.deciding_actor`)."""
     cited = pointer(row) or {}
     write = MemorySetInput(
         org=org,

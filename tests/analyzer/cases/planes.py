@@ -665,12 +665,14 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, ["h1"], excluding_source_uri="doc://b" if f else "", ch=ch
     )
     await K.find_chunk_duplicate_clusters(ORG, NS, ch=ch)
+    await K.find_chunk_duplicate_clusters(ORG, NS, exclude=_WITHHELD.sql, ch=ch)
     await M.mirrors_of(ORG, [NS], ch=ch)
     await M.mirrors_of(ORG, [NS], live_only=True, ch=ch)
     await K.find_doc_by_content_sha256(
         ORG, NS, "s" * 64, excluding_source_uri="doc://b" if f else "", ch=ch
     )
     await K.find_doc_duplicate_clusters(ORG, NS, ch=ch)
+    await K.find_doc_duplicate_clusters(ORG, NS, exclude=_WITHHELD.sql, ch=ch)
     await K.list_for_doc(ORG, NS, "doc://a", embedding_model="m", ch=ch)
     await K.mark_doc_superseded(
         ORG, NS, "doc://a", embedding_model="m" if f else None, when=_DT, ch=ch
@@ -1477,6 +1479,8 @@ async def _knowledge_inspect_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.chunk_models(ORG, NS, ch=ch)
     await store.chunk_health(ORG, NS, "fake-ngram-1024", ch=ch)
     await store.newest_documents(ORG, NS, limit=20, ch=ch)
+    # The listing without the copies of a withheld source and of an unread namespace.
+    await store.newest_documents(ORG, NS, limit=20, exclude=_WITHHELD.sql, ch=ch)
     await store.document_chunks(ORG, NS, ["docs/a.md"], "fake-ngram-1024", ch=ch)
     await store.document_retired_versions(ORG, NS, ["docs/a.md"], ch=ch)
     await store.longer_document_uris(ORG, NS, ["docs/a.md"], ch=ch)
@@ -1574,9 +1578,10 @@ async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `server.memory.store.copy_rules`: a rule by its id, the live count the
-    cap reads and the list; then an evaluation's three reads, the source memories a rule
-    selects (one condition, then all eight, then under a narrowed scope), the
-    destination's rows at their keys and the copies the rule's runs proposed."""
+    cap reads and the list; the schedule worker's read of the rules that are due; then an
+    evaluation's three reads, the source memories a rule selects (one condition, then all
+    eight, then under a narrowed scope), the destination's rows at their keys and the
+    copies the rule's runs proposed."""
     from server.memory.domain.copy_rules import CopyRuleConditions
     from server.memory.store import copy_rules as store
     from server.memory.store.reads import rows_at_keys
@@ -1584,6 +1589,7 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.find(ORG, NS, "runbooks", ch=ch)
     await store.live_count(ORG, NS, ch=ch)
     await store.list_live(ORG, NS, 100, ch=ch)
+    await store.due(_DT, 51, ch=ch)
     every = {
         "memory_type": "semantic",
         "key_prefix": "runbook/",

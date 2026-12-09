@@ -398,10 +398,10 @@ async def test_retention_apply_emits_multiif_with_per_namespace_overrides(
                 namespace_overrides=overrides,
                 leader=True,
             )
-            if n >= 7:
+            if n >= 8:
                 break
             await _drain()
-        assert n == 7  # Audit retention is configured independently.
+        assert n == 8  # Audit retention is configured independently.
 
         audit = await ch.query_one(
             "SELECT engine_full FROM system.tables WHERE database='loom' AND name='audit_log'",

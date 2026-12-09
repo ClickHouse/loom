@@ -4,6 +4,9 @@ rule's runs proposed.
 
 Every read of a rule is `FINAL` on the full sort-key prefix with sequential consistency
 and is never cached, so a pause or a delete holds at the next call on every replica.
+The one exception is `due`, the read the schedule's worker finds its work with: it
+crosses every org and namespace and only names rules, each of which is read again by
+its key before it runs.
 """
 
 from __future__ import annotations
@@ -15,7 +18,11 @@ from typing import Any
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_where
-from server.memory.domain.copy_rules import CopyRuleConditions, updated_since
+from server.memory.domain.copy_rules import (
+    RETRY_AFTER_FAILED,
+    CopyRuleConditions,
+    updated_since,
+)
 from server.memory.domain.delete_marks import copy_rule_trace
 from server.memory.domain.trust import HUMAN_PREFIX
 from server.memory.store.rows import MemoryRow, _hydrate
@@ -118,6 +125,59 @@ async def list_live(
             "ORDER BY rule_id LIMIT {lim:UInt32}",
             params={"org": org, "ns": namespace, "lim": limit},
         )
+
+
+async def due(
+    now: datetime, limit: int, *, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    """The `(org, namespace, rule_id)` of the rules due to run unattended at `now`,
+    the longest due first, at most `limit`: the ClickHouse form of
+    `server.memory.domain.copy_rules.schedule_live`, `counted_run` and `next_due`. A
+    live schedule joined to the rule id's stored run is due at the owner's consent when
+    no run is stored or the stored one started before the rule was created, one hour
+    (`RETRY_AFTER_FAILED`) after a run that failed, and one interval after any other.
+    A rule id with no stored run joins a run that started at the epoch, before every
+    rule was created.
+
+    The one read of copy rules outside an `(org, namespace)` range: the worker serves
+    every namespace. It returns no rule's content, and it is not sequentially
+    consistent: a run decides again from the two point reads under the rule's claim."""
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT org, namespace, rule_id
+        FROM (
+            SELECT rule.org AS org, rule.namespace AS namespace, rule.rule_id AS rule_id,
+                   if(run.started_at >= rule.created_at,
+                      run.started_at + toIntervalSecond(
+                          if(run.outcome = 'failed', {{retry_s:UInt32}},
+                             rule.schedule_hours * 3600)),
+                      assumeNotNull(rule.schedule_consented_at)) AS due_at
+            FROM (
+                SELECT org, namespace, rule_id, created_at, schedule_hours,
+                       schedule_consented_at
+                FROM {TABLE} FINAL
+                WHERE schedule_hours > 0 AND schedule_revision = revision
+                  AND schedule_consented_at IS NOT NULL
+                  AND enabled AND tombstoned_at IS NULL
+            ) AS rule
+            LEFT JOIN (
+                SELECT org, namespace, rule_id, started_at, outcome
+                FROM loom.memory_copy_rule_runs FINAL
+            ) AS run
+            ON run.org = rule.org AND run.namespace = rule.namespace
+               AND run.rule_id = rule.rule_id
+        )
+        WHERE due_at <= {{now:DateTime64(3)}}
+        ORDER BY due_at, org, namespace, rule_id
+        LIMIT {{lim:UInt32}}
+        """,
+        params={
+            "now": now,
+            "lim": limit,
+            "retry_s": int(RETRY_AFTER_FAILED.total_seconds()),
+        },
+    )
+    return [(str(r["org"]), str(r["namespace"]), str(r["rule_id"])) for r in rows]
 
 
 async def insert(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
