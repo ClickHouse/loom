@@ -326,13 +326,13 @@ inbox counts the attached checks whose state is `drift`, `unable` or `out_of_dat
 the `schema_checks_failing` key of the task's `waiting` map. One or more causes the
 week's task, with nothing else waiting. A check in `missing` is not counted: a check
 whose target is gone asks for no investigation of the content, and
-`knowledge.schema_checks.list` serves it in that state. The count is derived by the
-function the list derives its items with (`failing_count` in
-`server/knowledge/app/schema_checks.py`), so it equals the sum of the three states in
-the list's `counts.by_state` at that moment, and it costs the list's one statement on
-the table and its head reads once for each namespace the pass derives. The task holds
-the number alone. The key is left out while a live replica is older than the table, and
-a count that cannot be read ends the namespace's turn in that pass with nothing posted.
+`knowledge.schema_checks.list` serves it in that state. The count (`failing_count` in
+`server/knowledge/app/schema_checks.py`) is derived by the function the list derives its
+items with, so it equals the sum of the three states in the list's `counts.by_state` at
+that moment, and it costs the list's one statement on the table and its head reads once
+for each namespace the pass derives. The task holds the number alone. The key is left
+out while a live replica is older than the table, and a count that cannot be read ends
+the namespace's turn in that pass with nothing posted.
 
 ## Bounds
 
