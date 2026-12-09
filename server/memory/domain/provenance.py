@@ -117,6 +117,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:code_coverage_notify",
         "process:code_rename",
         "process:consolidation",
+        "process:copy-rule-runs",
         "process:embedding-rebuild",
         "process:erasure",
         "process:knowledge-vector-index",

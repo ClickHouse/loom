@@ -378,10 +378,12 @@ the reviews are recorded; it is not posted again in its week
 
 ## Run a scheduled copy rule from a scheduler
 
-A copy rule whose owner consented to a
-[schedule](../architecture/copy-rules.md#schedule) is run by a job with a service
-account's token ([bots and CI jobs](#bots-and-ci-jobs)) that holds writer on the
-namespace that keeps the rule. The job needs no revision and no person signed in:
+The server runs a copy rule whose owner consented to a
+[schedule](../architecture/copy-rules.md#schedule) when it is due, with no job
+([the worker](../architecture/copy-rules.md#the-worker)). A job that runs a due rule
+at a time of its own uses a service account's token
+([bots and CI jobs](#bots-and-ci-jobs)) that holds writer on the namespace that keeps
+the rule. The job needs no revision and no person signed in:
 
 ```console
 $ loom copy-rule run runbooks --namespace team --apply

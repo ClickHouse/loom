@@ -1070,6 +1070,7 @@ jobs:
           tests/integration/test_copy_rules_stored.py
           tests/integration/test_copy_rule_erasure.py
           tests/integration/test_copy_rule_unattended.py
+          tests/integration/test_copy_rule_runs_worker.py
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
       # with the builders. ~10 s; a rejection here is a statement that would
@@ -1510,6 +1511,8 @@ jobs:
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_pg_authority.py
           tests/integration/test_copy_rule_unattended.py::test_a_requested_run_proposes_under_the_postgres_authority
+          tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority
+          tests/integration/test_copy_rule_runs_worker.py::test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing_twice
           -k "not test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope
           and not test_a_superseded_hit_never_names_a_successor_outside_the_scope"
       # Last in the storage profile: `loom reconcile` acts on the whole database,

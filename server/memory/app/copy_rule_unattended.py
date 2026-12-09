@@ -11,10 +11,14 @@ The function reads no token and no request state. What is left of the owner's
 authority is checked at every run (`copy_rule_standing.standing`), and a run that is
 not allowed is recorded and proposes nothing. Each run that was made leaves one row in
 `loom.memory_copy_rule_runs`, written under the rule's run claim when the run ends.
+
+The transport writes a requested run's `memory.copy_rule.run` audit row when the
+request ends. No request ends a scheduled run, so `run_unattended` writes that row.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
@@ -29,6 +33,7 @@ from server.memory.app import copy_rules
 from server.memory.app.copy_rule_standing import standing
 from server.memory.domain import trust
 from server.memory.domain.copy_rules import (
+    RUN_EVENT,
     CopyRuleConditions,
     counted_run,
     next_due,
@@ -39,6 +44,10 @@ from server.memory.store import copy_rule_runs as run_repo
 from server.memory.store import copy_rules as repo
 
 log = logging.getLogger(__name__)
+
+# The wait before an attempt that failed is made again inside one call.
+# not a setting: it only spaces two attempts made under one claim
+RETRY_WAIT_S = 1.0
 
 
 class UnattendedRun(NamedTuple):
@@ -57,18 +66,23 @@ class UnattendedRun(NamedTuple):
 
 
 async def run_unattended(
-    rule: dict[str, Any], *, trigger: str, requester: str, now: datetime
+    rule: dict[str, Any], *, trigger: str, requester: str, now: datetime, retries: int = 0
 ) -> UnattendedRun:
     """Run the rule `rule` names once, on its owner's consent, if it is due at `now`.
     `trigger` is what started the run (`RUN_TRIGGERS`) and `requester` the subject its
-    audit rows are written under.
+    audit rows are written under. An attempt that ends `failed` is made again after
+    `RETRY_WAIT_S`, up to `retries` times, before anything is recorded: a run leaves one
+    row however many attempts it took.
 
     Everything is decided under the claim a manual run takes, from the rule and the run
     row read there: `rule` only names the rule, and the copy of it the caller holds is
     never run. A run that was made stores its row before the claim is released, so the
     next caller finds the rule not due. A row that cannot be stored raises: the earlier
     row stays, the rule is due again, and the next run finds this run's proposals in
-    the destination and writes none of them twice."""
+    the destination and writes none of them twice. A scheduled run then writes its
+    `RUN_EVENT` audit row under `requester`, with the subject a requested run stores."""
+    from server.observability import audit
+
     org, namespace, rule_id = str(rule["org"]), str(rule["namespace"]), str(rule["rule_id"])
     claim = copy_rules._run_claim(org, namespace, rule_id)
     async with leases.holding(claim, ttl_s=copy_rules.RUN_CLAIM_TTL_S) as held:
@@ -88,6 +102,13 @@ async def run_unattended(
         if due is not None and now < due:
             return UnattendedRun("not_due", next_due=due)
         output, outcome, reason = await _made(stored, trigger=trigger, requester=requester, now=now)
+        for _ in range(retries):
+            if outcome != "failed":
+                break
+            await asyncio.sleep(RETRY_WAIT_S)
+            output, outcome, reason = await _made(
+                stored, trigger=trigger, requester=requester, now=now
+            )
         await run_repo.insert(
             run_repo.run_row(
                 org=org,
@@ -108,6 +129,14 @@ async def run_unattended(
             )
         )
     answer = output.model_copy(update={"outcome": outcome, "reason": reason})
+    if trigger == "schedule":
+        await audit.emit(
+            RUN_EVENT,
+            org=org,
+            namespace=namespace,
+            actor=requester,
+            subject=copy_rules._whole_subject(answer, stored, trigger),
+        )
     return UnattendedRun("recorded", answer, outcome, reason, rule=stored)
 
 

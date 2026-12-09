@@ -3517,9 +3517,10 @@ class MemorySettings(BaseModel):
     memory_attribute_tagging: bool = True
     # ---- copy rules ----
     # Scheduled and requested runs of copy rules: a run made with nobody signed in, on
-    # the authority of the rule's owner. Off refuses a service account's
-    # `memory.copy_rule.run`; an owner's consent to a schedule is still stored, and the
-    # owner still runs the rule by hand.
+    # the authority of the rule's owner. Off: the schedule's worker runs no rule from
+    # its next pass on, and a service account's `memory.copy_rule.run` is refused; an
+    # owner's consent to a schedule is still stored, and the owner still runs the rule
+    # by hand.
     copy_rule_runs_enabled: Annotated[bool, LIVE] = True
     # ---- code-linked memories ----
     # Link memories to the code they name (symbols and files of the repository

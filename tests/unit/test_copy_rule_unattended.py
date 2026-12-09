@@ -384,6 +384,103 @@ async def test_a_run_row_that_is_not_stored_fails_the_run_and_keeps_the_earlier_
     assert (await unattended(world, now=NOW + timedelta(days=2))).state == "recorded"
 
 
+async def test_a_failed_attempt_is_made_again_only_when_retries_allow(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An attempt that ends `failed` is made again `retries` times after a wait, and
+    the run leaves one row whatever the attempts: the second attempt's when it did not
+    fail, the failure when every attempt failed. A run with no retry is one attempt,
+    and an outcome that is not `failed` is never tried again."""
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        # The owner's standing is readable by the second attempt.
+        world.standing = after
+
+    monkeypatch.setattr(copy_rule_unattended.asyncio, "sleep", sleep)
+
+    async def run_with(retries: int, first: str, then: str, at: datetime) -> Any:
+        nonlocal after
+        world.standing, after = first, then
+        del world.asked_standing[:], waits[:]
+        return await run_unattended(
+            world.rules["runbooks"],
+            trigger="request",
+            requester="sa:scheduler",
+            now=at,
+            retries=retries,
+        )
+
+    after = ""
+    world.read = [_memory("a")]
+    once = await run_with(0, "unverified", "ok", NOW)
+    assert (once.outcome, len(world.asked_standing), waits, len(world.runs)) == ("failed", 1, [], 1)
+    hour = timedelta(hours=1)
+    mended = await run_with(1, "unverified", "ok", NOW + hour)
+    assert (mended.outcome, mended.output.applied) == ("ran", 1)
+    assert (len(world.asked_standing), waits) == (2, [copy_rule_unattended.RETRY_WAIT_S])
+    assert [_recorded(r) for r in world.runs[1:]] == [("ran", "", 1, 0, 1)]
+    both = await run_with(1, "unverified", "unverified", NOW + timedelta(days=2))
+    assert (both.outcome, both.reason) == ("failed", "standing_unverified")
+    assert (len(world.asked_standing), len(waits), len(world.runs)) == (2, 1, 3)
+    # A refusal is the owner's to mend, not the server's: one attempt.
+    refused = await run_with(1, "owner_lost_access", "ok", NOW + timedelta(days=2) + hour)
+    assert (refused.outcome, len(world.asked_standing), waits) == ("refused", 1, [])
+    assert len(world.runs) == 4
+
+
+async def test_a_scheduled_run_writes_its_own_audit_row_and_a_requested_one_does_not(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No request ends a scheduled run, so the run writes its `memory.copy_rule.run`
+    row: after the run row is stored, under what started it, with the subject a
+    requested run's row holds. A requested run writes none: the transport does."""
+    audits: list[tuple[Any, ...]] = []
+
+    async def emit(event: str, **named: Any) -> str:
+        audits.append((event, len(world.runs), named))
+        return ""
+
+    monkeypatch.setattr("server.observability.audit.emit", emit)
+    world.read = [_memory("a"), _memory("b")]
+    asked = await unattended(world)
+    assert (asked.state, audits) == ("recorded", [])
+    world.rules["runbooks"] = _scheduled(schedule_hours=1)
+    done = await run_unattended(
+        world.rules["runbooks"],
+        trigger="schedule",
+        requester="process:copy-rule-runs",
+        now=NOW + timedelta(hours=2),
+    )
+    assert (done.state, done.outcome) == ("recorded", "ran")
+    [(event, stored_before, named)] = audits
+    # Written once the run's row is stored: both of the two runs' rows are.
+    assert (event, stored_before) == ("memory.copy_rule.run", 2)
+    subject = named.pop("subject")
+    assert named == {"org": ORG, "namespace": TEAM, "actor": "process:copy-rule-runs"}
+    assert subject == copy_rules._whole_subject(done.output, world.rules["runbooks"], "schedule")
+    assert {name: subject[name] for name in ("trigger", "executed_as", "authorized_by")} == {
+        "trigger": "schedule",
+        "executed_as": "copy_rule:runbooks@3",
+        "authorized_by": "alice",
+    }
+    assert set(RUN_SUBJECT_KEPT) | set(RUN_SUBJECT_WITHHELD) <= set(subject)
+    # A recorded refusal is audited too: the row says the schedule ran and wrote nothing.
+    world.standing = "owner_revoked"
+    refused = await run_unattended(
+        world.rules["runbooks"],
+        trigger="schedule",
+        requester="process:copy-rule-runs",
+        now=NOW + timedelta(hours=4),
+    )
+    assert (refused.outcome, len(audits)) == ("refused", 2)
+    assert (audits[1][2]["subject"]["applied"], audits[1][2]["subject"]["trigger"]) == (
+        0,
+        "schedule",
+    )
+
+
 # ---------------------------------------------------------------- a service account's run
 
 

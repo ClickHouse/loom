@@ -1,8 +1,8 @@
 # Copy rules
 
-A copy rule is a namespace's saved criteria for copying memories into it from another namespace of the same org. It names the source namespace, typed conditions, the person who owns it and whether it is enabled. This page describes what a rule stores, who may save, list, delete, preview and run one, the schedule its owner consents to, how a rule is evaluated, what a run writes, who reads a run's record, the record of a rule's last unattended run, the tables, erasure and the rolling-upgrade gates.
+A copy rule is a namespace's saved criteria for copying memories into it from another namespace of the same org. It names the source namespace, typed conditions, the person who owns it and whether it is enabled. This page describes what a rule stores, who may save, list, delete, preview and run one, the schedule its owner consents to and the worker that runs it, how a rule is evaluated, what a run writes, who reads a run's record, the record of a rule's last unattended run, the tables, erasure and the rolling-upgrade gates.
 
-A stored rule copies nothing: it is configuration. One operation evaluates a rule, `memory.copy_rule.run`. By default it answers what the rule would propose without writing a memory. With `dry_run: false` the rule's owner runs it, or a service account runs it once its owner consented to a schedule, and each new match becomes a proposal in the destination that another administrator decides.
+A stored rule copies nothing: it is configuration. One operation evaluates a rule, `memory.copy_rule.run`. By default it answers what the rule would propose without writing a memory. With `dry_run: false` the rule's owner runs it, or a service account runs it once its owner consented to a schedule, and each new match becomes a proposal in the destination that another administrator decides. A worker makes that same run of each scheduled rule when it is due.
 
 ## Where a rule lives
 
@@ -78,7 +78,7 @@ The rule's owner, or an administrator of the destination. An administrator may b
 
 ## Schedule
 
-A schedule is the owner's stored consent that a rule may run unattended every so many hours, at one revision. Storing a schedule runs nothing: it records the interval, the revision the owner previewed and when the consent was given, and each rule lists it.
+A schedule is the owner's stored consent that a rule may run unattended every so many hours, at one revision. Storing a schedule runs nothing: it records the interval, the revision the owner previewed and when the consent was given, and each rule lists it. [The worker](#the-worker) runs a rule whose schedule is live when it is due.
 
 The consent is a save. `memory.copy_rule.set` takes two fields for it:
 
@@ -309,7 +309,7 @@ Removing a copy does not undo what was read while it was served. An erasure of t
 
 ## Runs with nobody present
 
-A service account runs a rule whose owner consented to a [schedule](#schedule). The account starts the run and is no authority for it: the run reads the source and writes the proposals on the owner's standing, copies what the rule selects at the consented revision, and cannot be widened by anything the caller sends. A rule nobody scheduled is not run this way, and neither is a rule before it is due.
+A rule whose owner consented to a [schedule](#schedule) is run by [the worker](#the-worker) when it is due, and by a service account that asks. Both make the same run. What starts the run is no authority for it: the run reads the source and writes the proposals on the owner's standing, copies what the rule selects at the consented revision, and cannot be widened by anything the caller sends. A rule nobody scheduled is not run this way, and neither is a rule before it is due.
 
 ### Who may ask
 
@@ -343,7 +343,7 @@ A run that passed the checks is made and recorded, whatever happens next, and th
 
 One row a memory may not be copied is `refused` with its code, as in the owner's run, and the rest are proposed.
 
-The [run row](#run-record) is inserted when the run ends, under the claim: the rule's revision, `request` as the trigger, the time the run started and the time of the insert, the outcome and reason, and the three counts. A `refused` or `failed` run records zeros. An insert that fails fails the call: the earlier row stays, so the rule is due again, and the next run finds this run's proposals in the destination and writes none of them twice.
+The [run row](#run-record) is inserted when the run ends, under the claim: the rule's revision, the trigger (`request` for a service account's run, `schedule` for the worker's), the time the run started and the time of the insert, the outcome and reason, and the three counts. A `refused` or `failed` run records zeros. An insert that fails fails the call: the earlier row stays, so the rule is due again, and the next run finds this run's proposals in the destination and writes none of them twice.
 
 ### Why a proposal names the owner
 
@@ -351,7 +351,7 @@ A proposal a run writes carries `actor` `human:<owner>`: the person who authoriz
 
 - The owner decided what is copied, by saving the conditions, previewing the revision and consenting to it. The service account decided only when.
 - [The independence check](#who-decides) compares a reviewer with the stored `actor`. With the owner there, the owner cannot accept what their rule proposed, on every build, with no change to the check. With the account there, the owner could accept their own rule's copies.
-- The caller is not lost: the run's audit row and each proposal's `memory.copy_to` row are written under the account's subject, with `trigger`, `executed_as` (the proposals' `source_trace`) and `authorized_by` (the owner). The row's `source_trace` names the rule and revision.
+- The caller is not lost: the run's audit row and each proposal's `memory.copy_to` row are written under the account's subject, or under `process:copy-rule-runs` for the worker's run, with `trigger`, `executed_as` (the proposals' `source_trace`) and `authorized_by` (the owner). The row's `source_trace` names the rule and revision.
 
 `source_class` is set as the owner's run sets it. A run accepts, updates and deletes nothing, and nothing accepts a rule's proposals without a person: the second person's decision is the safety of a run nobody watched.
 
@@ -364,15 +364,55 @@ The run reads the source on the owner's standing. The requester's own reach of t
 
 A run recorded `refused` or `failed` answers zeros and no rows; `truncated` is true only for `rule_too_wide`. A preview and the owner's run always answer `served`, with `outcome` and `reason` `null`: both require that the caller reads the source.
 
-The run's audit row is whole whoever asked: it holds the counts the answer withheld, and [the projection](#who-reads-a-runs-record) decides who reads them. Its subject gains `trigger` (`manual` for the owner's run, `request` for a service account's), `executed_as` and `authorized_by`; a preview's subject gains nothing. `outcome`, `reason` and `source_counts` are not in the subject.
+The run's audit row is whole whoever asked: it holds the counts the answer withheld, and [the projection](#who-reads-a-runs-record) decides who reads them. Its subject gains `trigger` (`manual` for the owner's run, `request` for a service account's, `schedule` for the worker's), `executed_as` and `authorized_by`; a preview's subject gains nothing. `outcome`, `reason` and `source_counts` are not in the subject.
 
 ### The switch
 
-`copy_rule_runs_enabled` (`LOOM_COPY_RULE_RUNS_ENABLED`, on by default, live) turns runs with nobody present off for the deployment. Off, a service account's run is refused with 409, an owner's consent is still stored, and the owner still runs the rule by hand. `memory.copy_rule.list` answers the setting's value as `unattended_runs_enabled`. The default is on because a schedule exists only by an owner's consent: nothing runs until someone opts in.
+`copy_rule_runs_enabled` (`LOOM_COPY_RULE_RUNS_ENABLED`, on by default, live) turns runs with nobody present off for the deployment. Off, the worker's pass reads no rule and a service account's run is refused with 409; an owner's consent is still stored, and the owner still runs the rule by hand. Each pass of the worker reads the setting, so a change holds at the next pass with no restart. `memory.copy_rule.list` answers the setting's value as `unattended_runs_enabled`. The default is on because a schedule exists only by an owner's consent: nothing runs until someone opts in.
+
+### The worker
+
+The worker `copy_rule_runs` (`server/memory/workers/copy_rule_runs.py`) runs each rule whose schedule is live when it is due. It is always registered and makes a pass every 15 minutes. It adds no second way to run a rule: each run is `run_unattended`, the run a service account asks for, with `schedule` as the trigger.
+
+A pass does this, in order:
+
+1. It reads [the switch](#the-switch). Off, the pass ends idle with the outcome `{"idle": "turned_off"}`.
+2. It checks that every live replica has the run table ([rolling upgrades](#rolling-upgrades)). If not, or if the fleet cannot be read, the pass ends idle with `{"idle": "rollout"}`.
+3. One statement names the due rules of every org and namespace, the longest due first, at most 51: the rules whose schedule is live, joined to their run row, that never ran, whose interval has passed, or whose last run failed an hour ago or more. A run row that started before the rule was created is not counted. The statement returns each rule's `(org, namespace, rule_id)` and nothing else of it.
+4. For each of the first 50, it makes the run. The run takes the rule's claim and reads the rule and its run row again by their key, so a pause, an edit, a delete or a schedule turned off since the statement stops it, and a rule another pass or a request ran since is not run again. These are counted as `skipped`.
+
+The run is the one described above: the owner's standing, the whole-namespace read less the rows filed under a user, 1,000 candidates, 25 undecided proposals, proposals under the owner's name. A rule that holds 25 undecided proposals proposes nothing and is recorded `waiting`, `deferred`; it is due again one interval later, and reviewers deciding some of its proposals is what lets a later run propose more. The worker accepts, rejects and withdraws nothing, and it never writes a rule's row.
+
+Failures:
+
+- An attempt that ends `failed` is made again after one second, once, before anything is recorded. What is still `failed` is recorded once, and the rule is due again one hour after that run's start.
+- A run recorded `refused` is due again one interval later, like a run that ran: the list tells the owner, and the worker does not try it every hour.
+- An error raised out of a run, such as a run row that could not be stored, is counted in `errors` and the pass goes on with the next rule. The rule's earlier row stays, so it is due at the next pass, and that run finds the proposals already written and writes none again.
+- A statement of the pass itself that fails ends the pass as a failed pass.
+
+Bounds: a pass makes at most 50 runs and starts no run once 60 seconds have passed; a run in flight ends inside its claim of 120 seconds. A deployment is therefore served at most 200 scheduled runs an hour. With more due, rules run late, the longest due first, and none is dropped.
+
+The pass keeps nothing in the process and stores no cursor: what is due is read from the two tables at each pass. Two passes at once, during a lease handover or a deploy, read the same rules; the claim lets one run each rule and the other finds it being run or not due.
+
+The outcome of a pass, on its `loom.worker_status` row and at `GET /v1/admin/workers.status`:
+
+| Field                                 | Meaning                                                                              |
+| ------------------------------------- | ------------------------------------------------------------------------------------ |
+| `rules`                               | The due rules the pass read, at most 50.                                             |
+| `runs`                                | The runs made and recorded.                                                          |
+| `ran`, `waiting`, `refused`, `failed` | Those runs by recorded outcome.                                                      |
+| `skipped`                             | The rules the read under the claim stopped: no live schedule, not due, or being run. |
+| `errors`                              | The runs that raised.                                                                |
+| `stopped_at`                          | `runs` or `seconds` when a bound ended the pass, else empty.                         |
+| `still_due`                           | The due rules read and not reached. Above zero, work was left for the next pass.     |
+
+A pass that made no run is idle.
+
+A scheduled run is ended by no request, so `run_unattended` writes its `memory.copy_rule.run` audit row itself, after the run row, for every recorded outcome. The row's actor is `process:copy-rule-runs`, a pipeline actor that names no principal and can review nothing. Its subject is the one a requested run stores, with `trigger: "schedule"`. Each `memory.copy_to` row of the run carries the same actor, trigger, `executed_as` and `authorized_by`.
 
 ## Run record
 
-An unattended run is a run made on the owner's stored consent, with the owner not present. `loom.memory_copy_rule_runs` holds one row a rule: its newest unattended run. The row is inserted once, when the run ends, and the rule's next run replaces it. Whatever makes the run writes the row and never writes the rule's own row, so a run cannot undo a pause. A service account's `memory.copy_rule.run` writes the table ([runs with nobody present](#runs-with-nobody-present)); storing a schedule runs nothing, and the owner's own run writes no row. `memory.copy_rule.list` reads it.
+An unattended run is a run made on the owner's stored consent, with the owner not present. `loom.memory_copy_rule_runs` holds one row a rule: its newest unattended run. The row is inserted once, when the run ends, and the rule's next run replaces it. Whatever makes the run writes the row and never writes the rule's own row, so a run cannot undo a pause. [The worker](#the-worker) and a service account's `memory.copy_rule.run` write the table ([runs with nobody present](#runs-with-nobody-present)); storing a schedule runs nothing, and the owner's own run writes no row. `memory.copy_rule.list` reads it.
 
 The audit log is not this record: it is read by time and outlives the rule, and it holds one row for each run where this table holds the newest.
 
@@ -449,7 +489,9 @@ A rule deleted and saved again under the same id gets a new `created_at`. A run 
 
 Every read is a `FINAL` read on the full sort-key prefix with sequential consistency, and no read is cached, so a pause or a delete holds at the next call on every replica. A namespace holds at most 100 live rules. A save is three reads and one insert, four reads for a new rule, which also counts the namespace's live rules. A list is one read of the rules and, for a namespace that holds one, one read of their run rows. A preview is one read of the rule and three reads of `loom.memory`, and no insert. A run adds a claim on the rule and, for each proposal it writes, two point reads, one insert and one audit row, for at most 25 proposals a call. The capacity reading of `loom doctor --capacity` counts the operation's requests with the bulk writes, since one request writes many rows. The candidate read and the read of the rule's copies each cover the whole `(org, namespace)` range of their namespace, less what a sort-key column or a skip index on a condition leaves out, so their cost follows the size of that namespace. With lazy materialization, which ClickHouse applies by default on local disks and, from 26.8, on object storage, the source read takes the sort and filter columns of every row in the range and whole rows only for the 1,001 candidates it returns. Without it, the source read takes whole rows for the range.
 
-`loom.memory_copy_rule_runs` has the same engine and key, with no partition and no TTL: one row a rule id, replaced by the rule's next run and deleted with either namespace ([run record](#run-record)). It is in ClickHouse under both storage authorities. Its two reads are `FINAL` with sequential consistency: one rule on the full key, and the rules of one list on the `(org, namespace)` range bounded by their ids.
+`loom.memory_copy_rule_runs` has the same engine and key, with no partition and no TTL: one row a rule id, replaced by the rule's next run and deleted with either namespace ([run record](#run-record)). It is in ClickHouse under both storage authorities. Its two reads by key are `FINAL` with sequential consistency: one rule on the full key, and the rules of one list on the `(org, namespace)` range bounded by their ids.
+
+[The worker](#the-worker)'s statement is the one read of both tables outside an `(org, namespace)` range: it joins the rules whose schedule is live to their run rows, in every org, and returns the keys of the due ones. It is not sequentially consistent, and it decides no run: each run decides again from the two reads by key.
 
 Neither table is counted when a namespace's name is checked for reuse. A rule a later owner of the name finds copies nothing, and any administrator of the namespace deletes it. A run row is read only beside a live rule of its id, and one that started before that rule was saved is ignored.
 
@@ -469,7 +511,7 @@ The migration that adds the three schedule columns is additive. A replica of a b
 
 The migration that creates `loom.memory_copy_rule_runs` is additive. A replica of a build without it never reads or writes the table, serves a listed rule without `last_run` and `next_due`, and has no erasure step for the table. So a writer of the table first checks that every live replica, in every deployment on the store, runs that migration, and writes no row otherwise: no run row exists while an older build can run an erasure. The list is not gated: it writes nothing.
 
-A service account's run is that writer: it answers 503 `OVERLOADED` with `retry_after_s: 30` until every live replica has the table. A replica of a build without runs with nobody present refuses a service account's run with 403 and writes nothing. In the answer of `memory.copy_rule.run`, `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons` can be `null`, and `source_counts`, `outcome` and `reason` are added. A preview and the owner's run still answer every count, so a client of the previous build reads them as before; only a service account that does not read the source, or whose reach of it cannot be checked, gets a `null`.
+A service account's run is that writer: it answers 503 `OVERLOADED` with `retry_after_s: 30` until every live replica has the table. The worker is the other: its pass reads no rule until then. A replica of a build without the worker runs no schedule, and nothing it reads changes. A replica of a build without runs with nobody present refuses a service account's run with 403 and writes nothing. In the answer of `memory.copy_rule.run`, `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons` can be `null`, and `source_counts`, `outcome` and `reason` are added. A preview and the owner's run still answer every count, so a client of the previous build reads them as before; only a service account that does not read the source, or whose reach of it cannot be checked, gets a `null`.
 
 A rollback leaves the stored rules and the proposals in place, and the schedule columns and the run rows unread. A run row holds counts and codes only, and stays until its namespace is erased on the newer build. A proposal is an ordinary `proposed` row, which the previous build's `memory.proposal_decide` decides. See the copy rules rule, the copy rule schedule rule and the copy rule run record rule in [rolling upgrades](rolling-upgrades.md#the-rules).
 
@@ -477,14 +519,15 @@ A rollback leaves the stored rules and the proposals in place, and the schedule 
 
 - `server/memory/api/ops_copy_rules.py`, `server/memory/api/models_copy_rules.py`: the operations and their wire models.
 - `server/memory/app/copy_rules.py`: the handlers, the fleet gates, the run's checks and the bound, and who is served the reason of a last run.
-- `server/memory/app/copy_rule_unattended.py`: `run_unattended`, the run with nobody present and its row.
+- `server/memory/app/copy_rule_unattended.py`: `run_unattended`, the run with nobody present, its row, its retry and a scheduled run's audit row.
+- `server/memory/workers/copy_rule_runs.py`: the worker's pass and its bounds.
 - `server/memory/app/copy_rule_standing.py`, `server/auth/authz.py` (`claims_reach`): the owner's standing.
 - `server/memory/app/copy_ops.py`: `copy_one`, the write of one proposal.
 - `server/memory/domain/copy_rules.py`: the conditions, the stored form, the bounds, when a schedule is live, the outcomes and reason codes of an unattended run, when a rule is next due, and the fields of a run's audit subject that every reader of the destination reads.
 - `server/memory/app/copy_rule_audit.py`, `server/erasure/domain/failure_reason.py`: which sources the reader of a run's audit rows reads, and the subject as that reader gets it.
 - `server/memory/domain/copy_outcome.py`: the exclusions and the outcome of one memory.
 - `server/memory/domain/delete_marks.py`: the `copy_rule:` trace and the refusal of it on a request.
-- `server/memory/store/copy_rules.py`: every statement on the rule table, the candidate read and the read of a rule's copies.
+- `server/memory/store/copy_rules.py`: every statement on the rule table, the read of the due rules, the candidate read and the read of a rule's copies.
 - `server/memory/store/copy_rule_runs.py`: the run row and every statement on the run table.
 - `sdk/python/loom/cli_copy_rule.py`: `loom copy-rule run`, `loom copy-rule schedule` and `loom copy-rule list`.
 - `server/memory/store/reads.py`: `rows_at_keys`, the destination read.
