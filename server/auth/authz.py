@@ -847,7 +847,7 @@ def delegated_role(
     role = creator
     if restricted:
         named = auth.org == org and names_namespace(auth, org, namespace)
-        role = min(creator, own) if creator and own and named else None
+        role = min(creator, own) if creator is not None and own is not None and named else None
     if role is None:
         return None
     if ceiling_role(auth, org, namespace) is None and (restricted or not code):

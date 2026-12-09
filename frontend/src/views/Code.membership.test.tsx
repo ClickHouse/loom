@@ -112,7 +112,7 @@ it("Choose branches keeps a delegated token's own grant its gate does not read w
   await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Choose branches…" }));
   const dialog = within(await screen.findByRole("dialog"));
   expect(dialog.getByText("No changes")).toBeInTheDocument();
-  const held = dialog.getByRole("checkbox", { name: "main: joined · not readable" });
+  const held = dialog.getByRole("checkbox", { name: "main: joined, not readable" });
   expect(held).toBeChecked();
   await user.click(held);
   expect(dialog.getByRole("checkbox", { name: "main: will leave" })).not.toBeChecked();

@@ -396,6 +396,25 @@ describe("RepositoryCard: the row", () => {
     expect(code.onRequest).toHaveBeenLastCalledWith(master, "admin");
   });
 
+  it("a delegated token is offered no maintainer request off a restricted repository, where its gate reads its creator's grant", async () => {
+    const user = userEvent.setup();
+    const asks = async (rows: CodeRepoSummary[], whoami: WhoAmI) => {
+      useStore.setState({ whoami });
+      mount(rows, []);
+      const menu = await openActionMenu(user);
+      const found = within(menu).queryByRole("menuitem", { name: "Request maintainer access" }) !== null;
+      cleanup();
+      return found;
+    };
+    const delegated: WhoAmI = { authenticated: true, subject: "sa:t", org: "dev", delegated: true };
+    // The creator's admin, capped at a writer claim.
+    const capped = branch({ my_role: "writer", classification: "standard" });
+    expect(await asks([capped], delegated)).toBe(false);
+    expect(await asks([{ ...capped, classification: "restricted" }], delegated)).toBe(true);
+    expect(await asks([capped], { ...delegated, delegated: false })).toBe(true);
+    useStore.setState({ whoami: null });
+  });
+
   it("the split button's menu half is a named, focusable button that opens from the keyboard", async () => {
     const user = userEvent.setup();
     mount([branch()], [], null, { open: false });
@@ -749,7 +768,9 @@ describe("RepositoryCard: the tracker line", () => {
     );
     const scope = must(card.record, "record").namespaces[0];
     const rec = screen.getByRole("group", { name: "Tracker" });
-    expect(within(rec).getByRole("button", { name: /^Public: not joined/ })).toBeInTheDocument();
+    // No join, which would change nothing: the creator's join is what admits the token.
+    expect(within(rec).getByText("Public: joined, not readable")).toBeInTheDocument();
+    expect(within(rec).queryByRole("button", { name: /^Public:/ })).toBeNull();
     await user.click(within(rec).getByRole("button", { name: "Leave · Public" }));
     expect(record.onLeave).toHaveBeenCalledWith(scope);
   });

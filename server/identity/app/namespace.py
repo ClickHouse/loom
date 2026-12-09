@@ -872,7 +872,8 @@ async def handle_namespace_browse(
 
     auth = current_auth()
     # A member under any spelling, and a delegated token as its creator. `code.repos` also
-    # reads a delegated token's own rows, for its standing (what a leave ends); this does not.
+    # reads a delegated token's own rows, for its standing and to list an entry by them;
+    # this does not.
     who = (auth.creator if auth is not None else "") or resolve_subject(None)
     mine: dict[str, tuple[_Standing, str]] = await _my_standing(input.org, who) if who else {}
     # To a caller with no grant or request there, `namespace.join` answers a closed row as

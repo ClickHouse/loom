@@ -20,16 +20,24 @@ import { invalidateShared } from "./sharedReads";
  *              read through a creator (an inheriting account's, or a delegated token's)
  *              — `my_role` on a code branch, `held_role` on a tracker namespace
  *   pending  — a request on file
+ *   held     — a grant of the caller's own its gate does not read with (a delegated
+ *              token's own, off a restricted namespace): no join changes it, a leave ends it
  *   open     — not joined; the rule admits a reader at once
  *   approval — not joined; a maintainer approves
  *   closed   — not joinable from here
  */
-export type JoinState = "member" | "pending" | "open" | "approval" | "closed";
+export type JoinState = "member" | "pending" | "held" | "open" | "approval" | "closed";
 export type JoinPolicy = "open" | "approval" | "closed";
 
-export function joinState(input: { member: boolean; pending: boolean; join_policy?: JoinPolicy | "" }): JoinState {
+export function joinState(input: {
+  member: boolean;
+  pending: boolean;
+  held?: boolean;
+  join_policy?: JoinPolicy | "";
+}): JoinState {
   if (input.member) return "member";
   if (input.pending) return "pending";
+  if (input.held) return "held";
   if (input.join_policy === "closed") return "closed";
   return input.join_policy === "open" ? "open" : "approval";
 }

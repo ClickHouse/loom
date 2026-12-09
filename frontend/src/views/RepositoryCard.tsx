@@ -216,6 +216,7 @@ function TipBadge({ text, state, tip }: { text: string; state: BadgeState; tip: 
 const STATE_META: Record<TrackerNamespaceState, { word: string; icon: IconName }> = {
   member: { word: "reading", icon: "check" },
   pending: { word: "requested", icon: "clock" },
+  held: { word: "joined, not readable", icon: "lock" },
   open: { word: "", icon: "plus" },
   approval: { word: "", icon: "lock" },
   closed: { word: "closed", icon: "lock" },
@@ -225,6 +226,7 @@ const STATE_META: Record<TrackerNamespaceState, { word: string; icon: IconName }
 const HINT: Record<TrackerNamespaceState, string> = {
   member: "You read this — Open it",
   pending: "Waiting for a maintainer — Withdraw request",
+  held: "Your own grant, which this token does not read with — the account that created the token joins; Leave ends your grant",
   open: "Not joined — Join (open: instant, read-only)",
   approval: "Not joined — Request access (a maintainer approves)",
   closed: "Not joinable — a maintainer adds readers directly",
@@ -234,7 +236,7 @@ const HINT: Record<TrackerNamespaceState, string> = {
 /** The accessible name's standing part: "reading" · "requested" · "not joined, join" · … */
 function standingWord(st: TrackerNamespaceState): string {
   const verb = verbForState(st);
-  if (st === "member" || st === "pending") return STATE_META[st].word;
+  if (st === "member" || st === "pending" || st === "held") return STATE_META[st].word;
   if (verb) return `not joined, ${verb.toLowerCase()}`;
   return STATE_META[st].word || st;
 }
@@ -246,6 +248,7 @@ function StandingChip({
   disabled,
   onClick,
   extraTip,
+  hint = HINT[st],
 }: {
   name: string;
   mono?: boolean;
@@ -253,10 +256,12 @@ function StandingChip({
   disabled: boolean;
   onClick?: () => void;
   extraTip?: string;
+  /** In place of the state's own hint, where the row says more. */
+  hint?: string;
 }) {
   const meta = STATE_META[st];
   const label = meta.word ? `${name} · ${meta.word}` : name;
-  const tip = `${HINT[st]}${extraTip ? ` · ${extraTip}` : ""}`;
+  const tip = `${hint}${extraTip ? ` · ${extraTip}` : ""}`;
   return (
     <Chip
       label={label}
@@ -270,6 +275,8 @@ function StandingChip({
     />
   );
 }
+
+const TOKEN_SCOPE_HINT = "Restricted, and this token does not name it — a token that names it reads it";
 
 /** A branch chip (the repository detail's branch switcher): member → Open, open/approval
  *  → the request dialog, pending → withdraw. A chip never joins directly. */
@@ -297,6 +304,7 @@ export function BranchChip({
       disabled={busy}
       onClick={onClick}
       extraTip={`${b.repo} @ ${b.branch}`}
+      hint={b.unreadable_reason === "token_scope" ? TOKEN_SCOPE_HINT : undefined}
     />
   );
 }
@@ -405,7 +413,11 @@ const BRANCH_HEADERS = [
   { label: "Access", width: "104px" },
   { label: <span className="sr-only">Actions</span>, width: "52px" },
 ];
-const ACCESS_WORD: Partial<Record<TrackerNamespaceState, string>> = { member: "Reading", pending: "Requested" };
+const ACCESS_WORD: Partial<Record<TrackerNamespaceState, string>> = {
+  member: "Reading",
+  pending: "Requested",
+  held: "Not readable",
+};
 
 // While a write is out, a second one waits for it: every item is disabled.
 function branchMenu(b: CodeRepoSummary, actions: CodeActions, busy: boolean): RowMenuItem[] {
@@ -727,7 +739,7 @@ interface MenuEntry {
 
 /** The split button's menu: what can be done to each branch (or tracker scope), then the
  *  repository's own verbs. */
-function actionMenu(card: CardModel, code: CodeActions, record: RecordActionProps): MenuEntry[][] {
+function actionMenu(card: CardModel, code: CodeActions, record: RecordActionProps, delegated: boolean): MenuEntry[][] {
   const each: MenuEntry[] = [];
   const all: MenuEntry[] = [];
   const c = card.code;
@@ -749,7 +761,10 @@ function actionMenu(card: CardModel, code: CodeActions, record: RecordActionProp
     if (leaving.length > 1)
       all.push({ label: `Leave all ${leaving.length} branches`, onSelect: () => code.onLeaveAll(c.branches) });
     if (c.branches.length > 1) all.push({ label: "Choose branches…", onSelect: () => code.onManage(c) });
-    if (!c.maintained && !c.branches.some(waiting) && branchState(c.primary) !== "closed")
+    // A delegated token's own admin grant counts only on a restricted repository; elsewhere
+    // its gate reads its creator's alone.
+    const asks = !delegated || c.restricted;
+    if (asks && !c.maintained && !c.branches.some(waiting) && branchState(c.primary) !== "closed")
       all.push({ label: "Request maintainer access", onSelect: () => code.onRequest(c.primary, "admin") });
   } else if (card.record) {
     for (const n of card.record.namespaces) {
@@ -795,6 +810,7 @@ function RowAction({
   code: CodeActions;
   record: RecordActionProps;
 }) {
+  const delegated = useStore((s) => !!s.whoami?.delegated);
   const primary = primaryAction(card);
   if (!primary) return null;
   if (primary.verb === "Withdraw request") {
@@ -817,7 +833,7 @@ function RowAction({
       else record.onRequest(r);
     }
   };
-  const groups = actionMenu(card, code, record);
+  const groups = actionMenu(card, code, record, delegated);
   const items = (g: MenuEntry[]) => g.map((m) => ({ label: m.label, onClick: m.onSelect }));
   return (
     <span className="repo-action">

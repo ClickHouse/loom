@@ -971,7 +971,7 @@ function BranchesDialog({
       setWant(
         new Set(
           group.branches
-            .filter((b) => branchState(b) === "member" || branchState(b) === "pending" || leavable(b))
+            .filter((b) => ["member", "pending", "held"].includes(branchState(b)))
             .map((b) => b.namespace),
         ),
       );
@@ -988,13 +988,13 @@ function BranchesDialog({
   };
   const requests = plan.join.filter((b) => branchState(b) === "approval").length;
   const changes = plan.join.length + plan.leave.length + plan.withdraw.length;
-  const selectable = rows.filter((b) => (branchState(b) !== "closed" || leavable(b)) && !inherited.includes(b));
+  const selectable = rows.filter((b) => branchState(b) !== "closed" && !inherited.includes(b));
   const setAll = (on: boolean) => setWant(new Set([...inherited, ...(on ? selectable : [])].map((b) => b.namespace)));
   const rowWord = (b: CodeRepoSummary) => {
     const st = branchState(b);
     const on = want.has(b.namespace);
     if (st === "member") return on ? "reading" : "will leave";
-    if (leavable(b)) return on ? "joined · not readable" : "will leave";
+    if (st === "held") return on ? "joined, not readable" : "will leave";
     if (st === "pending") return on ? "requested" : "will withdraw";
     if (st === "open") return on ? "will join" : "not joined";
     if (st === "approval") return on ? "will request" : "not joined · needs approval";
@@ -1032,14 +1032,14 @@ function BranchesDialog({
             const st = branchState(b);
             const on = want.has(b.namespace);
             const changed =
-              ((st === "member" || st === "pending" || leavable(b)) && !on) ||
+              ((st === "member" || st === "pending" || st === "held") && !on) ||
               ((st === "open" || st === "approval") && on);
             return (
               <div key={b.namespace} className="flex items-center gap-3 px-3 py-2 text-sm">
                 <div className="min-w-0 flex-1">
                   <Checkbox
                     checked={on}
-                    disabled={(st === "closed" && !leavable(b)) || inherited.includes(b)}
+                    disabled={st === "closed" || inherited.includes(b)}
                     onCheckedChange={(x) =>
                       setWant((prev) => {
                         const n = new Set(prev);

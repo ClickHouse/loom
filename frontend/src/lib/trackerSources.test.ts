@@ -73,8 +73,9 @@ describe("namespaceState: member / pending / open / approval / closed × classif
   }
   it("the held role decides membership, an own grant included; a server without the field reads member_role", () => {
     expect(namespaceState(ns({ held_role: "viewer", join_policy: "open" }))).toBe("member");
-    // A delegated token's own grant its gate never reads.
-    expect(namespaceState(ns({ member_role: "viewer", held_role: "", join_policy: "open" }))).toBe("open");
+    // A delegated token's own grant its gate never reads: held, which no join changes.
+    expect(namespaceState(ns({ member_role: "viewer", held_role: "", join_policy: "open" }))).toBe("held");
+    expect(namespaceState(ns({ member_role: "viewer", held_role: "", pending_role: "admin" }))).toBe("pending");
     expect(namespaceState(ns({ member_role: "viewer", join_policy: "open" }))).toBe("member");
     expect(namespaceState(ns({ join_policy: "open" }))).toBe("open");
   });

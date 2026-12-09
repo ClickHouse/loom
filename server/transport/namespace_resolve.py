@@ -343,7 +343,7 @@ async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
         return False, False
     subjects = [str(getattr(auth, k, "") or "") for k in ("creator", "subject")]
     try:
-        for subject in filter(None, subjects):
+        for subject in dict.fromkeys(filter(None, subjects)):
             if await holds_live_row(org, namespace, subject):
                 return False, False
         return True, False

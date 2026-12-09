@@ -143,7 +143,6 @@ async def whoami(request: Request) -> dict[str, object]:
         "roles": [r.name for r in info.roles],
         "wielded_roles": [r.name for r in info.wielded_roles],
         "is_service_account": info.is_service_account,
-        # A delegated token acts within its creator's live grants (`authz._check_delegated`).
         "delegated": bool(info.creator),
         "kid": header.get("kid"),
         "exp": unverified_claims.get("exp"),

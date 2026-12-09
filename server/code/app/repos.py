@@ -446,6 +446,8 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
             else auth_off_subject()
         )
         own_subject = str(getattr(auth, "subject", "") or "") if creator else ""
+        # A token minted for its creator's own subject reads one set of spellings.
+        same = own_subject == subject
         org = str(getattr(auth, "org", "") or "") if auth is not None else ""
 
         async def _spellings(subject: str) -> list[tuple[str, str]]:
@@ -468,7 +470,7 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
         # The three independent reads leave together
         # (policies, maintainers, the caller's aliases); only the grants read
         # waits, on the aliases.
-        rows, maintained_now, subs, own_subs = await asyncio.gather(
+        rows, maintained_now, subs = await asyncio.gather(
             ch.query_all(
                 """
                 SELECT org, namespace, toString(visibility) AS visibility, requires_approval,
@@ -481,8 +483,9 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
             ),
             _maintained_entries(ch, keys),
             _spellings(subject),
-            _spellings(own_subject),
         )
+        # After the creator's, so the alias reads stay a few at a time.
+        own_subs = subs if same else await _spellings(own_subject)
         for r in rows:
             key = (str(r["org"]), str(r["namespace"]))
             policies[key] = effective_join_policy(r)
@@ -499,7 +502,7 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
                   AND revoked_at IS NULL
                   AND (org, namespace) IN {keys:Array(Tuple(String, String))}
                 """,
-                params={"subs": subs + own_subs, "keys": keys},
+                params={"subs": list(dict.fromkeys(subs + own_subs)), "keys": keys},
             )
             # A row may count for both: a token minted for its creator's own subject.
             theirs, mine = set(subs), set(own_subs)

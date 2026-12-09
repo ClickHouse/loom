@@ -106,7 +106,12 @@ export function namespaceState(
     Partial<Pick<TrackerSourceNamespace, "registered" | "held_role">>,
 ): TrackerNamespaceState {
   if (ns.registered === false) return "registering";
-  return joinState({ member: heldRole(ns) !== "", pending: ns.pending_role !== "", join_policy: ns.join_policy });
+  return joinState({
+    member: heldRole(ns) !== "",
+    pending: ns.pending_role !== "",
+    held: ns.member_role !== "",
+    join_policy: ns.join_policy,
+  });
 }
 
 /** Sources you read first, then the ones you can join at once, then by name
@@ -155,8 +160,8 @@ const ADMIN_ROLES = new Set(["admin", "org_admin", "platform_admin"]);
  *  counts when the caller holds admin there (`heldRole`). A private (restricted) one
  *  also needs a token of its org whose own role is admin, as the restricted gate caps
  *  every op at the token's role: a writer dashboard session cannot manage a private
- *  tracker; an admin-role token can. The server stays the authority (a scoped or
- *  delegated token's limits are not here). */
+ *  tracker; an admin-role token can. A delegated token's limits ride `held_role`; a
+ *  scoped token's are not here. The server stays the authority. */
 export function trackerVerbs(
   source: Pick<TrackerSource, "namespaces">,
   org: string,
