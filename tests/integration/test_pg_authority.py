@@ -7190,10 +7190,10 @@ async def test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_an
     end = loop.time() + ANSWER_WITHIN_S
     while True:
         after = {op: timeless(op, await answered(call, op, ns)) for op in REPORTS}
-        differing = {op: differing(after[op], kept[op]) for op in REPORTS if after[op] != kept[op]}
-        if not differing:
+        changed = {op: differing(after[op], kept[op]) for op in REPORTS if after[op] != kept[op]}
+        if not changed:
             break
-        assert loop.time() < end, f"after the cut the reports differ in {differing}"
+        assert loop.time() < end, f"after the cut the reports differ in {changed}"
         await asyncio.sleep(0.2)
 
 
