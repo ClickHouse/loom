@@ -7721,6 +7721,7 @@ class CodeEditContextInput(TypedDict, total=False):
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
     diff: NotRequired[str]
+    token_budget: NotRequired[int]
 
 
 class CodeEditContextBody(TypedDict, total=False):
@@ -7737,6 +7738,7 @@ class CodeEditContextBody(TypedDict, total=False):
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
     diff: NotRequired[str]
+    token_budget: NotRequired[int]
 
 
 class CodeSymbolOutput(TypedDict, total=False):
@@ -15074,6 +15076,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     verified_at: NotRequired[str]
     copies_expired_at: NotRequired[str]
     silent: NotRequired[bool]
+    copies_withheld_at: NotRequired[str]
+    copies_delete_at: NotRequired[str]
+    copies_withheld: NotRequired[Optional[int]]
     next_due_at: NotRequired[str]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
@@ -15163,6 +15168,7 @@ class KnowledgeSourceCopyCounts(TypedDict, total=False):
 
     expired_sources_week: NotRequired[int]
     silent_sources: NotRequired[int]
+    withheld_sources: NotRequired[int]
 
 
 class KnowledgeSourceLiveInput(TypedDict, total=False):

@@ -606,6 +606,20 @@ describe("a navigation leaves a place for Back to restore", () => {
     expect(left.get("namespace")).toBe("other");
   });
 
+  // Fails when the Library of another namespace opens its Sources section because the
+  // namespace left had it open: the key says which section one namespace's page shows.
+  it("a namespace switch drops the sources key", () => {
+    useStore.setState({ view: "knowledge", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
+    history.replaceState(null, "", "/library?sources=open");
+    // The Library owns the key: a navigation to it keeps it, and one elsewhere drops it.
+    const carried = (href: string) => new URL(href, window.location.origin).searchParams.get("sources");
+    expect(carried(navigationHref("knowledge"))).toBe("open");
+    expect(carried(navigationHref("knowledge", { sources: "open" }))).toBe("open");
+    expect(carried(navigationHref("memories"))).toBeNull();
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    expect(window.location.search).toBe("?namespace=other");
+  });
+
   it("a switch takes a run out of the URL, and Back to another namespace's entry does too", () => {
     useStore.setState({ view: "runs", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
     history.replaceState(null, "", "/runs?run=run-7");

@@ -208,7 +208,7 @@ async def refresh() -> None:
         ch = get_client()
         # A session whose revocation could not be written gets a
         # revocation_owed row instead (oauth_store.owe_revocation), which
-        # stands in for it as long as a session revocation lasts (30 days).
+        # stands in for it for 30 days, the longest a session revocation lasts.
         rows = await ch.query_all(
             """
             SELECT jti, issued_before, version FROM loom.revoked_tokens FINAL

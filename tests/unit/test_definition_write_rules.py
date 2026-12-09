@@ -104,11 +104,9 @@ async def test_definitions_past_the_cap_leave_room_for_the_facts_behind_them(
         checked.append(memory_key)
         return ConflictResult(verdict="clear", peers=[])
 
-    async def policy(*a: Any) -> str:
-        return "append_only"  # no peer prefetch: only the cap is under test
-
     monkeypatch.setattr(conflicts, "check_on_commit", check_on_commit)
-    monkeypatch.setattr(bulk_set, "_namespace_policy", policy)
+    # No peer prefetch: only the cap is under test.
+    append_only = {"default_conflict_policy": "append_only"}
     entries = [
         SimpleNamespace(memory_type="definition", memory_key=f"definition/t{i}") for i in range(3)
     ]
@@ -123,6 +121,7 @@ async def test_definitions_past_the_cap_leave_room_for_the_facts_behind_them(
         [[0.6, 0.8]] * 4,
         floors={},
         cap=1,
+        ns_row=append_only,
     )
     # Every definition is clear without a check, and the cap's one place goes to the fact.
     assert checked == ["arr_note"] and sorted(out) == [0, 1, 2, 3]
@@ -136,6 +135,7 @@ async def test_definitions_past_the_cap_leave_room_for_the_facts_behind_them(
         [[0.6, 0.8]] * 3,
         floors={},
         cap=1,
+        ns_row=append_only,
     )
     assert {i: v.verdict for i, v in only.items()} == {0: "clear", 1: "clear", 2: "clear"}
     # At cap 0 nothing is checked, and the batch answers as one with no definition would.
@@ -147,6 +147,7 @@ async def test_definitions_past_the_cap_leave_room_for_the_facts_behind_them(
         [[0.6, 0.8]] * 4,
         floors={},
         cap=0,
+        ns_row=None,
     )
     assert out == {}
 
