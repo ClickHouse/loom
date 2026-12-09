@@ -526,6 +526,26 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 | `tokens_in` | `int` | Prompt tokens of the merge LLM calls. |
 | `tokens_out` | `int` | Completion tokens of the merge LLM calls. |
 
+## `memory.consolidate_apply`
+
+Write clusters a `memory.consolidate` dry run previewed, each as previewed: the merge model is not asked again.
+
+`POST /v1/memory.consolidate_apply` · MCP `loom_memory_consolidate_apply` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `clusters` | `list[ConsolidateApplyCluster]` | required | The previewed clusters to merge, at most 50 a call. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `clusters` | `list[ConsolidateApplyResult]` | One entry for each cluster sent, in the order sent. |
+
 ## `memory.copy_rule.delete`
 
 Delete a copy rule.

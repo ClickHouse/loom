@@ -135,6 +135,7 @@ async def consolidated(
                 "agent": AGENT,
                 "uid": input.user_id,
                 "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
+                "ids": [],
                 "limit": int(input.limit),
                 "model": get_embedder().model_name,
                 "definition": DEFINITION,

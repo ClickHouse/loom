@@ -2486,7 +2486,8 @@ classes as a write (admin-class operations are not counted), read from the opera
 registry, over the five whole minutes ending one minute before the minute of the rollup's
 ingest watermark, leaving out the minute still being ingested, with both endpoints,
 observation time and lag. Bulk requests (`memory.bulk_set`, `memory.append_batch`,
-`memory.apply`, `memory.consolidate`, the imports, the duplicate collapses,
+`memory.apply`, `memory.consolidate`, `memory.consolidate_apply`, the imports, the
+duplicate collapses,
 `memory.set_from_messages` and `memory.touch`, which the answer lists; a dry run counts too)
 have a separate rate because one request can commit many rows. Committed rows per second
 remain unavailable. Telemetry can lose events; an absent rollup or a watermark older than

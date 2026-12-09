@@ -213,6 +213,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent withdraws its own share and the handler refuses any other caller; "
             "a person revokes a grant from the Sharing page with grants.revoke"
         ),
+        "memory.consolidate_apply": "the Duplicates tab merges through memory.consolidate",
         "memory.import": (
             "run by the program that exports from another memory system; the dashboard imports "
             "files with memory.import_curated"

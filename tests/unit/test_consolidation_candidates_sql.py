@@ -29,12 +29,17 @@ _PART = f"arrayConcat(arrayWithConstant(2379, 1.), arrayWithConstant({_WIDTH - 2
 _THRESHOLD = 0.85
 
 
-def _row(key: str, age_s: int, vector: str, entities: list[str]) -> list[str]:
-    """A memory `age_s` seconds old and its vector, which carries `entities`."""
+def _row(
+    key: str, age_s: int, vector: str, entities: list[str], memory_id: str | None = None
+) -> list[str]:
+    """A memory `age_s` seconds old and its vector, which carries `entities`; under
+    `memory_id`, or an id the table draws."""
+    its_id = f"'{memory_id}'" if memory_id else "generateUUIDv4()"
     return [
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_type, value, status, version, created_at) VALUES ('o', 'n', 'a', '-', '-', "
-        f"'{key}', 'semantic', 'value of {key}', 'active', 1, now() - {age_s})",
+        "memory_type, value, status, version, created_at, memory_id) VALUES ('o', 'n', 'a', "
+        f"'-', '-', '{key}', 'semantic', 'value of {key}', 'active', 1, now() - {age_s}, "
+        f"{its_id})",
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, embedding_model, embedding_dim, embedding, memory_key_embedding, "
         f"entities) VALUES ('o', 'n', 'a', '-', '-', '{key}', 'm', {_WIDTH}, {vector}, "
@@ -42,7 +47,7 @@ def _row(key: str, age_s: int, vector: str, entities: list[str]) -> list[str]:
     ]
 
 
-def _candidates(*rows: list[str]) -> list[dict[str, Any]]:
+def _candidates(*rows: list[str], ids: tuple[str, ...] = ()) -> list[dict[str, Any]]:
     setup = [*EMBEDDINGS, ddl("memory"), *(statement for row in rows for statement in row)]
     params = {
         "org": "o",
@@ -54,6 +59,7 @@ def _candidates(*rows: list[str]) -> list[dict[str, Any]]:
         "definition": DEFINITION,
         "sent": sorted(SENTINEL_ENTITIES),
         "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
+        "ids": list(ids),
     }
     return run(setup, consolidate._CONSOLIDATION_CANDIDATES_SQL, params)
 
@@ -129,3 +135,26 @@ def test_the_summary_carries_no_extractor_mark() -> None:
         _row("dog_food", 200, _ONES, [PARSE_FAILED_SENTINEL]),
     )
     assert _summary(marked)["entities"] == []
+
+
+_DOG_NAME = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+_CAT_FOOD = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+
+
+def test_a_read_that_names_ids_answers_those_rows_only() -> None:
+    """What `memory.consolidate_apply` reads of a cluster: its members, and no other row
+    of the identity. Fails when the id list is not applied, when a read that names no
+    id answers less than every candidate, or when an id of no row answers one."""
+    rows = [
+        _row("dog_name", 100, _ONES, ["bowie"], _DOG_NAME),
+        _row("dog_food", 200, _PART, ["bowie"]),
+        _row("cat_food", 300, _PART, ["acana"], _CAT_FOOD),
+    ]
+    every = _candidates(*rows)
+    assert [r["memory_key"] for r in every] == ["dog_name", "dog_food", "cat_food"]
+    named = _candidates(*rows, ids=(_CAT_FOOD, _DOG_NAME))
+    assert [(r["memory_key"], r["memory_id"]) for r in named] == [
+        ("dog_name", _DOG_NAME),
+        ("cat_food", _CAT_FOOD),
+    ]
+    assert _candidates(*rows, ids=("11111111-1111-1111-1111-111111111111",)) == []
