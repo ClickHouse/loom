@@ -115,7 +115,8 @@ def is_local_remote(remote: str) -> bool:
 
 def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, str]:
     """The environment every repository-job git runs with. It inherits nothing
-    from the server but PATH, HOME, LANG and TMPDIR; no system or global git
+    from the server but PATH, HOME, LANG and TMPDIR, with git's messages in English
+    (LC_MESSAGES=C); no system or global git
     config is read; only the https and ssh transports are allowed (plus local
     paths when `remote` itself is one), so `ext::`, `file://` and the rest are
     refused for submodules and redirects too. GIT_TERMINAL_PROMPT=0 makes a
@@ -129,6 +130,7 @@ def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, 
     Git matches the prefix byte for byte, so an owner spelled in another case
     gets none either."""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR") if k in os.environ}
+    env["LC_MESSAGES"] = "C"  # callers match git's English error text
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
@@ -391,7 +393,7 @@ async def _read_until(
 
 def _git_error(returncode: int | None, err: bytes) -> GitError:
     msg = err.decode("utf-8", "replace").strip()[:500]
-    return GitError(msg or f"git exited {returncode}")
+    return GitError(msg or f"git exited {returncode}", returncode, msg)
 
 
 async def run_bounded(

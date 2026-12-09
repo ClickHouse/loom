@@ -1547,14 +1547,14 @@ async def test_an_open_build_without_its_items_row_answers_unstored(
     ("failing", "note", "reason"),
     [
         ("ref_tips", "git_mirror: open_head_unread (GitError)", "error"),
-        ("merge_base", "git_mirror: merge_base_unread (GitError)", ""),
+        ("merge_base", "git_mirror: merge_base_unread (GitError)", "error"),
     ],
 )
 async def test_an_open_pr_whose_mirror_read_failed_is_missing_and_not_complete(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, failing: str, note: str, reason: str
 ) -> None:
     """A failed git read of the open PR's head or merge base is not an absence: no brief,
-    and `degraded` names the read."""
+    `error`, and `degraded` names the read."""
     import server.code.app.index.gitrepo as gitrepo_mod
 
     async def _broken(*a: Any, **kw: Any) -> Any:
@@ -1594,7 +1594,7 @@ async def test_an_open_build_reads_the_branch_tip_before_the_merge_base(
     out, notes = await _read(open=True)
     absent = tip_read == "absent"
     assert out.source == "missing" and out.complete is False
-    assert out.overlay_note == ("no_merge_base" if absent else "")
+    assert out.overlay_note == ("no_merge_base" if absent else "error")
     assert notes == [
         "git_mirror: brief_missing (no_merge_base)"
         if absent

@@ -179,12 +179,9 @@ class CodeReviewBriefOutput(BaseModel):
     overlay_added: int = 0
     # With no brief: why (`head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror
     # gap such as `no_git_mirror: ...` or `no_git_history: ...`, or `error` for a failed
-    # head read, which `degraded` names), or '' when the head was read and no brief was
-    # built from it. With a brief: '', why its overlay was off (the same reasons), or how
-    # many changed files the overlay did not fully read. A brief whose overlay was off, left
-    # files unreached or parsed another head is not stored; one that left a file unparsed
-    # for a limit every build meets again (over `code_ingest_max_file_bytes`, a parse that
-    # raised or ran past its limits) is.
+    # head or merge-base read, which `degraded` names), or '' when the head was read and no
+    # brief was built from it. With a brief: '', why its overlay was off (the same reasons),
+    # or how many changed files the overlay did not fully read.
     overlay_note: str = ""
     # The tier served.
     tier: str = "standard"

@@ -713,15 +713,14 @@ async def _build_open(
     if img is not None:
         base, files, diff = img.base_sha, po.diff_paths(img.diff) or list(img.files), img.diff
     else:
+        # every miss below is noted, so a rebuild is held, not marked
         try:
             # a mirror without the branch has no base to read, which is no failed read
             tip = await gitrepo.branch_tip(git_dir, cfg.git_branch) if git_dir else ""
             base = await gitrepo.merge_base(git_dir, head_sha, tip) if tip else ""
         except gitrepo.GitError as e:
-            # noted, so a rebuild is held, not marked
             degradations.partial("git_mirror", "merge_base_unread", e)
-            return _Served(None, "missing")
-        # no branch or unrelated histories: noted, so a rebuild is held, not marked
+            return _Served(None, "missing", po.LOAD_FAILED)
         if not base:
             degradations.partial("git_mirror", "brief_missing", po.NO_MERGE_BASE)
             return _Served(None, "missing", po.NO_MERGE_BASE)
