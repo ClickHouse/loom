@@ -5095,7 +5095,7 @@ async def test_an_unlinkable_memory_is_never_linked_and_its_links_are_tombstoned
         monkeypatch.setattr(module, "code_namespace_for", lambda org, ns, tags: "code-r")
     result = code_link_pass.PassResult()
     await code_links._link_org("o", [memory("new"), memory("held")], result)
-    assert not [sql for sql in executed if sql.lstrip().startswith("DELETE")]
+    assert executed == []
     assert [(r["memory_id"], r["version"], r["suggestion"]) for r in written] == [("held", 8, "")]
     assert written[0]["tombstoned_at"] is not None
     assert (result.linked, result.unlinked) == (0, 1)
