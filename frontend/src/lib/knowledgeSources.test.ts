@@ -654,6 +654,10 @@ describe("accessRuleWords", () => {
         "Nobody can read this source: an operator of this deployment has stored copies of worker sources turned off.",
       );
       expect(policy("unavailable", "worker_paused").policy).toBe("Nobody can read this source while it is paused.");
+      // A live registration keeps no copy for the sentence to name.
+      expect(policy("unavailable", "mirrored_sources_off").policy).toBe(
+        "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs.",
+      );
       // A reason it does not know keeps the fallback, and a registration that does not
       // decode states no rule.
       expect(policy("unavailable", "a_later_reason").policy).toBe(
@@ -680,17 +684,13 @@ describe("workerModeWords", () => {
       access_rule: { reader_policy: "owner_only", stores_copy },
     });
 
-  it("words each mode, its interval and whether a copy is stored", () => {
+  it("words each mode, its interval and a copy the rule says is kept", () => {
     expect(row({ mode: "live" }, false)).toBe("read live");
     expect(row({ mode: "snapshot" }, true)).toBe("snapshot, copy stored");
-    expect(row({ mode: "snapshot" }, false)).toBe("snapshot, no copy stored");
     // The copy part is left out when the server does not say.
     expect(row({ mode: "snapshot" })).toBe("snapshot");
     expect(row({ mode: "selected_refresh", interval_seconds: 300 }, true)).toBe(
       "refreshed every 5 minutes, copy stored",
-    );
-    expect(row({ mode: "selected_refresh", interval_seconds: 21_600 }, false)).toBe(
-      "refreshed every 6 hours, no copy stored",
     );
     expect(row({ mode: "selected_refresh", interval_seconds: 86_400 })).toBe("refreshed every 1 day");
   });

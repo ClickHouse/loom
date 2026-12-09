@@ -347,7 +347,10 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
     : known
       ? known(noun)
       : code === "unavailable"
-        ? (UNAVAILABLE_WORDS.get(rule.reason ?? "") ?? "Nobody can read the copies on this deployment for now.")
+        ? worker && rule.reason === "mirrored_sources_off"
+          ? // The registration this reason stops is a live one, which keeps no copy.
+            "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs."
+          : (UNAVAILABLE_WORDS.get(rule.reason ?? "") ?? "Nobody can read the copies on this deployment for now.")
         : "This server states a rule this dashboard does not know.";
   return {
     stated: known !== undefined || code === "unavailable",
@@ -395,15 +398,14 @@ function intervalWords(seconds: number): string {
 }
 
 /** How a source worker's registration reads, beside its kind on the source's row: its
- *  mode, a refreshed selection's interval, and whether a copy is stored as the access
- *  rule states it (left out when the rule does not say). "" for any other source, a
- *  registration the server answered no block for, and a mode this dashboard does not know. */
+ *  mode, a refreshed selection's interval, and that a copy is stored when the access
+ *  rule says one is kept. "" for any other source, a registration the server answered
+ *  no block for, and a mode this dashboard does not know. */
 export function workerModeWords(
   s: Pick<KnowledgeSource, "kind" | "worker" | "worker_subject" | "managed_by" | "access_rule">,
 ): string {
   if (!isWorkerSource(s) || isAssignedSource(s) || !s.worker) return "";
-  const stored = s.access_rule?.stores_copy;
-  const copy = stored === true ? ", copy stored" : stored === false ? ", no copy stored" : "";
+  const copy = s.access_rule?.stores_copy === true ? ", copy stored" : "";
   switch (s.worker.mode) {
     case "live":
       return "read live";

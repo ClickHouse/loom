@@ -311,7 +311,7 @@ dialog says the server did not say who can read the copies and asks to check aga
 code the dashboard does not
 know never reads as one it knows. A source worker's registration shows how it reads
 beside its kind on the source's row: read live, a snapshot, or refreshed on its
-interval, with whether a copy is stored when the rule says. Its details word the
+interval, and that a copy is stored when the rule says one is kept. Its details word the
 policy or the reason nobody reads it, whether a copy is kept, and that only the
 selected resources are read.
 
