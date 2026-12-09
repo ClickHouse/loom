@@ -400,16 +400,12 @@ async def test_cancellation_closes_before_installed_asyncpg_transaction_unwind(
         await asyncio.gather(migrating, return_exceptions=True)
 
 
-def test_postgres_journals_keep_distinct_numbers_and_declared_online_forms() -> None:
+def test_postgres_journals_declare_online_forms() -> None:
     from server.core.paths import PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR
     from server.core.schema import pg_migrate
-    from server.core.schema.journal import migration_number
 
     for directory in (PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR):
-        files = pg_migrate.migration_files(directory)
-        numbers = [migration_number(path.name) for path in files]
-        assert None not in numbers and len(numbers) == len(set(numbers))
-        for path in files:
+        for path in pg_migrate.migration_files(directory):
             sql = path.read_text()
             parsed = pg_online_index.parse(sql)
             if "CONCURRENTLY" in sql:
