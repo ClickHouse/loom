@@ -178,6 +178,15 @@ LANES: tuple[Lane, ...] = (
         ),
     ),
     Lane(
+        "ruby/",
+        "ruby",
+        "a gem: nested modules and classes, a superclass and a mixin as inherits, singleton "
+        "methods, `new`, calls bound within the file and across it, `require` includes "
+        "resolved through `lib/`, a rake task and a gemspec, and the SQL ActiveRecord runs "
+        "(a heredoc, `find_by_sql`, `execute`) bound to a table",
+        manifests=(("structure.sql", frozenset({"sql"})),),
+    ),
+    Lane(
         "rust/",
         "rust",
         "modules, structs, enums, impl blocks, use paths and calls across files; a trait "
@@ -308,7 +317,7 @@ def _summarize() -> dict[str, Any]:
     parsed: dict[str, Any] = {}
     files: dict[str, Any] = {}
     name_table: dict[str, list[tuple[str, str, str]]] = {}
-    scope_dialects: dict[str, str] = {}
+    symbol_dialects: dict[str, set[str]] = {}
     for rel in fixture_paths():
         # the corpus root stands for the repository root: `hosts/.github/…`
         # and `sql/dbt/models/…` keep the directory shape the lanes key on
@@ -347,7 +356,7 @@ def _summarize() -> dict[str, Any]:
                 facets.extend(pl.manifest_facets(rel, source.decode("utf-8", "replace")))
             if is_notebook_path(rel):
                 facets.extend(cell_facets(pf.source))
-        elif pf.lang in ("go", "java"):
+        elif pf.lang in ("go", "java", "ruby"):
             facets = _code_units(pf).facets
         elif pf.lang in ts_langs:
             # The island statement symbols join the parse's,
@@ -373,7 +382,7 @@ def _summarize() -> dict[str, Any]:
             # The file-level dialect the island edges narrow by
             for fct in facets:
                 if fct.kind == "dialect" and fct.ordinal == 0:
-                    scope_dialects[module_scope(rel)] = fct.name
+                    symbol_dialects.update((s.id, {fct.name}) for s in pf.symbols)
         for s in pf.symbols:
             name_table.setdefault(s.name, []).append((s.id, s.qualified_name, s.kind))
         files[rel] = {
@@ -438,7 +447,7 @@ def _summarize() -> dict[str, Any]:
                         pf.includes.append(hit)
         elif pf.lang == "rust":
             pf.includes = resolve_uses(rel, pf.includes, present)
-        elif pf.lang in ("proto", "thrift", "gotemplate", "lua"):
+        elif pf.lang in ("proto", "thrift", "gotemplate", "lua", "ruby"):
             # Import candidates settle against the corpus paths
             lane = _lane_module(pf.lang)
             pf.includes = lane.resolve_imports(rel, list(pf.includes), present)
@@ -561,11 +570,13 @@ def _summarize() -> dict[str, Any]:
                 # kinds; the corpus pins the extraction with `calls`
                 es = [
                     *es,
-                    *island_edges(pf, statements, scopes, sql_gated, scope_dialects=scope_dialects),
+                    *island_edges(
+                        pf, statements, scopes, sql_gated, symbol_dialects=symbol_dialects
+                    ),
                 ]
         if pf.lang == "prisma":
             es = [*es, *prisma_edges(pf)]
-        if pf.lang in ("proto", "thrift", "gotemplate", "lua", "graphql"):
+        if pf.lang in ("proto", "thrift", "gotemplate", "lua", "graphql", "ruby"):
             # The reference sites over the lane's table
             lane = _lane_module(pf.lang)
             es = [*es, *bind_sites(pf, lane.reference_sites(pf), gated, lane.SITE_RULES)]
@@ -578,23 +589,26 @@ def _summarize() -> dict[str, Any]:
             es = [*es, *sql_edges(rel, module_scope(rel), statements, pf.symbols, gated)]
             if ju.dbt:
                 es.extend(jinja_edges(rel, ju, gated))
-            es.extend(_column_edges(rel, statements, pf, gated))
-        if pf.lang in ("python", "go", "java"):
+            es.extend(_column_edges(rel, module_scope(rel), statements, pf, gated))
+        if pf.lang in ("python", "go", "java", "ruby"):
             # The islands' table edges bind through the
             # SQL gate, as `ingest._py_island_edges` gates them — a Go caller
             # may reach a table, a Go call site may not
-            statements = (
-                py_sql_units(pf).statements if pf.lang == "python" else _code_units(pf).statements
-            )
+            if pf.lang == "python":
+                statements, mod = py_sql_units(pf).statements, module_scope(rel)
+            else:
+                units = _code_units(pf)
+                statements, mod = units.statements, units.scope
             sql_gated = gate_name_table(name_table, SQL_LANG)
-            es = [*es, *sql_edges(rel, module_scope(rel), statements, pf.symbols, sql_gated)]
-            es.extend(_column_edges(rel, statements, pf, sql_gated))
+            es = [*es, *sql_edges(rel, mod, statements, pf.symbols, sql_gated)]
+            es.extend(_column_edges(rel, mod, statements, pf, sql_gated))
         if pf.lang in ts_langs or pf.lang in (
             "rust",
             "proto",
             "thrift",
             "gotemplate",
             "lua",
+            "ruby",
             "config",
             "python",
         ):
@@ -614,11 +628,14 @@ def _lane_module(lang: str) -> Any:
         lang_graphql,
         lang_lua,
         lang_proto,
+        lang_ruby,
         lang_thrift,
     )
 
     if lang == "lua":
         return lang_lua
+    if lang == "ruby":
+        return lang_ruby
     if lang == "thrift":
         return lang_thrift
     if lang == "graphql":
@@ -664,20 +681,25 @@ def _code_lane_includes(rel: str, pf: Any, present: set[str]) -> list[str]:
 
 
 def _code_units(pf: Any) -> Any:
-    """The SQL islands of a Go or Java file."""
+    """The SQL islands of a Go, Java or Ruby file."""
     if pf.lang == "go":
         from server.code.domain.extract.lang_go import go_sql_units
 
         return go_sql_units(pf)
+    if pf.lang == "ruby":
+        from server.code.domain.extract.lang_ruby import ruby_sql_units
+
+        return ruby_sql_units(pf)
     from server.code.domain.extract.lang_java import java_sql_units
 
     return java_sql_units(pf)
 
 
-def _column_edges(rel: str, statements: list[Any], pf: Any, gated: dict[str, Any]) -> list[Any]:
+def _column_edges(
+    rel: str, mod: str, statements: list[Any], pf: Any, gated: dict[str, Any]
+) -> list[Any]:
     """The column edges as `ingest._ColumnAsk` derives them: the file's own
     columns plus the corpus-confirmed hypotheses, then statement → column."""
-    from server.code.domain.extract.lang_python import module_scope
     from server.code.domain.extract.lang_sql_columns import (
         column_edges,
         column_hypotheses,
@@ -689,7 +711,7 @@ def _column_edges(rel: str, statements: list[Any], pf: Any, gated: dict[str, Any
     known = file_columns(statements)
     hyps = column_hypotheses(statements, known)
     known = merge_known(known, known_from_name_table(gated, hyps))
-    return column_edges(rel, module_scope(rel), statements, known, pf.symbols, gated)
+    return column_edges(rel, mod, statements, known, pf.symbols, gated)
 
 
 def main(argv: list[str] | None = None) -> int:
