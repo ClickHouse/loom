@@ -492,12 +492,18 @@ class _Ranked:
     fused: list[_Fused]
     # The first of `fused` the guards judge.
     judged: list[_Fused]
-    # A leg returned as many candidates as it may, or candidates stayed unjudged.
-    full: bool
+    # Per kind, the private rows and the shared copies: a leg over the kind returned as
+    # many candidates as it may, or candidates of the kind stayed unjudged.
+    full_private: bool
+    full_shared: bool
 
     def of(self, key: KeyId) -> _Fused:
         """The judged candidate of `key`."""
         return self._by_key[key]
+
+    def unjudged(self, *, shared: bool) -> int:
+        """The private candidates, or the shared copies, past the judged reach."""
+        return sum(_is_shared(c.key) == shared for c in self.fused[len(self.judged) :])
 
     @functools.cached_property
     def _by_key(self) -> dict[KeyId, _Fused]:
@@ -532,9 +538,13 @@ async def _ranked(
     # About the record alone the as-of set has applied the rule, so the guards turn few
     # candidates down; about a world time the rule judges every candidate.
     reach = _JUDGED_MAX if instants.world is not None else max(2 * input.top_k, input.top_k + 20)
-    judged = fused[:reach]
-    full = any(len(leg) >= limit for leg in found) or len(fused) > len(judged)
-    return _Ranked(fused, judged, full)
+    ranked = _Ranked(fused, fused[:reach], False, False)
+    return replace(
+        ranked,
+        full_private=any(len(leg) >= limit for leg in found[:2])
+        or ranked.unjudged(shared=False) > 0,
+        full_shared=any(len(leg) >= limit for leg in found[2:]) or ranked.unjudged(shared=True) > 0,
+    )
 
 
 # A hit, and the version row it serves with its text: the row a receipt is left for.
@@ -583,21 +593,33 @@ async def _private_hits(
 
 async def _shared_hits(
     input: MemorySearchInput, shared: SharedSet, ranked: _Ranked, started_s: int
-) -> tuple[SharedSet, list[_Served]]:
-    """The shared copies of `ranked` the guards serve (`past_time.serve_shared`), as
-    hits in rank order, and `shared` as the coverage states it: while an erasure may
-    reach the namespace it answers as one that shares nothing, with no hit, no start
-    of history and no gap. No receipt is left for a shared copy."""
+) -> tuple[SharedSet, list[_Served], int]:
+    """The first `top_k` shared copies of `ranked` the guards serve
+    (`past_time.serve_shared`), as hits in rank order; `shared` as the coverage states
+    it; and the shared copies in the pool. A judged copy the history no longer serves
+    takes no place among the hits, the next ranked one does, and it leaves the pool.
+    While an erasure may reach the namespace the answer is that of one that shares
+    nothing: no hit, no start of history, no gap and no copy in the pool. No receipt is
+    left for a shared copy."""
     if shared == SharedSet():
-        return shared, []
+        return shared, [], 0
     top_k = int(input.top_k)
-    copies = [shared.copies[c.key[3]] for c in ranked.judged if _is_shared(c.key)][:top_k]
-    served = await past_time.serve_shared(input.org, input.namespace, copies, started_s)
+    copies = [shared.copies[c.key[3]] for c in ranked.judged if _is_shared(c.key)]
+    served = await past_time.serve_shared(
+        input.org, input.namespace, copies, started_s, limit=top_k
+    )
     if served is None:
-        return SharedSet(), []
-    return shared, [
+        return SharedSet(), [], 0
+    # The copies the statement passed: those it read and did not serve. It read every
+    # copy, or with `top_k` served those up to the last one served.
+    read = len(copies)
+    if len(served) >= top_k:
+        read = [c.memory_key for c in copies].index(list(served)[-1]) + 1
+    pool = sum(_is_shared(c.key) for c in ranked.fused) - (read - len(served))
+    hits: list[_Served] = [
         (_shared_hit(input, s, ranked.of(_shared_key(key))), None) for key, s in served.items()
     ]
+    return shared, hits, pool
 
 
 async def search_at(
@@ -635,7 +657,7 @@ async def search_at(
     served: list[_Served] = []
     if input.scope != "shared":
         read, served = await _private_hits(input, instants, search, rule, ranked)
-    shared, shared_served = await _shared_hits(input, shared, ranked, started_s)
+    shared, shared_served, shared_pool = await _shared_hits(input, shared, ranked, started_s)
     # The private hits and the shared copies, each in rank order, as one order.
     served = sorted(served + shared_served, key=lambda pair: -pair[0].rank_score)
     served = served[: int(input.top_k)]
@@ -644,28 +666,34 @@ async def search_at(
         if row is not None:
             note_row(row)  # the revision this search served with its text
     _apply_bodies(hits, input)
-    # Candidates may be missing: the vector leg did not run, or fewer than `top_k` are
-    # left although a leg was full or candidates stayed unjudged.
-    cut = embed_failed or (len(hits) < input.top_k and ranked.full)
+    # Candidates of a kind may be missing: the vector leg did not run, or fewer than
+    # `top_k` hits are left although a leg over that kind was full or candidates of it
+    # stayed unjudged. A namespace with no shared copy to rank misses none.
+    short = len(hits) < input.top_k
+    cut = embed_failed or (short and ranked.full_private)
+    shared_cut = bool(shared.copies) and (embed_failed or (short and ranked.full_shared))
     _schedule_exposure(input, hits)
     if read is None:
         coverage = past_time.shared_coverage(
-            instants, input.namespace, shared, searched=searched, cut=cut
+            instants, input.namespace, shared, searched=searched, cut=shared_cut
         )
     else:
         coverage = read.coverage(
-            instants, input.namespace, searched=searched, cut=cut, shared=shared
+            instants,
+            input.namespace,
+            searched=searched,
+            cut=cut,
+            shared=shared,
+            shared_cut=shared_cut,
         )
     return MemorySearchOutput(
         results=hits,
         coverage=coverage,
         namespaces_searched=[input.namespace],
-        # The pool at the time asked: the judged candidates the rule kept, the shared
-        # copies served, and the candidates past the judged reach, which no rule has
-        # turned down.
-        candidates_total=(
-            (read.pool if read else 0) + len(shared_served) + len(ranked.fused) - len(ranked.judged)
-        ),
+        # The pool at the time asked: the judged private candidates the rule kept, the
+        # private candidates past the judged reach, which no rule has turned down, and
+        # the ranked shared copies less those the history no longer serves.
+        candidates_total=((read.pool if read else 0) + ranked.unjudged(shared=False) + shared_pool),
         embedding_model=model,
         top_k_ceiling=ceiling,
         degraded=degradations.current(),

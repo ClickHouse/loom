@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -152,7 +153,7 @@ async def test_a_private_row_under_the_shared_identity_is_no_shared_copy(
         return [copy], []
 
     async def _serve(
-        _org: str, _ns: str, copies: list[reads.SharedCopy], _started_s: int
+        _org: str, _ns: str, copies: list[reads.SharedCopy], _started_s: int, *, limit: int
     ) -> dict[str, reads.SharedServed]:
         asked.append(list(copies))
         return {}
@@ -163,7 +164,7 @@ async def test_a_private_row_under_the_shared_identity_is_no_shared_copy(
     search, _ = past_time._search_set(_input(), INSTANTS)
     ranked = await past_time._ranked(_input(), INSTANTS, search, shared, None, "m", 0)
     assert [c.key for c in ranked.fused] == [copy.key]
-    assert await past_time._shared_hits(_input(), shared, ranked, 0) == (shared, [])
+    assert await past_time._shared_hits(_input(), shared, ranked, 0) == (shared, [], 0)
     assert asked == [[shared.copies["other"]]]
 
 
@@ -483,3 +484,192 @@ async def test_the_guards_serve_what_the_chooser_names_and_count_what_the_rule_k
     assert list(ranked.served) == [kept[3][0], kept[2][0]]
     assert sorted(read) == sorted((key, VERSION) for key in ranked.served)
     assert ranked.pool == 4
+
+
+def _copies_held(
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    *,
+    gone: Sequence[str] = (),
+    erasure: bool = False,
+    embedder: _Embedder | None = None,
+) -> list[list[tuple[str, int]]]:
+    """A namespace that holds one private key and shares `count` copies, `s00` upward.
+    The words leg returns the copies in that order, below the private key. The history
+    serves no row of the copies in `gone`: it no longer holds them, or a redaction
+    scrubbed them. With `erasure` an unfinished erasure may reach the namespace. The
+    pairs each read of the copies' text asks for are appended to the list returned."""
+    from server.erasure.app import ledger_reads
+
+    _one_key_held(monkeypatch, embedder or _Embedder(fails=False))
+    copies = {
+        name: reads.SharedCopy(name, 300, "current", None)
+        for name in (f"s{n:02d}" for n in range(count))
+    }
+    asked: list[list[tuple[str, int]]] = []
+
+    async def _shared_at(*_a: Any) -> reads.SharedSet:
+        return reads.SharedSet(copies, oldest=100)
+
+    async def _shared_candidates(
+        sql: str, params: dict[str, Any], pairs: Any, measure: str
+    ) -> list[Candidate]:
+        if measure != "score":
+            return []
+        ranked = [
+            Candidate((*store.SHARED_IDENTITY, name), "", 1.0 - rank / 1000)
+            for rank, name in enumerate(copies)
+        ]
+        return ranked[: int(params["leg_limit"])]
+
+    async def _rows(
+        _org: str, _ns: str, pairs: Sequence[tuple[str, int]], limit: int | None = None
+    ) -> dict[tuple[str, int], dict[str, Any]]:
+        asked.append(list(pairs))
+        row = {
+            "value": '"the plan ships in May"',
+            "memory_type": "semantic",
+            "promoted_by": "human:pat",
+            "promoted_from": ["o/ns/a/u1/-/k"],
+        }
+        return {pair: row for pair in [p for p in pairs if p[0] not in gone][:limit]}
+
+    async def _erasures(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return [{"scope_type": "user_id", "scope_value": "u9"}] if erasure else []
+
+    monkeypatch.setattr(reads, "shared_at", _shared_at)
+    monkeypatch.setattr(store, "shared_candidates", _shared_candidates)
+    monkeypatch.setattr(reads.store, "shared_rows", _rows)
+    monkeypatch.setattr(ledger_reads, "unfinished_reaching", _erasures)
+    monkeypatch.setattr(reads, "get_client", lambda: None)
+    return asked
+
+
+def _asked(**fields: Any) -> MemorySearchInput:
+    return MemorySearchInput(
+        org="o", namespace="ns", agent="a", query="when does it ship", **fields
+    )
+
+
+def _gaps(out: Any) -> list[tuple[str, str]]:
+    return [(g.kind, g.reason) for g in out.coverage.gaps]
+
+
+async def test_a_copy_the_history_no_longer_serves_gives_its_place_to_the_next_ranked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Five copies match and the history no longer serves the second. A search for three
+    returns the first, the third and the fourth, reads the text of the ranked copies in
+    one statement, and counts the four copies left. Fails when the first three ranked
+    copies alone are read: the answer is then two hits, with no gap, while the fourth
+    copy matches."""
+    asked = _copies_held(monkeypatch, 5, gone=["s01"])
+    with degradations.unit():
+        out = await past_time.search_at(_asked(scope="shared", top_k=3), INSTANTS)
+    assert [h.memory_key for h in out.results] == ["s00", "s02", "s03"]
+    assert [[key for key, _ in pairs] for pairs in asked] == [["s00", "s01", "s02", "s03", "s04"]]
+    assert out.candidates_total == 4
+    assert out.coverage is not None and out.coverage.complete is True
+
+
+async def test_candidates_total_counts_the_ranked_shared_copies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Thirty copies match a search for two: the pool is the thirty, beside the private
+    key in the private scope, as the private candidates count the whole judged pool.
+    Fails when the pool counts the shared hits, which `top_k` bounds."""
+    _copies_held(monkeypatch, 30)
+    with degradations.unit():
+        alone = await past_time.search_at(_asked(scope="shared", top_k=2), INSTANTS)
+        beside = await past_time.search_at(_asked(top_k=2), INSTANTS)
+    assert [h.memory_key for h in alone.results] == ["s00", "s01"]
+    assert alone.candidates_total == 30
+    assert [h.memory_key for h in beside.results] == ["k", "s00"]
+    assert beside.candidates_total == 31
+
+
+async def test_cut_names_the_kind_whose_candidates_may_be_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The words leg over the shared copies returns as many as it may and the history
+    serves three of the copies judged, so the answer is short of `top_k`: `cut` is a
+    gap of the shared copies, and the private rows, whose legs returned one key, have
+    none. Fails when one flag for every leg is listed on the memory."""
+    gone = [f"s{n:02d}" for n in range(3, 60)]
+    _copies_held(monkeypatch, 60, gone=gone)
+    with degradations.unit():
+        out = await past_time.search_at(_asked(top_k=10), INSTANTS)
+    assert [h.memory_key for h in out.results] == ["k", "s00", "s01", "s02"]
+    assert _gaps(out) == [("shared", "cut")]
+
+
+async def test_an_embedder_that_fails_cuts_each_kind_it_ranks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the embedder failing no vector leg ran, over the private rows or over the
+    shared copies: `cut` is a gap of both."""
+    _copies_held(monkeypatch, 2, embedder=_Embedder(fails=True))
+    with degradations.unit():
+        out = await past_time.search_at(_asked(top_k=10), INSTANTS)
+    assert [h.memory_key for h in out.results] == ["k", "s00", "s01"]
+    assert _gaps(out) == [("memory", "cut"), ("shared", "cut")]
+
+
+@pytest.mark.parametrize("scope", ["private", "shared"])
+async def test_a_fenced_namespace_answers_as_one_that_shares_nothing(
+    monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    """While an erasure may reach the namespace no shared copy is a hit, and the answer
+    is that of a namespace that shares nothing: no gap and no copy in the pool, although
+    the words leg over the copies was full and copies stayed unjudged. Fails when the
+    full leg is listed as `cut`, or the unjudged copies are counted: either tells the
+    caller that copies matched."""
+    _copies_held(monkeypatch, 60, erasure=True)
+    with degradations.unit():
+        out = await past_time.search_at(_asked(scope=scope, top_k=10), INSTANTS)
+    private = scope == "private"
+    assert [h.memory_key for h in out.results] == (["k"] if private else [])
+    assert _gaps(out) == [] and out.coverage.complete is True
+    assert out.candidates_total == (1 if private else 0)
+    assert [(k.kind, k.retained_from) for k in out.coverage.kinds if k.kind == "shared"] == [
+        ("shared", None)
+    ]
+
+
+async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A leg that returned as many candidates as it may, and a candidate past the
+    judged reach, mark the kind they are of: the private rows or the shared copies."""
+    names = [f"s{n:02d}" for n in range(60)]
+    shared = reads.SharedSet({n: reads.SharedCopy(n, 300, "current", None) for n in names}, 100)
+    copies = [
+        Candidate((*store.SHARED_IDENTITY, n), "", 0.5 - i / 1000) for i, n in enumerate(names)
+    ]
+    rows = [Candidate(("a", "-", "-", f"p{n:02d}"), "sha", 2.0 - n / 1000) for n in range(60)]
+    below = [replace(c, measure=c.measure - 1.9) for c in rows]
+    found: dict[str, list[Candidate]] = {}
+
+    async def _private_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
+        return [], found["private"]
+
+    async def _shared_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
+        return [], found["shared"]
+
+    monkeypatch.setattr(past_time, "_legs", _private_legs)
+    monkeypatch.setattr(past_time, "_shared_legs", _shared_legs)
+    search, _ = past_time._search_set(_asked(), INSTANTS)
+
+    async def full(private: list[Candidate], copies: list[Candidate]) -> tuple[bool, bool]:
+        found.update(private=private, shared=copies)
+        ranked = await past_time._ranked(_asked(top_k=5), INSTANTS, search, shared, None, "m", 0)
+        return ranked.full_private, ranked.full_shared
+
+    assert await full(rows[:3], copies[:3]) == (False, False)
+    # 25 candidates are judged: those that rank last stay unjudged.
+    assert await full(rows[:20], copies[:20]) == (False, True)
+    assert await full(below[:40], copies[:3]) == (True, False)
+    # A leg that is full, with every candidate of the other kind judged.
+    assert await full(below, copies[:3]) == (True, False)
+    assert await full(rows[:3], copies) == (False, True)
+    assert await full(rows, copies) == (True, True)

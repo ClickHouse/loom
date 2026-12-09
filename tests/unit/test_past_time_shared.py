@@ -82,6 +82,26 @@ def test_a_demote_the_history_did_not_receive_is_counted_as_still_arriving() -> 
     assert judge_shared(held, {"k": (400, True)}, K) == SharedSet(oldest=100)
 
 
+def test_a_promote_the_history_did_not_receive_after_a_demote_is_counted() -> None:
+    """The history's newest row of a key is a demote's, at or below the bound, and the
+    key's current row is above it: the rows the history lacks may hold a promote at or
+    below the bound, so the key is counted as `pending`, whether its current row is
+    below the bound or above it. A key whose history holds a row above the bound holds
+    every row at or below it: it was not shared then and is not counted. Fails when a
+    key that is not shared at the bound by the rows held is never compared with its
+    current row: the search then reads as complete without the copy promoted again."""
+    arriving = [Gap(kind="shared", reason="pending", count=1)]
+    demoted = [_key("k", 400, 400, retired_at_k=True, retired_now=True)]
+    for bound in (1000, K):
+        again = judge_shared(demoted, {"k": (900, False)}, bound)
+        assert again.copies == {} and again.gaps() == arriving, bound
+    promoted_since = [_key("k", 400, 700, retired_at_k=True, next_after=700)]
+    assert judge_shared(promoted_since, {"k": (900, False)}, K) == SharedSet(oldest=100)
+    first_after = [_key("k", 0, 700, next_after=700, first=700), _key("old", 300, 300)]
+    heads = {"k": (900, False), "old": (300, False)}
+    assert judge_shared(first_after, heads, K).gaps() == []
+
+
 def test_a_time_before_the_history_serves_nothing() -> None:
     """Below the history's first row no copy is served and the whole kind is the gap;
     so is an empty history beside a live copy, and not beside a retired one."""
@@ -201,7 +221,7 @@ async def test_a_copy_whose_source_users_cannot_be_proved_is_withheld(
     monkeypatch.setattr(ledger_reads, "unfinished_reaching", _no_erasure)
     monkeypatch.setattr(reads.refusal_store, "refused_values", _no_match)
     monkeypatch.setattr(reads, "get_client", lambda: None)
-    served = await reads.serve_shared("o", "n", [unproved, proved], 1_700_000_000)
+    served = await reads.serve_shared("o", "n", [unproved, proved], 1_700_000_000, limit=2)
     assert served is not None
     assert {key: s.refused for key, s in served.items()} == {"unproved": True, "proved": False}
     assert probed == [(("o", "n", "u1"), ["a fact"])]

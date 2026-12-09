@@ -37,6 +37,7 @@ from server.erasure.domain.ledger_sql import (
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
 from server.memory.store.rows import MemoryRow, _hydrate
@@ -1131,11 +1132,16 @@ _SHARED_COLUMNS = (
     "reversible_until, superseded_by, tombstoned_at, version"
 )
 
+# The first `limit` of `pairs`, in their order, that a read may serve: a pair the history
+# no longer holds, and one whose value a redaction scrubbed, takes no place.
 _SHARED_ROWS_SQL = f"""
         SELECT {_SHARED_COLUMNS}
         FROM loom.shared_versions FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND (memory_key, version) IN {{pairs:Array(Tuple(String, UInt64))}}
+          AND value != {{redacted:String}}
+        ORDER BY indexOf({{pairs:Array(Tuple(String, UInt64))}}, (memory_key, version))
+        LIMIT {{limit:UInt32}}
         """
 
 
@@ -1192,16 +1198,22 @@ async def shared_rows(
     org: str,
     namespace: str,
     pairs: Sequence[tuple[str, int]],
+    limit: int,
     *,
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, int], dict[str, Any]]:
-    """Each of `pairs`, a shared key and a version of it, whole and with its text, from
-    the history of shared copies; one the history no longer holds is absent."""
-    if not pairs:
-        return {}
+    """The first `limit` of `pairs`, each a shared key and a version of it, that the
+    history of shared copies holds with a value no redaction scrubbed: whole and with
+    its text, in the order of `pairs`. The statement skips a pair the history no longer
+    holds and a scrubbed one, so the pair after it takes its place. The pairs are bound
+    a slice at a time, in order, until `limit` rows are read."""
     ch = ch or _default_client()
-    params = {"org": org, "ns": namespace, "pairs": [(k, int(v)) for k, v in pairs]}
-    return {
-        (str(r["memory_key"]), int(r["version"])): dict(r)
-        for r in await query_all_sliced(ch, _SHARED_ROWS_SQL, params, "pairs")
-    }
+    params = {"org": org, "ns": namespace, "redacted": REDACTED_VALUE}
+    rows: list[dict[str, Any]] = []
+    for part in chunks([(key, int(version)) for key, version in pairs]):
+        if len(rows) >= limit:
+            break
+        rows += await ch.query_all(
+            _SHARED_ROWS_SQL, params | {"pairs": part, "limit": limit - len(rows)}
+        )
+    return {(str(r["memory_key"]), int(r["version"])): dict(r) for r in rows}
