@@ -32874,6 +32874,8 @@ pub struct KnowledgeSourceSync {
     pub verified_at: String,
     #[serde(default = "default_knowledge_source_sync_copies_expired_at")]
     pub copies_expired_at: String,
+    #[serde(default = "default_knowledge_source_sync_silent")]
+    pub silent: bool,
     #[serde(default = "default_knowledge_source_sync_next_due_at")]
     pub next_due_at: String,
     #[serde(default = "default_knowledge_source_sync_documents_seen")]
@@ -33085,9 +33087,20 @@ pub struct KnowledgeSourceEntry {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceCopyCounts {
+    #[serde(default = "default_knowledge_source_copy_counts_expired_sources_week")]
+    pub expired_sources_week: Integer,
+    #[serde(default = "default_knowledge_source_copy_counts_silent_sources")]
+    pub silent_sources: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceListOutput {
     #[serde(default = "default_knowledge_source_list_output_sources")]
     pub sources: Vec<KnowledgeSourceEntry>,
+    #[serde(default = "default_knowledge_source_list_output_copy_counts")]
+    pub copy_counts: KnowledgeSourceCopyCounts,
     #[serde(default = "default_knowledge_source_list_output_enabled")]
     pub enabled: bool,
     #[serde(default = "default_knowledge_source_list_output_accepts_sources")]
@@ -37648,6 +37661,17 @@ impl MemoryAppendBatchInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ApplyProtected {
+    #[serde(default = "default_apply_protected_pinned")]
+    pub pinned: Integer,
+    #[serde(default = "default_apply_protected_verified")]
+    pub verified: Integer,
+    #[serde(default = "default_apply_protected_has_files")]
+    pub has_files: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ApplyRowStatus {
@@ -37680,6 +37704,12 @@ pub struct ApplyRow {
     pub version: Option<Integer>,
     #[serde(default = "default_apply_row_detail")]
     pub detail: String,
+    #[serde(default = "default_apply_row_pinned")]
+    pub pinned: bool,
+    #[serde(default = "default_apply_row_verified")]
+    pub verified: bool,
+    #[serde(default = "default_apply_row_has_files")]
+    pub has_files: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37702,6 +37732,8 @@ pub struct MemoryApplyOutput {
     pub failed: Integer,
     #[serde(default = "default_memory_apply_output_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_memory_apply_output_protected")]
+    pub protected: ApplyProtected,
     #[serde(default = "default_memory_apply_output_rows")]
     pub rows: Vec<ApplyRow>,
 }
@@ -37757,6 +37789,24 @@ pub struct ApplyFilter {
         deserialize_with = "present_nullable"
     )]
     pub source_trace: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub pinned: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub verified: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub has_files: Option<Option<bool>>,
 }
 impl Default for ApplyFilter {
     fn default() -> Self {
@@ -37774,6 +37824,9 @@ impl ApplyFilter {
             created_after: None,
             confidence_lte: None,
             source_trace: None,
+            pinned: None,
+            verified: None,
+            has_files: None,
         }
     }
     pub fn memory_type(mut self, memory_type: impl Into<String>) -> Self {
@@ -37830,6 +37883,30 @@ impl ApplyFilter {
     }
     pub fn source_trace_null(mut self) -> Self {
         self.source_trace = Some(None);
+        self
+    }
+    pub fn pinned(mut self, pinned: bool) -> Self {
+        self.pinned = Some(Some(pinned));
+        self
+    }
+    pub fn pinned_null(mut self) -> Self {
+        self.pinned = Some(None);
+        self
+    }
+    pub fn verified(mut self, verified: bool) -> Self {
+        self.verified = Some(Some(verified));
+        self
+    }
+    pub fn verified_null(mut self) -> Self {
+        self.verified = Some(None);
+        self
+    }
+    pub fn has_files(mut self, has_files: bool) -> Self {
+        self.has_files = Some(Some(has_files));
+        self
+    }
+    pub fn has_files_null(mut self) -> Self {
+        self.has_files = Some(None);
         self
     }
 }
@@ -78147,6 +78224,9 @@ fn default_knowledge_source_sync_verified_at() -> String {
 fn default_knowledge_source_sync_copies_expired_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_sync_silent() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_sync_next_due_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -78191,7 +78271,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -78281,7 +78361,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -78309,6 +78389,16 @@ fn default_knowledge_source_entry_worker() -> Option<KnowledgeSourceWorker> {
 }
 fn default_knowledge_source_list_output_sources() -> Vec<KnowledgeSourceEntry> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_copy_counts_expired_sources_week() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_copy_counts_silent_sources() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_list_output_copy_counts() -> KnowledgeSourceCopyCounts {
+    serde_json::from_str("{\"expired_sources_week\":0,\"silent_sources\":0}")
+        .expect("schema default")
 }
 fn default_knowledge_source_list_output_enabled() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -78813,6 +78903,18 @@ fn default_memory_apply_output_failed() -> Integer {
 fn default_memory_apply_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_apply_protected_pinned() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_apply_protected_verified() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_apply_protected_has_files() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_apply_output_protected() -> ApplyProtected {
+    serde_json::from_str("{\"pinned\":0,\"verified\":0,\"has_files\":0}").expect("schema default")
+}
 fn default_apply_row_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -78830,6 +78932,15 @@ fn default_apply_row_version() -> Option<Integer> {
 }
 fn default_apply_row_detail() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_apply_row_pinned() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_apply_row_verified() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_apply_row_has_files() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_apply_output_rows() -> Vec<ApplyRow> {
     serde_json::from_str("[]").expect("schema default")

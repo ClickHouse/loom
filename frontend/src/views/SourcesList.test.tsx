@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toast, toastError } from "../components/Toast";
 import { ApiError } from "../lib/errors";
-import type { KnowledgeSource, KnowledgeSourceList } from "../lib/knowledgeSources";
+import { copyCountsLine, silentLine, type KnowledgeSource, type KnowledgeSourceList } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { entry } from "../test/libraryCollections";
 import { SourcesList } from "./SourcesList";
@@ -468,6 +468,73 @@ describe("SourcesList", () => {
       "Copies removed: the connection was not checked for 7 days. They are imported again at the next sync.",
     );
     expect(screen.getByRole("button", { name: "served-notes" }).closest("li")).not.toHaveTextContent("Copies removed");
+  });
+
+  const ASSIGNED = {
+    ...LISTED.sources[0]!,
+    kind: "mcp",
+    credential_mode: "worker",
+    worker_subject: "sa:fleet:scout",
+    managed_by: "sa:host-control",
+  };
+
+  it("the line shows the two counts", async () => {
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [ASSIGNED],
+      copy_counts: { expired_sources_week: 1, silent_sources: 2 },
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(
+      await screen.findByText("2 sources not verified for more than a day. Copies expired this week: 1 source."),
+    ).toBeInTheDocument();
+    // Each sentence stands alone, in the singular for one source.
+    expect(copyCountsLine({ expired_sources_week: 0, silent_sources: 1 })).toBe(
+      "1 source not verified for more than a day.",
+    );
+    expect(copyCountsLine({ expired_sources_week: 3, silent_sources: 0 })).toBe("Copies expired this week: 3 sources.");
+  });
+
+  it("the line is absent at zero and from an older server", async () => {
+    for (const copy_counts of [{ expired_sources_week: 0, silent_sources: 0 }, undefined]) {
+      sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [ASSIGNED], copy_counts });
+      render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+      await screen.findByRole("button", { name: "design-docs" });
+      expect(screen.queryByText(/not verified for more than a day/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Copies expired this week/)).not.toBeInTheDocument();
+      cleanup();
+    }
+    expect(copyCountsLine(undefined)).toBe("");
+    expect(copyCountsLine(null)).toBe("");
+  });
+
+  it("a silent row says for how many days", async () => {
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    const sync = { ...ASSIGNED.sync, status: "ok", verified_at: ago(3 * 24 + 5) };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...ASSIGNED, name: "quiet-notes", sync: { ...sync, silent: true } },
+        { ...ASSIGNED, name: "paused-notes", sync: { ...sync, silent: false } },
+        { ...ASSIGNED, name: "older-server-notes", sync },
+        // A source that is not assigned never carries the mark, whatever the server sent.
+        { ...LISTED.sources[0]!, name: "shared-docs", sync: { ...sync, silent: true } },
+      ],
+      copy_counts: { expired_sources_week: 0, silent_sources: 1 },
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const row = (await screen.findByRole("button", { name: "quiet-notes" })).closest("li")!;
+    expect(row).toHaveTextContent("Not verified for 3 days");
+    for (const name of ["paused-notes", "older-server-notes", "shared-docs"])
+      expect(screen.getByRole("button", { name }).closest("li")).not.toHaveTextContent("Not verified for");
+    // One day in the singular; a source never verified counts from its creation.
+    const now = new Date("2026-03-10T12:00:00Z");
+    const silent = { ...ASSIGNED.sync, silent: true };
+    expect(silentLine({ ...silent, verified_at: "2026-03-09T06:00:00Z" }, "2026-01-01T00:00:00Z", now)).toBe(
+      "Not verified for 1 day",
+    );
+    expect(silentLine({ ...silent, verified_at: "" }, "2026-03-05T12:00:00Z", now)).toBe("Not verified for 5 days");
+    expect(silentLine({ ...silent, silent: false }, "2026-03-05T12:00:00Z", now)).toBe("");
   });
 
   it("offers a reader no action on an assigned source", async () => {

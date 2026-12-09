@@ -47,6 +47,9 @@ type ApplyLabel = wire.ApplyLabel
 // ApplyLock is a model used by Loom operations.
 type ApplyLock = wire.ApplyLock
 
+// ApplyProtected is a model used by Loom operations.
+type ApplyProtected = wire.ApplyProtected
+
 // ApplyRow is a model used by Loom operations.
 type ApplyRow = wire.ApplyRow
 
@@ -1756,6 +1759,9 @@ type KnowledgeSourceCheckInput = wire.KnowledgeSourceCheckInput
 
 // KnowledgeSourceCheckOutput is the response from knowledge.source.check.
 type KnowledgeSourceCheckOutput = wire.KnowledgeSourceCheckOutput
+
+// KnowledgeSourceCopyCounts is a model used by Loom operations.
+type KnowledgeSourceCopyCounts = wire.KnowledgeSourceCopyCounts
 
 // KnowledgeSourceCrawlOptions is a model used by Loom operations.
 type KnowledgeSourceCrawlOptions = wire.KnowledgeSourceCrawlOptions

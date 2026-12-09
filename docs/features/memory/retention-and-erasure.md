@@ -108,6 +108,39 @@ new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. `memory.sweep_expi
 (admin) runs one sweep for a namespace on demand, with `dry_run`. An edit to other fields
 keeps a live expiry.
 
+`memory.apply` expires every row a filter selects, up to `limit`. Its dry run marks each
+row that is pinned, verified or carries file rules and totals them in `protected`, and
+`pinned: false` with `verified: false` in the filter leaves pinned and verified rows out
+of the change:
+
+```bash
+loom memory apply --namespace team --agent bot --tag old --pinned no --verified no \
+  --action expire --expire-ttl-seconds 86400 --reason "old notes"
+```
+
+The command prints the totals first (`10 match: 2 pinned, 1 verified, 1 with file rules`
+without the two flags), then a line a row, and writes nothing until it is given `--apply`.
+It sends this `memory.apply` body with the session's org, and `dry_run: false` under `--apply`:
+
+```json
+{
+  "namespace": "team",
+  "agent": "bot",
+  "target": {
+    "filter": { "tags_all": ["old"], "pinned": false, "verified": false }
+  },
+  "action": "expire",
+  "expire": { "ttl_seconds": 86400 },
+  "reason": "old notes",
+  "limit": 100,
+  "dry_run": true
+}
+```
+
+The enforcing call selects again: a row pinned or verified after the preview is left
+out, and a row that matches since is taken in. A pin does not refuse a delete or an
+expiry that names the row; [`memory.lock`](./writing.md#changing-and-retiring-facts) does.
+
 ### Configured retention
 
 All off by default (0 = keep forever).

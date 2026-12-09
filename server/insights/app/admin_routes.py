@@ -162,6 +162,35 @@ async def admin_schema_status() -> SchemaStatusOutput:
     )
 
 
+async def _add_public_counts(
+    merged: dict[str, dict[str, Any]], store_rows: list[dict[str, Any]]
+) -> None:
+    """Add what a worker's passes counted to its entry of `merged`: `counts`, the counts
+    on the stored row of its newest pass (`status.PUBLIC_COUNTS`), and for the
+    retirement of source copies `counts_28d`, the reading of its passes over 28 days.
+    Both come from `loom.worker_status`, never from this process's registry, so they
+    read the same on every replica and after a restart. A key is absent when no stored
+    pass carries a count, and `counts_28d` when it cannot be read."""
+    from server.workers import status_store
+    from server.workers.status import PUBLIC_COUNTS, stored_public_counts
+
+    freshest = status_store.freshest_rows(store_rows)
+    for name in PUBLIC_COUNTS:
+        counts = stored_public_counts(name, str((freshest.get(name) or {}).get("detail") or ""))
+        if name in merged and counts:
+            merged[name]["counts"] = counts
+    worker = status_store.COUNTS_READING_WORKER
+    if worker not in merged:
+        return
+    try:
+        reading = await status_store.counts_reading(worker)
+    except Exception as e:  # noqa: BLE001 — the status answers without the reading
+        log.warning("worker_status: counts reading not read (%s)", type(e).__name__)
+        return
+    if reading["passes"]:
+        merged[worker]["counts_28d"] = reading
+
+
 @admin_router.get("/v1/admin/workers.status")
 async def admin_workers_status() -> WorkersStatusOutput:
     """Snapshot of each background worker's config + most recent run summary.
@@ -169,7 +198,9 @@ async def admin_workers_status() -> WorkersStatusOutput:
     The union of this process's registry and the latest `loom.worker_status` row per worker
     from ClickHouse, freshest report first — under blue/green the web tier runs no worker, so
     without the store this read would say "no workers" while the workers colour runs them all.
-    `store` says what the table contributed.
+    `store` says what the table contributed. A worker whose passes declare counts
+    carries the newest stored pass's in `counts`, and the retirement of source copies
+    its 28-day reading in `counts_28d`.
     """
     from server.workers import status_store
     from server.workers.registry import worker_meta
@@ -196,6 +227,7 @@ async def admin_workers_status() -> WorkersStatusOutput:
         }
         out[name] = {**base, **snapshot.get(name, {})}
     merged = status_store.merge_status(out, store_rows)
+    await _add_public_counts(merged, store_rows)
     return WorkersStatusOutput.model_validate(
         {
             "workers": merged,
