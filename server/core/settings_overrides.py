@@ -22,6 +22,7 @@ judged against the CLI's, and each server judges the stored set again when it ad
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Callable, Iterable, Mapping
@@ -54,10 +55,13 @@ _warned: set[tuple[str, str]] = set()
 _adopted = False
 # source -> the fields code outside this module set on `settings` (`register_source`).
 _assigned: dict[str, Callable[[], Iterable[str]]] = {}
-# A URL's scheme and authority; userinfo, which httpx sends as Basic auth, is the authority
-# up to its last `@`. Linear over caller text: a start without `://` within 33 characters
-# fails, and one with it takes its authority, which no later start reads again.
-_AUTHORITY = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)([^/?#\s]*)")
+# A URL's scheme and authority, which httpx ends at `/`, `?` or `#` (whitespace included);
+# userinfo, sent as Basic auth, is the authority up to its last `@`. Linear over caller
+# text: a start without `://` within 33 characters fails, and one with it takes its span,
+# which no later start reads again.
+_AUTHORITY = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)([^/?#]*)")
+# The span a refusal reads: up to the path, so an unencoded `?` or `#` in a password counts.
+_BEFORE_PATH = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}://([^/]*)")
 
 
 def _masked(m: re.Match[str]) -> str:
@@ -66,9 +70,12 @@ def _masked(m: re.Match[str]) -> str:
     return m.group(0) if at < 0 else f"{scheme}***{authority[at:]}"
 
 
-def _has_userinfo(value: str) -> bool:
-    """Whether a URL in `value` names a user, masked as *** or not."""
-    return any("@" in m.group(2) for m in _AUTHORITY.finditer(value))
+def _has_userinfo(value: Any) -> bool:
+    """Whether a URL in `value` (its JSON text when not a string) may name a user, masked
+    as *** or not: an `@` before its path. Stricter than the masking, so a refusal never
+    lets through what httpx would send as a credential."""
+    text = value if isinstance(value, str) else json.dumps(value, default=str)
+    return any("@" in m.group(1) for m in _BEFORE_PATH.finditer(text))
 
 
 _LIVE = frozenset(n for n, f in Settings.model_fields.items() if is_live(f))
@@ -104,7 +111,7 @@ def check_field(name: str, value: Any) -> Any:
         raise ValidationError(
             f"{name} is read once at startup: set LOOM_{name.upper()} and restart instead"
         )
-    if isinstance(value, str) and _has_userinfo(value):
+    if _has_userinfo(value):
         raise ValidationError(
             f"{name}: a live value is stored and audited, so it carries no credential: set "
             f"LOOM_{name.upper()} with the URL's userinfo in the environment instead"
