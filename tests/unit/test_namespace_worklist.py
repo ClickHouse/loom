@@ -939,6 +939,44 @@ def test_a_lister_that_raises_makes_its_kind_unavailable_and_the_rest_answer(
     ]
 
 
+def test_the_listers_read_one_after_another(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call's listers hold one statement between them at any time, however many kinds
+    the table has: each starts once the one before it answered or failed."""
+    running: list[str] = []
+    most = [0]
+
+    class _Slow(_Lister):
+        async def __call__(
+            self, org: str, namespace: str, limit: int, caller: Caller
+        ) -> tuple[int, bool, list[Entry]]:
+            running.append(self.kind)
+            most[0] = max(most[0], len(running))
+            try:
+                # A statement's wait: every other task that is ready runs meanwhile.
+                for _ in range(3):
+                    await asyncio.sleep(0)
+                return await super().__call__(org, namespace, limit, caller)
+            finally:
+                running.remove(self.kind)
+
+    listers = _table(
+        monkeypatch,
+        _kind("report"),
+        _kind("review"),
+        _kind("correction"),
+        report=_Slow("report"),
+        review=_Slow("review", error=BackendUnavailableError("the store is away")),
+        correction=_Slow("correction"),
+    )
+    _ch([_row("conflict", 1)]).install(monkeypatch)
+    out = _run()
+    assert most == [1]
+    # Each lister ran once, and the one after a failed lister still answered.
+    assert [len(lister.limits) for lister in listers.values()] == [1, 1, 1]
+    assert [e.kind for e in out.entries] == ["report"] * 3 + ["correction"] * 3
+    assert [n.kind for n in out.not_listed] == ["review"]
+
+
 def test_a_kind_with_no_lister_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     _table(monkeypatch, _kind("report"))
     _ch([]).install(monkeypatch)
