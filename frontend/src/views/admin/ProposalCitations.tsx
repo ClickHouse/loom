@@ -5,6 +5,7 @@
 import { listProposals, type MemoryProposal, type ProposalCitationCheck, type Scope } from "../../api";
 import { MetaRow } from "../../components/ui/Meta";
 import { citationReason, FOUND_NOTE } from "../../lib/citationReasons";
+import { useIdentity } from "../../lib/state";
 
 /** The verdicts in the order they are written, each with its words. */
 const VERDICTS = [
@@ -72,8 +73,10 @@ export async function readCitations(scope: Scope, proposal: MemoryProposal): Pro
 
 /** The Citations row of a review, for a proposal whose list row carries a check (`listed`):
  *  the proposal's own counts once `read` holds them, then each cited document the reader
- *  can read. While the read is out, when it failed and when it ran no check, the row says
- *  so and shows no count. */
+ *  can read. A document's verdict is that of its quotes checked on this read, so its line
+ *  also counts the quotes not found when the proposal was written, and a document of
+ *  another namespace than the one shown is listed with its own. While the read is out,
+ *  when it failed and when it ran no check, the row says so and shows no count. */
 export function ReviewCitations({
   listed,
   read,
@@ -81,6 +84,7 @@ export function ReviewCitations({
   listed: ProposalCitationCheck | null | undefined;
   read: CitationRead | undefined;
 }) {
+  const { namespace } = useIdentity();
   if (!listed || read === null) return null;
   const check = read === undefined || read === "failed" || !read.checked ? null : read;
   return (
@@ -100,10 +104,14 @@ export function ReviewCitations({
           {(check.documents ?? []).map((d, i) => (
             <li key={`${i}:${d.key}`} className="flex flex-wrap items-baseline gap-x-2">
               <span className="min-w-0 break-all font-mono">{d.key}</span>
+              {d.namespace && d.namespace !== namespace && (
+                <span className="min-w-0 break-all text-text-muted">{`in namespace ${d.namespace}`}</span>
+              )}
               <span className="text-text-muted">{`revision ${d.revision}`}</span>
               <span>
                 {Object.hasOwn(VERDICT_WORDS, d.verdict) ? VERDICT_WORDS[d.verdict] : d.verdict}
                 {d.reason ? ` (${citationReason(d.reason)})` : ""}
+                {(d.missed ?? 0) > 0 ? `, ${d.missed} ${VERDICT_WORDS.not_in_cited_revision}` : ""}
               </span>
             </li>
           ))}

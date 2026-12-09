@@ -154,6 +154,7 @@ def _read(key: str) -> dict[str, Any]:
     """A proposal's row as `memory.get_by_id` serves it whole."""
     return {
         "found": True,
+        "namespace": "team",
         "memory_key": key,
         "value": "Deploys run on Tuesday mornings before ten",
         "content_sha256": READ,
@@ -684,15 +685,17 @@ def test_a_title_with_a_control_character_is_printed_escaped(
 
 
 def _citations(**more: Any) -> dict[str, Any]:
-    """A checked proposal: two quotes found, one not in its revision, one whose document
-    changed since; the caller's check read two of the cited documents."""
+    """A checked proposal: two quotes found, one not found when the proposal was written,
+    one whose document changed since; the caller's check read both cited documents."""
     fields: dict[str, Any] = {
         "checked": True,
         "verdict_counts": {"found": 2, "not_in_cited_revision": 1, "unchecked": 1},
         "reason_counts": {"superseded": 1},
         "note": "`found` means the words are in the cited text.",
         "documents": [
-            CitedDocument(namespace="team", key="handbook/returns.md", revision=3, verdict="found"),
+            CitedDocument(
+                namespace="team", key="handbook/returns.md", revision=3, verdict="found", missed=1
+            ),
             CitedDocument(
                 namespace="team",
                 key="handbook/refunds.md",
@@ -733,9 +736,10 @@ def test_the_counts_follow_the_advice(
 def test_show_prints_each_cited_document_and_the_note(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when `show` lacks the counts, a reason's count, a cited document or the
-    server's note, prints them above the advice, or lists the proposal without its key,
-    whose counts would then be the page's."""
+    """Fails when `show` lacks the counts, a reason's count, a cited document, the quotes
+    of a document that were not found at the write, the namespace of a document held by
+    another namespace or the server's note, prints them above the advice, or lists the
+    proposal without its key, whose counts would then be the page's."""
     monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
     pending = [
         _proposal(
@@ -754,7 +758,7 @@ def test_show_prints_each_cited_document_and_the_note(
         "  advice          accept",
         "    Meets the evidence thresholds",
         "  citations       2 found, 1 not_in_cited_revision, 1 unchecked (superseded 1)",
-        "    handbook/returns.md @3  found",
+        "    handbook/returns.md @3  found, 1 not_in_cited_revision",
         "    handbook/refunds.md @2  unchecked (superseded)",
         "  note            `found` means the words are in the cited text.",
         "  contradicts     1 row: mem-7f3a",
@@ -776,6 +780,20 @@ def test_show_prints_each_cited_document_and_the_note(
         "  citations       1 not_in_cited_revision, 2 unchecked "
         "(partial_word 1, superseded 1, unreadable 1)",
         "  checks          -",
+    ]
+    # A document held by another namespace than the proposal's is printed with it.
+    elsewhere = _citations(
+        verdict_counts={"found": 1, "not_in_cited_revision": 0, "unchecked": 0},
+        reason_counts={},
+        documents=[
+            CitedDocument(namespace="handbook", key="returns.md", revision=3, verdict="found")
+        ],
+        note="",
+    )
+    shown = cli_proposals.render_show(_proposal("k", citation_check=elsewhere), _read("k"))
+    assert _head(shown)[5:7] == [
+        "  citations       1 found",
+        "    returns.md @3 in namespace handbook  found",
     ]
 
 

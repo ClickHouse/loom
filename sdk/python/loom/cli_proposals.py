@@ -21,7 +21,9 @@ for a row marked `high`, so that row's line ends without one.
 with the `content_sha256` the server answers for that read. An acceptance sends that
 hash. The command computes no hash. Above the hash it prints the advice with one line
 for each reason, the citations (the count per verdict, the count per reason, one line for
-each cited document the caller can read and the server's note on what `found` means),
+each cited document the caller can read, with its quotes that were not found when the
+proposal was written and its namespace when that is not the proposal's, and the server's
+note on what `found` means),
 the rows the proposal contradicted while on trial (how many, the first five ids and the
 command that reads one) and the checks: the suite, its revision, the state, the cases
 passed, failed and unavailable, and `required` when an acceptance needs them satisfied.
@@ -183,10 +185,28 @@ def _citation_counts(row: Mapping[str, Any]) -> str:
     return ", ".join(held) or "not checked"
 
 
-def _citations(row: Mapping[str, Any]) -> list[str]:
+def _cited(document: Mapping[str, Any], namespace: object) -> str:
+    """The line of one cited document: its key and revision, its namespace when that is
+    not `namespace`, the verdict of the quotes checked with its reason, and how many of
+    its quotes were not found when the proposal was written. The server counts those
+    under `not_in_cited_revision` and leaves them out of the document's verdict."""
+    held = document.get("namespace")
+    where = f" in namespace {_line(held)}" if held and held != namespace else ""
+    reason = f" ({_line(document['reason'])})" if document.get("reason") else ""
+    missed = (
+        f", {_line(document['missed'])} not_in_cited_revision" if document.get("missed") else ""
+    )
+    return (
+        f"    {_line(document.get('key'))} @{_line(document.get('revision'))}{where}"
+        f"  {_line(document.get('verdict'))}{reason}{missed}"
+    )
+
+
+def _citations(row: Mapping[str, Any], namespace: object) -> list[str]:
     """The lines of `show` for the row's `citation_check`: the counts with each reason
     that occurred, one line per cited document the server named, and the server's note.
-    No line for a row whose answer carries no check."""
+    `namespace` is the one that holds the proposal. No line for a row whose answer
+    carries no check."""
     check = row.get("citation_check")
     if not isinstance(check, Mapping):
         return []
@@ -195,24 +215,22 @@ def _citations(row: Mapping[str, Any]) -> list[str]:
     if not check.get("checked") and check.get("reason"):
         why = [_line(check["reason"])]
     lines = [f"  citations       {_citation_counts(row)}" + (f" ({', '.join(why)})" if why else "")]
-    for document in map(_mapping, check.get("documents") or []):
-        reason = f" ({_line(document['reason'])})" if document.get("reason") else ""
-        lines.append(
-            f"    {_line(document.get('key'))} @{_line(document.get('revision'))}"
-            f"  {_line(document.get('verdict'))}{reason}"
-        )
+    lines += [
+        _cited(document, namespace) for document in map(_mapping, check.get("documents") or [])
+    ]
     if check.get("note"):
         lines.append(f"  note            {_line(check['note'])}")
     return lines
 
 
-def _evidence(row: Mapping[str, Any]) -> list[str]:
+def _evidence(row: Mapping[str, Any], namespace: object) -> list[str]:
     """The lines of `show` for what the server answered beside the counts: its advice
     with each reason, the proposal's citations as the server checked them for this
-    caller, the rows the proposal contradicted on trial, and the checks."""
+    caller, the rows the proposal contradicted on trial, and the checks. `namespace` is
+    the one that holds the proposal."""
     lines = [f"  advice          {_line(row.get('advice') or '-')}"]
     lines += [f"    {_titled(reason)}" for reason in row.get("advice_reasons") or []]
-    lines += _citations(row)
+    lines += _citations(row, namespace)
     ids = [_line(memory_id) for memory_id in row.get("conflict_with") or []]
     if ids:
         count = "1 row" if len(ids) == 1 else f"{len(ids)} rows"
@@ -278,7 +296,7 @@ def render_show(row: Mapping[str, Any], read: Mapping[str, Any]) -> str:
         f"  proposer        {_line(row.get('actor') or '-')}",
         f"  proposed        {_line(row.get('created_at'))} ({_age(row.get('created_at'))} ago)",
         f"  graded runs     {_graded(row)}",
-        *_evidence(row),
+        *_evidence(row, read.get("namespace")),
         f"  content_sha256  {_line(read.get('content_sha256') or '-')}",
         "",
     ]

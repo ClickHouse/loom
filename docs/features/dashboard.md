@@ -1448,10 +1448,13 @@ found means the words are in the cited text, not that they support the claim. On
 covers a page of the list, so a proposal past the citations that check takes reads
 **not checked on this page**. The review reads its proposal alone, by its key, and shows
 that proposal's own counts as **Citations**, below the advice, with each cited document
-the reader can read: its key, the revision cited and how it reads now. A document the
+the reader can read: its key, its namespace when that is another than the one shown, the
+revision cited, how its checked quotes read now and how many of its quotes were not found
+when the proposal was written ("found, 1 not in the cited revision"). A document the
 reader cannot read is counted and not named, and the review says so. While that read is
-out the line says so, and it shows no count when the read fails or when the proposal
-holds more citations than one check takes. The counts change no advice, no order and no
+out the line says so, and it shows no count when the read fails or when the pending
+proposals under its key together hold more citations than one check takes. The counts
+change no advice, no order and no
 decision: **Accept reviewed fact** and **Reject** stay as they are while the counts are
 read and when they cannot be. A proposal that cites nothing has no such line and its
 review makes no added read.

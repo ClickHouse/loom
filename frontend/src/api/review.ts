@@ -284,8 +284,17 @@ export interface ProposalCitationCheck {
   verdict_counts?: Record<string, number>;
   /** The citations by each reason that occurred. */
   reason_counts?: Record<string, number>;
-  /** One entry per cited document the caller can read; any other is counted, not named. */
-  documents?: { key: string; revision: number; verdict: string; reason?: string }[];
+  /** One entry per cited document the caller can read; any other is counted, not named.
+   *  `verdict` is that of the quotes checked on this read; `missed` counts the quotes not
+   *  found when the proposal was written, which are counted as not in the cited revision. */
+  documents?: {
+    namespace?: string;
+    key: string;
+    revision: number;
+    verdict: string;
+    reason?: string;
+    missed?: number;
+  }[];
 }
 
 /** `server/memory/api/models_proposals.py::ProposalChecks`: the covering suite, its current

@@ -801,8 +801,11 @@ it prints the `advice` with the `title` of each entry of `advice_reasons`, and t
 `checks`: the suite, its revision, the state, the cases by outcome, and `required` where
 the suite is required. Under the advice it prints the citations of a proposal that has a
 `citation_check`: the verdict counts with each entry of `reason_counts`, one line for
-each entry of `documents` and the `note`. `show` lists the proposal by its key, so the
-counts are that proposal's own. For a proposal that
+each entry of `documents` and the `note`. A document's line holds its key, revision,
+`verdict` and `reason`, then its `missed` when above 0, the quotes not found at the write
+(`found, 1 not_in_cited_revision`), and names the document's namespace when that is not
+the proposal's (`returns.md @3 in namespace handbook`). `show` lists the proposal by its
+key, so the counts are that proposal's own. For a proposal that
 recorded a contradiction while on trial it also prints how many rows `conflict_with`
 names, the first five ids and the command that reads one:
 

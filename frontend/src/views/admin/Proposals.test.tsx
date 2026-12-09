@@ -2197,6 +2197,26 @@ describe("a proposal's citations", () => {
     await within(fact(dialog, "Citations")).findByText("could not be read. Close and open the review again.");
   });
 
+  it("a document's line counts its quotes not found at the write and names another namespace", async () => {
+    // Fails when a document one of whose quotes was not found reads as found alone, or a
+    // document of another namespace is listed by a bare key.
+    const partly: ProposalCitationCheck = {
+      checked: true,
+      verdict_counts: { found: 2, not_in_cited_revision: 1, unchecked: 0 },
+      reason_counts: {},
+      documents: [
+        { namespace: "team", key: "runbooks/deploys.md", revision: 4, verdict: "found", reason: "", missed: 1 },
+        { namespace: "handbook", key: "returns.md", revision: 3, verdict: "found", reason: "", missed: 0 },
+      ],
+    };
+    await showCiting([CITING], async () => ({ proposals: [{ ...P, citation_check: partly }], total: 1 }));
+    const citations = fact(await open(), "Citations");
+    await within(citations).findByText("2 found, 1 not in the cited revision");
+    const [own, other] = within(citations).getAllByRole("listitem");
+    expect(own).toHaveTextContent(/^runbooks\/deploys\.mdrevision 4found, 1 not in the cited revision$/);
+    expect(other).toHaveTextContent(/^returns\.mdin namespace handbookrevision 3found$/);
+  });
+
   it("a document the reader cannot read is counted and not named", async () => {
     // Fails when the count of an unreadable document is dropped, or the review does not
     // say why the documents listed are fewer than the citations counted.
