@@ -252,12 +252,15 @@ def preflight(ch: Any, sql: str) -> dict[str, tuple[str, int]]:
     states = {t: state(ch, t, targets[t]) for t in tables}
     copies = copies_at_boot()
     for t, (s, n) in states.items():
-        line = f"    · loom.{t}: " + _STATE_TEXT[s].format(n=n)
+        text = _STATE_TEXT[s].format(n=n)
         if s == "blocked" and copies:
-            line += "; a boot on chDB copies them into the target layout"
-        if s == "matches" and copies and old_twin(ch, t, targets[t]):
-            line += f"; the old table a stopped boot left, loom.{t}{TWIN_SUFFIX}, is dropped"
-        print(line)
+            text += "; a boot on chDB copies them into the target layout"
+        if s == "matches" and copies and has_old_twin(ch, t, targets[t]):
+            text = (
+                "already has the target layout; the old table a stopped boot left, "
+                f"loom.{t}{TWIN_SUFFIX}, is dropped"
+            )
+        print(f"    · loom.{t}: {text}")
     blocked = {t: n for t, (s, n) in states.items() if s == "blocked"}
     if blocked and not copies:
         raise RebuildBlocked(
@@ -287,7 +290,7 @@ def copies_at_boot() -> bool:
     return settings.storage == "chdb"
 
 
-def old_twin(ch: Any, table: str, stmt: str) -> bool:
+def has_old_twin(ch: Any, table: str, stmt: str) -> bool:
     """Whether `<table>_rebuild` exists in a layout other than the target."""
     return live_layout(ch, table + TWIN_SUFFIX) not in (None, layout_of(stmt))
 
@@ -299,7 +302,7 @@ def apply(ch: Any, table: str, stmt: str) -> None:
     twin = table + TWIN_SUFFIX
     copies = copies_at_boot()
     if kind == "matches":
-        if copies and old_twin(ch, table, stmt):
+        if copies and has_old_twin(ch, table, stmt):
             # The old table of a boot that stopped after its exchange, with every row.
             # On a server it is the operator tool's, kept for `--rollback`.
             ch.command(f"DROP TABLE loom.{twin} SYNC")
