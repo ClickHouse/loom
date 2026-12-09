@@ -117,26 +117,34 @@ export function CaseFields({
           {...fieldError(`${id}withdrawn-error`, errors.withdrawn)}
         />
       )}
-      {value.origin.length > 0 && <OriginRuns origin={value.origin} />}
+      {originLists(value.origin).map(([label, entries]) => (
+        <div key={label}>
+          <div className="text-xs text-text-muted">{label}</div>
+          <ul aria-label={label} className="m-0 list-none p-0">
+            {entries.map((entry) => (
+              <li key={entry} className="break-all font-mono text-xs">
+                {entry}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
     </div>
   );
 }
 
-/** The origin runs the server served this caller, as text: a run of another namespace is
- *  not a link this page can promise opens. The server sets them; the page does not. */
-function OriginRuns({ origin }: { origin: SuiteCase["origin"] }) {
-  return (
-    <div>
-      <div className="text-xs text-text-muted">Origin runs</div>
-      <ul aria-label="Origin runs" className="m-0 list-none p-0">
-        {origin.map((o) => (
-          <li key={`${o.namespace}/${o.run_id}`} className="break-all font-mono text-xs">
-            {o.namespace} / {o.run_id}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
+/** The origin the server served this caller as the lists a page draws, the runs and then
+ *  the reports, each entry the text `<namespace> / <id>`; a kind with no entry has no list.
+ *  Text, not links: a run of another namespace is not one this page can promise opens,
+ *  and no page opens a report. The server sets the origin; the page does not. */
+export function originLists(origin: SuiteCase["origin"]): Array<[string, string[]]> {
+  const runs = origin.flatMap((o) => (o.run_id ? [`${o.namespace} / ${o.run_id}`] : []));
+  const reports = origin.flatMap((o) => (o.report_id ? [`${o.namespace} / ${o.report_id}`] : []));
+  const lists: Array<[string, string[]]> = [
+    ["Origin runs", runs],
+    ["Origin reports", reports],
+  ];
+  return lists.filter(([, entries]) => entries.length > 0);
 }
 
 /** The case dialog: a case being added (`suiteCase` null) or edited. Saving records an

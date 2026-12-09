@@ -543,7 +543,18 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await R.message_exists(ORG, NS, AGENT, "t1", "m1", live_only=f, ch=ch)
     await R.message_state(ORG, NS, AGENT, "t1", "m1", user_id="u1", ch=ch)
-    await R.embedding_state(ORG, NS, AGENT, "t1", "m1", user_id="u1", embedding_model="m", ch=ch)
+    await R.embedding_state(
+        ORG,
+        NS,
+        AGENT,
+        "t1",
+        "m1",
+        user_id="u1",
+        embedding_model="m",
+        role="user",
+        content="x",
+        ch=ch,
+    )
     await R.saved_message_owner(ORG, NS, AGENT, "t1", "m1", ch=ch)
     await R.lexical_saved_messages(
         ORG,
@@ -1849,14 +1860,16 @@ async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
-    and the read that says which origin runs still exist."""
-    from server.knowledge.store import suites
+    and the reads that say which origin runs still exist and who filed the origin
+    reports."""
+    from server.knowledge.store import reports, suites
     from server.tasks.store import runs
 
     await suites.heads(ORG, NS, ch=ch)
     await suites.head(ORG, NS, "billing", ch=ch)
     await suites.head(ORG, NS, "billing", 2, ch=ch)
     await runs.existing_run_ids(ch, ORG, [(NS, "run-1")])
+    await reports.reporters(ORG, [(NS, "a" * 32)], ch=ch)
 
 
 async def _suite_results(ch: RecordingCH, c: dict[str, Any]) -> None:
