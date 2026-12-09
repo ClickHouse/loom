@@ -528,7 +528,7 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 
 ## `memory.consolidate_apply`
 
-Write clusters a `memory.consolidate` dry run previewed, each as previewed: the merge model is not asked again.
+Write the clusters a `memory.consolidate` dry run previewed, with no model call.
 
 `POST /v1/memory.consolidate_apply` · MCP `loom_memory_consolidate_apply` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 

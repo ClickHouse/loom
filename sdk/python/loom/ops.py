@@ -17868,7 +17868,7 @@ class ConsolidateMember(TypedDict, total=False):
 
 
 class MemoryConsolidateApplyInput(TypedDict, total=False):
-    "Write clusters a `memory.consolidate` dry run previewed, each as previewed: the"
+    "Write the clusters a `memory.consolidate` dry run previewed, with no model call."
 
     org: Required[str]
     namespace: Required[str]
@@ -17880,7 +17880,7 @@ class MemoryConsolidateApplyInput(TypedDict, total=False):
 
 
 class ConsolidateApplyCluster(TypedDict, total=False):
-    "One `consolidated` entry of a `memory.consolidate` dry run, sent back whole or cut"
+    "One `consolidated` entry of a `memory.consolidate` dry run, as it was answered."
 
     cluster_hash: Required[str]
     canonical_key: Required[str]
@@ -17897,7 +17897,7 @@ class ConsolidateApplyMember(TypedDict, total=False):
 
 
 class MemoryConsolidateApplyBody(TypedDict, total=False):
-    "Write clusters a `memory.consolidate` dry run previewed, each as previewed: the"
+    "Write the clusters a `memory.consolidate` dry run previewed, with no model call."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

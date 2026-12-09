@@ -124,8 +124,10 @@ class ConsolidateApplyMember(BaseModel):
 
 
 class ConsolidateApplyCluster(BaseModel):
-    """One `consolidated` entry of a `memory.consolidate` dry run, sent back whole or cut
-    to these fields; `merged_keys` and `cluster_size` are not read."""
+    """One `consolidated` entry of a `memory.consolidate` dry run, as it was answered.
+
+    It is sent back whole or cut to these fields; `merged_keys` and `cluster_size` are
+    not read."""
 
     cluster_hash: str = Field(
         pattern=r"^[0-9a-f]{64}$",
@@ -147,8 +149,9 @@ class ConsolidateApplyCluster(BaseModel):
 
 
 class MemoryConsolidateApplyInput(_Identity):
-    """Write clusters a `memory.consolidate` dry run previewed, each as previewed: the
-    merge model is not asked again. `agent` and `user_id` are the preview's."""
+    """Write the clusters a `memory.consolidate` dry run previewed, with no model call.
+
+    Each is written as previewed. `agent` and `user_id` are the preview's."""
 
     clusters: list[ConsolidateApplyCluster] = Field(
         min_length=1,

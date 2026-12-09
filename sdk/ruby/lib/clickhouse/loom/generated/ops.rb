@@ -2160,7 +2160,7 @@ module ClickHouse
         end
 
         # `memory.consolidate_apply` (writer, writes, Idempotency-Key, experimental).
-        # Write clusters a `memory.consolidate` dry run previewed, each as previewed: the
+        # Write the clusters a `memory.consolidate` dry run previewed, with no model call.
         # Required: org, namespace, agent, clusters.
         def consolidate_apply(body = nil, request_options: nil, **fields)
           call_op("memory.consolidate_apply", body, fields, request_options)
