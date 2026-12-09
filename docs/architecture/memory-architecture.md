@@ -1618,10 +1618,17 @@ epoch arithmetic, preserving each datetime microsecond without floating-point ro
 Naive datetimes are UTC; equivalent timezone representations have the same cutoff.
 With a retention window in force (`window_days` in `memory/app/past_time.py`), a T before
 the window's start is refused: every version of a key leaves one window after the key's
-first write, so no version from before the start is retained. The plan reads no version
-past the window, whether or not a merge has removed its row, and leaves out a live head
-first written longer ago than the window: its history is gone, and it was written before
-T.
+first write, so no version from before the start is retained. The plan and the check that
+T is not before the namespace's history read no version past the window, whether or not a
+merge has removed its row, and test the window at the handler's one instant, bound in
+both statements. The plan leaves out a live head first written longer ago than the window
+when the history holds no version of its key at or before T, or when the head's own
+version is at or before T: its history is gone, and its `created_at` is at or before T.
+That `created_at` is the key's first write for a row a write op stored. A row that
+`namespace.restore` or an import wrote carries its source's `created_at`, and a head a
+rollback reinstated from an earlier life of its key carries that life's, so the plan
+leaves such a key once that `created_at` is past the window, even if the row reached the
+namespace after T.
 Triples, records, summaries and aggregates
 are rebuilt by their workers (`memory/domain/rollback.py` plans the rollback,
 `memory/app/namespace_rollback.py` applies it, `identity/app/namespace_rollback.py` is the handler).

@@ -509,14 +509,22 @@ versions, so it can be undone the same way.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.
-- An `as_of` older than the namespace's history, or in the future, is refused. So is one
-  before the start of the
+- An `as_of` older than the namespace's retained history, or in the future, is refused.
+  So is one before the start of the
   [retention window](./retention-and-erasure.md#configured-retention) in force: no
-  version from before it is retained.
+  version from before it is retained, and the refusal names the earliest instant
+  accepted. Both answers are the same before and after a merge removes the versions
+  past the window.
 - A key older than the retention window in force has no retained version: the plan reads
   none of its versions, whether or not a merge has removed them, and leaves the key as it
   is. A window that was lengthened or cleared no longer covers the keys whose history it
   removed: the plan lists such a key under `remove`, so read the dry run first.
+- The plan tests the window on the `created_at` a row carries, which is not always the
+  time the row reached the namespace. A row that `namespace.restore` or an import wrote
+  keeps the `created_at` of its source, and a head that a rollback reinstated from an
+  earlier life of its key keeps that life's. Once such a `created_at` is older than the
+  window, the plan leaves the key, even when it reached the namespace after `as_of`. The
+  dry run shows what the plan holds.
 - Where a [regression suite is required](../regression-suites.md#require-passing-results),
   the dry run lists in `held` the reinstated keys the suite holds, up to 50 in the plan's
   order, each with its suite, revision, state and the `content_sha256` to record results

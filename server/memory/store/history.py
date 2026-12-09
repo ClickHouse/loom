@@ -326,6 +326,14 @@ async def find_history_target(
     return None if r is None else HistoryTarget.from_row(r)
 
 
+# The end of a row's retention window of `{days:UInt32}` days, and the epoch second
+# `{now_s:UInt32}` it is tested at. Both are bound: every statement of a request tests
+# the same instant, the one its handler refused an earlier `as_of` against.
+_WINDOW_END = "created_at + INTERVAL {days:UInt32} DAY"
+_WINDOW_NOW = "toDateTime({now_s:UInt32}, 'UTC')"
+_RETAINED = f" AND {_WINDOW_END} > {_WINDOW_NOW}"
+
+
 async def rollback_change_rows(
     org: str,
     namespace: str,
@@ -334,6 +342,7 @@ async def rollback_change_rows(
     memory_keys: list[str] | None = None,
     limit: int = 5000,
     retention_days: int | None = None,
+    now_s: int = 0,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Keys whose head now differs from their head as of `version_at`.
@@ -343,22 +352,25 @@ async def rollback_change_rows(
     reads as version 0 (join_use_nulls=0). Returns up to `limit + 1` rows so
     the caller can tell truncation from an exact fit. Rows where both
     versions agree are excluded in SQL. `retention_days` is the retention
-    window in force on the namespace's memory: a version past it is not
-    read, whether or not a merge has removed its row, and a head first
-    written longer ago than the window, with no version at or before
-    `version_at`, is excluded too."""
+    window in force on the namespace's memory, tested at the epoch second
+    `now_s`: a version past it is not read, whether or not a merge has
+    removed its row. A head first written longer ago than the window is
+    excluded when the history holds no version of its key at or before
+    `version_at`, or when the head's own version is at or before it: the
+    window removed the versions that would say whether the head changed."""
     ch = ch or _default_client()
     key_filter = " AND memory_key IN {keys:Array(String)}" if memory_keys else ""
     params: dict[str, Any] = {"org": org, "ns": namespace, "v": version_at, "lim": limit + 1}
     if memory_keys:
         params["keys"] = list(memory_keys)
-    # The window removes the versions of a key it has passed: such a head with no version
-    # at `version_at` is not shown to have been written after it, and is left as it is.
     kept = retained = ""
     if retention_days:
-        kept = " AND NOT (version_at = 0 AND created_at + INTERVAL {days:UInt32} DAY <= now())"
-        retained = " AND created_at + INTERVAL {days:UInt32} DAY > now()"
-        params["days"] = int(retention_days)
+        # The history may hold a later life of the head's key and not the head's own
+        # version. A key with no head reads as `version_now` 0 and stays in the plan.
+        kept = f""" AND NOT ({_WINDOW_END} <= {_WINDOW_NOW}
+              AND (version_at = 0 OR version_now BETWEEN 1 AND {{v:UInt64}}))"""
+        retained = _RETAINED
+        params |= {"days": int(retention_days), "now_s": int(now_s)}
     return await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key,
@@ -459,16 +471,24 @@ async def earliest_version_in_namespace(
     *,
     scope: ReadFilters = WHOLE_NAMESPACE,
     fenced_users: Sequence[str] = (),
+    retention_days: int | None = None,
+    now_s: int = 0,
     ch: _CHClient | None = None,
 ) -> int:
     """Oldest version stamp the history holds for a namespace, inside `scope`; 0 when
     none. A rollback earlier than this would tombstone every key, so the handler
-    refuses it; a read of the past reports it as the start of retained history, and
-    leaves out what the fence of `fenced_users` drops (`fenced_and`): the users an
-    erasure's fence holds, lowercased."""
+    refuses it, and passes the retention window in force (`retention_days`, tested at
+    the epoch second `now_s`): a version past it is not read, as the plan reads none,
+    so the answer is the same before and after a merge removes the row. A read of the
+    past reports the stamp as the start of retained history, and leaves out what the
+    fence of `fenced_users` drops (`fenced_and`): the users an erasure's fence holds,
+    lowercased."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
     where = scope_and(scope, params) + fenced_and(fenced_users, params)
+    if retention_days:
+        where += _RETAINED
+        params |= {"days": int(retention_days), "now_s": int(now_s)}
     row = await ch.query_one(
         f"""
         SELECT min(version) AS v FROM loom.memory_versions

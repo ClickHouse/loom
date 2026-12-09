@@ -402,7 +402,9 @@ def _window(registration: Registration | None, now: datetime) -> Window | None:
 
 async def window_days(org: str, namespace: str) -> int | None:
     """The days of the retention window in force on `namespace`'s memory (`_window`),
-    None for no window: what `namespace.rollback` tests a head with no history against."""
+    None for no window. `namespace.rollback` refuses an `as_of` before the window's
+    start, reads no version past the window, and leaves a head the window has passed
+    when the history does not say the head changed."""
     with sequential_reads():
         _, _, registration = await store.bounds_and_heads(
             org, namespace, [], 0, scope=request_scope()

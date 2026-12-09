@@ -15,9 +15,10 @@ A test marked `destructive` sets a TTL on a table every tenant shares and runs
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -32,6 +33,7 @@ from tests.integration.test_past_time_get import (
     _post,
     _put,
     _register,
+    _stamp,
     admin,  # noqa: F401 — the fixture of an org admin's client, used by name
 )
 
@@ -446,24 +448,158 @@ async def test_rollback_to_before_the_window_is_refused(
     ch_client,
 ) -> None:
     """No version from before the window's start is retained, so `namespace.rollback`
-    refuses such an instant: its plan could reinstate nothing, and would leave a key
-    first written after the instant once the window had passed that key. An instant
-    inside the window is planned, and leaves the keys the window has passed."""
+    refuses such an instant and names the earliest one it accepts: its plan could
+    reinstate nothing, and would leave a key first written after the instant once the
+    window had passed that key. An instant inside the window is planned, and leaves the
+    keys the window has passed."""
     now = _now()
     _register(ch_client, me, retention_days=OVERRIDE_DAYS, age_days=400)
     _put(ch_client, me, "old", "past its window", now - AGED)
     _put(ch_client, me, "later", "past it too", now - timedelta(days=OVERRIDE_DAYS + 5))
+    retained = now - timedelta(days=OVERRIDE_DAYS) + timedelta(hours=12)
+    _put(ch_client, me, "retained", "inside the window, before the instant", retained)
     _put(ch_client, me, "young", "inside the window", now - timedelta(days=2))
     body = {"org": me["org"], "namespace": me["namespace"]}
     before = (now - timedelta(days=OVERRIDE_DAYS + 10)).isoformat()
     r = await _post(admin, "namespace.rollback", {**body, "as_of": before})
     assert r.status_code == 422, r.text
     assert f"{OVERRIDE_DAYS}-day retention window" in r.text
+    named = re.search(r"\(earliest ([^)]+)\)", r.text)
+    assert named, r.text
+    # The start of the window on the server's clock, which read it after `now`.
+    late = datetime.fromisoformat(named.group(1)) - (now - timedelta(days=OVERRIDE_DAYS))
+    assert timedelta(0) <= late < timedelta(minutes=5), r.text
     inside = (now - timedelta(days=OVERRIDE_DAYS - 1)).isoformat()
     r = await _post(admin, "namespace.rollback", {**body, "as_of": inside})
     assert r.status_code == 200, r.text
     plan = r.json()
     assert [s["memory_key"] for s in plan["sample"]] == ["young"], plan
+    assert (plan["remove"], plan["reinstate"]) == (1, 0), plan
+
+
+@pytest.mark.destructive
+@pytest.mark.parametrize("merged", [True, False], ids=["rows-removed", "rows-still-stored"])
+async def test_rollback_before_the_retained_history_answers_the_same_after_a_merge(
+    admin,  # noqa: F811 — the imported fixture
+    me,
+    ch_client,
+    apply_windows,
+    merged: bool,
+) -> None:
+    """The check that `as_of` is not before the namespace's history reads no version
+    past the window: an instant inside the window and before every retained version is
+    refused while the versions past the window are still stored, as it is once a merge
+    has removed them."""
+    now = _now()
+    _register(ch_client, me, retention_days=OVERRIDE_DAYS, age_days=400)
+    _put(ch_client, me, "old", "past its window", now - AGED)
+    _put(ch_client, me, "later", "past it too", now - timedelta(days=OVERRIDE_DAYS + 5))
+    _put(ch_client, me, "young", "inside the window", now - timedelta(days=2))
+    ch_client.command(f"SYSTEM STOP MERGES {TABLE}")
+    try:
+        await apply_windows([_override(me)])
+        if merged:
+            ch_client.command(f"SYSTEM START MERGES {TABLE}")
+            _expire(ch_client)
+        stored = ["young"] if merged else ["later", "old", "young"]
+        assert sorted(_versions(ch_client, me)) == stored
+        body = {
+            "org": me["org"],
+            "namespace": me["namespace"],
+            "as_of": (now - timedelta(days=OVERRIDE_DAYS - 1)).isoformat(),
+        }
+        r = await _post(admin, "namespace.rollback", body)
+        assert r.status_code == 422, r.text
+        assert "as_of predates this namespace's version history" in r.text
+    finally:
+        ch_client.command(f"SYSTEM START MERGES {TABLE}")
+
+
+async def test_rollback_leaves_a_head_reinstated_from_an_earlier_life(
+    admin,  # noqa: F811 — the imported fixture
+    me,
+    ch_client,
+) -> None:
+    """A rollback into a key's earlier life writes a head that carries that life's
+    `created_at`. Once the window has passed the earlier life and not the later one, the
+    history holds the later life's versions and not the head's own: a rollback to an
+    instant after the head plans nothing for the key, and one to an instant inside the
+    later life reinstates that life's version."""
+    now = _now()
+    _register(ch_client, me, retention_days=OVERRIDE_DAYS, age_days=400)
+    first = now - AGED
+    gone = first + timedelta(hours=1)
+    _put(ch_client, me, "reborn", "first life", first)
+    _put(ch_client, me, "reborn", "first life", gone, created_at=first, tombstoned_at=gone)
+    second = _put(ch_client, me, "reborn", "second life", now - timedelta(days=2))
+    # What a rollback into the first life writes. Its later expiry keeps the head.
+    _put(
+        ch_client,
+        me,
+        "reborn",
+        "first life",
+        now - timedelta(days=1),
+        created_at=first,
+        expires_at=now + timedelta(days=90),
+    )
+    body = {"org": me["org"], "namespace": me["namespace"]}
+    after = (now - timedelta(hours=1)).isoformat()
+    r = await _post(admin, "namespace.rollback", {**body, "as_of": after})
+    assert r.status_code == 200, r.text
+    plan = r.json()
+    assert plan["sample"] == [], plan
+    assert (plan["remove"], plan["reinstate"]) == (0, 0), plan
+
+    between = (now - timedelta(hours=36)).isoformat()
+    r = await _post(admin, "namespace.rollback", {**body, "as_of": between})
+    assert r.status_code == 200, r.text
+    plan = r.json()
+    assert [(s["memory_key"], s["version_to"]) for s in plan["sample"]] == [("reborn", second)]
+    assert (plan["remove"], plan["reinstate"]) == (0, 1), plan
+
+
+async def test_rollback_leaves_a_restored_key_whose_created_at_is_past_the_window(
+    admin,  # noqa: F811 — the imported fixture
+    me,
+    ch_client,
+) -> None:
+    """The documented limit of the plan under a window. `namespace.restore` writes each
+    row at a fresh version with the `created_at` of its source, so a restored row first
+    written longer ago than the window reads as a key the window has passed: the plan
+    leaves it, although it reached the namespace after `as_of`. A restored row whose
+    `created_at` is inside the window is listed under `remove`."""
+    now = _now()
+    source = {**me, "namespace": f"{me['namespace']}-source"}
+    _put(ch_client, source, "restored-old", "first written before the window", now - AGED)
+    _put(ch_client, source, "restored-young", "first written inside it", now - timedelta(days=2))
+    _register(ch_client, me, retention_days=OVERRIDE_DAYS, age_days=400)
+    _put(ch_client, me, "young", "held before the restore", now - timedelta(days=3))
+    r = await _post(
+        admin, "namespace.snapshot", {"org": me["org"], "namespace": source["namespace"]}
+    )
+    assert r.status_code == 200, r.text
+    as_of = datetime.now(UTC)
+    restore = {"org": me["org"], "target_namespace": me["namespace"], "payload": r.json()}
+    r = await _post(admin, "namespace.restore", restore)
+    assert r.status_code == 200 and r.json()["restored"] is True, r.text
+    heads = ch_client.query(
+        "SELECT memory_key, created_at < now() - INTERVAL {days:UInt32} DAY, version > {v:UInt64}"
+        " FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND memory_key LIKE 'restored-%' ORDER BY memory_key",
+        parameters={
+            "org": me["org"],
+            "ns": me["namespace"],
+            "days": OVERRIDE_DAYS,
+            "v": _stamp(as_of),
+        },
+    ).result_rows
+    assert [tuple(h) for h in heads] == [("restored-old", 1, 1), ("restored-young", 0, 1)]
+
+    body = {"org": me["org"], "namespace": me["namespace"], "as_of": as_of.isoformat()}
+    r = await _post(admin, "namespace.rollback", body)
+    assert r.status_code == 200, r.text
+    plan = r.json()
+    assert [s["memory_key"] for s in plan["sample"]] == ["restored-young"], plan
     assert (plan["remove"], plan["reinstate"]) == (1, 0), plan
 
 

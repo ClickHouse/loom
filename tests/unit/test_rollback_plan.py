@@ -18,12 +18,12 @@ pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 def no_retention_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """The namespace has no memory retention window: the handler reads it before the
     history, and `test_namespace_rollback_window.py` holds the cases with one."""
-    from server.memory.app import namespace_rollback as memory_rollback
+    from server.memory.app import past_time
 
     async def _none(org: str, namespace: str) -> None:
         return None
 
-    monkeypatch.setattr(memory_rollback, "window_days", _none)
+    monkeypatch.setattr(past_time, "window_days", _none)
 
 
 def _r(key: str, now: int, at: int, tomb: int = 0) -> dict:

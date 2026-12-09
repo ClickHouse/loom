@@ -17,7 +17,7 @@ from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
-from server.memory.app import past_time, suite_holds, webhooks
+from server.memory.app import suite_holds, webhooks
 from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
 from server.memory.domain.suite_gate import Held
@@ -42,17 +42,16 @@ async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
     await pg_validation.admit(org, [namespace], owed=owed)
 
 
-async def earliest_version(org: str, namespace: str, *, ch: Any) -> int:
-    """Oldest version stamp the history holds for the namespace; 0 when none."""
+async def earliest_version(
+    org: str, namespace: str, *, retention_days: int | None, now: datetime, ch: Any
+) -> int:
+    """Oldest version stamp the history retains for the namespace; 0 when none.
+    `retention_days` and `now` are those of `change_rows`: a version past the window is
+    not read."""
     with _history_reads():
-        return await store.earliest_version_in_namespace(org, namespace, ch=ch)
-
-
-async def window_days(org: str, namespace: str) -> int | None:
-    """The days of the retention window in force on the namespace's memory, None for no
-    window. No version written before the window's start is retained, so the handler
-    refuses an instant before it."""
-    return await past_time.window_days(org, namespace)
+        return await store.earliest_version_in_namespace(
+            org, namespace, retention_days=retention_days, now_s=int(now.timestamp()), ch=ch
+        )
 
 
 def _history_reads() -> contextlib.AbstractContextManager[None]:
@@ -70,12 +69,14 @@ async def change_rows(
     memory_keys: list[str] | None,
     limit: int,
     retention_days: int | None,
+    now: datetime,
     ch: Any,
 ) -> list[dict[str, Any]]:
     """Keys whose head differs from their head as of `version_at` (up to `limit + 1`).
-    `retention_days` is the window in force (`window_days`): a version past it is not
-    read, and a live key whose history it removed is not one of the keys, since the plan
-    would read it as written after `version_at` and remove it."""
+    `retention_days` is the window in force (`app.past_time.window_days`) and `now` the
+    instant the handler tested `as_of` against it: a version past the window at `now` is
+    not read, and a live key whose history it removed is not one of the keys, since the
+    plan would read it as written after `version_at` and remove it."""
     with _history_reads():
         return await store.rollback_change_rows(
             org,
@@ -84,6 +85,7 @@ async def change_rows(
             memory_keys=memory_keys,
             limit=limit,
             retention_days=retention_days,
+            now_s=int(now.timestamp()),
             ch=ch,
         )
 
