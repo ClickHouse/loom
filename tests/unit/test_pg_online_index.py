@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from functools import partial
-
 import pytest
 
 from server.core import pg
@@ -160,7 +158,7 @@ async def test_a_predicate_print_waiting_on_a_lock_is_tried_five_times(
     async def _no_sleep(_: float) -> None:
         return None
 
-    monkeypatch.setattr(pg, "retry_lock_waits", partial(pg.retry_lock_waits, backoff=_no_sleep))
+    monkeypatch.setattr(pg, "sleep", _no_sleep)
     index = pg_online_index.parse(_partial("NOT settled"))
     assert index is not None
     conn = _BusyTable(busy, _catalog_row())
@@ -172,52 +170,53 @@ async def test_a_predicate_print_waiting_on_a_lock_is_tried_five_times(
     assert conn.prints == 5
 
 
-class _BusyBuild:
-    """A connection whose concurrent build waits past `lock_timeout` the first `busy`
-    times, leaving an invalid index each time."""
+class _Building:
+    """A connection on which the index is `state` (absent, or matching incomplete) until
+    the concurrent build runs, and whose session `lock_timeout` is 5 s."""
 
-    def __init__(self, busy: int) -> None:
-        self.busy = busy
-        self.row: dict | None = None
+    def __init__(self, state: bool | None) -> None:
+        self.row = None if state is None else self._row(valid=False)
         self.executed: list[str] = []
+
+    @staticmethod
+    def _row(*, valid: bool) -> dict:
+        return _catalog_row(
+            table_schema="loom_router",
+            table_name="placements",
+            columns=["cell", "org"],
+            collatable=[True, True],
+            collations=["C", "C"],
+            predicate=None,
+            indisvalid=valid,
+        )
 
     async def fetchrow(self, sql, *args):
         return self.row
 
-    async def execute(self, sql, *args):
-        import asyncpg
+    async def fetchval(self, sql, *args):
+        assert sql == "SHOW lock_timeout"
+        return "5s"
 
-        self.executed.append(sql)
+    async def execute(self, sql, *args):
+        self.executed.append(" ".join([sql, *args]))
         if sql.startswith("CREATE INDEX CONCURRENTLY"):
-            valid = not self.busy
-            self.row = _catalog_row(
-                table_schema="loom_router",
-                table_name="placements",
-                columns=["cell", "org"],
-                collatable=[True, True],
-                collations=["C", "C"],
-                predicate=None,
-                indisvalid=valid,
-            )
-            if not valid:
-                self.busy -= 1
-                raise asyncpg.exceptions.LockNotAvailableError("55P03")
+            self.row = self._row(valid=True)
 
 
 @pytest.mark.asyncio
-async def test_a_build_waiting_on_a_lock_drops_its_invalid_index_and_is_tried_again(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def _no_sleep(_: float) -> None:
-        return None
-
-    monkeypatch.setattr(pg, "retry_lock_waits", partial(pg.retry_lock_waits, backoff=_no_sleep))
+@pytest.mark.parametrize("state", [None, False])
+async def test_a_build_waits_without_lock_timeout_and_restores_it(state: bool | None) -> None:
     index = pg_online_index.parse(SQL)
     assert index is not None
-    conn = _BusyBuild(1)
+    conn = _Building(state)
     await pg_online_index.build(conn, index, recorded=False)
-    drop = 'DROP INDEX CONCURRENTLY IF EXISTS "loom_router"."placements_by_cell_org"'
-    assert conn.executed == [drop, index.sql] * 2
+    drop = ['DROP INDEX CONCURRENTLY "loom_router"."placements_by_cell_org"']
+    assert conn.executed == [
+        "SET lock_timeout = 0",
+        *(drop if state is False else []),
+        index.sql,
+        "SELECT set_config('lock_timeout', $1, false) 5s",
+    ]
 
 
 @pytest.mark.asyncio

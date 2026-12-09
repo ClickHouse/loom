@@ -24,6 +24,7 @@ import logging
 import os
 import time
 import weakref
+from asyncio import sleep
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
 from typing import Any
@@ -979,12 +980,7 @@ async def wait_out(leases_left_s: list[float]) -> None:
         await asyncio.sleep(wait)
 
 
-async def retry_lock_waits[T](
-    what: str,
-    attempt: Callable[[], Awaitable[T]],
-    *,
-    backoff: Callable[[float], Awaitable[None]] = asyncio.sleep,
-) -> T:
+async def retry_lock_waits[T](what: str, attempt: Callable[[], Awaitable[T]]) -> T:
     """Await `attempt`, trying again after a lock wait past `lock_timeout`, five tries in
     all; the last one's error is raised."""
     import asyncpg
@@ -995,7 +991,7 @@ async def retry_lock_waits[T](
             return await attempt()
         except asyncpg.exceptions.LockNotAvailableError:
             log.warning("%s waited too long for a lock; retrying", what)
-            await backoff(n)
+            await sleep(n)
     return await attempt()
 
 

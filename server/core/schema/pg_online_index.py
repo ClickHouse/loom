@@ -177,12 +177,15 @@ async def build(conn: Any, index: OnlineIndex, *, recorded: bool) -> None:
     if state is True:
         return
 
-    async def _create() -> None:
-        # The build waits for the table's writers and older snapshots under `lock_timeout`;
-        # a try that waits too long leaves an invalid index, which the next try drops.
-        await conn.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {index.qualified}")
-        await conn.execute(index.sql)
-
-    await pg.retry_lock_waits(f"online-index {index.qualified} build", _create)
+    # The build waits for the table's writers and every older snapshot, holding a lock that
+    # no reader or writer conflicts with, so it waits without the session's `lock_timeout`.
+    # A failed build fails the migration, whose owner closes the session: only success
+    # restores the timeout.
+    timeout = await conn.fetchval("SHOW lock_timeout")
+    await conn.execute("SET lock_timeout = 0")
+    if state is False:
+        await conn.execute(f"DROP INDEX CONCURRENTLY {index.qualified}")
+    await conn.execute(index.sql)
+    await conn.execute("SELECT set_config('lock_timeout', $1, false)", timeout)
     if await ready(conn, index) is not True:
         raise ValueError(f"online-index {index.qualified} did not become valid and ready")

@@ -13,7 +13,6 @@ import time
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -4337,7 +4336,7 @@ async def test_a_migration_waiting_on_a_lock_is_tried_five_times(
     async def _no_sleep(_: float) -> None:
         return None
 
-    monkeypatch.setattr(pg, "retry_lock_waits", partial(pg.retry_lock_waits, backoff=_no_sleep))
+    monkeypatch.setattr(pg, "sleep", _no_sleep)
     conn = _BusyTable(busy)
     if applied:
         await pg_migrate._apply(conn, "002_x.sql", "ALTER TABLE t ADD COLUMN x int", "d")

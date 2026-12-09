@@ -7,7 +7,6 @@ import contextlib
 import os
 import time
 from collections.abc import AsyncIterator
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -232,32 +231,27 @@ async def test_cancelled_build_leaves_a_matching_invalid_index_and_retry_repairs
     assert await _migrate(connect) == []
 
 
-async def test_a_build_waiting_past_lock_timeout_on_an_old_snapshot_is_retried(
-    database, tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_build_waits_out_an_old_snapshot_past_lock_timeout(database, tmp_path) -> None:
     conn, connect = database
     await _migrate(connect, _prefix(tmp_path))
-    backoffs: list[float] = []
     async with connect() as snapshot:
         tx = snapshot.transaction(isolation="repeatable_read")
         await tx.start()
         await snapshot.fetchval("SELECT count(*) FROM loom_router.placements")
-
-        async def _end_snapshot(seconds: float) -> None:
-            # The build's first lock wait has failed: the retry finds no old snapshot.
-            backoffs.append(seconds)
-            if len(backoffs) == 1:
-                await tx.rollback()
-
-        monkeypatch.setattr(
-            pg, "retry_lock_waits", partial(pg.retry_lock_waits, backoff=_end_snapshot)
-        )
+        migrating = asyncio.create_task(_migrate(connect))
         try:
-            assert await asyncio.wait_for(_migrate(connect), 20) == _after_prefix()
+            await _until(
+                conn,
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_progress_create_index "
+                "WHERE datid = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+                "AND phase = 'waiting for old snapshots')",
+            )
+            # Past the session's 5 s `lock_timeout`, the build is still waiting.
+            await asyncio.sleep(6)
+            assert not migrating.done()
         finally:
-            if not backoffs:
-                await tx.rollback()
-    assert backoffs == [1]
+            await tx.rollback()
+    assert await asyncio.wait_for(migrating, 20) == _after_prefix()
     index = pg_online_index.parse(
         (ROUTER_MIGRATIONS_DIR / "004_placements_by_cell_org.sql").read_text()
     )

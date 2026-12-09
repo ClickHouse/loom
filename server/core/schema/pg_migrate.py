@@ -105,8 +105,8 @@ async def migrate(
     directory); the defaults are the memory authority's.
 
     On a connection of its own, with no client command timeout and no statement
-    timeout: DDL on a large table runs as long as it takes. A lock it waits for is
-    bounded (`lock_timeout`), so an `ALTER` queued behind a long transaction never
+    timeout: DDL on a large table runs as long as it takes. A lock an ordinary file waits
+    for is bounded (`lock_timeout`), so an `ALTER` queued behind a long transaction never
     holds every read and write of the table behind it; the file is retried. For schema
     `loom` it marks the session and runs `cell_triggers.ensure` before the lock goes."""
     files, indexes = _validated(mig_dir, schema)
