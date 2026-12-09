@@ -2663,11 +2663,16 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN"
   yet written, or deleted at the time asked, answers `found: false`.
 - **`knowledge.get` with `revision`** answers the passages of the ingestion that
   recorded that revision, with the same fields. It is not combined with `known_as_of`.
+  The block names that ingestion's record time and lists `pending` while it is inside
+  the settle window.
 - **`knowledge.search` with `known_as_of`** searches the passages live then in the one
   namespace, with today's model, statistics and reranker. Each hit carries
   `doc_version`, `recorded_at`, `since` (`current` or `changed`), `superseded_at` and
   `restored_since`, and its `title` is today's. A document deleted since is not found
-  by meaning; read it by its address.
+  by meaning; read it by its address. The search reads the passages stored under
+  today's embedding model: when a document live then has none, as before a change of
+  the model, the block lists `cut` and `knowledge.get` reads the document by its
+  address.
 - **`restored_since`** marks a document that was restored after the time asked by a
   build that recorded no delete time: it may have been deleted then.
 - **The block.** `knowledge.get` answers it as `history_coverage` (`coverage` on that op

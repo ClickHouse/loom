@@ -229,6 +229,20 @@ async def retired_in_second(
     return int(row["n"]) if row else 0
 
 
+async def unsearched_at(
+    org: str, namespace: str, model: str, k: int, k_s: datetime, *, ch: _CHClient | None = None
+) -> bool:
+    """Whether the namespace held, at the stamp `k`, a document with live chunks and
+    none of them under `model`: a search under `model` reads no passage of it as it was
+    then. No text is read."""
+    row = await (ch or _default_client()).query_one(
+        f"SELECT count() AS n FROM (SELECT source_uri FROM loom.chunks WHERE {_NS} AND {_LIVE_AT}"
+        " GROUP BY source_uri HAVING countIf(embedding_model = {em:String}) = 0 LIMIT 1)",
+        params={"org": org, "ns": namespace, "em": model, "k": k, "k_s": k_s},
+    )
+    return bool(row and int(row["n"]))
+
+
 async def retained_from(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     """The stamp of the namespace's oldest stored ingestion; 0 when it stores none."""
     row = await (ch or _default_client()).query_one(

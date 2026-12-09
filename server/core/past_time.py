@@ -48,6 +48,12 @@ def settle_seconds() -> float:
     return settings.ch_timeout_read_s + settings.ch_timeout_write_s + CLOCK_MARGIN_S
 
 
+def settled_at(record_ns: int, now: datetime) -> bool:
+    """Whether the stamp `record_ns` is older than the settle window, so no write can
+    still land at or below it."""
+    return record_ns <= record_bound_ns(now - timedelta(seconds=settle_seconds()))
+
+
 @dataclass(frozen=True)
 class Instants:
     """What a request's time fields resolve to."""
@@ -109,7 +115,7 @@ def resolve_instants(
             f"{field} is a record time in the future; send an instant at or before now, "
             "or leave it out to read what is held now"
         )
-    settled = record_ns <= record_bound_ns(now - timedelta(seconds=settle_seconds()))
+    settled = settled_at(record_ns, now)
     clock: Clock = "record" if world is None else "both"
     return Instants(clock, record_ns, world, settled=settled, version=version)
 

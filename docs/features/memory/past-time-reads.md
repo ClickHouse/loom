@@ -548,10 +548,16 @@ ingestion by its number and is not combined with a time
   the audit log's, so a chunk or a restore's record of then may be gone.
   `below_precision`: a retirement is stamped in the second asked, the precision a
   retirement is recorded to; a delete a restore undid since counts by the restore's
-  record. `not_recorded`: a document in the answer was restored
-  after the time asked with no recorded delete time (`restored_since` on the document
-  or the hit), so it may have been deleted then. `cut`: more restore records follow the
-  time asked than one read takes. `pending`: the time is inside the settle window.
+  record. `knowledge.get` lists it only when a retirement decides the answer: a
+  document whose row, live or deleted, was stamped at or before the time asked is
+  answered from that stamp, which is exact. `not_recorded`: a document in the answer
+  was restored after the time asked with no recorded delete time (`restored_since` on
+  the document or the hit), so it may have been deleted then. `cut`: more restore
+  records follow the time asked than one read takes, or a search left out a document
+  that was live at the time asked with no passage under today's embedding model, which
+  is the one the search reads; `knowledge.get` reads such a document by its address.
+  `pending`: the time asked is inside the settle window, or, on a read by `revision`,
+  the record time of the ingestion that answers is.
 - **Deleted and restored.** A document deleted at the time asked answers
   `found: false`, and so does one whose delete was undone later: the record a
   `knowledge.restore` writes holds the delete time and the version it restored. A

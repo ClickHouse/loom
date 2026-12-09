@@ -349,7 +349,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/inspect.py": "store",
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave;
-    # `retained_from` is a figure over the namespace.
+    # `retained_from` and `unsearched_at` answer a figure and a flag over the namespace.
     "server/knowledge/store/past_time.py": "through: knowledge.app.past_time._get_at, "
     "through: knowledge.app.past_time._get_revision, through: knowledge.app.past_time._kept, "
     "through: knowledge.app.inspect._Inspect.listed, through: knowledge.app.inspect._Inspect.one, "

@@ -39,6 +39,7 @@ from server.core.past_time import (
     build_coverage,
     record_bound_ns,
     resolve_instants,
+    settled_at,
 )
 from server.embedding import get_embedder
 from server.erasure.app import ledger_reads
@@ -90,6 +91,12 @@ class _Asked:
         return cls.of(instants)
 
     @classmethod
+    def stamped(cls, version: int) -> _Asked:
+        """The stamp of the ingestion a read by revision answers, as the record time
+        read: unsettled while a write may still land at or below it."""
+        return cls.of(Instants("record", version, settled=settled_at(version, utc_now())))
+
+    @classmethod
     def of(cls, instants: Instants) -> _Asked:
         k_s = bound_time(instants.record_ns).replace(microsecond=0, tzinfo=None)
         return cls(instants, instants.record_ns, k_s)
@@ -110,6 +117,9 @@ class _Found:
     in_second: int = 0
     # The restore records were cut at their bound.
     cut: bool = False
+    # A search left out a document live at the time asked: it had no passage under the
+    # embedding model the legs read.
+    unsearched: bool = False
     searched: bool = False
 
 
@@ -135,7 +145,7 @@ async def _coverage(org: str, namespace: str, asked: _Asked, found: _Found) -> C
         reasons.append(("retention_window", None))
     if not asked.instants.settled:
         reasons.append(("pending", None))
-    if found.cut:
+    if found.cut or found.unsearched:
         reasons.append(("cut", None))
     if found.in_second:
         reasons.append(("below_precision", found.in_second))
@@ -306,13 +316,13 @@ async def _get_revision(input: KnowledgeGetInput, revision: int) -> KnowledgeGet
     if head is None:
         return await _missing(input, _now(), _Found(level="none", reason=_NO_ORDINARY_ROW))
     if head.superseded_at is None and head.revision == revision:
-        return await _exact(input, head, _Asked.of(Instants("record", head.version)))
+        return await _exact(input, head, _Asked.stamped(head.version))
     rows = await store.passages_of_revision(org, ns, get_embedder().model_name, uri, revision)
     if not rows:
         return await _missing(input, _now())
     # The block names the ingestion's stamp as the instant used.
     newest = max(int(r["doc_version"]) for r in rows)
-    return await _identified(input, head, rows, _Asked.of(Instants("record", newest)), _Found())
+    return await _identified(input, head, rows, _Asked.stamped(newest), _Found())
 
 
 async def _identified(
@@ -416,7 +426,9 @@ def _check_search(input: KnowledgeSearchInput) -> None:
 async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     """`knowledge.search` with `known_as_of`: the legs of the present-time search over
     the chunks live at that time in `namespace` alone, ranked, narrowed and reranked
-    with today's model and statistics. Before the page is cut, a hit is dropped when its
+    with today's model and statistics. The legs read the chunks stored under today's
+    embedding model: a document live then with no chunk under it is not searched, and
+    the block lists `cut`. Before the page is cut, a hit is dropped when its
     document was deleted at the time asked by a restore's record, when its document is
     deleted now or has no row (a document deleted since is read by address, never found
     by meaning), and when an unfinished erasure may cover it."""
@@ -453,6 +465,9 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             undone = sorted(restores.in_second)
             found.in_second = len(undone) + await store.retired_in_second(
                 org, ns, asked.k_s, besides=undone
+            )
+            found.unsearched = await store.unsearched_at(
+                org, ns, embedder.model_name, asked.k, asked.k_s
             )
             return KnowledgeSearchOutput(
                 results=top,
