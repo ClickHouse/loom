@@ -216,9 +216,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "run by the program that exports from another memory system; the dashboard imports "
             "files with memory.import_curated"
         ),
-        "memory.apply": (
-            "the Memories page's bulk actions call the per-row ops (memory.pin, memory.delete)"
-        ),
         "memory.cross_promote": (
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
             "link; this by-id form needs admin on both namespaces"

@@ -70,6 +70,8 @@ const NARROWED_DELETE =
   "This token is narrowed to one user or session, and Delete here needs one that reads the whole namespace. Open the memory to delete it.";
 
 const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
+// Its chunk loads on the first open, so the page's first load does not carry it.
+const BulkExpireDialog = lazy(() => import("../flows/BulkExpireDialog").then((m) => ({ default: m.BulkExpireDialog })));
 
 // The cards the first screen shows. A page of a hundred mounts them all in one task
 // (395–681 ms of long tasks at 4x CPU, LCP 0.9–1.4 s); the first screen is about two
@@ -158,6 +160,13 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   const deleteRoleReason = why("memory.delete_version");
   const deleteReason = deleteRoleReason ?? (narrowedToken(storedToken()) ? NARROWED_DELETE : null);
   const restoreReason = why("memory.restore");
+  // Expire by filter stays in view for a role that cannot call it, unavailable with why.
+  const expireReason = why("memory.apply");
+  const [expireOpen, setExpireOpen] = useState(false);
+  // A reason that appears while it is open closes it, so nothing is sent below the gate.
+  useEffect(() => {
+    if (expireReason) setExpireOpen(false);
+  }, [expireReason]);
   const selectable = !pinReason && !deleteRoleReason;
   const inspectedKey = useStore((s) => s.inspectedMemoryKey);
   const inspect = useStore((s) => s.inspect);
@@ -797,6 +806,15 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
                 on an empty conversation (New chat starts one). */}
             {!phone && <InsightsButton />}
             <NamespaceGuideButton identity={identity} compact={phone} />
+            {/* Not on a phone, for the same reason; an empty namespace keeps it, and its
+                preview says that nothing matches. */}
+            {!phone && (
+              <Unavailable reason={expireReason}>
+                <Button type="secondary" htmlType="button" onClick={() => setExpireOpen(true)}>
+                  Expire by filter
+                </Button>
+              </Unavailable>
+            )}
             {/* The empty state's own Add is the one primary while it shows. */}
             {!emptyNamespace && (
               <Unavailable reason={addReason}>
@@ -822,6 +840,18 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         reason={addReason}
         onAdded={() => bumpMemoriesVersion()}
       />
+      {expireOpen && !expireReason && (
+        <Suspense fallback={null}>
+          <BulkExpireDialog
+            identity={identity}
+            agents={seenAgents}
+            // The agent the list is filtered by, else the only agent seen.
+            agent={listFilter.agent || (seenAgents.length === 1 ? seenAgents[0] : "")}
+            onClose={() => setExpireOpen(false)}
+            onExpired={bumpMemoriesVersion}
+          />
+        </Suspense>
+      )}
 
       {/* The search, the filters and where the list stands, in the one bar that stays at
           the top as the list scrolls, in every state: nothing moves when the rows land. A

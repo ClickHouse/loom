@@ -141,6 +141,12 @@ The enforcing call selects again: a row pinned or verified after the preview is 
 out, and a row that matches since is taken in. A pin does not refuse a delete or an
 expiry that names the row; [`memory.lock`](./writing.md#changing-and-retiring-facts) does.
 
+On the dashboard, **Expire by filter** on the Memories page sends the same request for one
+agent's memories that are filed under no user and no session. A tag, a type, a key prefix
+or a creation date selects; **Preview** shows the totals and each row with its marks, and
+pinned and verified rows are left out unless their boxes are unticked. The write is
+offered only for the request that was previewed, and not when more than 1,000 rows match.
+
 ### Configured retention
 
 All off by default (0 = keep forever).

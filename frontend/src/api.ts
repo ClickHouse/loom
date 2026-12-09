@@ -307,6 +307,34 @@ export interface MemoryListResponse {
   next_cursor?: string | null;
 }
 
+/** One row a bulk change selected, with what the call did or would do to it. The three
+ *  marks describe the row before any write; a server one release behind sends none. */
+export interface MemoryApplyRow {
+  memory_key: string;
+  status: "would_apply" | "applied" | "refused" | "noop" | "failed";
+  /** Why a row was refused or failed, in the server's words. */
+  detail: string;
+  pinned?: boolean;
+  verified?: boolean;
+  has_files?: boolean;
+}
+
+/** A bulk change's answer: its counts, and one row per memory it selected. */
+export interface MemoryApplyResult {
+  dry_run: boolean;
+  matched: number;
+  applied: number;
+  would_apply: number;
+  refused: number;
+  noop: number;
+  failed: number;
+  /** More memories match than the request's row cap. */
+  truncated: boolean;
+  /** How many of `rows` carry each mark; a server one release behind sends none. */
+  protected?: { pinned: number; verified: number; has_files: number };
+  rows: MemoryApplyRow[];
+}
+
 export interface Identity {
   org: string;
   namespace: string;

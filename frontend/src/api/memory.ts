@@ -1,10 +1,11 @@
 // The memory rows' client behind the `api.ts` barrel: the list, the reads by key and by id,
 // and the writes a card or the drawer makes. Only lazily loaded views call these, so they
 // load with those views; their wire shapes stay in `api.ts`.
-import { post } from "../api";
+import { LONG_CALL_MS, post } from "../api";
 import type {
   CopyToResult,
   Identity,
+  MemoryApplyResult,
   MemoryById,
   MemoryChangeKind,
   MemoryChangesResponse,
@@ -390,4 +391,43 @@ export async function copyMemoryTo(
     target_key: opts.targetKey ?? null,
     rationale: opts.rationale ?? "",
   });
+}
+
+/** What a bulk expire selects: every predicate given must hold. The three marks only narrow
+ *  what the others select, and each is sent only as `false`, which leaves out the rows that
+ *  carry it. */
+export interface MemoryApplyFilter {
+  tags_all?: string[];
+  memory_type?: string;
+  key_prefix?: string;
+  created_before?: string;
+  pinned?: false;
+  verified?: false;
+  has_files?: false;
+}
+
+/** A bulk expire of one agent's memories filed under no user and no session. */
+export interface MemoryApplyBody {
+  agent: string;
+  target: { filter: MemoryApplyFilter };
+  action: "expire";
+  expire: { ttl_seconds: number };
+  reason: string;
+  limit: number;
+  dry_run: boolean;
+}
+
+// Expire the memories a filter selects (memory.apply); with `dry_run`, list what that would
+// do and write nothing. The enforcing call writes its rows one at a time, so it gets the
+// long-call bound.
+export async function applyMemories(
+  id: Pick<Identity, "org" | "namespace">,
+  body: MemoryApplyBody,
+  opts: RequestOpts = {},
+): Promise<MemoryApplyResult> {
+  return post<MemoryApplyResult>(
+    "/v1/memory.apply",
+    { org: id.org, namespace: id.namespace, ...body },
+    opts.signal ?? (body.dry_run ? undefined : AbortSignal.timeout(LONG_CALL_MS)),
+  );
 }

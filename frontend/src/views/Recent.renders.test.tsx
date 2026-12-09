@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryListEntry, MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
@@ -136,5 +136,48 @@ describe("Recent card renders", () => {
     });
     expect(screen.getByText("coffee_pref")).toBeInTheDocument();
     expect(renders.count).toBe(0);
+  });
+});
+
+// The header's bulk expire follows the page's rule for a control a role cannot use: it
+// stays in view with why. Fails when the button is hidden from a viewer, or left pressable.
+describe("Expire by filter on the Memories page", () => {
+  const signIn = (role: MyNamespaceEntry["role"]) =>
+    useStore.setState({
+      authed: true,
+      whoami: { ...admin, roles: ["USER"] },
+      myNamespaces: [{ ...row, role }],
+      identity: { org: "dev", namespace: "alice", agent: "loom-ui" },
+      view: "memories",
+    });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetNamespaceRoleCache();
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  });
+
+  it("a viewer finds Expire by filter unavailable with its reason", async () => {
+    signIn("viewer");
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    const expire = screen.getByRole("button", { name: "Expire by filter" });
+    expect(expire).toHaveAttribute("aria-disabled", "true");
+    expect(expire).toHaveAccessibleDescription(/^Needs writer on alice/);
+    fireEvent.click(expire);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("a writer opens the dialog on the only agent the page has seen", async () => {
+    signIn("writer");
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    const expire = screen.getByRole("button", { name: "Expire by filter" });
+    expect(expire).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(expire);
+    const dialog = await screen.findByRole("dialog", { name: "Expire by filter" }, { timeout: 5000 });
+    expect(within(dialog).getByLabelText("Agent")).toHaveValue("claude-desktop");
   });
 });
