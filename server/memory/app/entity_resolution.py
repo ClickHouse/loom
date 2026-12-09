@@ -102,9 +102,6 @@ def _short_name_mismatch(a: str, b: str) -> bool:
 
 
 _DIGIT_RUN_RE = re.compile(r"\d+")
-# A slash, or a dot inside a word: a path, a file name or a dotted symbol.
-_PATH_MARK_RE = re.compile(r"/|\.\w")
-_SEGMENT_GAP_RE = re.compile(r"[\s/]+")
 # A diff names one file `a/<path>` on one side and `b/<path>` on the other.
 _DIFF_SIDE_RE = re.compile(r"^/*[ab]/")
 
@@ -118,19 +115,25 @@ def _identifier_mismatch(a: str, b: str) -> bool:
 
     if _DIGIT_RUN_RE.findall(a) != _DIGIT_RUN_RE.findall(b):
         return True
-    if not (_PATH_MARK_RE.search(a) and _PATH_MARK_RE.search(b)):
+    if not (_is_path(a) and _is_path(b)):
         return False
     return not _segment_spellings(a) & _segment_spellings(b)
 
 
+def _is_path(canon: str) -> bool:
+    """A name holding a slash, or one word holding a dot (a file name, a dotted
+    symbol); a dot in a longer name is prose (`node.js runtime`, `u.s. army`)."""
+    return "/" in canon or ("." in canon and " " not in canon)
+
+
 def _segment_spellings(canon: str) -> set[tuple[str, ...]]:
-    """The compact segments of `canon` between spaces and slashes, as written and
-    without a diff's side: `a/b/x.py` is the a-side of `b/x.py`."""
+    """The compact segments of `canon` between slashes, as written and without a
+    diff's side: `a/b/x.py` is the a-side of `b/x.py`."""
     return {_segments(canon), _segments(_DIFF_SIDE_RE.sub("", canon))}
 
 
 def _segments(text: str) -> tuple[str, ...]:
-    return tuple(s for part in _SEGMENT_GAP_RE.split(text) if (s := _compact_canonical(part)))
+    return tuple(s for part in text.split("/") if (s := _compact_canonical(part)))
 
 
 def normalized_entropy(scores: list[float]) -> float:

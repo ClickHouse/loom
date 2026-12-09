@@ -48,7 +48,8 @@ def _reference(
     max_entropy: float = _MAX_NORMALIZED_ENTROPY,
     min_gap: float = _MIN_TOP_GAP,
 ) -> EntityResolutionDecision:
-    """The unfiltered implementation, kept verbatim as the oracle."""
+    """The unfiltered implementation as the oracle: it scores every candidate,
+    then drops those the identifier guard refuses."""
     mention = canonical_entity_text(mention_text)
     if not mention:
         return EntityResolutionDecision("", "", 0.0, "empty")
