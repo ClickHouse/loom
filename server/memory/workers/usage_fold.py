@@ -12,8 +12,8 @@ in `loom.memory_usage_counters`, beside the heads.
 
 Nothing here writes `loom.memory`. `memory.list` by score and the stack's
 recent section order a writer's rows by the totals copied onto
-`loom.memory_reinforcement`; every other reader takes the three counters from
-the totals themselves (`server.core.usage_counters`).
+`loom.memory_reinforcement`; every other reader of `loom.memory` takes the
+three counters from the totals themselves (`server.core.usage_counters`).
 
 Every target is an *absolute* value recomputed from the full totals,
 never an increment — so re-running the same totals is a fixed point and

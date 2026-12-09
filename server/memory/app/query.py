@@ -499,14 +499,14 @@ async def _list_by_score(
     # (`memory_repo.list_by_namespace`) applies; comparing `agent = '*'` literally would return
     # 0 rows for every namespace-wide caller. The writer columns are selected so a wildcard
     # read can tell whose row each entry is, as the recency entries do.
-    # The fold's table has no session column, so its join is narrowed by the identity
+    # The fold's table has no session column, so its join is narrowed by the writer's
     # predicates alone.
     scope = request_scope()
-    identity = user_where(scope, params)
+    writer = user_where(scope, params)
     sessions = session_where(scope, params)
     for axis, pname, predicates in (
-        ("agent", "agent", identity),
-        ("user_id", "uid", identity),
+        ("agent", "agent", writer),
+        ("user_id", "uid", writer),
         ("session_id", "sid", sessions),
     ):
         val = getattr(input, axis)
@@ -518,7 +518,7 @@ async def _list_by_score(
         "namespace = {ns:String}",
         "tombstoned_at IS NULL",
         "status != 'rejected'",
-        *identity,
+        *writer,
         *sessions,
     ]
     if not served["include_duplicates"]:
@@ -561,7 +561,7 @@ async def _list_by_score(
             value_preview AS value,
             value_len > 2048 AS value_truncated
         FROM loom.memory FINAL
-        {usage_counters.folded_join(" AND ".join(identity))}
+        {usage_counters.folded_join(" AND ".join(writer))}
         WHERE {" AND ".join(where)}
         ORDER BY ({score}) DESC, created_at DESC
         LIMIT {{lim:UInt64}}
