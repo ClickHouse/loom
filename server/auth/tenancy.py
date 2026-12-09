@@ -145,20 +145,8 @@ def _note_read(reads: dict[str, float], org: str) -> None:
 
 async def check_registry(org: str) -> None:
     """For a route that admits an org with `is_held`: refuse it as `ensure_held` refuses an
-    org this cell holds, 403 `ORG_SUSPENDED` for a row that is not active, 404
-    `ORG_NOT_FOUND` for no row in the required registry, 503 when the registry cannot be
-    read."""
-    if settings.cell and org not in ORG_FREE:
-        await _require_active(org, await org_registry.lookup(org))
-
-
-async def registry_admits(org: str) -> bool:
-    """Whether the org registry admits `org` as this process sees it, with no early read:
-    for a caller that can skip a write for an org the registry refuses. Raise
-    `BackendUnavailableError` (503) when the registry cannot be read."""
-    if not settings.cell or org in ORG_FREE:
-        return True
-    return (await org_registry.lookup(org)).admits
+    org this cell holds (403, 404, or 503 when the registry cannot be read)."""
+    await _require_admitted(org, await org_registry.lookup(org))
 
 
 def scoped_to(auth: AuthorizationClaims | None, org: str) -> bool:
@@ -219,10 +207,9 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
     # row is refused below only where this cell would serve, record or place it.
     found = await org_registry.lookup(org)
     if found.suspended or org in _held:
-        await _require_active(org, found)
+        await _require_admitted(org, found)
         return
-    if org in _elsewhere:
-        raise WrongCellError(org, cell=_elsewhere[org])
+    _refuse_remembered(org, found, auth)
     from server.core import pg
 
     try:
@@ -231,13 +218,13 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
         raise _unread(org, e) from e
     if held:
         _held.add(org)
-        await _require_active(org, found)
+        await _require_admitted(org, found)
         return
     if cell.mode() == "recording":
         # A new org past the limit is never recorded: every recorded org can be placed.
         if reason := cell.org_name_refusal(org):
             raise ValidationError(reason)
-        await _require_active(org, found)
+        await _require_admitted(org, found)
         # A restore to before attach's step 3 whose `loom cell restore` was skipped reads
         # `recording` too: the directory, which says `serving` then, tells the two apart.
         await _require_attaching(org)
@@ -288,12 +275,21 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
     _held.add(org)
 
 
-async def _require_active(org: str, found: org_registry.RegistryAnswer) -> None:
+def _refuse_remembered(
+    org: str, found: org_registry.RegistryAnswer, auth: AuthorizationClaims | None
+) -> None:
+    """Refuse with no read what this process learnt lately: an org placed on another cell
+    (409), or a token's own org an early read found with no row (404)."""
+    if org in _elsewhere:
+        raise WrongCellError(org, cell=_elsewhere[org])
+    if found.missing and scoped_to(auth, org) and _read_lately(_absent, org):
+        raise OrgNotFoundError(org)
+
+
+async def _require_admitted(org: str, found: org_registry.RegistryAnswer) -> None:
     """Refuse an org the registry does not admit: 403 for a row that is not active, 404 for
-    no row in the required registry. Before a 404, a process that holds the map reads the
-    cell state once more (`cell.read_again`), unless such a read found no row for the org
-    within the window (`_absent`), so an org created a moment ago serves; a row found then
-    is judged by its state, and a read that fails answers 503, as the map cannot tell."""
+    no row in the required registry, after one early read (cells.md, "An org with no
+    row"); 503 when that read fails."""
     if found.missing and org_registry.holds() and not _read_lately(_absent, org):
         if not await cell.read_again():
             raise BackendUnavailableError(
@@ -311,13 +307,12 @@ async def _require_active(org: str, found: org_registry.RegistryAnswer) -> None:
 
 async def _refuse_unregistered(org: str, found: org_registry.RegistryAnswer) -> None:
     """For a token's own org with no row in the required registry: 409 for an org placed
-    on another cell, else `_require_active`. The placement call places an absent org, and
-    a placement with no registry row would hold the name, so the placement is read here,
-    which places nothing."""
+    on another cell, else `_require_admitted`. It reads the placement, which places
+    nothing, as the placement call would place the org."""
     placed = await _shared(_placement_reads, org, _read_placement)
     if placed is not None and placed != settings.cell:
         _wrong_cell(org, placed)
-    await _require_active(org, found)
+    await _require_admitted(org, found)
 
 
 def _wrong_cell(org: str, winner: str) -> NoReturn:

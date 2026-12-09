@@ -1,21 +1,7 @@
-"""The org registry as a cell's processes see it (docs/architecture/cells.md, "The org
-registry").
-
-On a cell (LOOM_CELL set), every server process and the workers child hold the live rows
-of `loom.orgs` in memory. Before its first cell-state read a process writes its
-`loom.cell_readers` row (`enroll`), so a writer's fence can see it. `cell.refresh` reads
-the registry in its cell-state transaction (`read`), which writes nothing: the first read
-loads the map, and each read returns the rows whose `change_seq` passed the cursor.
-`apply` installs what the read found once its transaction commits, and `acknowledge` then
-records when this process read and which `change_seq` it has applied (the
-acknowledgement a writer's fence waits on). A CLI holds no map and reads the one row it
-needs, a deleted row reading as none, as in the map.
-
-`lookup` answers what the registry says about one org, and `server.auth.tenancy` turns
-the answer into a refusal: a row that is not `active` (a state this build does not know
-included) everywhere, no row only where this cell would serve, record or place the org.
-Required (`loom.org_registry_state.required_at`) is a Postgres fact, never cleared. With
-LOOM_CELL unset nothing here runs: an org is a token claim.
+"""The org registry as a cell's processes see it: each holds the live rows of `loom.orgs`
+in memory, reads the changes in its cell-state read and acknowledges them in
+`loom.cell_readers`; a CLI reads the one row it needs. The fence argument is in
+docs/architecture/cells.md, "The org registry".
 """
 
 from __future__ import annotations
@@ -29,13 +15,14 @@ from typing import Any
 from server.core import pg
 from server.core.errors import BackendUnavailableError, caller_text
 from server.core.provider_process import process_identity
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
 # The ClickHouse migration whose build runs this gate: a writer of `loom.orgs` and the
 # switch that sets `required_at` wait for every live replica at it or later
 # (`instances.every_live_replica_at`). Tied to the file by tests/unit/test_org_registry.py.
-GATE_MIGRATION = 162
+GATE_MIGRATION = 164
 
 PAGE = 5_000  # not a setting: rows per load page and per delta page
 READER_ROW_DAYS = 1  # not a setting: far past a fence's window (the stale bound plus one refresh)
@@ -67,9 +54,7 @@ _SWEEP_READERS = (
     f"DELETE FROM loom.cell_readers WHERE read_at < now() - interval '{READER_ROW_DAYS} day'"
 )
 # The acknowledgement and the sweep commit after the local flush only, so a stalled
-# synchronous standby holds neither. An acknowledgement a failover loses leaves the
-# process's older row, which only makes a fence wait longer. The row `enroll` writes
-# commits as every write does: a fence that lost it would not wait for the process.
+# synchronous standby holds neither; the enrollment commits as every write does.
 LOCAL_COMMIT = "SET LOCAL synchronous_commit = local"
 
 
@@ -111,12 +96,14 @@ _orgs: dict[str, str] = {}  # each live org's state
 _cursor = 0
 _required = False
 _swept_at = -math.inf
+_row_at = -math.inf  # when this process last wrote its reader row (monotonic)
+_now = time.monotonic  # the seam the tests replace
 
 
 def _reset_for_tests() -> None:
-    global _holds, _loaded, _orgs, _cursor, _required, _swept_at
+    global _holds, _loaded, _orgs, _cursor, _required, _swept_at, _row_at
     _holds = _loaded = _required = False
-    _orgs, _cursor, _swept_at = {}, 0, -math.inf
+    _orgs, _cursor, _swept_at, _row_at = {}, 0, -math.inf, -math.inf
 
 
 def hold() -> None:
@@ -178,23 +165,21 @@ def apply(found: RegistryRead) -> None:
 
 
 async def enroll() -> None:
-    """Before the first cell-state read, write this process's `loom.cell_readers` row at
-    seq 0 and commit it. A fence that reads the table after its write committed then
-    either finds this process and waits for its acknowledgement, or missed the row because
-    it committed later, and the read then starts after the write. Raises when the row is
-    not written, failing the read: the process stays gated."""
-    if _loaded:
+    """Write this process's reader row at seq 0, committed before the read, unless the row
+    was written within the stale bound; raise when it is not written, failing the read."""
+    global _row_at
+    if _now() - _row_at < settings.jwt_revocation_max_stale_seconds:
         return
+    started = _now()
     async with pg.transaction() as conn:
         await conn.execute(_ENROLL, str(process_identity()))
+    _row_at = started
 
 
 async def acknowledge() -> bool:
-    """Record that this process read the cell state just now and has applied the registry
-    up to its cursor, in a transaction of its own after `apply`, and return whether it was
-    written. On a failure the process keeps the fresh map, but `cell.refresh` keeps the
-    last view, so the gate closes at the stale bound before a fence's window passes this
-    process's last acknowledgement."""
+    """Record the seq this process has applied, after `apply`; False when not written."""
+    global _row_at
+    started = _now()
     try:
         async with pg.transaction() as conn:
             await conn.execute(LOCAL_COMMIT)
@@ -202,12 +187,18 @@ async def acknowledge() -> bool:
     except Exception as e:  # noqa: BLE001 — a failed acknowledgement fails the read, not the loop
         log.warning("org registry: acknowledgement not written: %s", e)
         return False
+    _row_at = started
     return True
 
 
 async def lookup(org: str) -> RegistryAnswer:
     """`org`'s row: from the map in a process that holds one, else one point read, refused
-    (503) when Postgres cannot answer it."""
+    (503) when Postgres cannot answer it. Off a cell, or for an org-free name, no row and
+    not required: nothing is refused."""
+    from server.core.cell import ORG_FREE
+
+    if not settings.cell or org in ORG_FREE:
+        return RegistryAnswer(None, required=False)
     if _loaded:
         return RegistryAnswer(_orgs.get(org), _required)
     return await _read_row(org)
@@ -230,10 +221,8 @@ async def required(conn: Any) -> bool:
 
 
 def sweep_readers() -> None:
-    """Start deleting the acknowledgement rows of processes that have not read the cell
-    state for a day, at most once per `SWEEP_EVERY_S`. The heartbeat leader calls it on
-    each beat; the delete runs apart from the beat, so a slow Postgres never holds it, and
-    a failure waits for the next sweep."""
+    """Delete reader rows a day old, at most once per `SWEEP_EVERY_S`, in a task apart from
+    the heartbeat leader's beat that calls it."""
     global _swept_at
     if not _holds or time.monotonic() - _swept_at < SWEEP_EVERY_S:
         return

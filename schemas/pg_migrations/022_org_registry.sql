@@ -1,10 +1,6 @@
--- A cell's org record (docs/architecture/cells.md, "The org registry"). Every process of a
--- cell holds the live rows of loom.orgs in memory and refuses an org whose state is not
--- `active`; once loom.org_registry_state.required_at is set it also refuses an org with no
--- row that it holds or would place. This build never writes loom.orgs. A writer must take
--- each change_seq from one sequence under one lock held to commit, so a reader that has
--- seen seq N has seen every commit below N. The sequence, the lock and the columns the
--- writer needs land with it.
+-- A cell's org record, which its processes hold and judge orgs by
+-- (docs/architecture/cells.md, "The org registry"). This build never writes loom.orgs;
+-- the writer's sequence, lock and columns land with it.
 
 CREATE TABLE IF NOT EXISTS loom.orgs (
     org text COLLATE "C" PRIMARY KEY,

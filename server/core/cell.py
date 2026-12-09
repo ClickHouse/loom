@@ -562,12 +562,9 @@ async def read_state_if_present(conn: Any) -> tuple[str, str]:
 
 
 async def refresh() -> bool:
-    """Read the state rows and the session's marker (`_read_state`), one read at a time, so
-    an early read (`read_again`) never lands before an older one; in a process that holds
-    the org registry, apply what its read found and then acknowledge it. A failed read, or
-    rows that do not decode, keeps the last view and the map and is retried on schedule. A
-    failed acknowledgement keeps the last view too, so the gate's stale bound runs from
-    the last read a fence can see."""
+    """Read the state rows (`_read_state`), one read at a time, and in a process that holds
+    the org registry apply and acknowledge what it found. A failed read or acknowledgement
+    keeps the last view (cells.md, "The org registry"); the loop retries on schedule."""
     async with _reading:
         return await _read_and_apply()
 
@@ -593,18 +590,15 @@ async def _read_and_apply() -> bool:
 
 
 async def _read_state() -> tuple[Any, org_registry.RegistryRead | None]:
-    """`READ`'s row, and what the org registry read found in a process that holds the
-    registry, enrolled before its first read. On a cell the row is read after RESET ALL in
-    the same transaction, so the marker read is the startup value of the server connection
-    the read ran on; with LOOM_CELL unset it is a plain read, where no marker is sent and
-    `marked` reads false. The read writes nothing."""
+    """`READ`'s row, and what the org registry read found in a process that holds it. On a
+    cell the row is read after RESET ALL, so the marker read is the server connection's
+    startup value; with LOOM_CELL unset no marker is sent and `marked` reads false."""
     if not settings.cell:
         return await pg.fetchrow(READ), None
     if not org_registry.holds():
         return await pg.fetchrow_reset(READ), None
     await org_registry.enroll()
-    async with pg.transaction() as conn:
-        await conn.execute("RESET ALL")
+    async with pg.reset_transaction() as conn:
         return await conn.fetchrow(READ), await org_registry.read(conn)
 
 

@@ -385,6 +385,7 @@ async def authorize(
     from server.auth.gateway import is_end_user
     from server.auth.personal_namespace import ensure_personal_namespace_cached
     from server.code.app.member_writes import authorize_op
+    from server.core import org_registry
 
     # First contact for a federated subject that never ran self-signup.
     # Idempotent and process-cached; after impersonation, so a trusted caller
@@ -407,7 +408,7 @@ async def authorize(
         # whatever org the ask names, so it provisions nothing.
         if not is_answer_token(auth) and (
             auth.org == target.org
-            or (await tenancy.is_held(auth.org) and await tenancy.registry_admits(auth.org))
+            or (await tenancy.is_held(auth.org) and (await org_registry.lookup(auth.org)).admits)
         ):
             await ensure_personal_namespace_cached(
                 org=auth.org, subject=auth.subject, is_service_account=auth.is_service_account

@@ -1316,11 +1316,14 @@ under the ClickHouse authority, there is no registry: an org is a claim its toke
   failed read keeps the map, and the cell gate's stale bound applies to it as to the state
   rows. A writer must take each `change_seq` from one sequence under one lock held to
   commit, so a reader that has seen seq N has seen every commit below N.
-- **Acknowledgement.** The cell-state read writes nothing. Before its first read a process
-  writes its `loom.cell_readers` row at `orgs_seq` 0 and commits it, and a failed write
-  fails the read, so the process stays gated. A fence that reads the table after its write
-  committed either finds the process, or missed a row that committed later, and the
-  process's first read then starts after the write. Once each read's delta is applied, the
+- **Acknowledgement.** The cell-state read writes nothing. Before a read, a process that has
+  not written its `loom.cell_readers` row within `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
+  (its first read, or a read after its acknowledgements failed that long) writes it at
+  `orgs_seq` 0 with a fresh `read_at` and commits it, and a failed write fails the read, so
+  the process stays gated. A fence that reads the table after its write committed either
+  finds the fresh row, or missed a row that committed later, and the read then starts after
+  the write. A row written within the stale bound is still inside the fence's window, by one
+  refresh, when the read it covers is acknowledged. Once each read's delta is applied, the
   process upserts its row in a transaction of its own: `read_at` on the cell Postgres's
   clock and `orgs_seq`, the seq it has just applied. The participant is the process
   identity, so a server process and its workers child are two. An acknowledgement commits
@@ -1350,9 +1353,9 @@ under the ClickHouse authority, there is no registry: an org is a claim its toke
   Before a 404 the process reads the cell state once more, shared by the calls waiting and
   at most once a second, waiting for the next permitted read rather than answering from the
   map, so an org created a moment ago serves; a read that fails answers 503. An org that
-  read finds with no row, a deleted one included, answers 404 with no early read for one
-  `LOOM_TENANCY_MODE_CACHE_S`, so a deleted org's callers cost one read a window; the map
-  keeps no tombstones, as they only grow.
+  read finds with no row, a deleted one included, answers 404 with no early read and no
+  placement read for one `LOOM_TENANCY_MODE_CACHE_S`, so a deleted org's callers cost one
+  read a window; the map keeps no tombstones, as they only grow.
 - **Required is a Postgres fact.** `required_at` is set once and never cleared. A CLI's org
   declaration (`check_orgs`) and an instance import reach `ensure_held` and are refused for
   an org with no row, and `loom cell place` refuses every org while it is set.
@@ -1362,7 +1365,7 @@ under the ClickHouse authority, there is no registry: an org is a claim its toke
   consolidation, webhook deliveries, syncs of other sources) keeps running.
 
 A build ships the gate one release before anything writes `loom.orgs`: its ClickHouse
-migration `162_org_registry_gate.sql` (`org_registry.GATE_MIGRATION`) marks it, and a writer
+migration `164_org_registry_gate.sql` (`org_registry.GATE_MIGRATION`) marks it, and a writer
 waits until every live replica reports that version or later
 (`instances.every_live_replica_at`). The marker covers the call gate only.
 

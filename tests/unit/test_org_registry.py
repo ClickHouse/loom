@@ -56,10 +56,12 @@ class _Orgs:
         self.seq = 0
         self.required = False
         self.acks: list[tuple[str, int]] = []
-        self.readers: dict[str, int] = {}  # loom.cell_readers: participant -> orgs_seq
+        # loom.cell_readers: participant -> (read_at on `clock`, orgs_seq)
+        self.readers: dict[str, tuple[float, int]] = {}
         self.statements: list[str] = []  # every execute, in order
         self.transactions: list[list[str]] = []  # the executes of each transaction
         self.held: set[str] = set()  # loom.tenancy
+        self.holds_reads = 0
         self.cell_reads = 0
         # Run after the max read and after each load page: a write landing between them.
         self.between_pages: list[Any] = []
@@ -80,6 +82,7 @@ class _Orgs:
                 await self.paused.wait()
             return required
         if sql == tenancy._HOLDS:
+            self.holds_reads += 1
             return 1 if args[0] in self.held else None
         raise AssertionError(sql)
 
@@ -105,11 +108,11 @@ class _Orgs:
         if sql in ("RESET ALL", org_registry.LOCAL_COMMIT):
             return "SET"
         if sql == org_registry._ENROLL:
-            self.readers[args[0]] = 0
+            self.readers[args[0]] = (self.clock.t, 0)
             return "INSERT 0 1"
         assert sql == org_registry._ACK
         self.acks.append((args[0], args[1]))
-        self.readers[args[0]] = args[1]
+        self.readers[args[0]] = (self.clock.t, args[1])
         return "INSERT 0 1"
 
     async def fetchrow(self, sql: str, *args: Any) -> Any:
@@ -130,6 +133,12 @@ class _Orgs:
     def seqs_acknowledged(self) -> list[int]:
         return [seq for _participant, seq in self.acks]
 
+    def fence_waits(self, seq: int) -> bool:
+        """Whether a writer's fence for `seq`, reading `loom.cell_readers` now, waits for a
+        reader: one acknowledged below it whose `read_at` is inside the window."""
+        window = settings.jwt_revocation_max_stale_seconds + settings.tenancy_mode_cache_s
+        return any(s < seq and self.clock.t - at <= window for at, s in self.readers.values())
+
 
 @pytest.fixture
 def orgs(monkeypatch: pytest.MonkeyPatch) -> _Orgs:
@@ -147,6 +156,7 @@ def orgs(monkeypatch: pytest.MonkeyPatch) -> _Orgs:
     monkeypatch.setattr(pg, "transaction", _transaction)
     monkeypatch.setattr(cell, "_view", cell._View())
     monkeypatch.setattr(cell, "_now", fake.clock.monotonic)
+    monkeypatch.setattr(org_registry, "_now", fake.clock.monotonic)
     monkeypatch.setattr(cell, "_sleep", fake.clock.async_sleep)
     return fake
 
@@ -256,15 +266,49 @@ async def test_a_fence_that_reads_during_the_first_read_waits_for_its_process(
     for _ in range(5):
         await asyncio.sleep(0)
     orgs.write("acme", "suspended")  # seq S = 2, after the read's delta
-    fence_reads = dict(orgs.readers)
-    assert len(fence_reads) == 1 and min(fence_reads.values()) < orgs.seq  # the fence waits
+    assert len(orgs.readers) == 1 and orgs.fence_waits(orgs.seq)
     orgs.paused.set()
     assert await first_read
     assert orgs.seqs_acknowledged() == [1]  # the read did not see S: still waited for
     orgs.paused = None
     assert await cell.refresh()
-    assert list(orgs.readers.values()) == [orgs.seq]
+    assert [seq for _at, seq in orgs.readers.values()] == [orgs.seq]
     assert await _state("acme") == "suspended"
+
+
+@pytest.mark.asyncio
+async def test_a_process_whose_acknowledgements_failed_past_the_window_enrolls_again(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Acknowledgements fail for longer than a fence's window, then a write lands between a
+    read's delta and its commit. Fails when only the first read enrolls: the fence finds
+    the process's old row and passes it, and the process serves the org's old state."""
+    orgs.write("acme", "active")
+    assert await cell.refresh()
+    execute = orgs.execute
+
+    async def _read_only(sql: str, *args: Any) -> str:
+        if sql == org_registry._ACK:
+            raise RuntimeError("cannot execute INSERT in a read-only transaction")
+        return await execute(sql, *args)
+
+    monkeypatch.setattr(orgs, "execute", _read_only)
+    orgs.clock.advance(settings.jwt_revocation_max_stale_seconds + 60)
+    assert not await cell.refresh()
+    monkeypatch.setattr(orgs, "execute", execute)
+    orgs.clock.advance(settings.tenancy_mode_cache_s)
+    orgs.paused = asyncio.Event()
+    read = asyncio.create_task(cell.refresh())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    orgs.write("acme", "suspended")
+    assert orgs.fence_waits(orgs.seq)
+    orgs.paused.set()
+    assert await read
+    assert orgs.seqs_acknowledged()[-1] < orgs.seq  # the read missed the write: waited for
+    orgs.paused = None
+    assert await cell.refresh()
+    assert await _state("acme") == "suspended" and not orgs.fence_waits(orgs.seq)
 
 
 @pytest.mark.asyncio
@@ -410,6 +454,7 @@ async def test_a_cli_reads_the_one_row_it_needs(monkeypatch: pytest.MonkeyPatch)
     fake = _Orgs()
     fake.write("off", "suspended")
     fake.write("gone", "deleted")
+    monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(org_registry, "_read_row", _read_row)
     monkeypatch.setattr(pg, "fetchrow", fake.fetchrow)
     assert not (await org_registry.lookup("new")).missing
@@ -584,6 +629,24 @@ async def test_requests_for_one_unregistered_org_share_one_placement_read(
     )
     assert all(isinstance(e, OrgNotFoundError) for e in refused)
     assert len(router.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_calls_one_after_another_for_an_unregistered_org_read_its_placement_once(
+    held_cell: _Orgs, router: _Router
+) -> None:
+    """Fails when only concurrent calls share the placement read: a client retrying one
+    call at a time would spend the router's placement reads for the cell."""
+    held_cell.required = True
+    assert await cell.refresh()
+    for _ in range(5):
+        with pytest.raises(OrgNotFoundError):
+            await tenancy.ensure_held("nobody", _auth("nobody"))
+    assert len(router.calls) == 1 and held_cell.holds_reads == 1
+    tenancy._absent["nobody"] -= settings.tenancy_mode_cache_s  # the window has passed
+    with pytest.raises(OrgNotFoundError):
+        await tenancy.ensure_held("nobody", _auth("nobody"))
+    assert len(router.calls) == 2
 
 
 @pytest.mark.asyncio
@@ -1028,14 +1091,14 @@ async def test_a_suspended_held_orgs_account_callback_stores_no_tokens(
 
 
 @pytest.mark.parametrize(
-    ("error", "status"),
+    ("error", "status", "told"),
     [
-        pytest.param(OrgSuspendedError("acme", "suspended"), 403, id="suspended"),
-        pytest.param(OrgNotFoundError("acme"), 404, id="no-row"),
+        pytest.param(OrgSuspendedError("acme", "suspended"), 403, "is suspended", id="suspended"),
+        pytest.param(OrgNotFoundError("acme"), 404, "does not exist", id="no-row"),
     ],
 )
 def test_an_agent_claim_in_a_refused_org_is_told_so_not_to_retry(
-    monkeypatch: pytest.MonkeyPatch, error: Exception, status: int
+    monkeypatch: pytest.MonkeyPatch, error: Exception, status: int, told: str
 ) -> None:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -1058,5 +1121,5 @@ def test_an_agent_claim_in_a_refused_org_is_told_so_not_to_retry(
     form = {"namespace": "ns", "code": "the-code", "password": password, "repeat": password}
     r = TestClient(app).post("/oauth/agent-claim", data=form)
     assert r.status_code == status
-    assert "submit again" not in r.text
+    assert told in r.text and "submit again" not in r.text
     claim.assert_not_awaited()

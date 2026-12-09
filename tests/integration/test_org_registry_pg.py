@@ -1,4 +1,4 @@
-"""The org registry against a real Postgres (server/core/org_registry.py, migration 018):
+"""The org registry against a real Postgres (server/core/org_registry.py, migration 022):
 the load reads live rows only and starts its cursor below a write that lands between
 pages; one `cell.refresh` through the pool reads the delta in the transaction of its
 cell-state read, which writes nothing, then acknowledges on the database's clock in a
