@@ -91,17 +91,21 @@ def test_query_history_registration_leaves_with_its_namespace(monkeypatch) -> No
 def test_copy_rules_leave_with_their_destination_and_with_their_source(
     namespace: Any, scope: str
 ) -> None:
-    """A rule is deleted when the erased namespace stores it or is the one it reads, in
-    one org, counted and deleted by the same predicate, tombstones included."""
+    """A rule and its last run are deleted when the erased namespace stores the rule or
+    is the one it reads, in one org, each table counted and deleted by the same
+    predicate, tombstones included: the run rows first, and the step answers both
+    counts."""
     ch = _StubCH(count=3)
-    assert asyncio.run(ledger_steps.delete_copy_rules_by_namespace("o", namespace, ch=ch)) == 3
-    [(counted, _)] = ch.counts
-    [(sql, params)] = ch.commands
-    assert _tables(ch) == ["loom.memory_copy_rules"] and " DELETE" in sql
-    for statement in (counted, sql):
-        assert f"org = {{org:String}} AND {scope}" in statement
-        assert "tombstoned_at" not in statement and " FINAL" not in statement
-    assert (params["org"], params["ns"]) == ("o", namespace)
+    assert asyncio.run(ledger_steps.delete_copy_rules_by_namespace("o", namespace, ch=ch)) == 6
+    tables = ["loom.memory_copy_rule_runs", "loom.memory_copy_rules"]
+    assert _tables(ch) == tables
+    assert [sql.split("FROM ")[1].split()[0] for sql, _ in ch.counts] == tables
+    for (counted, _), (sql, params) in zip(ch.counts, ch.commands, strict=True):
+        assert " DELETE" in sql
+        for statement in (counted, sql):
+            assert f"org = {{org:String}} AND {scope}" in statement
+            assert "tombstoned_at" not in statement and " FINAL" not in statement
+        assert (params["org"], params["ns"]) == ("o", namespace)
     assert saga_steps.NAMESPACE_STEPS[-1] == (
         "copy_rules.delete",
         ledger_steps.delete_copy_rules_by_namespace,

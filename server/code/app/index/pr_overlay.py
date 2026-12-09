@@ -57,9 +57,11 @@ NO_REPO = "no_repo_entry"
 NO_MERGE_BASE = "no_merge_base"
 # In a live overlay's note: changed files a later request may still read
 NOT_REACHED = "not reached"
-# A Loom with no git mirror (still cloning, or LOOM_GIT_HISTORY=none) and no post-image
-# in the request.
+# A Loom with no git mirror and no post-image in the request: `mirrors.history_dir`
+# answers `no_git_mirror: …` while the mirror is not here, and `no_git_history: …` on a
+# host that keeps none (LOOM_GIT_HISTORY=none).
 NO_GIT_MIRROR = "no_git_mirror"
+NO_GIT_HISTORY = "no_git_history"
 # The overlay raised as it loaded (`symbol.edges._pr_overlay`).
 LOAD_FAILED = "error"
 # `overlay_head_sha` of a post-image sent without its head commit.
@@ -72,7 +74,7 @@ def overlay_off(note: str) -> bool:
     """Whether an `overlay_note` is why the overlay was off (`PrOverlay.reason`), not what
     a live overlay left out (`_note_left_out`)."""
     off = (NO_REPO, HEAD_NOT_IN_MIRROR, NO_MERGE_BASE, LOAD_FAILED)
-    return note in off or note.startswith(NO_GIT_MIRROR)
+    return note in off or note.startswith((NO_GIT_MIRROR, NO_GIT_HISTORY))
 
 
 def note_may_change(note: str) -> bool:

@@ -834,6 +834,15 @@ class ConversationOps:
             await self._agent.call("conversation.get", body, **options),
         )
 
+    async def import_(
+        self, body: _ops.ConversationImportBody | None = None, /, **options: Any
+    ) -> _ops.ConversationAppendOutput:
+        """`conversation.import`."""
+        return cast(
+            "_ops.ConversationAppendOutput",
+            await self._agent.call("conversation.import", body, **options),
+        )
+
     async def list(
         self, body: _ops.ConversationListBody | None = None, /, **options: Any
     ) -> _ops.ConversationListOutput:
@@ -1768,6 +1777,33 @@ class KnowledgeOps:
             await self._agent.call("knowledge.restore", body, **options),
         )
 
+    async def schema_checks_get(
+        self, body: _ops.KnowledgeSchemaChecksGetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSchemaChecksGetOutput:
+        """`knowledge.schema_checks.get`."""
+        return cast(
+            "_ops.KnowledgeSchemaChecksGetOutput",
+            await self._agent.call("knowledge.schema_checks.get", body, **options),
+        )
+
+    async def schema_checks_list(
+        self, body: _ops.KnowledgeSchemaChecksListBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSchemaChecksListOutput:
+        """`knowledge.schema_checks.list`."""
+        return cast(
+            "_ops.KnowledgeSchemaChecksListOutput",
+            await self._agent.call("knowledge.schema_checks.list", body, **options),
+        )
+
+    async def schema_checks_run(
+        self, body: _ops.KnowledgeSchemaChecksRunBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSchemaChecksRunOutput:
+        """`knowledge.schema_checks.run`."""
+        return cast(
+            "_ops.KnowledgeSchemaChecksRunOutput",
+            await self._agent.call("knowledge.schema_checks.run", body, **options),
+        )
+
     async def schema_checks_set(
         self, body: _ops.KnowledgeSchemaChecksSetBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSchemaChecksSetOutput:
@@ -2110,6 +2146,24 @@ class KnowledgeOps:
             await self._agent.call("knowledge.upsert", body, **options),
         )
 
+    async def vector_search_set(
+        self, body: _ops.KnowledgeVectorSearchSetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeVectorSearchSetOutput:
+        """`knowledge.vector_search_set`."""
+        return cast(
+            "_ops.KnowledgeVectorSearchSetOutput",
+            await self._agent.call("knowledge.vector_search_set", body, **options),
+        )
+
+    async def vector_search_status(
+        self, body: _ops.KnowledgeVectorSearchStatusBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeVectorSearchStatusOutput:
+        """`knowledge.vector_search_status`."""
+        return cast(
+            "_ops.KnowledgeVectorSearchStatusOutput",
+            await self._agent.call("knowledge.vector_search_status", body, **options),
+        )
+
 
 class LearningsOps:
     """The `learnings.*` operations."""
@@ -2172,6 +2226,14 @@ class MemoryOps:
         return cast(
             "_ops.MemoryAggregateOutput",
             await self._agent.call("memory.aggregate", body, **options),
+        )
+
+    async def amend(
+        self, body: _ops.MemoryAmendBody | None = None, /, **options: Any
+    ) -> _ops.MemoryAmendOutput:
+        """`memory.amend`."""
+        return cast(
+            "_ops.MemoryAmendOutput", await self._agent.call("memory.amend", body, **options)
         )
 
     async def append_batch(
@@ -2984,6 +3046,15 @@ class NamespaceOps:
             await self._agent.call("namespace.delete", body, **options),
         )
 
+    async def findings_history(
+        self, body: _ops.NamespaceFindingsHistoryBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceFindingsHistoryOutput:
+        """`namespace.findings_history`."""
+        return cast(
+            "_ops.NamespaceFindingsHistoryOutput",
+            await self._agent.call("namespace.findings_history", body, **options),
+        )
+
     async def get(
         self, body: _ops.NamespaceGetBody | None = None, /, **options: Any
     ) -> _ops.NamespaceGetOutput:
@@ -3703,6 +3774,12 @@ class SkillOps:
         return cast(
             "_ops.SkillDeleteOutput", await self._agent.call("skill.delete", body, **options)
         )
+
+    async def fork(
+        self, body: _ops.SkillForkBody | None = None, /, **options: Any
+    ) -> _ops.SkillForkOutput:
+        """`skill.fork`."""
+        return cast("_ops.SkillForkOutput", await self._agent.call("skill.fork", body, **options))
 
     async def get(
         self, body: _ops.SkillGetBody | None = None, /, **options: Any

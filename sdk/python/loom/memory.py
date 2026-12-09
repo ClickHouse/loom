@@ -528,6 +528,23 @@ class MemorySearchHit:
     evidence_count: int | None = None
     acted_count: int | None = None
     pinned: bool | None = None
+    # A hit of a search at another time (`known_as_of` / `as_of`); empty otherwise.
+    # `matched_on`: `vector` (the stored vector of a text unchanged since) or `words`.
+    # `recorded_at`: when the version served was recorded. `since`: `current` when the
+    # key still holds that text, `changed` when it does not. `withheld`: `refused` on a
+    # hit whose text a later deletion withholds; its `content_excerpt` is empty.
+    # `actor` wrote the version; `valid_from`, `valid_to` and `valid_basis` say when its
+    # content holds and whether its writer stated that; `status_dated` whether the
+    # status served is the one of the time asked.
+    matched_on: str = field(default="", kw_only=True)
+    recorded_at: str = field(default="", kw_only=True)
+    actor: str = field(default="", kw_only=True)
+    valid_from: str = field(default="", kw_only=True)
+    valid_to: str = field(default="", kw_only=True)
+    valid_basis: str = field(default="", kw_only=True)
+    since: str = field(default="", kw_only=True)
+    status_dated: bool | None = field(default=None, kw_only=True)
+    withheld: str = field(default="", kw_only=True)
 
 
 class HistoryRows(list[dict[str, Any]]):
@@ -565,6 +582,10 @@ class MemorySearchResult(list[MemorySearchHit]):
         store read or a gate), each ``source: effect (kind)``, such as
         ``rerank: input_order_kept (ReadTimeout)``; empty when nothing was noted.
       • ``next`` — inside a run, how to report the hits the agent relied on.
+      • ``coverage`` — on a search at another time, what the answer covers: the
+        time read, the one namespace searched, ``complete``, the ``gaps`` and
+        what is today's (the ranking, the vectors, the access check). None on
+        a search with no time field.
     """
 
     def __init__(
@@ -580,8 +601,10 @@ class MemorySearchResult(list[MemorySearchHit]):
         pending_extraction: int = 0,
         degraded: tuple[str, ...] = (),
         next: str = "",
+        coverage: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(hits)
+        self.coverage = coverage
         self.abstain = abstain
         self.abstain_reason = abstain_reason
         self.abstain_code = abstain_code
@@ -728,6 +751,15 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         evidence_count=_opt_int(r.get("evidence_count")),
         acted_count=_opt_int(r.get("acted_count")),
         pinned=(None if r.get("pinned") is None else bool(r.get("pinned"))),
+        matched_on=str(r.get("matched_on") or ""),
+        recorded_at=str(r.get("recorded_at") or ""),
+        actor=str(r.get("actor") or ""),
+        valid_from=str(r.get("valid_from") or ""),
+        valid_to=str(r.get("valid_to") or ""),
+        valid_basis=str(r.get("valid_basis") or ""),
+        since=str(r.get("since") or ""),
+        status_dated=(None if r.get("status_dated") is None else bool(r.get("status_dated"))),
+        withheld=str(r.get("withheld") or ""),
     )
 
 
@@ -743,6 +775,7 @@ def _search_result(result: dict[str, Any]) -> MemorySearchResult:
         pending_extraction=int(result.get("pending_extraction") or 0),
         degraded=tuple(str(x) for x in (result.get("degraded") or ())),
         next=str(result.get("next") or ""),
+        coverage=result.get("coverage"),
     )
 
 
@@ -1037,8 +1070,10 @@ class MemoryClient:
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
+        known_as_of: datetime | None = None,
         as_of: datetime | None = None,
         as_of_basis: str | None = None,
+        stated_dates_only: bool = False,
         tags: builtins.list[str] | None = None,
         tags_soft: bool = False,
         tag_boost: float | None = None,
@@ -1056,6 +1091,15 @@ class MemoryClient:
         synthesized from to rows carrying any of them — the same predicate
         `search(tags=...)` applies; `tags_soft=True` turns it into a rank
         boost of `tag_boost` instead of a filter.
+
+        A time field answers from the version history of this namespace alone.
+        `known_as_of` is a record time: the answer is written from what was
+        recorded by then. `as_of` is a world time: from what held on that date,
+        among what was recorded by `known_as_of` (now when it is not sent);
+        `as_of_basis="knowledge_time"` reads `as_of` as a record time.
+        `stated_dates_only=True` leaves out a memory whose writer stated no date.
+        The answer then carries `coverage`, each hit the version it served, and
+        nothing is credited to a run; `namespace_scope="all_mine"` is refused.
 
         Returns the server response: `answer`, `source` (synthesized /
         retrieval_only / abstained / record / precedent), `abstain` and
@@ -1084,8 +1128,7 @@ class MemoryClient:
             payload["namespace_scope"] = namespace_scope
         if read_scope != "namespace":
             payload["read_scope"] = read_scope
-        if as_of is not None:
-            payload["as_of"] = as_of.isoformat()
+        at_a_time = _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
         if as_of_basis is not None:
             payload["as_of_basis"] = as_of_basis
         if tags:
@@ -1095,7 +1138,8 @@ class MemoryClient:
             if tag_boost is not None:
                 payload["tag_boost"] = float(tag_boost)
         result = await self._agent.transport.post("/v1/memory.ask", payload, timeout_s=timeout_s)
-        credit_answer(result)
+        if not at_a_time:
+            credit_answer(result)
         return result
 
     async def pin(
@@ -2160,6 +2204,60 @@ class MemoryClient:
             payload["run_id"] = run_id
         return await self._agent.transport.post("/v1/memory.update", payload)
 
+    async def amend(
+        self,
+        memory_key: str,
+        value: Any,
+        *,
+        valid_from: datetime | str,
+        valid_to: datetime | str,
+        reason: str = "",
+        source_trace: str = "",
+        if_match_sha256: str | None = None,
+        agent: str = "",
+        user_id: str = "",
+        session_id: str = "",
+        namespace: str | None = None,
+    ) -> dict[str, Any]:
+        """Correct what a memory says about a past period that is over. `value` is
+        recorded as what the key held in the half-open span `[valid_from, valid_to)`:
+        from `valid_from` up to, not including, `valid_to`. The head keeps its text
+        and stays the newest version, so a read with no time field answers as before;
+        a read about a date inside the span answers `value`. When the span ends after
+        the head's stated start, that start moves to the span's end.
+
+        The key is resolved as `update()` resolves it. `valid_to` may not be in the
+        future or after the head's own end. A time with no zone is UTC.
+
+        Returns `{"amended": True, "memory_id", "memory_key", "correction_version",
+        "head_version", "content_sha256", "head_valid_from"}`, `{"amended": False,
+        "reason": "not_found"}` when no live row carries the key, and raises on 409
+        AMBIGUOUS_KEY, PRECONDITION_FAILED or EXPIRED, 422 for a refused span or
+        value, and 423 LOCKED. A repeated call writes a second correction.
+        """
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": namespace or self._agent.namespace,
+            "memory_key": memory_key,
+            "value": value,
+            "valid_from": valid_from.isoformat()
+            if isinstance(valid_from, datetime)
+            else valid_from,
+            "valid_to": valid_to.isoformat() if isinstance(valid_to, datetime) else valid_to,
+        }
+        for k, v in (
+            ("agent", agent),
+            ("user_id", user_id),
+            ("session_id", session_id),
+            ("reason", reason),
+            ("source_trace", source_trace),
+        ):
+            if v:
+                payload[k] = v
+        if if_match_sha256 is not None:
+            payload["if_match_sha256"] = if_match_sha256
+        return await self._agent.transport.post("/v1/memory.amend", payload)
+
     async def share(
         self,
         memory_key: str,
@@ -2502,7 +2600,9 @@ class MemoryClient:
         demote_tags: builtins.list[str] | None = None,
         reinforcement_weight: float | None = None,
         reinforcement_half_life_days: float | None = None,
+        known_as_of: datetime | None = None,
         as_of: datetime | None = None,
+        stated_dates_only: bool = False,
         include_tags: bool = False,
         include_usage: bool = False,
         include_duplicates: bool = False,
@@ -2544,9 +2644,17 @@ class MemoryClient:
         filters the read to rows written under it; a run opened by
         `run_scope` / `auto_run` labels the read without filtering it.
 
-        `as_of` replays valid time: rows whose `coalesce(valid_at,
-        created_at) > as_of` are excluded. `as_of_basis="knowledge_time"`
-        (through `**extra`) replays what Loom had recorded by then instead.
+        A time field searches the version history of this namespace alone.
+        `known_as_of` is a record time: the hits are the versions recorded by
+        then. `as_of` is a world time: the versions that held on that date,
+        among those recorded by `known_as_of` (now when it is not sent);
+        `as_of_basis="knowledge_time"` (through `**extra`) reads `as_of` as a
+        record time. `stated_dates_only=True` leaves out a hit whose writer
+        stated no date. The result then carries `coverage`, and each hit
+        `matched_on` (`vector` or `words`), `recorded_at` and `since`. The
+        ranking is one fusion of the stored vectors and the words; nothing is
+        touched or credited; `namespace_scope="all_mine"` and the options only
+        today's state answers are refused (422 PAST_TIME_UNSUPPORTED).
 
         Above `top_k` 15 an unpinned `bodies` serves the excerpt tier and hits
         carry no `explanation` / `score_components`; `bodies="full"` and/or
@@ -2599,6 +2707,7 @@ class MemoryClient:
             exclude_keys=exclude_keys,
             explain=explain,
         )
+        _time_fields(payload, known_as_of, None, None, stated_dates_only)
         # Any further server field rides the body as-is; see
         # loom.ops.MemorySearchInput for the names.
         payload.update(extra)

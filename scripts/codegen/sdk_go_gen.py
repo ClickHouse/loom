@@ -83,7 +83,9 @@ _NO_IDENTITY_DEFAULTS = {
         _EXPLICIT_NAMESPACE_OPS | _POLICY_NAMESPACE_OPS | {"collection.create"}, {"namespace"}
     ),
     "memory.clear": {"agent"},  # A clear selector must come from the caller.
-    "memory.update": {"agent"},  # Omission keeps the namespace-wide ambiguity check.
+    # Omission keeps the namespace-wide ambiguity check.
+    "memory.update": {"agent"},
+    "memory.amend": {"agent"},
 }
 _SNAPSHOT_KEY = "NamespaceSnapshotOutput"
 # conflicts.list compares the memory row's ClickHouse UInt64 version, and a report's

@@ -35,7 +35,7 @@ module ClickHouse
       CODE = "ASSISTANT_SELF_CALL"
     end
 
-    # `ASSISTANT_UNAVAILABLE`: HTTP 503. The native assistant cannot answer: it is disabled, authentication is off, or its provider, model price or credentials are missing.
+    # `ASSISTANT_UNAVAILABLE`: HTTP 503. The native assistant cannot answer: it is disabled, or its provider, model price or credentials are missing.
     class AssistantUnavailable < Error
       CODE = "ASSISTANT_UNAVAILABLE"
     end
@@ -388,6 +388,11 @@ module ClickHouse
     # `EMAIL_IN_USE`: Server code
     class EmailInUse < Error
       CODE = "EMAIL_IN_USE"
+    end
+
+    # `EMBEDDING_KEY_CONFLICT`: Server code
+    class EmbeddingKeyConflict < Error
+      CODE = "EMBEDDING_KEY_CONFLICT"
     end
 
     # `EMBED_TIMEOUT`: HTTP 503. 503 — the query embedding did not answer within `memory_search_embed_bound_s` on any attempt.
@@ -750,7 +755,7 @@ module ClickHouse
       CODE = "POSTGRES_UNAVAILABLE"
     end
 
-    # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that landed while a `namespace.restore` ran, or a copy rule saved with another source or past the 100 its namespace holds.
+    # `PRECONDITION_FAILED`: HTTP 409. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure during a `namespace.restore`, or a copy rule refused for its source, its ceiling of 100 or its schedule's revision.
     class PreconditionFailed < Error
       CODE = "PRECONDITION_FAILED"
     end
@@ -1100,7 +1105,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (219 codes); a code not
+    # The Error subclass for each server code (220 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1180,6 +1185,7 @@ module ClickHouse
       "DEFINITION_PROMOTION_REFUSED" => DefinitionPromotionRefused,
       "DUPLICATE_FIELD" => DuplicateField,
       "EMAIL_IN_USE" => EmailInUse,
+      "EMBEDDING_KEY_CONFLICT" => EmbeddingKeyConflict,
       "EMBED_TIMEOUT" => EmbedTimeout,
       "EMPTY_PREDICATE" => EmptyPredicate,
       "ENTRY_LEASE_NOT_HELD" => EntryLeaseNotHeld,

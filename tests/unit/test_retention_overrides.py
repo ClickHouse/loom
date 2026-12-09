@@ -124,7 +124,7 @@ def test_compute_alters_per_namespace_override_uses_multiif() -> None:
         ],
     )
     # Namespace retention leaves the audit table alone.
-    assert len(out) == 7
+    assert len(out) == 8
     event_alter = next(s for t, s, _ in out if t.table == "loom.agent_events")
     assert "multiIf" in event_alter
     assert "org = 'clickhouse'" in event_alter
@@ -238,7 +238,62 @@ def test_namespace_retention_preserves_audit_rows() -> None:
         "loom.documents",
         "loom.memory",
         "loom.memory_embeddings",
+        "loom.memory_versions",
     ]
+
+
+# ----------------------------------------------------------------------
+# loom.memory_versions — the memory window reaches a key's version history
+# ----------------------------------------------------------------------
+
+
+def _versions_alter(settings_obj: Any, overrides: list[dict[str, Any]]) -> str | None:
+    out = retention_overrides.compute_alters(settings_obj, namespace_overrides=overrides)
+    return next((sql for target, sql, _ in out if target.table == "loom.memory_versions"), None)
+
+
+def test_memory_versions_clause() -> None:
+    """The exact clause for a deployment window, an override, and both. The head's
+    `coalesce(expires_at, ...)` here would delete a short-lived version alone and
+    split a key."""
+    override = {"org": "o", "namespace": "n", "retention_days": 7, "warm_days": 0}
+    assert _versions_alter(_FakeSettings(retention_memory_days=30), []) == (
+        "ALTER TABLE loom.memory_versions MODIFY TTL created_at + INTERVAL 30 DAY DELETE"
+    )
+    assert _versions_alter(_FakeSettings(), [override]) == (
+        "ALTER TABLE loom.memory_versions MODIFY TTL multiIf(org = 'o' AND namespace = 'n', "
+        "created_at + INTERVAL 7 DAY, toDateTime('2099-12-31 23:59:59')) DELETE"
+    )
+    assert _versions_alter(_FakeSettings(retention_memory_days=30), [override]) == (
+        "ALTER TABLE loom.memory_versions MODIFY TTL multiIf(org = 'o' AND namespace = 'n', "
+        "created_at + INTERVAL 7 DAY, created_at + INTERVAL 30 DAY) DELETE"
+    )
+    assert _versions_alter(_FakeSettings(), []) is None
+
+
+def test_memory_versions_is_never_tiered() -> None:
+    """Neither the deployment's memory warm age nor a namespace's `warm_days` adds a
+    move to the history: with no window the table gets no clause at all."""
+    warm = {"org": "o", "namespace": "n", "retention_days": 0, "warm_days": 7}
+    assert _versions_alter(_FakeSettings(tiering_memory_warm_days=30), [warm]) is None
+    both = {"org": "o", "namespace": "n", "retention_days": 14, "warm_days": 7}
+    sql = _versions_alter(_FakeSettings(tiering_memory_warm_days=30), [both])
+    assert sql is not None and "TO VOLUME" not in sql and "INTERVAL 14 DAY" in sql
+    # The head still tiers.
+    out = retention_overrides.compute_alters(_FakeSettings(), namespace_overrides=[warm])
+    assert "TO VOLUME" in next(sql for target, sql, _ in out if target.table == "loom.memory")
+
+
+def test_memory_versions_skipped_under_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under the Postgres authority neither the deployment window nor a namespace's
+    `retention_days` composes a clause for the history."""
+    from server.core import pg
+
+    override = {"org": "o", "namespace": "n", "retention_days": 7, "warm_days": 7}
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert _versions_alter(_FakeSettings(retention_memory_days=30), [override]) is not None
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert _versions_alter(_FakeSettings(retention_memory_days=30), [override]) is None
 
 
 # ----------------------------------------------------------------------
@@ -263,7 +318,7 @@ async def test_apply_uses_provided_overrides_without_ch_query() -> None:
 
 @pytest.mark.asyncio
 async def test_apply_per_namespace_emits_alters_for_all_tables() -> None:
-    """Namespace retention applies to seven tables and leaves audit rows alone."""
+    """Namespace retention applies to eight tables and leaves audit rows alone."""
     ch = _DiffCH({})
     n = await retention_overrides.apply(
         _FakeSettings(),
@@ -273,7 +328,7 @@ async def test_apply_per_namespace_emits_alters_for_all_tables() -> None:
         ],
         leader=True,
     )
-    assert n == 7
+    assert n == 8
 
 
 @pytest.mark.asyncio
@@ -352,8 +407,12 @@ async def test_unchanged_ttl_issues_no_alter_and_changed_ttl_does() -> None:
         {"audit_log": _planned_ttl("loom.audit_log"), "memory": "created_at + toIntervalDay(7)"}
     )
     n = await retention_overrides.apply(settings_obj, ch=ch, namespace_overrides=[], leader=True)
-    assert n == 1
-    assert all("loom.memory " in c for c in ch.execute_calls), ch.execute_calls  # audit_log skipped
+    assert n == 2
+    # audit_log is skipped; the head's TTL changes and the history gets its own
+    assert sorted(c.split(" MODIFY ")[0] for c in ch.execute_calls) == [
+        "ALTER TABLE loom.memory",
+        "ALTER TABLE loom.memory_versions",
+    ]
     assert ch.lookups == len(retention_overrides.TARGETS)  # each table read once
 
 
@@ -582,8 +641,8 @@ async def test_alter_is_deferred_while_the_table_has_unfinished_mutations() -> N
         namespace_overrides=[],
         leader=True,
     )
-    assert n == 1
-    assert all("loom.memory " in c for c in ch.execute_calls), ch.execute_calls
+    assert n == 2
+    assert not [c for c in ch.execute_calls if "loom.audit_log " in c], ch.execute_calls
 
 
 @pytest.mark.asyncio
@@ -603,22 +662,26 @@ async def test_mutation_queue_read_failure_is_fail_open() -> None:
 
 def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> None:
     """Each setting pair reaches exactly its managed physical tables; both event
-    streams share the agent-events retention and tiering settings."""
+    streams share the agent-events retention and tiering settings, and a key's
+    version history follows the memory window with no warm tier."""
     from server.settings import Settings
 
     assert retention_overrides.compute_alters(Settings()) == []
+    shared = {"agent_events_private": "agent_events", "memory_versions": "memory"}
     for target in retention_overrides.TARGETS:
         leaf = target.table.removeprefix("loom.")
-        source = "agent_events" if leaf == "agent_events_private" else leaf
+        source = shared.get(leaf, leaf)
         fake = _FakeSettings(**{f"retention_{source}_days": 30, f"tiering_{source}_warm_days": 7})
         plan = retention_overrides.compute_alters(fake)
-        expected = (
-            ["loom.agent_events", "loom.agent_events_private"]
-            if source == "agent_events"
-            else [target.table]
-        )
+        expected = {
+            "agent_events": ["loom.agent_events", "loom.agent_events_private"],
+            "memory": ["loom.memory", "loom.memory_versions"],
+        }.get(source, [target.table])
         assert [t.table for t, _, _ in plan] == expected
-        assert all(p["retention_global"] == 30 and p["tiering_global"] == 7 for _, _, p in plan)
+        assert all(p["retention_global"] == 30 for _, _, p in plan)
+        assert [p["tiering_global"] for _, _, p in plan] == [
+            0 if t.table == "loom.memory_versions" else 7 for t, _, _ in plan
+        ]
 
 
 def test_no_ttl_deletes_memory_or_its_vectors_under_the_postgres_authority(
@@ -659,7 +722,12 @@ def test_postgres_authority_puts_no_ttl_on_the_tables_it_holds(monkeypatch) -> N
         namespace_overrides=[{"org": "o", "namespace": "n", "retention_days": 7, "warm_days": 0}],
     )
     planned = {target.table: sql for target, sql, _ in alters}
-    assert not set(planned) & {"loom.memory", "loom.memory_embeddings", "loom.documents"}
+    assert not set(planned) & {
+        "loom.memory",
+        "loom.memory_versions",
+        "loom.memory_embeddings",
+        "loom.documents",
+    }
     assert "multiIf" not in planned["loom.chunks"]
     assert "INTERVAL 7 DAY" not in planned["loom.chunks"]
     assert "INTERVAL 30 DAY" in planned["loom.chunks"]

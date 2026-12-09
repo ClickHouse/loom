@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from server.core.past_time import Coverage
+from server.memory.api.models_common import ChecksHeld
 from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
@@ -393,12 +394,13 @@ class NamespaceBrowseInput(BaseModel):
     # Substring match on the namespace name or description, or on a public
     # namespace's guide summary.
     query: str = ""
-    # At most this many rows, most members first; `closed` rows are dropped after the limit.
+    # At most this many rows, most members first.
     limit: int = Field(default=50, ge=1, le=500)
-    # `closed` rows (bench/scratch) are omitted unless asked for;
-    # `kinds` narrows the directory (e.g. ["code"] for the Code view).
+    # `closed` rows (bench/scratch) are omitted unless asked for, and then listed only
+    # where the caller holds a grant or request, or to a flat admin.
     include_closed: bool = False
-    # Only these kinds (`memory`, `code`, `bench`); empty lists every kind.
+    # Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty
+    # lists every kind.
     kinds: list[str] = Field(default_factory=list)
 
 
@@ -447,12 +449,13 @@ class NamespaceJoinInput(BaseModel):
 
 
 class NamespaceJoinOutput(BaseModel):
-    # True when this call granted access or recorded an elevation on an existing grant;
-    # false for a no-op or a request that left the caller with no access yet.
+    # True when this call granted access or filed a request beside a role the caller
+    # holds; false for a no-op or a request that left the caller with no access yet.
     joined: bool
     namespace: str
-    # The caller's role after the call; while the request of a caller holding no grant
-    # waits, the role it asks for, which gives no access until an admin approves it.
+    # The caller's role after the call, an inheriting service account's creator's where it
+    # holds none of its own; while the request of a caller holding no role waits, the role
+    # it asks for, which gives no access until an admin approves it.
     role: GrantRoleStr
     # `active` when the role this call asked for is in effect, `pending` while it waits for
     # an admin.
@@ -811,6 +814,13 @@ class NamespaceRollbackOutput(BaseModel):
     sample: list[dict[str, Any]] = Field(default_factory=list)
     # When the rollback was written; None on a dry run or when no key differed.
     applied_at: datetime | None = None
+    # Up to 50 reinstated keys a required regression suite holds, in plan order, each as
+    # the 409 `CHECKS_REQUIRED` lists it; `content_sha256` is '' for a row graded `high`.
+    # An apply with any is refused whole: record passing results for each hash, lift the
+    # requirement, or narrow the rollback with `memory_keys`.
+    held: list[ChecksHeld] = Field(default_factory=list)
+    # How many reinstated keys are held, listed or not.
+    held_total: int = 0
 
 
 # ------------------------------------------------------------------

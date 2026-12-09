@@ -599,6 +599,51 @@ async def pass_summaries(prefix: str, days: int, *, ch: Any = None) -> list[dict
     return list(await client.query_all(PASS_SUMMARY_SQL, {"prefix": prefix, "days": int(days)}))
 
 
+# The worker whose pass declares the three counts COUNTS_READING_SQL names
+# (`status.PUBLIC_COUNTS`): the retirement of document sources' copies.
+COUNTS_READING_WORKER = "knowledge_source_retire"
+
+# What the passes of {worker} within {days} days counted, one row a pass (its freshest
+# version): the largest `silent_over_day` of one pass, the two expiry counts summed, how
+# many passes carry counts and when the oldest of them started. A row written by a build
+# that records no counts is left out. `pass_started` is not aliased to itself: it is in
+# the WHERE.
+COUNTS_READING_SQL = f"""
+SELECT max(JSONExtractUInt(d, 'silent_over_day')) AS silent_over_day_max,
+       sum(JSONExtractUInt(d, 'expired_silent')) AS expired_silent,
+       sum(JSONExtractUInt(d, 'expired_waiting')) AS expired_waiting,
+       count() AS passes,
+       min(started) AS first_pass_at
+FROM (
+    SELECT argMax(detail, version) AS d, pass_started AS started
+    FROM {TABLE}
+    WHERE worker = {{worker:String}} AND pass_started >= now() - INTERVAL {{days:UInt16}} DAY
+    GROUP BY instance_label, pass_started
+)
+WHERE JSONHas(d, 'silent_over_day')
+"""
+
+
+async def counts_reading(worker: str, *, days: int = 28, ch: Any = None) -> dict[str, Any]:
+    """`COUNTS_READING_SQL` for `worker` over `days`: `silent_over_day_max`,
+    `expired_silent`, `expired_waiting`, `passes`, the `days` asked, and `first_pass_at`
+    (ISO UTC) when a pass was counted. Raises what the read raises."""
+    client = ch if ch is not None else _client()
+    row = await client.query_one(COUNTS_READING_SQL, {"worker": worker, "days": int(days)}) or {}
+    passes = int(row.get("passes") or 0)
+    reading: dict[str, Any] = {
+        "silent_over_day_max": int(row.get("silent_over_day_max") or 0),
+        "expired_silent": int(row.get("expired_silent") or 0),
+        "expired_waiting": int(row.get("expired_waiting") or 0),
+        "passes": passes,
+        "days": int(days),
+    }
+    first = _iso(row.get("first_pass_at")) if passes else None
+    if first:
+        reading["first_pass_at"] = first
+    return reading
+
+
 # The {workers} (a prefix of the key) whose freshest pass within the window, in this
 # process's deployment, left a failure streak of at least {min_failures}: the class of
 # its last error, never its text or namespace, which can name an org. The deployment's
@@ -657,6 +702,22 @@ async def failing_streaks(
 # --------------------------------------------------------------------------- merge
 
 
+def freshest_rows(store_rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Of `latest_rows`, each worker's row of the pass that finished last, whichever
+    process ran it."""
+    best: dict[str, dict[str, Any]] = {}
+    for r in store_rows:
+        name = str(r.get("worker") or "")
+        if not name:
+            continue
+        cur = best.get(name)
+        if cur is None or (_parse(r.get("pass_finished")) or UNIX_EPOCH) > (
+            _parse(cur.get("pass_finished")) or UNIX_EPOCH
+        ):
+            best[name] = r
+    return best
+
+
 def merge_status(
     base: dict[str, dict[str, Any]],
     store_rows: list[dict[str, Any]],
@@ -667,18 +728,12 @@ def merge_status(
     store row otherwise — and every row says where it came from
     (`reporting_from`, `source`). A worker the store knows and this build's
     meta does not (a newer colour) is added, so the list is the union."""
-    best: dict[str, dict[str, Any]] = {}
+    best = freshest_rows(store_rows)
     reporters: dict[str, set[str]] = {}
     for r in store_rows:
         name = str(r.get("worker") or "")
-        if not name:
-            continue
-        reporters.setdefault(name, set()).add(str(r.get("instance_label") or ""))
-        cur = best.get(name)
-        if cur is None or (_parse(r.get("pass_finished")) or UNIX_EPOCH) > (
-            _parse(cur.get("pass_finished")) or UNIX_EPOCH
-        ):
-            best[name] = r
+        if name:
+            reporters.setdefault(name, set()).add(str(r.get("instance_label") or ""))
     out: dict[str, dict[str, Any]] = {}
     for name, row in base.items():
         out[name] = _merge_one(dict(row), best.get(name), reporters.get(name, set()))
@@ -822,6 +877,8 @@ def wall_from_monotonic(started_monotonic: float) -> tuple[datetime, datetime]:
 
 __all__ = [
     "COLUMNS",
+    "COUNTS_READING_SQL",
+    "COUNTS_READING_WORKER",
     "COUNT_KEYS",
     "LATEST_SQL",
     "RESUME_CURSOR_SQL",
@@ -831,10 +888,12 @@ __all__ = [
     "build_row",
     "classify",
     "counts",
+    "counts_reading",
     "detail_text",
     "drain",
     "error_fields",
     "flush",
+    "freshest_rows",
     "latest_rows",
     "merge_status",
     "queued",

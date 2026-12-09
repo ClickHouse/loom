@@ -8,7 +8,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch import get_client, sequential_reads
-from server.core.errors import VectorInputTooLargeError
+from server.core.errors import PastTimeUnsupportedError, VectorInputTooLargeError
 from server.core.naming import named
 from server.embedding import get_embedder
 from server.memory.api.models_search import (
@@ -39,6 +39,17 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
     from server.memory.app.retrieval import SearchQuery, vector_search_trace
     from server.observability.otel import traced
 
+    sent = [
+        name
+        for name in ("known_as_of", "as_of", "stated_dates_only")
+        if getattr(input, name) not in (None, False)
+    ]
+    if sent:
+        raise PastTimeUnsupportedError(
+            f"memory.search_trace does not take {', '.join(sent)}: it scores the vector leg "
+            "over today's rows. Send memory.search with the time field for the hits of "
+            "another time, or trace today's search without it."
+        )
     if len(input.entity_filter) > SEARCH_ENTITY_FILTER_MAX:
         raise VectorInputTooLargeError("entity_filter accepts at most 64 raw names")
     input, _ = pin_read_filters(input, current_auth())
@@ -103,9 +114,8 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
 async def _served(input: MemorySearchTraceInput, hits: list[Any]) -> list[Any]:
     """The hits the Postgres authority still serves, checked as memory.search checks its
     own (`pg_validation`); all of them under the ClickHouse authority. The probes carry
-    only what the check reads: source, namespace, key, type, version and identity. A
-    replay (`as_of`) is served as it read, as memory.search serves one."""
-    if not pg.enabled() or input.as_of is not None:
+    only what the check reads: source, namespace, key, type, version and identity."""
+    if not pg.enabled():
         return hits
     probes = [
         _stamp_row_fields(

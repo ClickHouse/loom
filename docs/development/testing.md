@@ -47,6 +47,14 @@ or the embedder.
   `now()` passes until the date ages past the threshold. Pin the clock through the code's
   time seam instead of hard-coding a date the check reads against the wall clock.
 
+A function that reads the document tables is listed in
+`tests/unit/test_document_store_readers.py`, which walks every module of the server
+outside the store packages for calls into the document stores. A new reader is listed
+there as applying the bound on the copies of an assigned source nobody verified
+([copies of a connection nobody verified](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)),
+or as exempt with one of the reasons the test names. A new store function is listed as
+one that reads the tables or one that does not.
+
 Keep CI's system tools beside the locked Python environment. Release-script tests, for
 example, call `jq`. Record missing tools or an unsupported platform separately from a
 failure introduced by the diff.
@@ -212,10 +220,19 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   part holds whole files, so a module fixture is built in one part only. Files are dealt
   by the seconds `tests/shard_weights.json` records for each, and a file it does not list
   by its count of test functions times the recorded seconds per test function, or one
-  second each when nothing is recorded, as for every integration file
-  (`tests/_shards.py`). CI splits the suite into four parts, each on its own stack, beside
-  the isolation gates part; a failure in part k reproduces with
-  `LOOM_TEST_SHARD=k/4 make test-integration`.
+  second each when nothing is recorded for the suite (`tests/_shards.py`). The committed
+  weights list unit files only, so the integration parts are dealt by test count. CI
+  splits the suite into six parts, each on its own stack, beside the isolation gates
+  part; a failure in part k reproduces with `LOOM_TEST_SHARD=k/6 make test-integration`.
+- **Weights.** Each unit part and each numbered integration part uploads its JUnit
+  report, also when a test failed. The `shard-weights` job merges the reports into
+  `tests/shard_weights.json` (`python -m tests._shards <junit xml>...`) and uploads the
+  file as the `shard-weights` artifact: the seconds of every file a report names, the
+  committed seconds of a file no report names (so a merge without a part's report keeps
+  that part's files' weights), and no entry for a file that no longer exists. The job
+  runs after a failed part and does not run in a cancelled run. To
+  refresh the weights, download the `shard-weights` artifact of a run on `main` in
+  which every part finished and commit it as `tests/shard_weights.json`.
 - **Failure diagnostics.** A failing test's report carries its last 25 Loom requests
   (method, URL, status, `X-Request-Id`, latency) with JWTs, bearer tokens and secrets
   redacted, so the matching server log line can be found by request id.
@@ -396,7 +413,7 @@ repository access (`permissions: contents: read`).
 | `clickhouse`           | resolves the ClickHouse release `dev/clickhouse_release.sh` names, so `unit`, `schema-check` and `integration` test the same one                                                                                                                                                                                                                                                                                            |
 | `lint`                 | `ruff check`, `ruff format --check`, the `--check` of `sdk_py_gen.py`, `sdk_py_client_gen.py`, `sdk_py_admin_gen.py`, `agent_plugin_sync.py`, `standalone_skills.py`, `served_skills.py`, `settings_reference.py`, `settings_schema.py`, `docs_reference.py` and `op_reach_census.py`, `mypy --strict` on the SDK, the mypy ratchet, the function-length and secret gates                                                   |
 | `unit`                 | `pytest tests/unit` in six parts (`LOOM_TEST_SHARD`), each on its own runner, in random order on every core with coverage                                                                                                                                                                                                                                                                                                   |
-| `unit-coverage`        | the parts' coverage combined (floor 40%) and the per-module floors, then `pytest bench` and the generic integration sample (`integrations/generic/test.sh`); its `shard-weights` artifact is the run's seconds per unit file, to commit as `tests/shard_weights.json` when the parts drift apart                                                                                                                            |
+| `unit-coverage`        | the parts' coverage combined (floor 40%) and the per-module floors, then `pytest bench` and the generic integration sample (`integrations/generic/test.sh`)                                                                                                                                                                                                                                                                 |
 | `sandbox`              | the hostile repository-job sandbox suite under real bubblewrap, where a skip fails (`LOOM_TEST_REQUIRE_SANDBOX=1`)                                                                                                                                                                                                                                                                                                          |
 | `schema-check`         | a fresh ClickHouse (`dev/ci_start_clickhouse.sh`), every migration, the strict dry run, `make schema-check`                                                                                                                                                                                                                                                                                                                 |
 | `ts-typecheck`         | the dashboard build (`tsc -b` + Vite) and its bundle budget (`npm run budget`)                                                                                                                                                                                                                                                                                                                                              |
@@ -406,6 +423,7 @@ repository access (`permissions: contents: read`).
 | `frontend-vitest`      | vitest (unit, component, axe), in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                 |
 | `frontend-e2e`         | Playwright, in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                                    |
 | `integration`          | parts, each with its own ClickHouse, migrations, reference extractor and booted server (fake providers, workers off): the numbered parts split `pytest tests/integration` (`LOOM_TEST_SHARD`), the isolation gates part the provider staging tests, the auth-on gates (a second server, with the assistant on its offline provider) and `pytest tests/analyzer`                                                             |
+| `shard-weights`        | after the `unit` and `integration` parts, also when one failed, and not in a cancelled run: merges their JUnit reports into `tests/shard_weights.json` and uploads it as the `shard-weights` artifact, the seconds per test file of both suites, to commit when the parts drift apart                                                                                                                                       |
 | `integration-postgres` | separate storage and authenticated-isolation profiles on Postgres 16 and 18 with a synchronous standby and `LOOM_STORAGE_AUTHORITY=postgres`. Storage covers memory, knowledge, idempotency, erasure, restored ids and durability, followed by whole-database restore drills. Isolation covers the auth-on gates. Each profile uses its own stores and keeps the one-hour job limit ([Postgres](../operations/postgres.md)) |
 | `mixed-version`        | `scripts/gates/mixed_version.py`: builds N-1 and N side by side on one ClickHouse, N-1 being `HEAD~1`: on a pull request the first parent of its merge commit, the branch it targets as the merge was made, and on a push the previous commit                                                                                                                                                                               |
 | `sdk-typescript`       | `sdk_ts_gen.py --check`, `npm run check` (lint, types, version, README examples, tests), `npm run check:dist`, then `npm run test:dist` and the Anthropic 1.11 band on Node 22.13.0                                                                                                                                                                                                                                         |

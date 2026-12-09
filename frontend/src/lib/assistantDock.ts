@@ -14,7 +14,6 @@
 //   expanded a window over the page from EXPAND_MIN px, anchored at the right; modal. It
 //            changes neither the address nor the history, and a reload never restores it.
 import { create } from "zustand";
-import { isAuthDisabled } from "../api";
 import { INDEX_KEY, PANEL_KEY } from "./assistantStorage";
 import { patchEntry } from "./place";
 import { pathnameView, sheetEntry, urlParam, useStore, type View } from "./state";
@@ -90,13 +89,9 @@ export function chatOff(): boolean {
   return window.__LOOM_ASSISTANT === false;
 }
 
-// Chat off and auth off are known from the first paint (chat off wins); the token's claims
-// are read when the panel's behaviour loads, and the rest when it opens.
-const seed: AssistantReason | null = chatOff()
-  ? { kind: "not_configured" }
-  : isAuthDisabled()
-    ? { kind: "auth_off" }
-    : null;
+// Chat off is known from the first paint; the token's claims are read when the panel's
+// behaviour loads, and the rest when it opens.
+const seed: AssistantReason | null = chatOff() ? { kind: "not_configured" } : null;
 
 export const useDock = create<DockState>(() => ({
   open: false,
@@ -110,7 +105,7 @@ export const useDock = create<DockState>(() => ({
   unread: false,
   draft: "",
   reason: seed,
-  reasonShort: seed ? (seed.kind === "auth_off" ? "needs auth on" : "chat not set up") : "",
+  reasonShort: seed ? "chat not set up" : "",
   focusField: false,
   item: null,
   pageOff: false,

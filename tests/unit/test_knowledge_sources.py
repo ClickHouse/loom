@@ -53,6 +53,7 @@ from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
 from tests.unit.schema_ddl import column_names
+from tests.unit.single_user import serve
 
 ORG, NS = "acme", "code-acme-app"
 FOLDER = "1AbCdEfGhIjKlMnOp"
@@ -340,9 +341,11 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assert (sync["requested_at"], sync["status"], sync["changed"]) == ("t", "ok", 2)
     # The pending count is shown, never the mined documents' addresses.
     # The fields only a source assigned to a worker subject fills stay empty.
-    assigned_only = {"reason", "verified_at", "copies_expired_at", "next_due_at"}
+    assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
     assert set(sync) == set(domain.SYNC_FIELDS) | assigned_only and sync["pending_extract"] == 1
     assert not any(sync[field] for field in assigned_only)
+    # A source that is not assigned is in neither of the list's counts.
+    assert listed.copy_counts.model_dump() == {"expired_sources_week": 0, "silent_sources": 0}
     body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.documents[0].source_uri == "https://x/1"
@@ -3111,3 +3114,16 @@ def test_sync_now_answers_when_the_turn_can_start(
     assert out.starts_after == "2026-01-01T12:05:00+00:00"
     fake.rows[MARK] = dataclasses.replace(fake.rows[MARK], access=domain.MIRRORED_ACCESS)
     assert asyncio.run(app.start_soon(fake.rows[MARK], fake.states["design-decks"])) == ""
+
+
+def test_the_local_single_user_is_the_sources_creator(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source added without a token on a single-user server only this
+    machine reaches records no creator, or records `you` on any other server."""
+    serve(monkeypatch, bind_host="0.0.0.0")
+    asyncio.run(app.handle_knowledge_source_add(_add(name="elsewhere")))
+    assert fake.rows[(ORG, NS, "elsewhere")].created_by == ""
+    serve(monkeypatch)
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    assert fake.rows[(ORG, NS, "design-decks")].created_by == "you"

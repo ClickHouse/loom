@@ -566,6 +566,62 @@ describe("RepositoryCard: the branch table", () => {
     expect(code.onCancel).toHaveBeenCalledWith(b257);
   });
 
+  it("a branch read through an inheriting account's creator: Open, Refresh and Re-index for a maintainer's role; no Join, no Leave", async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    const onReindex = vi.fn();
+    const [card] = buildCards(
+      [branch({ my_role: "admin" }), branch({ namespace: "b", branch: "25.8", my_role: "admin" })],
+      [],
+    );
+    render(<RepositoryCard card={card} busy={null} code={{ ...a.code, onReindex }} record={a.record} defaultOpen />);
+    const menu = await openBranchMenu(user, "master");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((m) => m.textContent),
+    ).toEqual(["Open", "Refresh", "Re-index after a commit…"]);
+    await user.click(within(menu).getByRole("menuitem", { name: "Re-index after a commit…" }));
+    expect(onReindex).toHaveBeenCalledWith(must(card.code, "code").branches[0]);
+    const all = await openActionMenu(user);
+    const items = within(all)
+      .getAllByRole("menuitem")
+      .map((m) => m.textContent);
+    expect(items).toEqual(["Open master", "Open 25.8", "Choose branches…"]);
+  });
+
+  it("a branch read through an inheriting account's creator, with a request of its own: Open and Withdraw, read in the count, no second request", async () => {
+    const user = userEvent.setup();
+    const { code, card } = mount([branch({ my_status: "pending", my_role: "viewer", join_policy: "approval" })], []);
+    const master = must(card.code, "code").branches[0];
+    expect(must(card.code, "code")).toMatchObject({ joinedCount: 1, pendingCount: 0 });
+    const menu = await openBranchMenu(user, "master");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((m) => m.textContent),
+    ).toEqual(["Open", "Refresh", "Withdraw request"]);
+    await user.click(within(menu).getByRole("menuitem", { name: "Withdraw request" }));
+    expect(code.onCancel).toHaveBeenCalledWith(master);
+    const all = await openActionMenu(user);
+    expect(within(all).queryByRole("menuitem", { name: "Request maintainer access" })).toBeNull();
+  });
+
+  it("Leave all counts the branches held, not one read through an inheriting account's creator", async () => {
+    const user = userEvent.setup();
+    const { code, card } = mount(
+      [
+        branch({ my_status: "member", my_role: "viewer" }),
+        branch({ namespace: "b", branch: "25.8", my_status: "member", my_role: "viewer" }),
+        branch({ namespace: "c", branch: "25.7", my_role: "admin" }),
+      ],
+      [],
+    );
+    await openActionMenu(user);
+    await user.click(screen.getByRole("menuitem", { name: "Leave all 2 branches" }));
+    expect(code.onLeaveAll).toHaveBeenCalledWith(must(card.code, "code").branches);
+  });
+
   it("a maintainer removes a branch added from the dashboard, and adds one from the table's foot", async () => {
     const user = userEvent.setup();
     const { code, card } = mount([branch({ my_status: "member", my_role: "admin", source: "registry" })], []);
@@ -632,6 +688,31 @@ describe("RepositoryCard: the tracker line", () => {
     expect(record.onOpen).toHaveBeenCalledWith(tracker);
     await user.click(within(rec).getByRole("button", { name: "Leave · tracker" }));
     expect(record.onLeave).toHaveBeenCalledWith(tracker);
+  });
+
+  it("a scope read through an inheriting account's creator opens, offers no join, and has no grant to leave", async () => {
+    const user = userEvent.setup();
+    const { record, card } = mount([branch()], [source({ namespaces: [ns({ inherited_role: "admin" }), PRIVATE] })]);
+    const facet = must(card.record, "record");
+    expect(facet).toMatchObject({ maintained: true });
+    expect(facet.joined.map((n) => n.ns.namespace)).toEqual([facet.namespaces[0].ns.namespace]);
+    const rec = screen.getByRole("group", { name: "Tracker" });
+    await user.click(within(rec).getByRole("button", { name: "Public: reading" }));
+    expect(record.onOpen).toHaveBeenCalledWith(facet.namespaces[0]);
+    expect(within(rec).queryByRole("button", { name: /^Leave/ })).toBeNull();
+  });
+
+  it("a request of the account's own beside a role read through its creator is withdrawn from the line", async () => {
+    const user = userEvent.setup();
+    const { record, card } = mount(
+      [branch()],
+      [source({ namespaces: [ns({ inherited_role: "viewer", pending_role: "admin" }), PRIVATE] })],
+    );
+    const scope = must(card.record, "record").namespaces[0];
+    const rec = screen.getByRole("group", { name: "Tracker" });
+    expect(within(rec).getByRole("button", { name: "Public: reading" })).toBeInTheDocument();
+    await user.click(within(rec).getByRole("button", { name: "Withdraw request · tracker" }));
+    expect(record.onCancel).toHaveBeenCalledWith(scope);
   });
 
   it("says Not linked when no tracker covers the repository, and says when trackers are not available here", () => {
@@ -1009,7 +1090,8 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
     vi.mocked(storedToken).mockReturnValue("a.b.c");
     const local = token(["PLATFORM_ADMIN"], ["local"]);
     expect(await verbs({ my_role: "" }, local, true)).toEqual(none);
-    expect(await verbs({ my_role: "writer" }, local, true)).toEqual(writer);
+    // A writer's own Add a source is a connected source, which needs a person signed in.
+    expect(await verbs({ my_role: "writer" }, local, true)).toEqual({ ...writer, addSource: false });
     expect(await verbs({ my_role: "admin" }, local, true)).toEqual(all);
   });
 

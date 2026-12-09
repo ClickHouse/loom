@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from datetime import timedelta
 from uuid import uuid4
 
@@ -19,7 +20,7 @@ from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import MemoryRow, build_memory_version_row, identity_key, version_over
-from tests.integration._resources import unique_org
+from tests.integration._resources import as_person, unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -82,6 +83,7 @@ async def test_metadata_copy_refuses_a_committed_intervening_update(
             agent=source.agent,
             memory_key=source.memory_key,
         )
+        person = nullcontext()
         if operation == "lock":
             call = lock.handle_memory_lock(MemoryLockInput(**ident, reason="hold"))
         elif operation == "unlock":
@@ -89,13 +91,12 @@ async def test_metadata_copy_refuses_a_committed_intervening_update(
         else:
             call = verify.handle_memory_verify(
                 MemoryVerifyInput(
-                    org=source.org,
-                    memory_id=source.memory_id,
-                    actor="human:reviewer",
-                    revoke=operation == "revoke",
+                    org=source.org, memory_id=source.memory_id, revoke=operation == "revoke"
                 )
             )
-        task = asyncio.create_task(call)
+            person = as_person("reviewer", source.org, source.namespace)
+        with person:  # the task copies the caller's context when it is created
+            task = asyncio.create_task(call)
         async with asyncio.timeout(30):
             await paused.wait()
             update = build_memory_version_row(

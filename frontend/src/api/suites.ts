@@ -12,10 +12,14 @@ type Scope = Pick<Identity, "org" | "namespace">;
  *  `must_not_state`: the answer must not make the statement in `withdrawn`. */
 export type SuiteCaseKind = "expect" | "decline" | "must_not_state";
 
-/** A run a case was written from. */
+/** A run or a report a case was written from: one of the two ids is set. */
 export interface SuiteOrigin {
+  /** The namespace that holds the run or the report. */
   namespace: string;
+  /** The run; empty in an entry that names a report. */
   run_id: string;
+  /** The report; empty in an entry that names a run, absent from a server a release behind. */
+  report_id?: string;
 }
 
 export interface SuiteCase {
@@ -27,7 +31,7 @@ export interface SuiteCase {
   expectation: string;
   /** The statement the answer must not make; empty unless the kind is `must_not_state`. */
   withdrawn: string;
-  /** The origin runs the server served this caller; it leaves the others out. */
+  /** The origin runs and reports the server served this caller; it leaves the others out. */
   origin: SuiteOrigin[];
 }
 
@@ -61,7 +65,7 @@ export async function listSuites(id: Scope, opts: RequestOpts = {}): Promise<Sui
 export interface SuiteDraft {
   /** The id the server issued; the case keeps it when it is added to the suite. */
   case_id: string;
-  /** The draft as a case under that id, with the origin runs the server served this caller. */
+  /** The draft as a case under that id, with the origin the server served this caller. */
   case: SuiteCase;
   drafted_by: string;
   drafted_at: string;

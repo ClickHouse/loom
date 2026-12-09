@@ -187,6 +187,7 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "memory_schema.propose",
         "memory_schema.approve",
         "namespace.worklist",  # served rows carry no user or session to narrow the counts by
+        "namespace.findings_history",  # a stored count has no user or session to narrow by
         "knowledge.suites.get",  # a suite row carries no user: a case is the namespace's
         "knowledge.suites.list",
         "knowledge.suites.publish",

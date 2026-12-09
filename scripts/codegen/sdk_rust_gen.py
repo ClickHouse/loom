@@ -686,6 +686,7 @@ def operation_identity_fields(op: Any) -> tuple[set[str], set[str]]:
         "observe.record",
         "conversation.create",
         "conversation.append",
+        "conversation.import",
     }:
         identity |= keys & {"run_id"}
     if op.name.startswith(("namespace.", "collection.")):

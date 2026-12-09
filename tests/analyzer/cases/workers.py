@@ -136,6 +136,8 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await status_store.latest_rows(ch=ch)
     await status_store.resume_cursor("embedding_worker", ch=ch)
+    # What one worker's passes of 28 days counted: its own range of the sort key.
+    await status_store.counts_reading(status_store.COUNTS_READING_WORKER, ch=ch)
     # ops.incidents: the deployment's failing workers, the org's request failures and its
     # failing document sources.
     from server.insights.store import ops as ops_store
@@ -513,6 +515,9 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # namespace of its org, then the sync state of each in one read.
     await sources.assigned_across(ORG, "sa:docs-sync", ch=ch)
     await sources.read_states_of(ORG, [(NS, "decks"), ("team-ops", "runbooks")], ch=ch)
+    # The stamp read of the withhold bound: the active assigned sources of a request's
+    # namespaces.
+    await sources.assigned_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
     # Whether a namespace was made as an agent's home, by its directory tag.
     await sources.trust_made(
         ORG, NS, prefix="machine:", claim_tag="machine:agent-signup:claimed", ch=ch

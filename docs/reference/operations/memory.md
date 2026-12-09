@@ -52,6 +52,38 @@ Templated SQL aggregation over typed records in loom.memory.
 | `rows` | `list[_AggregateRow]` | One row per group (a single row when `group_by` is empty). |
 | `sql_executed` | `str` | the exact SQL run, for debugging without trace logs |
 
+## `memory.amend`
+
+Correct what a memory says about a past period that is over.
+
+`POST /v1/memory.amend` · MCP `loom_memory_amend` · role `writer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_key` | `str` | required | The key to correct, resolved across the namespace unless an identity field below narrows it. |
+| `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The corrected text for the period. |
+| `valid_from` | `datetime` | required | Start of the period, inclusive; a time without an offset is UTC, cut to the second. |
+| `valid_to` | `datetime` | required | End of the period, exclusive: after `valid_from`, not in the future and not after the current text's own end. |
+| `agent` | `str` | `''` | Narrows the key to rows written by this agent; "", "-" or "*" = any agent. |
+| `user_id` | `str` | `''` | Narrows the key to this user's rows; "" or "-" = any user. |
+| `session_id` | `str` | `''` | Narrows the key to this session's rows; "" or "-" = any session. |
+| `reason` | `str` | `''` | Why the period is corrected: lands in the audit row, not on the memory. |
+| `source_trace` | `str` | `''` | Where the corrected text came from, as MemorySetInput.source_trace. |
+| `if_match_sha256` | `str \| None` | `None` | Content hash the current text must still carry, else 409 PRECONDITION_FAILED; unset skips the check. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `amended` | `bool` | True when the correction was written; False with `reason` otherwise. |
+| `reason` | `str` | "" on success; "not_found" when no live row carries the key. |
+| `memory_id` | `str` | Stable id of the corrected memory; "" when not found. |
+| `memory_key` | `str` | The row's key (the asked key when not found). |
+| `correction_version` | `int \| None` | Version of the correction; null when nothing was written. |
+| `head_version` | `int \| None` | Version of the current text's new copy, the key's newest; null when nothing was written. |
+| `content_sha256` | `str` | SHA-256 of the corrected value; "" when nothing was written. |
+| `head_valid_from` | `datetime \| None` | The current text's stated start after the call; null when it states none. |
+
 ## `memory.append_batch`
 
 Append distinct episodic occurrences atomically on the Postgres authority.
@@ -99,7 +131,7 @@ One scope grammar for every write that can touch more than one row.
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `target` | `ApplyTarget` | required | Which rows: exactly one of `keys` (up to 500), `filter` (predicates, ANDed) or `search` (a query, optional `min_score`). |
+| `target` | `ApplyTarget` | required | Which rows: exactly one of `keys` (up to 500), `filter` (predicates, ANDed; its `pinned`, `verified` and `has_files` only narrow what the others select) or `search` (a query, optional `min_score`). |
 | `action` | `Literal['delete', 'expire', 'lock', 'label', 'demote']` | required | What to do to each row; every action but `delete` needs its block below. |
 | `reason` | `str` | required | Why (1..512 chars, and for `expire` not starting with `blacklist.sweep:`); stored as lock_reason / expire_reason where the action has such a column. |
 | `limit` | `int \| None` | `None` | Row cap for a `filter` or `search` target, where it is required; unused for `keys`. |
@@ -121,7 +153,8 @@ One scope grammar for every write that can touch more than one row.
 | `noop` | `int` | Rows already in the asked state: nothing was written for them. |
 | `failed` | `int` | Rows whose write failed; each row's `detail` is the error's kind or a Loom error's code and message, never a driver's text. |
 | `truncated` | `bool` | more of the caller's rows may match than `limit` |
-| `rows` | `list[ApplyRow]` | One entry per matched row: its identity, status, new version and detail. |
+| `protected` | `ApplyProtected` | How many of `rows` are pinned, verified or carry file rules. |
+| `rows` | `list[ApplyRow]` | One entry per matched row: its identity, status, new version and detail, and whether it is `pinned`, `verified` or carries file rules (`has_files`). |
 
 ## `memory.ask`
 
@@ -157,8 +190,10 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `summary_cap` | `int \| None` | `None` | Digest rows admitted to the synthesis window; None = the deployment setting, 0 = unbounded. |
 | `rrf_adaptive_lexical` | `bool \| None` | `None` | Forwarded to memory.search only when pinned. |
 | `personalization` | `Literal['full', 'none']` | `'full'` | Same semantics as memory.search.personalization; the retrieval leg of an ask runs with it so the answer can be compared with and without priors. |
-| `as_of` | `datetime \| None` | `None` | As-of temporal anchor. |
-| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | Which time axis `as_of` replays: "valid_time" (default) = state true as of the anchor; "knowledge_time" = only what loom had learned by the anchor (created_at cutoff, incremental-ingest knowledge-cutoff semantics). |
+| `known_as_of` | `datetime \| None` | `None` | Record time: answer from the text that was recorded at that instant, searched as memory.search searches it with the same field, with a `coverage` block. |
+| `as_of` | `datetime \| None` | `None` | World time: among the versions held at `known_as_of` (now when it is not sent), answer from those whose content held on that date, and synthesis treats that date as "now". |
+| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
+| `stated_dates_only` | `bool` | `False` | With a time field: leave out a memory whose world start was not stated by its writer (the coverage counts it). |
 | `include_superseded` | `bool` | `False` | Forwarded to the retrieval leg; the retired rows then stay in the synthesis window, each line labelled `[superseded <date>; replaced by <key>]`, so the answer can say what a value was before and what replaced it. |
 | `precedents` | `bool \| None` | `None` | Precedent reuse: serve the earlier synthesized answer to this question+shape when the synthesis window is byte-identical (same keys, same content hashes) to the one it was written from; no LLM call. |
 | `llm_cache` | `bool \| None` | `None` | Exact-prompt LLM response cache: every synthesis-path call is read from loom.llm_response_cache by the sha256 of its full prompt before the provider is called. |
@@ -188,6 +223,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `answer` | `str` | The synthesized answer; empty when the ask abstained or ran retrieval_only. |
+| `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `source` | `Literal['synthesized', 'retrieval_only', 'abstained', 'record', 'precedent']` | "record": answered from an exact record (the GitHub-items index or the tracker) instead of LLM synthesis. "precedent": the earlier synthesized answer to this question+shape, served because its evidence is byte-identical. |
 | `abstain` | `bool` | True when retrieval abstained and no record answered: `answer` is empty. |
 | `abstain_reason` | `str` | Carries the retrieval abstain reason, or "budget_capped" when synthesis was skipped because the namespace is over its cost cap. |
@@ -522,6 +558,7 @@ List the namespace's copy rules by id, or the one named.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rules` | `list[CopyRule]` | The namespace's live rules ordered by `rule_id`, or the one named; empty when the namespace holds none. |
+| `unattended_runs_enabled` | `bool` | False while this deployment refuses scheduled and requested runs of copy rules (`LOOM_COPY_RULE_RUNS_ENABLED`); consents are stored either way. |
 
 ## `memory.copy_rule.run`
 
@@ -535,8 +572,8 @@ Preview a copy rule memory by memory, or with `dry_run: false` propose each new 
 | `namespace` | `str` | required | The destination: the namespace that keeps the rule. |
 | `rule_id` | `str` | required | The rule to evaluate; an id the namespace does not hold, or a deleted rule, answers 404. |
 | `limit` | `int` | `100` | The most rows in the answer, 1 to 1000, default 100; the counts cover every memory evaluated, whatever the limit. |
-| `dry_run` | `bool` | `True` | True, the default, previews and writes nothing; false writes each new match as a proposal, and needs the owner's token, an enabled rule and `revision`. |
-| `revision` | `int \| None` | `None` | The rule's revision the caller previewed, required when `dry_run` is false: a run of a rule that changed since answers 409. |
+| `dry_run` | `bool` | `True` | True, the default, previews and writes nothing; false writes each new match as a proposal. |
+| `revision` | `int \| None` | `None` | The rule's revision the caller previewed: required of the owner when `dry_run` is false, optional for a service account, and a run of a rule that changed since answers 409. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -544,22 +581,25 @@ Preview a copy rule memory by memory, or with `dry_run: false` propose each new 
 | `revision` | `int` | The revision of the rule's conditions that was evaluated. |
 | `from_namespace` | `str` | The namespace the rule reads. |
 | `conditions_sha256` | `str` | The sha256 of the stored conditions that were evaluated. |
-| `matched` | `int` | Source memories the conditions select that the caller reads, at most 1000. |
-| `would_apply` | `int` | Memories a run would propose; 0 in the answer of a run that wrote. |
-| `noop` | `int` | Memories whose copy the destination holds, or that wait for room under the rule's bound of 25 undecided proposals, and that a run leaves as they are. |
-| `refused` | `int` | Memories a run does not copy. |
-| `already_copied` | `int` | Memories whose copy the destination already holds with the same content, in any status but `proposed` or `rejected`; counted here and left out of `rows`. |
-| `truncated` | `bool` | True when more than 1000 memories matched: the first 1000 by key, agent and session were evaluated. |
-| `reasons` | `dict[str, int]` | How many memories each `reason` names. |
+| `source_counts` | `Literal['served', 'withheld']` | `served`, or `withheld` for a service account's run when the account does not read the rule's source: `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons` are then null, `reason` is null, and `rows`… |
+| `matched` | `int \| None` | Source memories the conditions select that the run reads, at most 1000. |
+| `would_apply` | `int \| None` | Memories a run would propose; 0 in the answer of a run that wrote. |
+| `noop` | `int \| None` | Memories whose copy the destination holds, or that wait for room under the rule's bound of 25 undecided proposals, and that a run leaves as they are. |
+| `refused` | `int \| None` | Memories a run does not copy. |
+| `already_copied` | `int \| None` | Memories whose copy the destination already holds with the same content, in any status but `proposed` or `rejected`; counted here and left out of `rows`. |
+| `truncated` | `bool \| None` | True when more than 1000 memories matched: the first 1000 by key, agent and session were evaluated. |
+| `reasons` | `dict[str, int] \| None` | How many memories each `reason` names. |
 | `rows` | `list[CopyRuleRow]` | The evaluated memories that are not already copied, ordered by key, agent and session, then the copies whose source stopped matching, by key; at most `limit`. |
 | `dry_run` | `bool` | False when the call wrote proposals; true for a preview. |
 | `applied` | `int` | Proposals this call wrote. |
 | `failed` | `int` | Memories whose write failed; the next run tries them again. |
 | `pending` | `int` | The rule's undecided proposals the destination held when the call read it; a run's `applied` are not among them. |
+| `outcome` | `str \| None` | What a service account's run was recorded as: `ran`, `waiting` (the rule held its bound of undecided proposals and nothing was proposed), `refused` or `failed`. |
+| `reason` | `str \| None` | Why the run ended as `outcome`: blank for `ran`, `deferred` for `waiting`, a code for `refused` or `failed`. |
 
 ## `memory.copy_rule.set`
 
-Save a copy rule in the namespace it writes into; a field left out stores its default.
+Save a copy rule in the namespace it writes into, or consent to its schedule; a field left out stores its default, except `schedule_hours`, which keeps the schedule.
 
 `POST /v1/memory.copy_rule.set` · not served over MCP · role `writer` · idempotent · audited
 
@@ -571,6 +611,8 @@ Save a copy rule in the namespace it writes into; a field left out stores its de
 | `from_namespace` | `str` | required | The namespace of the same org to read; the caller must be able to read it, and a saved rule keeps it. |
 | `conditions` | `CopyRuleConditions` | required | What the rule selects: every condition given must hold, and one of `memory_type`, `key_prefix`, `tags_all`, `tags_any`, `pinned` or `verified` is given; `updated_within_days` and `agent` only narrow it. |
 | `enabled` | `bool` | `False` | A rule is saved paused unless this is true. |
+| `schedule_hours` | `int \| None` | `None` | Hours between unattended runs, 1 to 720, sent with `schedule_revision`; 0 turns the schedule off, and left out keeps the stored one unless the save changes the conditions. |
+| `schedule_revision` | `int \| None` | `None` | The rule's revision the caller previewed and consents to run unattended; required with `schedule_hours` of 1 to 720 and refused without it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2139,12 +2181,15 @@ Semantic search over the agent's own memory.
 | `rerank` | `str` | `''` | Per-request reranker override. |
 | `retrieval_budget` | `Literal['fast', 'standard', 'deep']` | `'standard'` | Cost posture. "standard" stages cheap recall first, spending expensive LLM/graph/rerank legs only when the planner or fallback gates justify them. "fast" makes no LLM call (as recipe "fast"); "deep" allows upfront expensive recall. |
 | `hyde` | `bool` | `True` | HyDE: embed an LLM-generated hypothetical answer instead of the raw query to close the question/stored-phrasing vocabulary gap. |
-| `as_of` | `datetime \| None` | `None` | As-of replay filter (coalesce(valid_at, created_at) <= as_of), denormalized onto memory_embeddings so vector_search applies it without joining loom.memory. |
-| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | Which time axis `as_of` replays: "valid_time" (default; what was true as of then) or "knowledge_time" (what loom had learned by then — created_at only, ignoring valid_at; the incremental-ingest knowledge cutoff). |
+| `known_as_of` | `datetime \| None` | `None` | Record time: search the text that was recorded at that instant, from the version history of the addressed namespace, with a `coverage` block. |
+| `as_of` | `datetime \| None` | `None` | World time: among the versions held at `known_as_of` (now when it is not sent), keep the hits whose content held on that date. |
+| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
+| `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `results` | `list[_MemorySearchHit]` | The served hits in rank order, with the rows of `kinds_first` ahead on the first page; empty when nothing passed the noise floor. |
+| `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
 | `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: <step>] (type) excerpt")… |
 | `reader_instructions` | `str` | render="reader" only: the synthesizer instructions memory.ask pairs with `reader_block`; empty otherwise. |
@@ -2272,8 +2317,10 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `rerank` | `str` | `''` | Per-request reranker override. |
 | `retrieval_budget` | `Literal['fast', 'standard', 'deep']` | `'standard'` | Cost posture. "standard" stages cheap recall first, spending expensive LLM/graph/rerank legs only when the planner or fallback gates justify them. "fast" makes no LLM call (as recipe "fast"); "deep" allows upfront expensive recall. |
 | `hyde` | `bool` | `True` | HyDE: embed an LLM-generated hypothetical answer instead of the raw query to close the question/stored-phrasing vocabulary gap. |
-| `as_of` | `datetime \| None` | `None` | As-of replay filter (coalesce(valid_at, created_at) <= as_of), denormalized onto memory_embeddings so vector_search applies it without joining loom.memory. |
-| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | Which time axis `as_of` replays: "valid_time" (default; what was true as of then) or "knowledge_time" (what loom had learned by then — created_at only, ignoring valid_at; the incremental-ingest knowledge cutoff). |
+| `known_as_of` | `datetime \| None` | `None` | Record time: search the text that was recorded at that instant, from the version history of the addressed namespace, with a `coverage` block. |
+| `as_of` | `datetime \| None` | `None` | World time: among the versions held at `known_as_of` (now when it is not sent), keep the hits whose content held on that date. |
+| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
+| `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2694,7 +2741,7 @@ Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECON
 | `memory_key` | `str` | `''` | With `namespace` and the writer identity, the row to attest when no `memory_id` is sent. |
 | `revoke` | `bool` | `False` | True clears the attestation instead of making one. |
 | `if_match_sha256` | `str` | `''` | The `content_sha256` `memory.get` or `memory.get_by_id` returned for the content being attested or revoked: another live hash answers 409 `PRECONDITION_FAILED` and writes nothing; '' checks nothing. |
-| `actor` | `str` | `''` | Attester recorded when the server runs without auth (`human:` / `process:` + subject); under auth the token decides. |
+| `actor` | `str` | `''` | Attester recorded without auth (`human:` / `process:` + subject; '' is `human:you` on a single-user server's own HTTP call), while under auth the token decides. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

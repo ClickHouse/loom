@@ -1,9 +1,9 @@
 """The `lead` block of code.symbol and code.grep (`server.code.app.lead`): for one
-definition, callers through overrides, test coverage and the PRs that changed it,
-compacted from code.callers, code.coverage_claim and code.symbol_history. The legs run at
-once under the op's `lead` budget as best-effort ClickHouse work; a leg that did not
-answer says why, and `degraded` lists one that a failure, the lead's share of the pool
-or a full pool left unread."""
+definition, callers through overrides, test coverage and the PRs that changed it, compacted
+from code.callers, code.coverage_claim and code.symbol_history. The legs run at once under
+the op's `lead` budget as best-effort ClickHouse work; a leg that did not answer says why,
+and `degraded` lists one that a failure, the lead's pool slots or a full pool left
+unread."""
 
 from __future__ import annotations
 
@@ -1552,7 +1552,7 @@ def test_the_tracker_gate_reads_its_grant_outside_a_full_lane(monkeypatch, real_
         if "loom._migrations" in sql:
             return ledger
         if "FROM loom.namespaces FINAL" in sql and "'restricted'" in sql:
-            return [{"namespace": "tracker-priv"}]
+            return [{"namespace": "tracker-priv", "restricted": True, "closed": False}]
         if "FROM loom.namespace_grants" in sql:
             return [{"role": "viewer"}]
         return []

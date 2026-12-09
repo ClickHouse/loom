@@ -162,6 +162,11 @@ vi.mock("../../../api", async (importOriginal) => {
     listMine: vi.fn(async () => []),
     isAuthDisabled: () => false,
     auditNamespace: () => auditNamespace(),
+    // A server that does not serve the stored counts: the card is the audit alone
+    // (AuditCard.test.tsx reads them).
+    namespaceFindingsHistory: async () => {
+      throw new ApiError({ status: 404, code: "UNKNOWN_OP" });
+    },
     tuneNamespace: () => tuneNamespace(),
     getNamespaceGuide: () => getNamespaceGuide(),
   };

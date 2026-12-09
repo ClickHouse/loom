@@ -77,6 +77,12 @@ class KnowledgeSourceSync(BaseModel):
         description="When the source's copies were last retired because its connection had "
         "not been verified within the bound, ISO UTC; empty when never.",
     )
+    silent: bool = Field(
+        default=False,
+        description="Only for a source assigned to a worker subject: true while it is not "
+        "paused, its last turn ended ok or importing, and nobody verified it for more than "
+        "a day; its copies are still stored.",
+    )
     # When an assigned source's next turn is due, ISO UTC; '' while it waits for a
     # person or is paused, and for every other source.
     next_due_at: str = ""
@@ -258,9 +264,28 @@ class KnowledgeSourceListInput(BaseModel):
     namespace: str = Field(..., description="The namespace the sources live in.")
 
 
+class KnowledgeSourceCopyCounts(BaseModel):
+    """What the namespace's sources assigned to a worker subject count, from the sync
+    states the list shows."""
+
+    expired_sources_week: int = Field(
+        default=0,
+        description="Assigned sources whose copies were retired for their age "
+        "(`sync.copies_expired_at`) within the last seven days.",
+    )
+    silent_sources: int = Field(
+        default=0, description="Assigned sources for which `sync.silent` holds."
+    )
+
+
 class KnowledgeSourceListOutput(BaseModel):
     # The namespace's active sources, by name.
     sources: list[KnowledgeSourceEntry] = Field(default_factory=list)
+    copy_counts: KnowledgeSourceCopyCounts = Field(
+        default_factory=KnowledgeSourceCopyCounts,
+        description="How many of the listed assigned sources are silent, and how many lost "
+        "their copies to the age bound this week; zeros in a namespace with none.",
+    )
     # Whether this deployment runs the sync worker (LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED);
     # false: sources are stored and probed, but nothing pulls from them.
     enabled: bool = False

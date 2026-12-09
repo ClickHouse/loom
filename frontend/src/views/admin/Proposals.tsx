@@ -9,6 +9,7 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
   decideProposals,
   getMemoryById,
+  isSingleUser,
   listProposals,
   type MemoryProposal,
   type MemoryById,
@@ -144,11 +145,11 @@ export function ProposalsPanel() {
   // Accept and Reject stay in view for a role that cannot decide, with the role it needs.
   const decideReason = callReason("memory.proposal_decide", roleRead, whoami, identity.namespace);
 
-  const acceptReason =
-    decideReason ??
-    (!whoami?.authenticated || !whoami.subject || whoami.is_service_account !== false
-      ? "Acceptance needs an authenticated human administrator."
-      : null);
+  // A person accepts: signed in and no service account, or with sign-in off the single
+  // user of a server only this machine reaches, who has no second person to wait for.
+  const person =
+    whoami?.authenticated === false ? isSingleUser() : !!whoami?.subject && whoami.is_service_account === false;
+  const acceptReason = decideReason ?? (person ? null : "Acceptance needs an authenticated human administrator.");
 
   // Closing a review returns the focus to the row's key (the Modal's opener); after a
   // decision, or with no row behind it (the address opened it), the panel takes it.

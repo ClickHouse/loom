@@ -21,7 +21,14 @@ from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 
 # The module, not its names: it imports this package, which may be loading it.
 from server.memory.app import definition_disputes, read_receipts
-from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, SUSPECTED, Claim, State
+from server.memory.domain.definition_disputes import (
+    ALLOWED,
+    ALTERNATIVES,
+    BOTH_STAND,
+    SUSPECTED,
+    Claim,
+    State,
+)
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.search_types import is_shared_row
@@ -44,9 +51,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _NAMESPACE_WIDE = ("-", "-", "-")
-# A state with nothing to clarify: definitions for different scopes, or a recorded
-# decision that both apply.
-_SETTLED: tuple[State, ...] = (ALTERNATIVES, ALLOWED)
 
 
 @dataclass(frozen=True)
@@ -94,7 +98,7 @@ async def read_marks(
         for i, hit in enumerate(hits)
         if _definition_hit(input, hit) and (_copy(hit) or i in served_versions)
     }
-    if not wanted or input.as_of is not None or request_scope().narrowed:
+    if not wanted or request_scope().narrowed:
         return {}
     try:
         found = await asyncio.wait_for(
@@ -188,7 +192,7 @@ def _mark(
         incomplete=cut or len(others) > OTHER_CLAIMS or found.capped or found.moved(key),
     )
     return Mark(
-        "none" if state in _SETTLED else "unresolved",
+        "none" if state in BOTH_STAND else "unresolved",
         detail,
         tuple(found.claims[o.memory_key][1] for o in listed),
     )
@@ -198,7 +202,7 @@ def _state(states: list[State]) -> State:
     """The state one object serves for a key in several disputes: the worst of them."""
     if SUSPECTED in states:
         return SUSPECTED
-    open_states = [s for s in states if s not in _SETTLED]
+    open_states = [s for s in states if s not in BOTH_STAND]
     if open_states:
         return open_states[0]
     return ALLOWED if ALLOWED in states else ALTERNATIVES

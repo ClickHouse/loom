@@ -58,8 +58,10 @@ import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
 import { AgentBadge } from "./AgentBadge";
+import { AmendPastPeriod } from "./AmendPastPeriod";
 import { ProcedureValue } from "./ProcedureValue";
 import { SkillsLink } from "./SkillsLink";
+import { type SuiteHold, SuiteHoldNotice, suiteHold } from "./SuiteHoldNotice";
 import { DiffView } from "./DiffView";
 import { RevisionCompare } from "./RevisionCompare";
 import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
@@ -228,6 +230,13 @@ export function MemoryInspector({
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
   const [restoring, setRestoring] = useState(false);
   const [editing, setEditing] = useState(false);
+  // The refusal of a required regression suite, kept beside the form that was refused: the
+  // open editor's save, and the Restore of the superseded row on screen.
+  const [editHold, setEditHold] = useState<SuiteHold | null>(null);
+  const [restoreHold, setRestoreHold] = useState<SuiteHold | null>(null);
+  // Whether the editor is open now, for a save that answers after its render.
+  const editOpen = useRef(false);
+  editOpen.current = editing;
   const [draft, setDraft] = useState("");
   // Save refused the draft as no JSON over a stored object; cleared by the next keystroke.
   const [draftRefused, setDraftRefused] = useState(false);
@@ -403,6 +412,7 @@ export function MemoryInspector({
     setBringingBack(null);
     setStewardOf(null);
     setRestoring(false);
+    setRestoreHold(null);
     setDetail(null);
     setHistory(null);
     // A change list opens its key with the change's two versions ticked, and History open.
@@ -567,6 +577,8 @@ export function MemoryInspector({
   const shareable =
     detail?.memory_type !== "profile" && detail?.sensitivity !== "high" && (!governed || definitionShareable);
   const redactReason = why("memory.redact");
+  // Shown only to a role that can send it: the form is a rare, deliberate write.
+  const mayAmend = why("memory.amend") === null;
   const judgeReason = why("memory.outcome");
   // The value, its tags and its expiry are memory.set; Delete and Verify their own ops. Copy to
   // is checked without the namespace (memory.copy_to skips namespace authz): the transport wants
@@ -582,6 +594,9 @@ export function MemoryInspector({
   const setReason = member ? null : why("memory.set");
   const deleteReason = member ? null : why("memory.delete");
   const verifyReason = why("memory.verify");
+  // Who a suite's hold tells to record results and offers the suite's page: an administrator
+  // of the memory's namespace, when the pages show that namespace.
+  const suiteAdmin = !elsewhere && why("knowledge.suites.get") === null;
   // A steward answers for a memory the namespace shares, never one user's or session's row
   // and never a sensitive one: the server would answer those as not found or refuse them.
   const stewardReason = ![detail?.user_id, detail?.session_id].every((v) => !v || v === "-")
@@ -891,6 +906,7 @@ export function MemoryInspector({
     formSession.current += 1;
     setDraft(formatValue(detail.value));
     setDraftRefused(false);
+    setEditHold(null);
     setEditing(true);
   };
 
@@ -974,6 +990,14 @@ export function MemoryInspector({
       });
       toast("Saved", "ok");
     } catch (e) {
+      // A save that answers after its editor or the drawer closed, or after another Edit, has
+      // no form to stand beside: its failure is toasted and leaves the open form's notice
+      // alone. A closed drawer renders no more, so `editOpen` alone would still read open.
+      const here = formSession.current === session && editOpen.current && showing();
+      const hold = here ? suiteHold(e) : null;
+      if (here) setEditHold(hold);
+      // A suite's hold is shown under the text it refused, in place of a toast.
+      if (hold) return;
       if (!committedAnyway("Save failed", e)) return;
     }
     // A save that answers after another Edit leaves that editor open.
@@ -1038,6 +1062,7 @@ export function MemoryInspector({
         }
         return;
       }
+      setRestoreHold(null);
       // Nothing to restore means the row changed since it was read: show it as it is now.
       toast(r.restored ? "Restored" : "Nothing to restore", r.restored ? "ok" : "info");
       try {
@@ -1048,7 +1073,12 @@ export function MemoryInspector({
       }
     } catch (e) {
       if (stale()) toastError(`Restore of ${memoryKey} failed`, e);
-      else toastError("Restore failed", e);
+      else {
+        // A suite's hold is shown under the row it refused, in place of a toast.
+        const hold = suiteHold(e);
+        setRestoreHold(hold);
+        if (!hold) toastError("Restore failed", e);
+      }
     } finally {
       if (!stale()) setRestoring(false);
     }
@@ -1244,6 +1274,7 @@ export function MemoryInspector({
                         autoFocus
                         {...fieldError("memory-value-error", draftRefused && NOT_JSON)}
                       />
+                      {editHold && <SuiteHoldNotice hold={editHold} admin={suiteAdmin} retry="save" />}
                       <div className="flex items-center justify-end gap-2">
                         <Button type="secondary" htmlType="button" onClick={() => setEditing(false)}>
                           Cancel
@@ -1305,6 +1336,11 @@ export function MemoryInspector({
                             </Button>
                           </Unavailable>
                         </dd>
+                        {restoreHold && (
+                          <dd className="col-span-2">
+                            <SuiteHoldNotice hold={restoreHold} admin={suiteAdmin} retry="restore" />
+                          </dd>
+                        )}
                       </>
                     ) : (
                       <Row label="Status" value={statusLabel(detail.status)} />
@@ -1595,6 +1631,15 @@ export function MemoryInspector({
                           const at = history.findIndex((h) => h.version_text === version);
                           return at < 0 ? null : `v${history.length - at}`;
                         }}
+                      />
+                    </div>
+                  )}
+                  {mayAmend && detail && (
+                    <div className="mb-3">
+                      <AmendPastPeriod
+                        id={rowIdentity(identity, detail)}
+                        memoryKey={memoryKey}
+                        onAmended={rereadHistory}
                       />
                     </div>
                   )}

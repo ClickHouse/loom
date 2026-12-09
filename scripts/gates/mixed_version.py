@@ -10,14 +10,26 @@ Then it writes from each build and reads from the other, and checks:
   other, and survive the other build's version writes;
 - a read at another time answers with a coverage block on N, and on a base build
   that has no such field serves today's row and names the field in `ignored_args`;
+- a search or an ask at another time answers with a coverage block on N; a base
+  build with no such search refuses a time field it has no argument for or names it
+  in `ignored_args`, answers `as_of` on `memory.search` and `memory.ask` with a date
+  filter on today's rows, and returns no coverage block for any of them;
 - `memory.changes` on N lists, with a coverage block, the keys both builds wrote,
   and a base build that has no such op answers 404; `memory.history` with `since`
   and `until` lists the period's revisions on N, and a base build that does not
   read the two fields names them in `ignored_args`;
-- while N-1 serves, N refuses `knowledge.schema_checks.set`, and
-  `knowledge.query_history.add` with `query_log` false, with a 503 and a 30-second
-  retry, and N-1 answers `knowledge.schema_checks.set` as 404 (each skipped where
-  N-1 carries the migration N waits for);
+- while N-1 serves, N refuses `knowledge.schema_checks.set`,
+  `knowledge.schema_checks.run`, and `knowledge.query_history.add` with `query_log`
+  false, with a 503 and a 30-second retry, and N-1 answers
+  `knowledge.schema_checks.set` as 404 (each skipped where N-1 carries the migration
+  N waits for, and such an N-1 serves `knowledge.schema_checks.list`); N serves
+  `knowledge.schema_checks.list` and `knowledge.schema_checks.get` beside either base;
+- a report filed through N that cites a schema check's result as evidence
+  (`schema_check:<result id>`) is served by N with the reference, and N takes more
+  evidence on it; a base build that does not know the reference kind serves the report
+  without the reference and refuses more evidence on it with a 422, and a base build
+  that knows the kind serves the reference (skipped where the base build has no report
+  table);
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -38,6 +50,10 @@ Then it writes from each build and reads from the other, and checks:
 - a row link of a pair of entities that N-1 inserts, and then deletes by
   making its row `high` over one of them, enters and leaves the `by_fact`
   projection N's migration put on `loom.entity_edge_rows`;
+- N answers `knowledge.get` and `knowledge.search` of a copy of an assigned
+  source two days unverified as for a missing document; N-1 answers both
+  without an error, which prints whether it served the copy, and stays ready
+  after N set an override of the withhold setting;
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -62,7 +78,9 @@ it skips with exit 0, or fails with `--require` (CI).
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import json
 import os
@@ -88,6 +106,7 @@ if str(ROOT) not in sys.path:  # run as a file: this checkout's server, not an i
 
 from server.core.sql_literal import sql_string  # noqa: E402
 from server.insights.domain import analysis as boundary  # noqa: E402
+from server.knowledge.domain import assigned_source  # noqa: E402
 from server.knowledge.domain.search_order import UNSCORED_SOURCE  # noqa: E402
 
 CH_IMAGE = os.environ.get("LOOM_CLICKHOUSE_IMAGE", "clickhouse/clickhouse-server:26.10.4.207")
@@ -109,6 +128,10 @@ LOGGED_MAX = 20000
 _LOG_LINE = re.compile(r"^(?:\[req=|\d{4}-\d\d-\d\d |INFO:)", re.MULTILINE)
 # How long a row link written or deleted beside a response may take to show.
 LINK_WAIT_S = 30.0
+# How long a process may take to adopt an override of a setting: the default of
+# `runtime_overrides_refresh_seconds`, which no build of the gate changes, and one
+# refresh's own time.
+OVERRIDE_WAIT_S = 15.0
 
 
 _PORTS: list[int] = []
@@ -130,10 +153,9 @@ def _skip(why: str, *, required: bool) -> int:
     return 0
 
 
-@contextlib.contextmanager
-def clickhouse(keep: bool) -> Iterator[int]:
-    port = _free_port()
-    name = os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
+def clickhouse_run_args(name: str, port: int) -> list[str]:
+    """`docker run` for a throwaway ClickHouse named `name` on host port `port`, up to
+    the image: the caller appends its own options, then the image."""
     cfg = ROOT / "deploy" / "clickhouse-config"
     mounts = [
         (ROOT / "deploy" / "lemmagen3", "/var/lib/clickhouse/lemmagen3"),
@@ -152,6 +174,14 @@ def clickhouse(keep: bool) -> Iterator[int]:
     cmd += ["--ulimit", "nofile=262144:262144"]
     for src, dst in mounts:
         cmd += ["-v", f"{src}:{dst}:ro"]
+    return cmd
+
+
+@contextlib.contextmanager
+def clickhouse(keep: bool) -> Iterator[int]:
+    port = _free_port()
+    name = os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
+    cmd = clickhouse_run_args(name, port)
     subprocess.run([*cmd, CH_IMAGE], check=True, capture_output=True)
     try:
         deadline = time.monotonic() + 90
@@ -381,7 +411,19 @@ class Server:
         return bool(lease.get("held")) and reason.startswith("holds "), reason
 
 
-def mint(org: str, ns: str) -> str:
+class StoreRows:
+    """The gate's ClickHouse as a store's row writer reaches it: the rows are inserted
+    as the writer built them."""
+
+    def __init__(self, port: int) -> None:
+        self.port = port
+
+    async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+        lines = "\n".join(json.dumps(row, default=str) for row in rows)
+        sql(self.port, f"INSERT INTO {table} FORMAT JSONEachRow\n{lines}")
+
+
+def mint(org: str, ns: str, role: str = "admin") -> str:
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -391,13 +433,19 @@ def mint(org: str, ns: str) -> str:
         subject="sa:mixed-version",
         org=org,
         namespaces=[ns],
-        roles=["admin"],
+        roles=[role],
         ttl_seconds=3600,
         secret=JWT_SECRET,
     )
     # Signed as kid `default` (the root secret), which every build verifies.
     claims = jwt.decode(raw, JWT_SECRET, algorithms=["HS256"], options={"verify_aud": False})
     return jwt.encode(claims, JWT_SECRET, algorithm="HS256", headers={"kid": "default"})
+
+
+def _no_such_op(refusal: AssertionError, op: str) -> bool:
+    """Whether a build refused `op` with 404, as a build with no such op does. Read from
+    the status `Server.call` writes first, not from the body or the log lines after it."""
+    return f"{op}: 404 " in str(refusal).partition("\n")[0].partition("{")[0]
 
 
 class Scenario:
@@ -433,8 +481,12 @@ class Scenario:
         self.absence_precondition_across()
         self.past_time_get_across()
         self.past_time_list_across()
+        self.past_time_search_across()
+        self.past_time_skills_across()
         self.memory_changes_across()
+        self.memory_amend_across()
         self.schema_checks_wait_for_the_fleet()
+        self.check_evidence_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
@@ -443,6 +495,7 @@ class Scenario:
         self.search_by_date_across()
         self.search_cursor_across()
         self.stored_length_across()
+        self.withheld_copy_across()
         self.links_by_fact_maintained()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -495,6 +548,41 @@ class Scenario:
             "N-1 serves today's row for a read at another time, with no coverage",
         )
 
+    def past_time_skills_across(self) -> None:
+        """A skill and a guide read at another time on each build. N answers with a
+        `coverage` block, for a skill and a guide that do not exist too. A base build
+        that reads neither at a time refuses `known_as_of` or names it in `ignored_args`,
+        and returns no `coverage`, which is how a caller tells that the time asked was
+        not answered. A base build with no such op answers 404, which a caller reads as
+        no answer."""
+        asked = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        reads = (("skill.get", {"name": "mixed-version-notes"}), ("namespace.guide_get", {}))
+        for op, named in reads:
+            body = {**scope, **named, "known_as_of": asked}
+            new = self.call("N", op, body)
+            self.check(
+                isinstance(new.get("coverage"), dict),
+                f"N answers {op} with known_as_of with a coverage block",
+            )
+            try:
+                old = self.call("N-1", op, body)
+            except AssertionError as refusal:
+                absent = _no_such_op(refusal, op)
+                self.check(
+                    absent or "PAST_TIME_UNSUPPORTED" in str(refusal),
+                    f"N-1 answers a {op} it does not have as 404"
+                    if absent
+                    else f"N-1 refuses {op} with known_as_of only as a time field it cannot read",
+                )
+                continue
+            if isinstance(old.get("coverage"), dict):
+                continue
+            self.check(
+                "known_as_of" in (old.get("ignored_args") or []),
+                f"N-1 answers {op} with known_as_of with no coverage and names the field",
+            )
+
     def past_time_list_across(self) -> None:
         """A list at another time on each build. N answers from the version history with
         a `coverage` block. A base build that lists only today's rows refuses
@@ -523,6 +611,44 @@ class Scenario:
                 f"N-1 answers a list with {field} with no coverage, or names the field",
             )
 
+    def past_time_search_across(self) -> None:
+        """A search and an ask at another time on each build. N answers from the version
+        history with a `coverage` block. A base build that searches only today's rows
+        answers a time field it has no argument for (`known_as_of` on the three ops,
+        `as_of` on `search.query`) in one of two ways: it refuses the field, or it
+        serves today's rows and names the field in `ignored_args`. It answers `as_of`
+        on `memory.search` and `memory.ask` with a date filter on today's rows. None of
+        the three carries `coverage`, which is how a caller tells that the time asked
+        was not answered."""
+        asked = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        for op in ("memory.search", "memory.ask", "search.query"):
+            for field in ("known_as_of", "as_of"):
+                body = {**scope, "query": "by N", field: asked}
+                if op == "memory.ask":
+                    body["allow_synthesis"] = False
+                new = self.call("N", op, body)
+                self.check(
+                    isinstance(new.get("coverage"), dict),
+                    f"N answers {op} with {field} with a coverage block",
+                )
+                try:
+                    old = self.call("N-1", op, body)
+                except AssertionError as refusal:
+                    self.check(
+                        "PAST_TIME_UNSUPPORTED" in str(refusal),
+                        f"N-1 refuses {op} with {field} only as a time field it cannot read",
+                    )
+                    continue
+                if "coverage" in old:
+                    continue
+                date_filter = field == "as_of" and op != "search.query"
+                self.check(
+                    date_filter or field in (old.get("ignored_args") or []),
+                    f"N-1 answers {op} with {field} with no coverage only for a date "
+                    "filter, or names the field",
+                )
+
     def memory_changes_across(self) -> None:
         """The change list and a period of one key's history on each build. N lists the
         keys both builds wrote, with a `coverage` block and no text. A base build with
@@ -544,7 +670,10 @@ class Scenario:
         try:
             old = self.call("N-1", "memory.changes", {**scope, "since": since})
         except AssertionError as refusal:
-            self.check(" 404 " in str(refusal), "N-1 answers a change list it does not have as 404")
+            self.check(
+                _no_such_op(refusal, "memory.changes"),
+                "N-1 answers a change list it does not have as 404",
+            )
         else:
             self.check(isinstance(old.get("coverage"), dict), "N-1 answers a change list as N does")
         period = {**self.ident, "memory_key": "facts/N-1", "since": since}
@@ -559,6 +688,44 @@ class Scenario:
         self.check(
             bool(old.get("rows")) and ({"since", "until"} <= ignored or not ignored),
             "N-1 lists the key's history, and names since and until when it does not read them",
+        )
+
+    def memory_amend_across(self) -> None:
+        """A correction of a past period on each build. N writes the correction and the
+        head's copy above it. A base build with no `memory.amend` answers 404, which a
+        caller reads as nothing written, and serves the head N amended with its text
+        unchanged: both rows are ordinary versions to it."""
+        now = datetime.now(UTC)
+        key = {**self.ident, "memory_key": "facts/amended"}
+        held = "the owner is A"
+        start = (now - timedelta(days=30)).isoformat()
+        self.call("N", "memory.set", {**key, "value": held, "valid_at": start})
+        span = {
+            "valid_from": (now - timedelta(days=20)).isoformat(),
+            "valid_to": (now - timedelta(days=10)).isoformat(),
+        }
+        body = {**key, "value": "the owner was B", **span}
+        new = self.call("N", "memory.amend", body)
+        self.check(
+            bool(new.get("amended")) and new.get("head_version") == new["correction_version"] + 2,
+            "N amends a past period with a correction and the head's copy two stamps above",
+        )
+        self.check(
+            self.get("N-1", "facts/amended").get("value") == held,
+            "N-1 serves the head N amended, with its text unchanged",
+        )
+        try:
+            old = self.call("N-1", "memory.amend", body)
+        except AssertionError as refusal:
+            self.check(
+                _no_such_op(refusal, "memory.amend"),
+                "N-1 answers an amend it does not have as 404",
+            )
+        else:
+            self.check(bool(old.get("amended")), "N-1 amends a past period as N does")
+        self.check(
+            self.get("N", "facts/amended").get("value") == held,
+            "N serves the amended key's current text after N-1 was asked to amend it",
         )
 
     def refusal(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, Any]:
@@ -576,18 +743,37 @@ class Scenario:
     def schema_checks_wait_for_the_fleet(self) -> None:
         """What N refuses while a replica of N-1 serves. N-1's erasure has no step for
         a schema check, and its worker drafts from a source registered for schema
-        checks only, so N answers both writes 503 with a 30-second retry, before it
-        writes a row or contacts the source. N-1 answers the op it does not have as
-        404. A base build that carries the migration N waits for is no such replica."""
+        checks only, so N answers a set, a run and such an add 503 with a 30-second
+        retry, before it writes a row or contacts the source. N-1 answers the op it
+        does not have as 404. A base build that carries the migration N waits for is no
+        such replica, and serves the list as N does. N serves the list and one check
+        beside either base: a read has no fleet gate."""
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
-        detach = {**scope, "target_kind": "memory", "target_key": "facts/N", "objects": []}
+        target = {**scope, "target_kind": "memory", "target_key": "facts/N"}
+        detach = {**target, "objects": []}
+        self.check(
+            self.refusal("N", "knowledge.schema_checks.list", scope)[0] == 200,
+            "N lists schema checks while N-1 serves",
+        )
+        self.check(
+            self.refusal("N", "knowledge.schema_checks.get", target)[0] == 200,
+            "N reads a schema check while N-1 serves",
+        )
         if any(migrations.glob("*_knowledge_schema_checks.sql")):
             print("  skip  knowledge.schema_checks.set: N-1 has the schema-check table")
+            self.check(
+                self.refusal("N-1", "knowledge.schema_checks.list", scope)[0] == 200,
+                "N-1 lists schema checks beside N",
+            )
         else:
             self.check(
                 self.refusal("N", "knowledge.schema_checks.set", detach) == (503, 30),
                 "N refuses a schema check with a 503 and a 30-second retry while N-1 serves",
+            )
+            self.check(
+                self.refusal("N", "knowledge.schema_checks.run", target) == (503, 30),
+                "N refuses to run a schema check with a 503 and a 30-second retry while N-1 serves",
             )
             self.check(
                 self.refusal("N-1", "knowledge.schema_checks.set", detach)[0] == 404,
@@ -603,6 +789,62 @@ class Scenario:
             "N refuses a source for schema checks only with a 503 and a 30-second retry "
             "while N-1 serves",
         )
+
+    def check_evidence_across(self) -> None:
+        """A report that cites a schema check's result as evidence, filed through N
+        about a shared memory. The result row is written here: the gate's servers reach
+        no source. A base build that does not know the reference kind serves the report
+        without the reference and refuses more evidence on it, since it validates the
+        stored list with the new one; N serves the reference and takes more evidence. A
+        base build that knows the kind serves the reference as N does. Skipped where
+        N-1 has no report table: N files no report while such a replica serves."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if not any(migrations.glob("*_knowledge_reports.sql")):
+            print("  skip  knowledge.reports.submit: N-1 has no report table")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        key, result_id = "recipes/checked", str(uuid.uuid4())
+        self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": "orders by day"})
+        target = {"org": self.org, "ns": scope["namespace"], "agent": self.ident["agent"]}
+        sql(
+            self.ch_port,
+            "INSERT INTO loom.knowledge_schema_checks (org, namespace, agent, target_kind,"
+            " target_key, at, event, event_id, definition_id, outcome, actor, source_class)"
+            " SELECT {org:String}, {ns:String}, {agent:String}, 'memory', {key:String},"
+            " now64(3), 'result', {id:UUID}, generateUUIDv4(), 'drift', 'process:gate',"
+            " 'derived'",
+            {**target, "key": key, "id": result_id},
+        )
+        cited = f"schema_check:{result_id}"
+        about = {"kind": "outdated", "target_kind": "memory", "target_key": key}
+        words = {"problem": "The recipe names a column its table lost.", "evidence": [cited]}
+        filed = self.call("N", "knowledge.reports.submit", {**self.ident, **about, **words})
+        report = {**scope, "report_id": filed["report_id"]}
+
+        def served(build: str) -> list[str] | None:
+            got = self.call(build, "knowledge.reports.get", report)
+            return list(got["report"]["evidence"]) if got.get("found") else None
+
+        self.check(served("N") == [cited], "N serves a report's reference to a check result")
+        rules = self.builds["N-1"].tree / "server" / "knowledge" / "domain" / "reports.py"
+        if '"schema_check"' in rules.read_text():
+            print("  skip  knowledge.reports.evidence: N-1 knows a check result as evidence")
+            self.check(served("N-1") == [cited], "N-1 serves the reference beside N")
+            return
+        self.check(
+            served("N-1") == [], "N-1 serves the report without the reference it does not know"
+        )
+        begun = self.call("N", "run.begin", {**self.ident, "goal": "count orders by day"})
+        more = {**report, "evidence": [f"run:{begun['run_id']}"]}
+        self.check(
+            self.refusal("N-1", "knowledge.reports.evidence", more)[0] == 422,
+            "N-1 refuses more evidence on a report that cites a check result",
+        )
+        self.check(
+            self.refusal("N", "knowledge.reports.evidence", more)[0] == 200,
+            "N takes more evidence on a report that cites a check result",
+        )
+        self.check(served("N") == [cited, *more["evidence"]], "N serves the reference and the run")
 
     def live_selection_across(self) -> None:
         """A `knowledge.search` naming one absent source: a build that knows the field
@@ -732,6 +974,114 @@ class Scenario:
             out = {}
         served = [hit.get("source_uri") for hit in out.get("results") or []]
         self.check(served == [uri], "N ranks a lexical search over a document N-1 added")
+
+    def withheld_copy_across(self) -> None:
+        """A copy of an assigned source nobody verified for two days, in a namespace of
+        its own. N answers `knowledge.get` of it as it answers an address that holds
+        nothing, and `knowledge.search` without it. N-1 answers both without an error:
+        a base build without the bound on a read of one document serves the copy, one
+        with it does not, and which it did is printed, not checked. N-1 stays ready and
+        answers after N set an override of the withhold setting, which a base build
+        that does not know the setting ignores."""
+        from server.knowledge.store import sources as sources_store
+
+        scope = {"org": self.org, "namespace": "mixed-copies"}
+        token = mint(self.org, scope["namespace"])
+        operator = mint(self.org, "*", role="platform_admin")
+        rows = StoreRows(self.ch_port)
+        source = assigned_source.encode_assigned_source(
+            **scope,
+            name="gate-notes",
+            source_id=str(uuid.uuid4()),
+            worker_subject="sa:mixed-version-worker",
+            registrant="sa:mixed-version",
+            config=assigned_source.AssignedSourceConfig(
+                version=1,
+                reader="pages",
+                ref="gate-1",
+                generation=1,
+                profile_digest="0" * 64,
+                selection="selected",
+                changed_since=False,
+                max_documents=assigned_source.DEFAULT_MAX_DOCUMENTS,
+                paused=False,
+            ),
+            items=(assigned_source.AssignedItem(id="page-1"),),
+        )
+        verified = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0).isoformat()
+        state = {"status": "ok", "verified_at": verified, "turn_ended_at": verified}
+        uri = assigned_source.assigned_uri(source.source_id, "page-1")
+        absent = assigned_source.assigned_uri(str(uuid.uuid4()), "page-1")
+        text = "The lamp room log lists every lens the keeper polished."
+        search = {**scope, "query": "lamp room lens", "namespace_scope": "this"}
+        setting = "knowledge_source_worker_copy_withhold_seconds"
+
+        def read(label: str) -> tuple[dict[str, Any], list[str]]:
+            """The build's `knowledge.get` of the copy and the addresses its search hit."""
+            got = self.call(label, "knowledge.get", {**scope, "source_uri": uri}, token)
+            found = self.call(label, "knowledge.search", search, token)
+            return got, [str(hit.get("source_uri")) for hit in found.get("results") or []]
+
+        try:
+            # The rows first: a process that read the namespace before them would keep,
+            # for the life of its stamp cache, that it holds no assigned source.
+            asyncio.run(
+                sources_store.write_state(
+                    **scope, name=source.name, state_value="", detail=state, ch=rows
+                )
+            )
+            asyncio.run(sources_store.insert_assigned_source(source, ch=rows))
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text}, token)
+            stored = sql(
+                self.ch_port,
+                "SELECT count() FROM loom.documents FINAL WHERE org = {org:String} "
+                "AND namespace = {ns:String} AND source_uri = {uri:String} "
+                "AND superseded_at IS NULL",
+                {"org": self.org, "ns": scope["namespace"], "uri": uri},
+            )
+            self.check(stored == "1", "the copy N added is stored, so a read could serve it")
+            got, hits = read("N")
+            nothing = self.call("N", "knowledge.get", {**scope, "source_uri": absent}, token)
+            as_absent = json.loads(json.dumps(got).replace(uri, absent))
+            self.check(
+                got.get("found") is False and as_absent == nothing,
+                "N answers knowledge.get of a withheld copy as for a missing document",
+            )
+            self.check(uri not in hits, "N leaves a withheld copy out of knowledge.search")
+            got, hits = read("N-1")
+            served = [
+                op
+                for op, shown in (
+                    ("knowledge.get", got.get("found")),
+                    ("knowledge.search", uri in hits),
+                )
+                if shown
+            ]
+            print(f"  note  N-1 serves the withheld copy on: {', '.join(served) or 'no read'}")
+            self.check(
+                isinstance(got.get("found"), bool),
+                "N-1 answers knowledge.get and knowledge.search of a withheld copy",
+            )
+            try:
+                # The smallest bound a build accepts: the copy stays withheld on N.
+                self.call("N", "admin/settings.set", {"name": setting, "value": 3600}, operator)
+                time.sleep(OVERRIDE_WAIT_S)
+                ok, failing = self.builds["N-1"].ready()
+                read("N-1")
+                self.check(
+                    ok,
+                    "N-1 stays ready and answers under an override of the withhold bound"
+                    + (f" ({failing})" if failing else ""),
+                )
+            finally:
+                self.call("N", "admin/settings.set", {"name": setting, "clear": True}, operator)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build answers the reads of a withheld copy")
+        finally:
+            # The later checks run with no assigned source in the store.
+            retired = dataclasses.replace(source, active=False)
+            asyncio.run(sources_store.insert_source(retired, ch=rows))
 
     def links_by_fact_maintained(self) -> None:
         """N-1 writes a row naming two entities, then makes it `high` naming one of

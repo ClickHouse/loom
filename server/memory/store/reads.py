@@ -1877,6 +1877,18 @@ async def live_tally(
     return (int(row["n"]), row["latest"]) if row else (0, None)
 
 
+async def live_row_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+    """How many memory rows of the namespace are not tombstoned, served or not (unlike
+    `live_tally`), with no read scope."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        "SELECT count() AS n FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
+        {"org": org, "ns": namespace},
+    )
+    return int((row or {}).get("n") or 0)
+
+
 # Identity column → the rows that name one. `user_id` '-' is the unset identity, never
 # a user; `actor` '' is a row written before it was stamped.
 _NAMED: dict[IdentityColumn, str] = {

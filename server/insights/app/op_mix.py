@@ -83,6 +83,7 @@ _READ = {
 _UPDATE = {
     "memory.update",
     "memory.update_by_id",
+    "memory.amend",
     "memory.apply",
     "memory.restore",
     "memory.assign_category",

@@ -7,6 +7,7 @@ import asyncio
 import functools
 import logging
 import re
+from collections.abc import Awaitable, Callable, Collection
 from typing import Any, NamedTuple
 
 from server.code.api.models_repos import CodeReposInput, CodeReposOutput, CodeRepoSummary
@@ -20,7 +21,7 @@ from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
 from server.observability import degradations
-from server.operations.base import Role, grant_rank
+from server.operations.base import Role, grant_rank, rank_role
 from server.operations.read_projection import project_rows
 
 logger = logging.getLogger(__name__)
@@ -180,8 +181,8 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         key = (cfg.org, cfg.namespace)
         # the class rides every row (readable or not): the view's pill and
         # request copy read it, never the viewer's own standing
-        restricted = _is_restricted(state, cfg)
-        # Fail-open — a failed grants read (maintained is
+        restricted = _is_restricted(state.restricted_rows, cfg.org, cfg.namespace)
+        # Fail-open — a failed directory read (maintained is
         # None) says "maintained" so the page never offers adopt on a guess.
         has_maintainer = state.maintained is None or key in state.maintained
         if readable:
@@ -269,12 +270,12 @@ async def _bound_trackers() -> Any:
 
 
 def _unreadable_reason(auth: Any, cfg: Any, restricted: bool, role: str) -> str:
-    """Why the gate refused this row, in the vocabulary the
-    row's own Join / Request buttons already speak — never more. `role` is
-    the caller's ACTIVE grant on the entry (empty = none). A restricted entry
-    (rule 2) is refused to its own grant holder when the
-    sign-in token does not name it: that is `token_scope`, the one case the
-    caller can fix alone (re-sign-in with a token naming the namespace)."""
+    """Why the gate refused this row, in the vocabulary the row's own Join / Request
+    buttons already speak — never more. `role` is the caller's role on the entry as the
+    listing read it: its own ACTIVE grant, a delegated token's creator's, or an inheriting
+    account's creator's (empty = none). A restricted entry (rule 2) is refused to its own
+    grant holder when the sign-in token does not name it: that is `token_scope`, the one
+    case the caller can fix alone (re-sign-in with a token naming the namespace)."""
     from server.auth.authz import names_namespace
 
     if not role:
@@ -290,10 +291,11 @@ _KeySet = set[tuple[str, str]]
 
 class _DirectoryState(NamedTuple):
     """The listing's one directory read, per configured (org, namespace): the resolved join
-    policy, the directory row's kind, the caller's standing (`member` or `pending`; absent,
-    none), the caller's active role, the entries that HAVE an active admin (None when any
-    of the directory reads failed, which the caller renders as "maintained"), and the
-    entries whose directory row says `restricted` (`_is_restricted` reads the entry too)."""
+    policy, the directory row's kind, the caller's standing from its own rows (`member` or
+    `pending`; absent, none), the caller's role as the listing read it (`_known_grant_kw`),
+    the entries that HAVE an active admin (None when any directory read but the account
+    row's failed, which the caller renders as "maintained"), and the entries whose
+    directory row says `restricted` (`_is_restricted` reads the entry too)."""
 
     policies: _Keyed
     kinds: _Keyed
@@ -303,14 +305,12 @@ class _DirectoryState(NamedTuple):
     restricted_rows: frozenset[tuple[str, str]] = frozenset()
 
 
-def _is_restricted(state: _DirectoryState, cfg: Any) -> bool:
+def _is_restricted(restricted_rows: Collection[tuple[str, str]], org: str, ns: str) -> bool:
     """Restricted by its entry or the classification snapshot (`is_restricted_cached`), or by
     the directory row this listing read, which the snapshot may lag or not hold yet."""
     from server.identity.app.namespace_classification import is_restricted_cached
 
-    return (cfg.org, cfg.namespace) in state.restricted_rows or is_restricted_cached(
-        cfg.org, cfg.namespace
-    )
+    return (org, ns) in restricted_rows or is_restricted_cached(org, ns)
 
 
 async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | None:
@@ -318,7 +318,7 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
     request-only (name, branch, rule, own standing; no counts, no freshness), None
     hidden. The grants were read once for the whole listing (`_repo_directory_state`);
     the gate takes that answer instead of one grants read per repository. A failed
-    grants read leaves the gate to its own."""
+    directory read (`maintained` None) leaves the gate to its own."""
     from server.auth.authz import check_authorized
 
     if auth is None:
@@ -350,7 +350,7 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
         # A restricted entry, only where its row is a repository's and its rule is
         # approval: namespace.browse lists it and the join takes a stranger's request
         # there, both deciding from the row's kind.
-        if _is_restricted(state, cfg):
+        if _is_restricted(state.restricted_rows, cfg.org, cfg.namespace):
             return False if listed_when_restricted(state.kinds[key], policy) else None
         # A closed one only to a flat admin, flagged unreadable (the adopt path).
         if policy == "closed" and not auth.has_role(Role.ADMIN):
@@ -361,10 +361,10 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
 def _known_grant_kw(
     roles: dict[tuple[str, str], str], key: tuple[str, str], *, grants_read: bool
 ) -> dict[str, Any]:
-    """The `known_grant` argument for the gate — the
-    principal's granted role on `key` from the listing's one grants read, or
-    None when that read found none; nothing (the gate reads for itself) when
-    the grants read failed."""
+    """The `known_grant` argument for the gate: the principal's role on `key` as the
+    listing read it (its own active grant, a delegated token's creator's, or an inheriting
+    account's creator's), or None where it found none; nothing (the gate reads for itself)
+    when any directory read but the account row's failed (`maintained` None)."""
     from server.auth.authz import grant_role
 
     if not grants_read:
@@ -374,11 +374,20 @@ def _known_grant_kw(
 
 async def _repo_directory_state(auth: Any) -> _DirectoryState:
     """The `_DirectoryState` of every configured code namespace, from the directory rows
-    still active (a deleted namespace's row reads as none). Up to four statements: the
-    policies, the maintainers and, on a cache miss, the caller's aliases together, then the
-    caller's grants. A failed policies or maintainers read lists only what the caller
-    reads; a failed grants read leaves the gate its own read; the listing fails on none of
-    them."""
+    still active (a deleted namespace's row reads as none). First, together: the policies,
+    the maintainers and, on a cache miss, the caller's aliases in each org the token
+    reaches (a few orgs at a time), since the directory ties a person's spellings per org
+    and the gate reads them in the entry's org; then the caller's grants under those
+    spellings. For an `sa:` subject of a token with no creator claim, up to two more in
+    each org the token reaches, read the same way: its account row (cached once found),
+    and where that account inherits, its creator's cached grant map. A failed policies or
+    maintainers read lists only what the caller reads; a failed grants or grant-map read
+    leaves the gate its own read, and a failed grants read leaves the caller's standing
+    unread too, so an entry listed to its members and requesters only (a closed one, a
+    restricted one off approval) is left out, as for a stranger, rather than confirmed on
+    a guess; a failed account-row read reads as no inheritance, as the gate's own does.
+    The listing fails on none of them; a failed policies, maintainers, grants or
+    grant-map read is noted as `directory_state_unread`."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
@@ -402,15 +411,22 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
         )
         org = str(getattr(auth, "org", "") or "") if auth is not None else ""
 
-        async def _aliases() -> list[str]:
+        async def _spellings() -> list[tuple[str, str]]:
+            """(org, spelling) for each org the token may act in (`authz.may_act_in_org`:
+            its own, every org for `*` or a platform admin), as the gate reads a grant in
+            the entry's org: the login handle and the verified email are one person there,
+            so a grant under either is the caller's. Lowered, as the gate's own grant read
+            matches any case. With auth off, the subject alone in every org."""
             if not subject:
                 return []
-            # The login handle and the verified email
-            # are one person; a grant under either spelling is the caller's
             from server.auth.aliases import lowered, subject_aliases
+            from server.auth.authz import may_act_in_org
 
-            # Lowered, as the gate's own grant read matches any case.
-            return lowered(await subject_aliases(org, subject, ch=ch) if org else [subject])
+            orgs = sorted({k[0] for k in keys if auth is None or may_act_in_org(auth, k[0])})
+            if auth is None:
+                return [(o, subject.lower()) for o in orgs]
+            spelled = await _a_few_at_a_time(lambda o: subject_aliases(o, subject, ch=ch), orgs)
+            return [(o, s) for o, each in zip(orgs, spelled, strict=True) for s in lowered(each)]
 
         # The three independent reads leave together
         # (policies, maintainers, the caller's aliases); only the grants read
@@ -427,7 +443,7 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
                 params={"keys": keys},
             ),
             _maintained_entries(ch, keys),
-            _aliases(),
+            _spellings(),
         )
         for r in rows:
             key = (str(r["org"]), str(r["namespace"]))
@@ -435,12 +451,13 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
             kinds[key] = str(r["kind"])
             if str(r["classification"]) == "restricted":
                 restricted_rows.add(key)
-        if subject:
+        if subs:
             grants = await ch.query_all(
                 """
                 SELECT org, namespace, status, toString(role) AS role
                 FROM loom.namespace_grants FINAL
-                WHERE lower(subject) IN {subs:Array(String)} AND revoked_at IS NULL
+                WHERE (org, lower(subject)) IN {subs:Array(Tuple(String, String))}
+                  AND revoked_at IS NULL
                   AND (org, namespace) IN {keys:Array(Tuple(String, String))}
                 """,
                 params={"subs": subs, "keys": keys},
@@ -448,7 +465,7 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
             # One person may hold rows under several spellings. As the gate's own read
             # (`authz.grant_role_for`), the active row whose role ranks highest by its exact
             # name counts, read as `authz.grant_role` reads it; any grant outranks a request.
-            # Only `active` grants and `pending` requests count (`LIVE_GRANT`).
+            # Of the unrevoked rows, only `active` grants and `pending` requests count.
             ranks: dict[tuple[str, str], int] = {}
             for g in grants:
                 key = (str(g["org"]), str(g["namespace"]))
@@ -462,6 +479,10 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
                     standing.setdefault(key, "pending")
                 elif status == "active":
                     standing[key] = "member"
+            # A delegated token reads as its creator already, whose gate reads no further
+            # inheritance (`authz._check_delegated`).
+            if org and not str(getattr(auth, "creator", "") or ""):
+                roles.update(await _inherited_roles(org, subject, keys, roles, restricted_rows))
         # Set only once the grants are read: a non-None `maintained` tells the
         # gate the listing read them, so a failed read must leave it None and
         # the gate reads each grant for itself.
@@ -469,6 +490,60 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     except Exception as err:  # noqa: BLE001 — the listing must not fail on the directory read
         degradations.partial("identity", "directory_state_unread", err)
     return _DirectoryState(policies, kinds, standing, roles, maintained, frozenset(restricted_rows))
+
+
+async def _inherited_roles(
+    org: str,
+    subject: str,
+    keys: list[tuple[str, str]],
+    own: Collection[tuple[str, str]],
+    restricted_rows: _KeySet,
+) -> _Keyed:
+    """The role a service account that inherits its creator's grants
+    (`service_accounts.inheriting_creator`) holds through its creator's live grant on each
+    entry the token's `org` reaches (every configured org for an org-wide `*` token) and
+    not in `own`, the entries where it holds an active grant of its own. As the gate
+    (`authz._lookup_grant`), it reads the account row in the entry's org; as the other
+    listings' gate (`CachedGate`), it reads the creator's cached grant map, where the
+    gate's own read (`grant_role_for`) reads the creator's grant row fresh. Not on a
+    restricted entry (`_is_restricted`), whose check reads no inheritance
+    (`authz._check_restricted`). The caller's standing is left to its own rows: the
+    dashboard reads a `member` or `pending` status as a row of the subject's, which caps
+    a token naming the namespace, as `authz.claim_cap` does."""
+    from server.auth.service_accounts import inheriting_creator
+    from server.core import grant_cache
+
+    # For an org-wide token every org but the account's is an uncached miss, so the
+    # account rows are read side by side, a few at a time.
+    orgs = sorted({k[0] for k in keys if org in ("*", k[0])})
+    creators = await _a_few_at_a_time(lambda o: inheriting_creator(o, subject), orgs)
+    found = [(o, c) for o, c in zip(orgs, creators, strict=True) if c is not None]
+    creator_maps = await _a_few_at_a_time(lambda oc: grant_cache.grant_map(*oc), found)
+    maps = {o: m for (o, _), m in zip(found, creator_maps, strict=True)}
+    inherited: _Keyed = {}
+    for key in keys:
+        creator_grants = maps.get(key[0])
+        if creator_grants is None or key in own or _is_restricted(restricted_rows, *key):
+            continue
+        role = rank_role(creator_grants.rank(key[1]) or 0)
+        if role is not None:
+            inherited[key] = role.name.lower()
+    return inherited
+
+
+# Per-org reads one listing runs side by side, beside its policies and maintainers
+# statements: each holds a ClickHouse connection, and a `*` token or a platform admin
+# reads once per org.
+# not a setting: one request's fan-out; the ClickHouse pool bounds the total
+_READS_AT_ONCE = 8
+
+
+async def _a_few_at_a_time[A, T](read: Callable[[A], Awaitable[T]], args: list[A]) -> list[T]:
+    """`read` over `args` in order, `_READS_AT_ONCE` side by side."""
+    out: list[T] = []
+    for i in range(0, len(args), _READS_AT_ONCE):
+        out.extend(await asyncio.gather(*(read(a) for a in args[i : i + _READS_AT_ONCE])))
+    return out
 
 
 async def _maintained_entries(ch: Any, keys: list[tuple[str, str]]) -> _KeySet:

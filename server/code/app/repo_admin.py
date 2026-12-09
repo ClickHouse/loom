@@ -83,9 +83,7 @@ def _require_platform_admin() -> None:
             "only platform admins add repositories or branches on this deployment "
             "(LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY); ask the operator"
         )
-        raise AuthInsufficientError(
-            message if auth is None else authz.with_unwielded_note(message, auth)
-        )
+        raise AuthInsufficientError(authz.unwielded_note(message, authz.wielding_admits(auth)))
 
 
 async def _require_sandbox() -> None:
@@ -94,7 +92,7 @@ async def _require_sandbox() -> None:
     repository-job sandbox (code/app/index/sandbox.py), so without it the add
     is refused. LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED admits it instead: the
     entry's git jobs then run as plain processes and it gets no compiler tier
-    (`compiler_tier.unsandboxed_skip`). The first call probes (runs bwrap), so
+    (`compiler_tier.unsandboxed_skip`). The first call probes (runs a job), so
     off the event loop, with the setting on too: the remote job that follows
     asks the same probe on the loop."""
     from server.code.app.index.sandbox import sandbox_available
@@ -113,6 +111,16 @@ async def _require_sandbox() -> None:
         raise ValidationError(message, code="SANDBOX_UNAVAILABLE")
 
 
+def _require_reachable(git_remote: str) -> None:
+    """Before any remote job: a remote this host's repository jobs cannot reach (an ssh
+    remote under the macOS sandbox) is refused with the reason, not with git's words
+    after ssh failed."""
+    from server.code.app.index.sandbox import remote_refusal
+
+    if refusal := remote_refusal(git_remote):
+        raise ValidationError(refusal, code="REMOTE_REFUSED")
+
+
 def _require_same_org(org: str) -> None:
     from server.auth.authz import may_act_in_org
 
@@ -126,8 +134,9 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
     repository with, so only a platform admin (`_is_platform_admin`) attaches one to an
     index or reads a remote under one, whatever LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY
     says. Anyone else is refused with `refusal`, before any remote job."""
-    if identity and not _is_platform_admin(current_auth()):
-        raise AuthInsufficientError(refusal)
+    auth = current_auth()
+    if identity and not _is_platform_admin(auth):
+        raise AuthInsufficientError(authz.unwielded_note(refusal, authz.wielding_admits(auth)))
 
 
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"
@@ -267,6 +276,7 @@ async def handle_code_repo_remote_branches(input: Any) -> Any:
         repo, git_remote, provider = reg.normalize_remote(input.repo)
     except ValueError as e:
         raise ValidationError(str(e), code="BAD_REPO") from None
+    _require_reachable(git_remote)
     token = input.access_token
     try:
         remote = await reg.remote_branches(
@@ -425,6 +435,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         repo, git_remote, provider = reg.normalize_remote(input.repo)
     except ValueError as e:
         raise ValidationError(str(e), code="BAD_REPO") from None
+    _require_reachable(git_remote)
     # Before any remote job: a full org spends none.
     if await reg.active_count(input.org) >= settings.code_self_service_max_repos:
         raise ValidationError(
@@ -607,6 +618,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         src.git_proxy_identity,
         f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
     )
+    _require_reachable(src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")

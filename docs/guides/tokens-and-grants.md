@@ -115,7 +115,11 @@ loom mint-token --service-account --subject sa:ci --org acme \
 | `iss`, `aud`, `iat`                                    | `LOOM_JWT_ISSUER` (`loom`), `LOOM_JWT_AUDIENCE` (`loom-platform`), issued-at.                                                                                                                                                                 |
 
 The JWT header's `kid` names the signing key. `GET /v1/whoami` shows what the server
-verified for a token: the first thing to check when a call is refused.
+verified for a token: the first thing to check when a call is refused. Its `roles` are
+the claim as minted, and its `wielded_roles` the flat roles the checks count: a
+`platform_admin` the token does not
+[wield](../architecture/security.md#who-wields-platform_admin) counts as `writer` there,
+and a token with `ns_roles` acts by those.
 
 > **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
 > it. Mint them only for operator tooling. They never count for a
@@ -294,7 +298,9 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   uses its creator's grant there, so a token minted from the dashboard follows the person
   who made it, including into namespaces they join later. Restricted namespaces are the
   exception. Tokens minted since delegation landed do this through their `creator` claim
-  ([delegated tokens](#delegated-tokens)).
+  ([delegated tokens](#delegated-tokens)). Such an account's `namespace.join` for its
+  creator's role or less, off a restricted namespace, changes nothing: a grant of its own
+  would replace the creator's.
 - **Pending grants do nothing** until approved.
 
 ### List every grant
@@ -544,9 +550,12 @@ subject to deployment tenancy, token validity, classification availability and
 `LOOM_RESTRICTED_SERVE`. It does not extend to writes or restricted namespaces that are
 not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)).
-No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A refusal is
-the generic "cannot access" message, so it does not reveal whether the namespace exists.
-If the classification cannot be read, access is denied.
+No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A token
+whose claim does not cover the namespace is refused in the words a name that does not
+exist gets, so the refusal does not reveal whether the namespace exists; one whose claim
+covers it gets the generic "cannot access" message
+([restricted namespaces](../architecture/security.md#restricted-namespaces)). If the
+classification cannot be read, access is denied.
 
 - Search fan-out, context packs and org-wide rollups skip the restricted namespaces the
   caller cannot read. `code.repos` returns readable metadata only when its authorization

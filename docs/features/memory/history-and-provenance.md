@@ -55,7 +55,7 @@ carries `use_guidance.definition_dispute`:
 
 | Field        | Holds                                                                                                                                                                                                                                                                                      |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `state`      | `suspected`, `alternatives` or `allowed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                                            |
+| `state`      | `suspected`, `alternatives`, `allowed` or `confirmed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                               |
 | `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                    |
 | `applies_to` | The team or product the served definition declares.                                                                                                                                                                                                                                        |
 | `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text. |
@@ -185,8 +185,8 @@ deletion is listed with `withheld: "refused"` and no text.
 
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
 `memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
-For search over another time, use `as_of` on `memory.search` and `memory.ask`
-([validity time](./writing.md#validity-time-valid_at-and-valid_to)).
+To search what was recorded at another time, send the same fields on `memory.search`,
+`search.query` or `memory.ask` ([search and ask](./past-time-reads.md#search-and-ask)).
 
 ### Bringing an earlier version back
 
@@ -413,7 +413,10 @@ with who verified each and when
 - `revoke=true` clears it. Re-verifying an unchanged row by the same actor is a no-op
   (`changed=false`).
 - The `human:` prefix comes from the token, so an agent cannot mark its own write human.
-  The body's `actor` is read only in dev mode without auth.
+  The body's `actor` is read only in dev mode without auth. On a single-user server only
+  this machine reaches, the one `human:` actor is `human:you`, named or by default, and
+  it is accepted only from the HTTP op transport on this machine, never over MCP
+  ([the one user](../../architecture/security.md#the-one-user)).
 - Snapshots and restores carry the attestation columns; a restore never strips
   `verified_by`.
 
@@ -509,13 +512,50 @@ versions, so it can be undone the same way.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.
-- An `as_of` older than the namespace's history, or in the future, is refused.
+- An `as_of` older than the namespace's retained history, or in the future, is refused.
+  So is one before the start of the
+  [retention window](./retention-and-erasure.md#configured-retention) in force: no
+  version from before it is retained, and the refusal names the earliest instant
+  accepted. Both answers are the same before and after a merge removes the versions
+  past the window.
+- A key older than the retention window in force has no retained version: the plan reads
+  none of its versions, whether or not a merge has removed them, and leaves the key as it
+  is. A window that was lengthened or cleared no longer covers the keys whose history it
+  removed: the plan lists such a key under `remove`, so read the dry run first.
+- The plan tests the window on the `created_at` a row carries, which is not always the
+  time the row reached the namespace. A row that `namespace.restore` or an import wrote
+  keeps the `created_at` of its source, and a head that a rollback reinstated from an
+  earlier life of its key keeps that life's. Once such a `created_at` is older than the
+  window, the plan leaves the key when the history retains no version of it at or before
+  `as_of`, even when it reached the namespace after `as_of`; with a retained version, the
+  plan reinstates that version over a head written after `as_of`, and leaves a head
+  written at or before it. The dry run shows what the plan holds.
+- Where a [regression suite is required](../regression-suites.md#require-passing-results),
+  the dry run lists in `held` the reinstated keys the suite holds, up to 50 in the plan's
+  order, each with its suite, revision, state and the `content_sha256` to record results
+  under, and counts them all in `held_total`. A key is held when the version it goes
+  back to would serve text the key does not serve now and the suite has no passing
+  results for that text at its current revision. A version that comes back as a
+  deletion, a redacted version, a version whose text the key already serves and every
+  removal are never held.
+- `dry_run=false` with any held key answers 409 `CHECKS_REQUIRED` with the same `held`
+  and `held_total`, and writes nothing: no memory, no audit row. Three ways on: record
+  passing results for each listed hash with `knowledge.suites.submit_results`, turn the
+  suite's requirement off, or roll back the keys that are not held by naming them in
+  `memory_keys`. The hash of a memory graded `high` is not listed (`""`): read it from
+  the key's newest version at or before the instant, with `memory.history` and its
+  `until`. The key's live row holds another text and another hash.
+- A requirement published while a rollback is being applied stops it at the batch of
+  500 keys that holds a covered key, with the same 409. The batches before it stay, the
+  audit row records what was written with `completed: false`, and the same rollback can
+  be sent again: its dry run lists the held key.
+- When the suites cannot be read, the dry run and the apply answer 503.
 
 ```bash
 curl -sX POST http://localhost:7777/v1/namespace.rollback \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org":"dev","namespace":"local","as_of":"<YYYY-MM-DD>T09:00:00Z"}' \
-  | jq '{reinstate, remove, truncated, sample}'
+  | jq '{reinstate, remove, truncated, sample, held, held_total}'
 ```
 
 ## Snapshots: `namespace.snapshot` and `namespace.restore`
@@ -531,6 +571,16 @@ It is idempotent on `snapshot_id` (a rerun answers `restored=false`). It restore
 fresh namespace (the caller becomes admin; refused for a name with no row that already
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
+
+A restore into a namespace with a
+[required regression suite](../regression-suites.md#require-passing-results) is refused
+whole, with 409 `CHECKS_REQUIRED`, while the suite has no passing results for a text the
+payload would newly serve under a covered key. The refusal lists up to 50 held keys in
+`held`, each with the hash to record results under, a memory graded `high` included,
+counts them all in `held_total`, and changes nothing: no memory is written, a
+soft-deleted target stays inactive, no grant is written and the `snapshot_id` is not
+recorded. Record the results and send the same payload again. Text a key already serves
+is not held, and a namespace the restore creates has no suite.
 
 A snapshot is not a deployment backup; see
 [backup and recovery](../../operations/backup-and-recovery.md).
@@ -730,9 +780,8 @@ checkpoints chain the log. See [audit](../observability/audit.md).
   scrubbed either way.
 - **History is only as complete as the mirror.** A column added to `loom.memory` must be
   added to `loom.memory_versions` and its view in the same migration.
-- **Validity is valid-time only.** `knowledge_time` replays `created_at` against the
-  retirement (`invalid_at`) and deletion (`tombstoned_at`) stamps; there is no separate
-  transaction-time table.
+- **The record clock is the version history.** A read or a search at a record time
+  reads `loom.memory_versions`; there is no separate transaction-time table.
 - **`thread_exists=false` is not an error.**
 - **A rollback does not restore hard-deleted keys** (`skipped_no_head`).
 

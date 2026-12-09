@@ -1,5 +1,6 @@
 """`memory.copy_rule.set`, `list` and `delete`: who may store, replace and delete a
-copy rule, what a rule may select, and what a refusal leaves stored.
+copy rule, what a rule may select, what a refusal leaves stored, and what the list
+answers of a rule's last unattended run.
 
 The store is an in-memory table that serves the newest version of a rule id, as a
 `FINAL` read does. Every "nothing is stored" assertion follows a save that landed, so
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import re
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,6 +22,7 @@ import pytest
 from server.core import instances, leases
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     LoomServerError,
     NotFoundError,
     OverloadedError,
@@ -33,8 +36,11 @@ from server.memory.api.models_copy_rules import (
 )
 from server.memory.app import copy_rules
 from server.memory.domain.copy_rules import MAX_RULES
+from server.memory.store.copy_rule_runs import run_row
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit.principals import ORG, acting_as, principal
+from tests.unit.single_user import NOT_LOCAL, serve
 
 TEAM, SOURCE = "team", "alice-notes"
 # The names of an index's own namespaces: a document mirror and a code store.
@@ -49,9 +55,25 @@ ROBOT_ADMIN = principal("admin", subject="sa:janitor", namespaces=(TEAM,))
 @pytest.fixture
 def rules(monkeypatch: pytest.MonkeyPatch) -> Any:
     """The handlers over an in-memory store, with the lease held, the fleet at the
-    migration and a gate that answers from the principal's own namespaces and roles."""
+    migration and a gate that answers from the principal's own namespaces and roles.
+    `runs` holds each rule id's run row, `run_reads` the ids of each read of them,
+    `checks` every scope check made, `unverifiable` the namespaces whose check raises
+    and `unread` those whose grant could not be read. `standing` is what the check
+    of an owner's standing answers and `standing_asked` the arguments of each one
+    made."""
     state = SimpleNamespace(
-        rows={}, writes=[], held=True, schema=copy_rules.COPY_RULES_MIGRATION, clock=0
+        rows={},
+        writes=[],
+        held=True,
+        schema=copy_rules.COPY_RULES_MIGRATION,
+        clock=0,
+        runs={},
+        run_reads=[],
+        checks=[],
+        unverifiable=set(),
+        unread=set(),
+        standing="ok",
+        standing_asked=[],
     )
 
     def at(org: str, namespace: str) -> list[dict[str, Any]]:
@@ -92,9 +114,35 @@ def rules(monkeypatch: pytest.MonkeyPatch) -> Any:
             {"schema_version": state.schema},
         ]
 
-    async def row_in_scope(org: str, namespace: str, role: Role) -> bool:
+    async def for_namespace(org: str, namespace: str, rule_ids: list[str]) -> list[dict[str, Any]]:
+        state.run_reads.append(list(rule_ids))
+        return [
+            dict(run)
+            for (o, n, rule_id), run in state.runs.items()
+            if (o, n) == (org, namespace) and rule_id in rule_ids
+        ]
+
+    async def row_in_scope(
+        org: str, namespace: str, role: Role, *, hides_answer: bool = True
+    ) -> bool:
+        state.checks.append((namespace, role, hides_answer))
+        if namespace in state.unverifiable:
+            raise OverloadedError("the grants could not be read")
         caller = copy_rules.current_auth()
         return caller is None or (namespace in caller.namespaces and max(caller.roles) >= role)
+
+    async def row_reach(org: str, namespace: str, role: Role) -> bool | None:
+        state.checks.append((namespace, role))
+        if namespace in state.unverifiable:
+            raise OverloadedError("the grants could not be read")
+        if namespace in state.unread:
+            return None
+        caller = copy_rules.current_auth()
+        return caller is None or (namespace in caller.namespaces and max(caller.roles) >= role)
+
+    async def standing(org: str, owner: str, source: str, destination: str, at: Any) -> str:
+        state.standing_asked.append((org, owner, source, destination, at))
+        return str(state.standing)
 
     for name, fake in (
         ("find", find),
@@ -104,10 +152,13 @@ def rules(monkeypatch: pytest.MonkeyPatch) -> Any:
         ("next_rule_version", next_rule_version),
     ):
         monkeypatch.setattr(copy_rules.repo, name, fake)
+    monkeypatch.setattr(copy_rules.run_repo, "for_namespace", for_namespace)
     monkeypatch.setattr(leases, "holding", holding)
     monkeypatch.setattr(instances, "read_live", read_live)
     monkeypatch.setattr(copy_rules, "get_client", lambda: object())
     monkeypatch.setattr(copy_rules, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(copy_rules, "row_reach", row_reach)
+    monkeypatch.setattr(copy_rules, "standing", standing)
     return state
 
 
@@ -134,11 +185,37 @@ async def delete(auth: Any, rule_id: str = "runbooks") -> Any:
         )
 
 
-async def listed(rule_id: str | None = None) -> list[Any]:
-    out = await copy_rules.handle_copy_rule_list(
-        MemoryCopyRuleListInput(org=ORG, namespace=TEAM, rule_id=rule_id)
-    )
+async def listed(rule_id: str | None = None, auth: Any = None) -> list[Any]:
+    with acting_as(auth):
+        out = await copy_rules.handle_copy_rule_list(
+            MemoryCopyRuleListInput(org=ORG, namespace=TEAM, rule_id=rule_id)
+        )
     return out.rules
+
+
+def ran(rules: Any, rule_id: str = "runbooks", **over: Any) -> dict[str, Any]:
+    """A run row stored for `rule_id`, started a minute after the rule was saved."""
+    rule = rules.rows[(ORG, TEAM, rule_id)]
+    started = rule["created_at"] + timedelta(minutes=1)
+    columns: dict[str, Any] = {
+        "org": ORG,
+        "namespace": TEAM,
+        "rule_id": rule_id,
+        "from_namespace": rule["from_namespace"],
+        "revision": rule["revision"],
+        "trigger": "schedule",
+        "started_at": started,
+        "finished_at": started + timedelta(seconds=2),
+        "outcome": "refused",
+        "reason": "restricted",
+        "applied": 0,
+        "failed": 0,
+        "pending": 3,
+        "version": 1,
+    }
+    row = run_row(**{**columns, **over})
+    rules.runs[(ORG, TEAM, rule_id)] = row
+    return row
 
 
 async def refused(
@@ -164,7 +241,12 @@ async def test_a_person_saves_a_paused_rule_owned_by_the_token_subject(rules: An
         "revision": 1,
         "owner": "alice",
         "readable": True,
+        "schedule": None,
+        "executed_as": "copy_rule:runbooks@1",
+        "last_run": None,
+        "next_due": None,
     }
+    assert rules.rows[(ORG, TEAM, "runbooks")]["schedule_hours"] == 0
     assert [r.rule_id for r in await listed()] == ["runbooks"]
     assert await listed("absent") == []
 
@@ -368,3 +450,301 @@ def test_the_copy_rules_gate_names_its_migration_file() -> None:
     creates = re.compile(r"CREATE TABLE IF NOT EXISTS loom\.memory_copy_rules\b")
     files = [f.name for f in sorted(migrations.glob("*.sql")) if creates.search(f.read_text())]
     assert files == [f"{copy_rules.COPY_RULES_MIGRATION:03d}_memory_copy_rules.sql"]
+
+
+async def test_the_local_single_user_owns_its_rules(
+    rules: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a call without a token on a single-user server only this machine
+    reaches cannot save a rule, or the rule is owned by someone else than `you`; or
+    when any other server stores one for a call without a token."""
+    serve(monkeypatch)
+    out = await save(None)
+    assert out.revised and out.rule.owner == "you"
+    for posture in NOT_LOCAL.values():
+        serve(monkeypatch, **posture)
+        error = await refused(rules, AuthInsufficientError, None)
+        assert str(error) == "a person saves a copy rule"
+
+
+def test_the_copy_rule_runs_gate_names_its_migration_file() -> None:
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    creates = re.compile(r"CREATE TABLE IF NOT EXISTS loom\.memory_copy_rule_runs\b")
+    files = [f.name for f in sorted(migrations.glob("*.sql")) if creates.search(f.read_text())]
+    assert files == [f"{copy_rules.COPY_RULE_RUNS_MIGRATION:03d}_memory_copy_rule_runs.sql"]
+
+
+async def test_set_answers_no_last_run_and_no_next_due(rules: Any) -> None:
+    await save(ALICE, enabled=True)
+    ran(rules)
+    consented = await save(ALICE, enabled=True, schedule_hours=24, schedule_revision=1)
+    assert consented.rule.schedule.live
+    # The rule ran and is scheduled: the list answers both, the save neither.
+    assert (consented.rule.last_run, consented.rule.next_due) == (None, None)
+    [rule] = await listed(auth=ALICE)
+    assert rule.last_run is not None and rule.next_due is not None
+    assert rule.model_dump(exclude={"last_run", "next_due"}) == consented.rule.model_dump(
+        exclude={"last_run", "next_due"}
+    )
+
+
+async def test_the_list_answers_the_last_run_and_when_the_rule_is_due(rules: Any) -> None:
+    await save(ALICE, enabled=True)
+    await save(ALICE, "idle", enabled=True)
+    schedule = (await save(ALICE, enabled=True, schedule_hours=6, schedule_revision=1)).rule
+    never = (await save(ALICE, "idle", enabled=True, schedule_hours=6, schedule_revision=1)).rule
+    row = ran(rules, outcome="ran", reason="", applied=4, failed=1)
+    by_id = {r.rule_id: r for r in await listed(auth=ALICE)}
+    assert by_id["runbooks"].last_run.model_dump() == {
+        "revision": 1,
+        "trigger": "schedule",
+        "started_at": row["started_at"],
+        "finished_at": row["finished_at"],
+        "outcome": "ran",
+        "reason": "",
+        "applied": 4,
+        "failed": 1,
+        "pending": 3,
+    }
+    assert by_id["runbooks"].next_due == row["started_at"] + timedelta(hours=6)
+    assert by_id["runbooks"].schedule == schedule.schedule
+    # A scheduled rule that never ran is due at its consent.
+    assert (by_id["idle"].last_run, by_id["idle"].next_due) == (
+        None,
+        never.schedule.consented_at,
+    )
+    # A failed run is due an hour after its start, and a pause leaves no due time.
+    failed = ran(rules, outcome="failed", reason="error")
+    [retried] = await listed("runbooks", ALICE)
+    assert retried.next_due == failed["started_at"] + timedelta(hours=1)
+    await save(ALICE)
+    [paused] = await listed("runbooks", ALICE)
+    assert (paused.next_due, paused.last_run.outcome) == (None, "failed")
+    assert not paused.schedule.live
+
+
+async def test_a_run_of_a_deleted_rule_is_not_the_last_run_of_the_rule_saved_again(
+    rules: Any,
+) -> None:
+    await save(ALICE)
+    ran(rules)
+    assert (await listed(auth=ALICE))[0].last_run is not None
+    written = len(rules.writes)
+    assert (await delete(ALICE)).deleted
+    # The delete wrote the rule's tombstone and left the run row as it was.
+    assert len(rules.writes) == written + 1 and list(rules.runs) == [(ORG, TEAM, "runbooks")]
+    # The run started before the id was saved again.
+    rules.runs[(ORG, TEAM, "runbooks")]["started_at"] -= timedelta(hours=1)
+    await save(ALICE)
+    created = rules.rows[(ORG, TEAM, "runbooks")]["created_at"]
+    assert rules.runs[(ORG, TEAM, "runbooks")]["started_at"] < created
+    [rule] = await listed(auth=ALICE)
+    assert rule.last_run is None
+    assert rules.run_reads[-1] == ["runbooks"]
+
+
+async def test_the_reason_is_read_by_the_owner_and_by_a_reader_of_the_source(rules: Any) -> None:
+    await save(ALICE)
+    ran(rules)
+    viewer = principal("viewer", subject="dan", service_account=False, namespaces=(TEAM,))
+
+    async def reason(auth: Any) -> tuple[str | None, str, int]:
+        [rule] = await listed(auth=auth)
+        return rule.last_run.reason, rule.last_run.outcome, rule.last_run.pending
+
+    rules.checks.clear()
+    assert await reason(ALICE) == ("restricted", "refused", 3)
+    # The owner's own rule takes no check.
+    assert rules.checks == []
+    assert await reason(BOB) == ("restricted", "refused", 3)
+    # A viewer of the destination alone reads the outcome and the counts.
+    assert await reason(viewer) == (None, "refused", 3)
+    assert rules.checks == [(SOURCE, Role.VIEWER)] * 2
+    # With sign-in off there is no caller to withhold from.
+    assert await reason(None) == ("restricted", "refused", 3)
+    # A check that cannot be made withholds, and the list still answers.
+    rules.unverifiable.add(SOURCE)
+    assert await reason(BOB) == (None, "refused", 3)
+    assert await reason(ALICE) == ("restricted", "refused", 3)
+
+
+@pytest.mark.parametrize(
+    ("failed", "named"),
+    [("unverifiable", "OverloadedError"), ("unread", "its grant was not read")],
+)
+async def test_a_source_whose_reach_could_not_be_checked_is_withheld_and_logged(
+    rules: Any, caplog: pytest.LogCaptureFixture, failed: str, named: str
+) -> None:
+    await save(ALICE)
+    ran(rules)
+    with caplog.at_level("WARNING", logger=copy_rules.__name__):
+        [readable] = await listed(auth=BOB)
+        assert readable.last_run.reason == "restricted" and caplog.records == []
+        getattr(rules, failed).add(SOURCE)
+        [withheld] = await listed(auth=BOB)
+    assert (withheld.last_run.reason, withheld.last_run.outcome) == (None, "refused")
+    assert [record.getMessage() for record in caplog.records] == [
+        "memory.copy_rule.list: the caller's reach of a copy rule's source could not be "
+        f"checked ({named}); the reason of its last run is withheld"
+    ]
+
+
+async def test_a_namespace_with_no_rule_reads_no_run_and_a_failed_read_fails_the_list(
+    rules: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert await listed(auth=ALICE) == [] and await listed("absent", ALICE) == []
+    assert rules.run_reads == [] and rules.checks == []
+    await save(ALICE)
+
+    async def unreadable(*args: Any) -> list[dict[str, Any]]:
+        raise OverloadedError("the run rows could not be read")
+
+    monkeypatch.setattr(copy_rules.run_repo, "for_namespace", unreadable)
+    with pytest.raises(OverloadedError, match="could not be read"):
+        await listed(auth=ALICE)
+
+
+async def test_a_list_of_100_rules_from_20_sources_makes_20_scope_checks_and_one_run_read(
+    rules: Any,
+) -> None:
+    sources = [f"notes-{n:02d}" for n in range(20)]
+    owner = principal("writer", subject="alice", service_account=False, namespaces=(TEAM, *sources))
+    # A reader of the destination and of every second source.
+    reader = principal(
+        "viewer", subject="dan", service_account=False, namespaces=(TEAM, *sources[::2])
+    )
+    for n in range(MAX_RULES):
+        rule_id = f"rule-{n:03d}"
+        await save(owner, rule_id, from_namespace=sources[n % 20])
+        ran(rules, rule_id)
+    # A deleted rule's run row is stored beside them and is never asked for.
+    rules.runs[(ORG, TEAM, "deleted")] = {**rules.runs[(ORG, TEAM, "rule-000")]}
+    rules.checks.clear()
+    answered = await listed(auth=reader)
+    assert [r.rule_id for r in answered] == [f"rule-{n:03d}" for n in range(MAX_RULES)]
+    assert rules.run_reads == [[r.rule_id for r in answered]]
+    assert rules.checks == [(source, Role.VIEWER) for source in sources]
+    for rule in answered:
+        readable = rule.from_namespace in reader.namespaces
+        assert rule.last_run.reason == ("restricted" if readable else None), rule.rule_id
+        assert rule.last_run.outcome == "refused"
+    # The owner's own rules take no check, and one named rule one read of one id.
+    rules.checks.clear()
+    assert all(r.last_run.reason == "restricted" for r in await listed(auth=owner))
+    assert rules.checks == [] and len(rules.run_reads) == 2
+    [one] = await listed("rule-007", reader)
+    assert rules.run_reads[2] == ["rule-007"]
+    assert rules.checks == [("notes-07", Role.VIEWER)]
+    assert one.last_run.reason is None
+
+
+# The owner's standing: a consent is stored only while its owner reaches both namespaces
+# with no token.
+
+CONSENT = {"enabled": True, "schedule_hours": 24, "schedule_revision": 1}
+
+
+@pytest.mark.parametrize(
+    ("answer", "sign_in", "error", "status", "message"),
+    [
+        (
+            "restricted",
+            True,
+            ValidationError,
+            422,
+            "a scheduled run never reads a restricted namespace",
+        ),
+        (
+            "owner_lost_access",
+            True,
+            AuthInsufficientError,
+            403,
+            "a scheduled run reads with its owner's grants: alice needs a viewer grant on "
+            "acme/alice-notes and a writer grant on acme/team; access from a token's claims "
+            "or a role is not enough",
+        ),
+        (
+            "owner_revoked",
+            True,
+            AuthInsufficientError,
+            403,
+            "the owner's sign-in is revoked or deactivated: a schedule cannot be consented to",
+        ),
+        (
+            "unverified",
+            True,
+            BackendUnavailableError,
+            503,
+            "the owner's access could not be checked: nothing was stored",
+        ),
+        (
+            "unverified",
+            False,
+            PreconditionFailedError,
+            409,
+            "a schedule needs a deployment that requires sign-in: nothing vouches for its "
+            "owner here",
+        ),
+    ],
+)
+async def test_each_standing_refusal_stores_nothing_and_names_its_reason(
+    rules: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+    sign_in: bool,
+    error: type[LoomServerError],
+    status: int,
+    message: str,
+) -> None:
+    await save(ALICE, enabled=True)
+    stored = dict(rules.rows[(ORG, TEAM, "runbooks")])
+    rules.standing = answer
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: sign_in)
+    # The refused body also pauses the rule: nothing of it is stored.
+    refusal = await refused(rules, error, ALICE, "runbooks", **{**CONSENT, "enabled": False})
+    assert (refusal.status_code, str(refusal)) == (status, message)
+    detail = refusal.to_detail()
+    assert detail["reason"] == answer and detail["code"] == error.code
+    # Only a check that could not be made is worth a retry.
+    assert (detail.get("retry_after_s") == 1) == (status == 503)
+    assert (refusal.headers() is None) == (status != 503)
+    assert rules.rows[(ORG, TEAM, "runbooks")] == stored
+    if not sign_in:
+        # No retry changes it, so it is refused before the owner's standing is asked,
+        # and a save that stores no consent still lands.
+        assert rules.standing_asked == []
+        assert not (await save(ALICE, enabled=False)).rule.enabled
+        return
+    [(org, owner, source, destination, at)] = rules.standing_asked
+    assert (org, owner, source, destination) == (ORG, "alice", SOURCE, TEAM)
+    # The consent the same save stores once the owner has standing carries its own time.
+    rules.standing = "ok"
+    consented = await save(ALICE, **CONSENT)
+    assert consented.rule.schedule.live
+    assert rules.standing_asked[1][4] == consented.rule.schedule.consented_at >= at
+
+
+async def test_a_save_that_stores_no_new_consent_makes_no_check(rules: Any) -> None:
+    await save(ALICE, enabled=True)
+    assert rules.standing_asked == []
+    await save(ALICE, **CONSENT)
+    assert len(rules.standing_asked) == 1
+    rules.standing = "owner_lost_access"
+    writes = len(rules.writes)
+    # The same consent again, a pause, a resume, and the schedule turned off.
+    again = await save(ALICE, **CONSENT)
+    paused = await save(ALICE, enabled=False)
+    resumed = await save(ALICE, enabled=True)
+    assert again.rule.schedule == paused.rule.schedule.model_copy(update={"live": True})
+    assert resumed.rule.schedule == again.rule.schedule
+    off = await save(ALICE, enabled=True, schedule_hours=0)
+    assert off.rule.schedule is None and len(rules.writes) == writes + 3
+    # A revision the save itself stores carries no consent, so none is checked either.
+    await refused(
+        rules, PreconditionFailedError, ALICE, "runbooks", conditions={"pinned": True}, **CONSENT
+    )
+    assert len(rules.standing_asked) == 1
+    # A consent after the schedule was turned off is a new one, whatever `enabled` says.
+    await refused(rules, AuthInsufficientError, ALICE, "runbooks", **CONSENT)
+    await refused(rules, AuthInsufficientError, ALICE, "runbooks", **{**CONSENT, "enabled": False})
+    assert len(rules.standing_asked) == 3

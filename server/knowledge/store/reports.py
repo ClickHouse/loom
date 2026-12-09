@@ -94,6 +94,23 @@ async def latest_many(
     return [dict(r) for r in rows]
 
 
+async def reporters(
+    org: str, pairs: list[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], str]:
+    """The reporter of each `(namespace, report_id)` pair that exists, read with
+    sequential consistency: one statement for a record that names reports of several
+    namespaces."""
+    if not pairs:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, report_id, reporter FROM {TABLE} FINAL"
+        " WHERE org = {org:String}"
+        " AND (namespace, report_id) IN {pairs:Array(Tuple(String, String))}" + _SEQUENTIAL,
+        params={"org": org, "pairs": pairs},
+    )
+    return {(str(r["namespace"]), str(r["report_id"])): str(r["reporter"]) for r in rows}
+
+
 async def list_reports(
     org: str,
     namespace: str,
@@ -106,12 +123,14 @@ async def list_reports(
     reporter: str,
     limit: int,
     copies: list[str] | None = None,
+    oldest_first: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The namespace's reports, newest change first, read with sequential consistency so
-    a page shows every acknowledged change. An empty filter matches every report;
-    `reporter` and `assignee` compare exactly. With `copies`, a document report is listed
-    only when its copy is one of them, before the limit."""
+    """The namespace's reports, newest change first, or with `oldest_first` the oldest
+    filed first, read with sequential consistency so a page shows every acknowledged
+    change. An empty filter matches every report; `reporter` and `assignee` compare
+    exactly. With `copies`, a document report is listed only when its copy is one of
+    them, before the limit."""
     where = ["org = {org:String}", "namespace = {ns:String}"]
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     if states:
@@ -135,9 +154,10 @@ async def list_reports(
     if copies is not None:
         where.append("(target_kind != 'document' OR has({copies:Array(String)}, target_copy))")
         params["copies"] = copies
+    order = "created_at ASC, report_id" if oldest_first else "updated_at DESC, report_id"
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_SELECT} FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
-        " ORDER BY updated_at DESC, report_id LIMIT {limit:UInt32}" + _SEQUENTIAL,
+        f" ORDER BY {order} LIMIT {{limit:UInt32}}" + _SEQUENTIAL,
         params=params,
     )
     return [dict(r) for r in rows]

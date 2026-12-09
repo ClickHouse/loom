@@ -306,8 +306,6 @@ docker compose exec -T loom sh -c 'test -r "$GOOGLE_APPLICATION_CREDENTIALS"'
 
 #### Use Vertex AI for Ask AI
 
-Ask AI requires an authenticated deployment. For a local Compose stack, follow the
-[dashboard sign-in setup](quickstart.md#2-open-the-dashboard) to enable authentication.
 After all server replicas support Vertex AI for the assistant, add these settings
 alongside `LOOM_VERTEX_PROJECT` and `LOOM_VERTEX_LOCATION`. The assistant uses the
 deployment's Application Default Credentials. Restore the previous assistant settings
@@ -435,9 +433,13 @@ setting names the same model.
   listen beyond loopback (`OLLAMA_HOST=0.0.0.0`, with port 11434 closed to the network).
   Under the Helm chart with `networkPolicy.enabled`, add the server's port to
   `networkPolicy.extraEgress`.
-- **The assistant.** Configure its native provider and a verified price reference
-  separately; see [assistant setup](../operations/assistant.md). A missing price refuses
-  model calls rather than recording an unknown cost as zero.
+- **The assistant.** Configure its native provider separately; see [assistant
+  setup](../operations/assistant.md). With `LOOM_ASSISTANT_PROVIDER=local` on a server
+  you run, its answers cost nothing and need no price reference. Behind an inference
+  gateway (a workload token, userinfo in the base URL, a customer header, or a host
+  `LOOM_INFERENCE_GATEWAY_HOSTS` lists) the server may bill, so the assistant needs a
+  verified price reference in `LOOM_ASSISTANT_PRICE_MODEL`; a missing price refuses model
+  calls rather than recording an unknown cost as zero.
 - **Quality and speed.** Loom's prompts and thresholds are tuned on hosted models, and no
   published benchmark covers a local one, so treat a small model as a way to try Loom
   with no key or to keep everything on the machine, not as an equal: expect extraction,

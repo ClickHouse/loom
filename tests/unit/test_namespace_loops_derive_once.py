@@ -659,7 +659,7 @@ async def _rechecked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, st
 
 
 async def test_a_refresh_links_each_memory_to_the_definition_its_file_now_holds(
-    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+    derivations: list[int], mirror_here: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert await _rechecked(monkeypatch) == [
         ("src/io/reader.py", "src.io.reader::retry_limit", "h2"),
@@ -669,9 +669,9 @@ async def test_a_refresh_links_each_memory_to_the_definition_its_file_now_holds(
 
 
 async def test_a_refreshs_link_recheck_derives_the_configured_entries_once(
-    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+    derivations: list[int], mirror_here: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each git read and each file read asks for the repository's entry, and each
-    link it moves for the trunk its memory names."""
+    """The mirror check, each git read and each file read asks for the repository's
+    entry, and each link it moves for the trunk its memory names."""
     await _rechecked(monkeypatch)
     assert derivations == [1], f"one recheck derived the operator's entries {derivations[0]} times"

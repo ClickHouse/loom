@@ -4,8 +4,8 @@
 The rows record acts, never a state: `server.identity.domain.skill_state.fold` reads
 them. No statement here filters, counts or orders by a rule of the fold:
 `last_acts_but` takes from its caller the acts it answers every row of and the acts
-it leaves out, and answers the rest at each skill's highest `seq`. None but `body`
-selects `content` or `files`.
+it leaves out, and answers the rest at each skill's highest `seq`; `first_acts` takes
+the act it dates. None but `body` selects `content` or `files`.
 `remove_below` is the one statement that removes rows: its caller names them, and it
 is a mutation nobody waits for.
 """
@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from server.core.ch_names import split_table
@@ -110,6 +111,23 @@ async def last_acts_but(
         params={"org": org, "ns": namespaces, "skipped": list(skipped), "every": list(every)},
     )
     return rows
+
+
+async def first_acts(
+    org: str, namespace: str, act: str, *, ch: _CHClient | None = None
+) -> tuple[datetime | None, datetime | None]:
+    """When the oldest stored act on any skill of the namespace was recorded, and when
+    the oldest of the acts named `act` was; None where there is none. No text is
+    read."""
+    ch = ch or _default_client()
+    row: dict[str, Any] | None = await ch.query_one(
+        "SELECT minOrNull(at) AS first, minOrNullIf(at, act = {act:String}) AS first_of_act "
+        "FROM loom.skills WHERE org = {org:String} AND namespace = {ns:String}",
+        params={"org": org, "ns": namespace, "act": act},
+    )
+    if row is None:
+        return None, None
+    return row["first"], row["first_of_act"]
 
 
 async def skill_acts(

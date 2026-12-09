@@ -277,7 +277,9 @@ settings:
   # assistant_model: ""
 
   # Price-table model used for assistant route aliases (for example a Bedrock inference
-  # profile). Empty uses assistant_model. The operator verifies its rate. [restart]
+  # profile). Empty uses assistant_model, or for the `local` provider on a server off
+  # the inference gateway the $0 `local` price. The operator verifies its rate.
+  # [restart]
   # assistant_price_model: ""
 
   # Native streaming provider. Vertex uses Google Application Default Credentials. Empty
@@ -477,8 +479,9 @@ settings:
   # Seconds one token exchange with the inference gateway may take. [restart]
   # inference_token_exchange_timeout_s: 10.0
 
-  # Seconds a provider check (the dashboard's Models & keys validate and save) waits for
-  # its probe call before it reports `timeout`. [live]
+  # Seconds a hosted provider check (the dashboard's Models & keys validate and save)
+  # waits for its probe call before it reports `timeout`; a local embedding check has no
+  # deadline. [live]
   # provider_check_timeout_s: 30.0
 
   # True: model calls and memory content go only to inference_gateway_hosts; on whenever
@@ -691,14 +694,15 @@ settings:
   # platform_admins: ""
 
   # True: every operation requires a valid bearer JWT. False (laptop demos only):
-  # missing tokens are not rejected and the SPA synthesizes a local identity.
-  # identity_provider=single-user forces auth off regardless. [restart]
+  # missing tokens are not rejected, a call without one acts as the single user, and so
+  # does the dashboard. identity_provider=single-user forces auth off regardless.
+  # [restart]
   # auth_required: true
 
-  # The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK
-  # caller defaults). Ignored when auth is required; `personal-*` and a mirror's or code
-  # store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected.
-  # [restart]
+  # Where an auth-off call that names no namespace lands, and the namespace the
+  # dashboard opens by default (provisioned at boot). Ignored when auth is required;
+  # `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex
+  # digits) are reserved and rejected. [restart]
   # default_namespace: "local"
 
   # MCP one-click connect: dynamic client registration and /oauth/authorize on top of
@@ -737,9 +741,10 @@ settings:
   # [restart]
   # oidc_client_id: ""
 
-  # Origin used for server-side sign-in calls to the issuer, preserving its Host header.
-  # Empty uses the issuer directly; browser redirects and bot-trust key fetches are
-  # unchanged. [restart]
+  # Origin used for server-side sign-in calls to the issuer, sending the issuer's Host
+  # and its scheme and host (with its port, when the issuer URL has one) as
+  # X-Forwarded-Proto and X-Forwarded-Host. Empty uses the issuer directly; browser
+  # redirects and bot-trust key fetches are unchanged. [restart]
   # oidc_backchannel_base_url: ""
 
   # JIT provisioning: a first OIDC sign-in with no account creates a personal namespace
@@ -988,6 +993,11 @@ settings:
   # Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule change
   # within it. [restart]
   # policy_cache_ttl_seconds: 30
+
+  # Seconds before a process recounts a namespace's live rows (a breadth fraction's
+  # denominator); the old count is served up to twice this while the recount runs.
+  # [live]
+  # policy_namespace_rows_ttl_seconds: 300
 
   # --- timeouts, budgets and caches ---
 
@@ -1281,12 +1291,15 @@ settings:
 
   # Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed
   # repository job may use, in MiB. Not address space: node reserves far more of that
-  # than it uses. [restart]
+  # than it uses. Linux only: macOS refuses to lower the limit. [restart]
   # code_sandbox_memory_mb: 16384
 
   # Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's
   # user namespace, so other jobs and the server do not count; Linux 5.14+, older
-  # kernels count the uid's tasks host-wide). [restart]
+  # kernels count the uid's tasks host-wide). macOS: processes beyond those the uid runs
+  # when the job starts, at most half of what its limit (the server's soft RLIMIT_NPROC,
+  # no higher than kern.maxprocperuid) leaves; a job is refused when its share is under
+  # 64 (or under this value, when it is lower). [restart]
   # code_sandbox_max_pids: 2048
 
   # Set by deployments that ship the sandbox profiles: a repository job refuses to run
@@ -2823,6 +2836,12 @@ settings:
   # disables the character budget (turn budget only). [live]
   # memory_extract_size_segment_chars: 60000
 
+  # --- transcript export import ---
+
+  # Maximum characters kept per imported turn from a Claude or ChatGPT data export after
+  # client-side secret redaction. [restart]
+  # transcript_export_max_content_chars: 8000
+
   # --- observed events ---
 
   # Buffer threshold: a session whose un-distilled observations reach this many
@@ -2973,6 +2992,16 @@ settings:
   # Seconds a knowledge.search waits on its reranker before it keeps the fused order.
   # [live]
   # knowledge_search_rerank_timeout_s: 8.0
+
+  # Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the
+  # HNSW index off for the deployment: no search uses an index and the index worker
+  # drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a
+  # rollback to a build without the index. [live]
+  # knowledge_vector_index_max_namespaces_per_org: 4
+
+  # Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`:
+  # below it brute force is as fast. [live]
+  # knowledge_vector_index_min_chunks: 200000
 
   # --- knowledge gaps ---
 
@@ -3356,6 +3385,14 @@ settings:
   # `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep.
   # Lowering it retires the copies of sources not verified within it. [live]
   # knowledge_source_worker_copy_max_age_seconds: 604800
+
+  # Seconds after which the copies of a source assigned to a worker subject stop being
+  # served when its last turn with no error (`sync.verified_at`) is older. They are
+  # served again when a turn ends with no error, and nothing is deleted. The smaller of
+  # this and `knowledge_source_worker_copy_max_age_seconds` applies. Keep it above
+  # `knowledge_source_sync_full_interval_seconds` plus a turn: at 36 hours a source that
+  # lists everything once a day and misses one turn is still served. [live]
+  # knowledge_source_worker_copy_withhold_seconds: 129600
 
   # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
   # turn tries no new file, notes how many as `too_many_documents`, and still updates
@@ -4108,6 +4145,14 @@ settings:
   # at write time (gender, religion, health, age, family, income, ethnicity, sexuality,
   # politics). A label, never a gate; the profile fold leaves such rows out. [restart]
   # memory_attribute_tagging: true
+
+  # --- copy rules ---
+
+  # Scheduled and requested runs of copy rules: a run made with nobody signed in, on the
+  # authority of the rule's owner. Off refuses a service account's
+  # `memory.copy_rule.run`; an owner's consent to a schedule is still stored, and the
+  # owner still runs the rule by hand. [live]
+  # copy_rule_runs_enabled: true
 
   # --- code-linked memories ---
 
@@ -5176,7 +5221,7 @@ settings:
   # Hours without a write before a bench namespace is purged. [restart]
   # namespace_gc_idle_hours: 24
 
-  # Namespaces one erasure saga purges, oldest write first (at least 1). [restart]
+  # Namespaces one erasure saga purges (at least 1). [restart]
   # namespace_gc_batch: 200
 
   # Erasure sagas one GC pass submits (at least 1). [restart]
@@ -5769,8 +5814,8 @@ settings:
   # Days `loom.agent_events` rows are kept; 0 = forever. [restart]
   # retention_agent_events_days: 0
 
-  # Days `loom.memory` rows are kept; 0 = forever. The Postgres authority refuses it.
-  # [restart]
+  # Days a memory key and its version history are kept, from the key's first write; 0 =
+  # forever. The Postgres authority refuses it. [restart]
   # retention_memory_days: 0
 
   # Days `loom.memory_embeddings` rows are kept; 0 = forever. The Postgres authority
@@ -5857,12 +5902,11 @@ settings:
   # their next pass. [restart]
   # pg_admission_rounds: 3
 
-  # Milliseconds a memory commit or a `memory.redact` waits for a lock (its namespace's
-  # generation, which an erasure of the scope holds while it runs) before answering a
-  # retryable 503, so a long erasure does not hold every pooled connection it blocks;
-  # also how long a read that judges a head once it settles (a write whose commit answer
-  # was lost, a sensitivity relabel's close of its owed facts, by the sweep or the
-  # projection repair) waits on each head's lock. [restart]
+  # Milliseconds a Postgres commit or a `memory.redact` waits for any one lock before
+  # answering a retryable 503, so a long erasure or forget does not hold every pooled
+  # connection it blocks. It is also how long a read that judges a head once it settles
+  # (a write whose commit answer was lost, a sensitivity relabel's close of its owed
+  # facts, by the sweep or the projection repair) waits on each head's lock. [restart]
   # pg_commit_lock_timeout_ms: 2000
 
   # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while

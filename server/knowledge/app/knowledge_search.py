@@ -23,6 +23,7 @@ from server.identity.app import namespace_visibility
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
+    VectorIndexSkip,
     _SearchHit,
 )
 from server.knowledge.api.models_live_search import (
@@ -32,7 +33,12 @@ from server.knowledge.api.models_live_search import (
     LiveSourceRef,
 )
 from server.knowledge.app import gaps as gaps_app
-from server.knowledge.app import hit_documents, live_search, source_publication
+from server.knowledge.app import (
+    hit_documents,
+    live_search,
+    source_publication,
+    vector_index_read,
+)
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
@@ -88,6 +94,8 @@ class _SearchRenderer:
     # Where the ordinary pass of a search ordered by date stopped: the edge of a render
     # that is given none, as the fallback without the mirrored copies is.
     ordinary_edge: PageEdge = _READ_TO_THE_END
+    # What ranked the search's vector legs, as the passes behind every render recorded it.
+    vector: vector_index_read.Report = dataclasses.field(default_factory=vector_index_read.Report)
 
     async def render(
         self,
@@ -148,6 +156,11 @@ class _SearchRenderer:
             namespaces_skipped=self.skipped,
             reranked_by=reranked_by,
             stale_dropped=dropped,
+            vector_methods=self.vector.vector_methods(),
+            vector_index_skipped=[
+                VectorIndexSkip(namespace=namespace, reason=reason)
+                for namespace, reason in self.vector.vector_index_skipped()
+            ],
         )
         if self.input.order == "recent":
             # Set, null included, only by a search ordered by date: the answer of a
@@ -448,23 +461,25 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         with traced("embed.compute.query", model=embedder.model_name):
             query_vec = await embedder.embed(input.query)
     endpoint = "" if recent else _rerank_endpoint(input)
-    pool = settings.knowledge_search_rerank_top if endpoint else 0
+    pool = _rerank_pool(endpoint)
     dropped = _Dropped()
     search = _namespaces_search(
         input, embedder, query_vec, pool, dropped, checked=checked, after=request.after
     )
-    if checked is not None:
-        results_per_ns, ordinary, ordinary_dropped = await _search_marked(
-            input, namespaces, search, checked, dropped
-        )
-        proofs: SearchProofs | None = checked.proofs if checked.proofs.mirrored else None
-        if recent:
-            # The fused list is cut at the leg's width, like each pass behind it.
-            cut = sum(len(hits) for _, hits in results_per_ns) >= input.top_k * 3
-            dropped.served = dropped.ordinary.with_mirrored(checked.mirrored_through(), cut=cut)
-    else:
-        results_per_ns = await _search_private_first(input, namespaces, search)
-        ordinary, ordinary_dropped, proofs = results_per_ns, dropped.count, None
+    proofs: SearchProofs | None = None
+    with vector_index_read.reporting() as vector:
+        if checked is not None:
+            results_per_ns, ordinary, ordinary_dropped = await _search_marked(
+                input, namespaces, search, checked, dropped
+            )
+            proofs = checked.proofs if checked.proofs.mirrored else None
+        else:
+            results_per_ns = await _search_private_first(input, namespaces, search)
+            ordinary, ordinary_dropped = results_per_ns, dropped.count
+    if checked is not None and recent:
+        # The fused list is cut at the leg's width, like each pass behind it.
+        cut = sum(len(hits) for _, hits in results_per_ns) >= input.top_k * 3
+        dropped.served = dropped.ordinary.with_mirrored(checked.mirrored_through(), cut=cut)
     renderer = _SearchRenderer(
         input,
         embedder,
@@ -475,6 +490,7 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         plan.marked,
         request.document_fields,
         dropped.ordinary,
+        vector,
     )
     lost = False
     try:
@@ -594,6 +610,11 @@ def _rerank_endpoint(input: KnowledgeSearchInput) -> str:
     if endpoint == "none" or (endpoint.startswith(BUILTIN_OPENAI) and reads_llm_free()):
         return ""
     return endpoint
+
+
+def _rerank_pool(endpoint: str) -> int:
+    """The fused hits the reranker `endpoint` reorders; 0 with no reranker."""
+    return settings.knowledge_search_rerank_top if endpoint else 0
 
 
 async def _rerank(
@@ -720,6 +741,29 @@ async def _unanswered(org: str, legs: LegPools, hits: list[ChunkHit]) -> list[Ch
     return [h for h in hits if (h.namespace, h.source_uri) not in answered]
 
 
+def page_rows(input: KnowledgeSearchInput, pool: int) -> int:
+    """The rows a search asks its legs for. Collapsing sections folds sibling chunks
+    after the statement: ask for more, so the page still fills. `pool` is a reranker's
+    head when one applies (0 when none does): the legs fetch at least that many, not
+    that many times three."""
+    if input.order == "recent":
+        # One row per document version comes back and one hit per document is served:
+        # three times the page leaves room for the versions the head check drops and
+        # for a document's other live versions.
+        return input.top_k * 3
+    return max(input.top_k * 3 if input.collapse_sections else input.top_k, pool)
+
+
+def default_vector_leg_rows(org: str, namespace: str) -> int:
+    """The rows the vector leg of a search of the namespace is asked for when the
+    request sets no field but its query: the page of `page_rows`, with the reranker
+    this caller's search takes, as a hybrid search widens its fused legs."""
+    from server.knowledge.app.search_legs import fused_rows
+
+    asked = KnowledgeSearchInput(org=org, namespace=namespace, query="")
+    return fused_rows(page_rows(asked, _rerank_pool(_rerank_endpoint(asked))))
+
+
 def _namespaces_search(
     input: KnowledgeSearchInput,
     embedder: Embedder,
@@ -747,16 +791,8 @@ def _namespaces_search(
     # The exact-key leg runs in hybrid mode, fused with the other two.
     keys = query_keys(input.query) if input.search_mode == "hybrid" else []
 
-    # Collapsing sections folds sibling chunks after the statement: ask for more,
-    # so the page still fills. `pool` is a reranker's head when one applies (0 when
-    # none does): the legs fetch at least that many, not that many times three.
-    page_k = max(input.top_k * 3 if input.collapse_sections else input.top_k, pool)
+    page_k = page_rows(input, pool)
     recent = input.order == "recent"
-    if recent:
-        # One row per document version comes back and one hit per document is served:
-        # three times the page leaves room for the versions the head check drops and
-        # for a document's other live versions.
-        page_k = input.top_k * 3
     dated = date_range(input.since, input.until)
 
     async def _ranked(namespaces: list[str], top_k: int) -> LegPools:
@@ -779,6 +815,7 @@ def _namespaces_search(
             keys=keys,
             recent=recent,
             after=after if recent else None,
+            brute_force=input.brute_force,
         )
         return await collect(base, input.search_mode, lexical_weight=input.lexical_weight)
 

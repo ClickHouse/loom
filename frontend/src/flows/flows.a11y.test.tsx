@@ -1,10 +1,11 @@
-import { render, screen, waitFor } from "../test/rtl";
+import { fireEvent, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import { useStore } from "../lib/state";
 import { AddMemoryDialog } from "./AddMemoryDialog";
 import { AddDocumentDialog } from "./AddDocumentDialog";
+import { BulkExpireDialog } from "./BulkExpireDialog";
 import { CopyRuleDialog } from "./CopyRuleDialog";
 import { CopyRulePreviewDialog } from "./CopyRulePreviewDialog";
 import { CopyToNamespaceDialog } from "./CopyToNamespaceDialog";
@@ -26,6 +27,29 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     listMemories: vi.fn(async () => ({ entries: [], truncated: false, total: 0 })),
+    // A bulk expire's preview and its write: one row with every mark, one refused.
+    applyMemories: vi.fn(async (_id: unknown, body: { dry_run: boolean }) => ({
+      dry_run: body.dry_run,
+      matched: 2,
+      applied: body.dry_run ? 0 : 1,
+      would_apply: body.dry_run ? 1 : 0,
+      refused: 1,
+      noop: 0,
+      failed: 0,
+      truncated: false,
+      protected: { pinned: 1, verified: 1, has_files: 1 },
+      rows: [
+        {
+          memory_key: "notes/a",
+          status: body.dry_run ? "would_apply" : "applied",
+          detail: "",
+          pinned: true,
+          verified: true,
+          has_files: true,
+        },
+        { memory_key: "notes/b", status: "refused", detail: "locked read_only: audit hold" },
+      ],
+    })),
     listMine: vi.fn(async () => [
       {
         namespace: "team",
@@ -249,6 +273,25 @@ describe("dialogs: every control is labelled and axe is clean", () => {
   it("AddDocumentDialog", async () => {
     render(<AddDocumentDialog open onOpenChange={noop} identity={identity} onAdded={noop} />);
     await expectLabelledAndClean("AddDocumentDialog");
+  });
+
+  // Fails when the form, the preview's rows or the write's answer has an unnamed control or
+  // an axe violation, or when the totals land outside a status region that was there first.
+  it("BulkExpireDialog, its form, a preview's rows and the result of the write", async () => {
+    render(<BulkExpireDialog identity={identity} agents={["bot"]} agent="bot" onClose={noop} onExpired={noop} />);
+    await expectLabelledAndClean("BulkExpireDialog");
+    const status = screen.getByRole("status");
+    expect(status).toBeEmptyDOMElement();
+    fireEvent.change(screen.getByLabelText("Tag"), { target: { value: "old" } });
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "old notes" } });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    await screen.findByRole("table", { name: "Memories the filter selects" });
+    expect(status).toHaveTextContent("2 match: 1 pinned, 1 verified, 1 with file rules");
+    await expectLabelledAndClean("BulkExpireDialog, preview");
+    await user.click(screen.getByRole("button", { name: "Expire 1 memory" }));
+    await waitFor(() => expect(status).toHaveTextContent("1 set to expire, 1 refused, 0 unchanged, 0 failed"));
+    await expectLabelledAndClean("BulkExpireDialog, after the write");
   });
 
   it("CopyToNamespaceDialog", async () => {

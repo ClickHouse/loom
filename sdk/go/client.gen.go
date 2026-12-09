@@ -47,6 +47,9 @@ type ApplyLabel = wire.ApplyLabel
 // ApplyLock is a model used by Loom operations.
 type ApplyLock = wire.ApplyLock
 
+// ApplyProtected is a model used by Loom operations.
+type ApplyProtected = wire.ApplyProtected
+
 // ApplyRow is a model used by Loom operations.
 type ApplyRow = wire.ApplyRow
 
@@ -779,6 +782,12 @@ type ConversationGetOutput = wire.ConversationGetOutput
 // ConversationHit is a model used by Loom operations.
 type ConversationHit = wire.ConversationHit
 
+// ConversationImportInput is the request to conversation.import.
+type ConversationImportInput = wire.ConversationImportInput
+
+// ConversationImportOutput is the response from conversation.import.
+type ConversationImportOutput = wire.ConversationImportOutput
+
 // ConversationListInput is the request to conversation.list.
 type ConversationListInput = wire.ConversationListInput
 
@@ -848,8 +857,14 @@ type CopyRule = wire.CopyRule
 // CopyRuleConditions is a model used by Loom operations.
 type CopyRuleConditions = wire.CopyRuleConditions
 
+// CopyRuleLastRun is a model used by Loom operations.
+type CopyRuleLastRun = wire.CopyRuleLastRun
+
 // CopyRuleRow is a model used by Loom operations.
 type CopyRuleRow = wire.CopyRuleRow
+
+// CopyRuleSchedule is a model used by Loom operations.
+type CopyRuleSchedule = wire.CopyRuleSchedule
 
 // Correction is a model used by Loom operations.
 type Correction = wire.Correction
@@ -1054,6 +1069,9 @@ type DedupDuplicate = wire.DedupDuplicate
 
 // DefinitionClaim is a model used by Loom operations.
 type DefinitionClaim = wire.DefinitionClaim
+
+// DefinitionConfirmation is a model used by Loom operations.
+type DefinitionConfirmation = wire.DefinitionConfirmation
 
 // DefinitionDispute is a model used by Loom operations.
 type DefinitionDispute = wire.DefinitionDispute
@@ -1721,6 +1739,24 @@ type KnowledgeRestoreInput = wire.KnowledgeRestoreInput
 // KnowledgeRestoreOutput is the response from knowledge.restore.
 type KnowledgeRestoreOutput = wire.KnowledgeRestoreOutput
 
+// KnowledgeSchemaChecksGetInput is the request to knowledge.schema_checks.get.
+type KnowledgeSchemaChecksGetInput = wire.KnowledgeSchemaChecksGetInput
+
+// KnowledgeSchemaChecksGetOutput is the response from knowledge.schema_checks.get.
+type KnowledgeSchemaChecksGetOutput = wire.KnowledgeSchemaChecksGetOutput
+
+// KnowledgeSchemaChecksListInput is the request to knowledge.schema_checks.list.
+type KnowledgeSchemaChecksListInput = wire.KnowledgeSchemaChecksListInput
+
+// KnowledgeSchemaChecksListOutput is the response from knowledge.schema_checks.list.
+type KnowledgeSchemaChecksListOutput = wire.KnowledgeSchemaChecksListOutput
+
+// KnowledgeSchemaChecksRunInput is the request to knowledge.schema_checks.run.
+type KnowledgeSchemaChecksRunInput = wire.KnowledgeSchemaChecksRunInput
+
+// KnowledgeSchemaChecksRunOutput is the response from knowledge.schema_checks.run.
+type KnowledgeSchemaChecksRunOutput = wire.KnowledgeSchemaChecksRunOutput
+
 // KnowledgeSchemaChecksSetInput is the request to knowledge.schema_checks.set.
 type KnowledgeSchemaChecksSetInput = wire.KnowledgeSchemaChecksSetInput
 
@@ -1750,6 +1786,9 @@ type KnowledgeSourceCheckInput = wire.KnowledgeSourceCheckInput
 
 // KnowledgeSourceCheckOutput is the response from knowledge.source.check.
 type KnowledgeSourceCheckOutput = wire.KnowledgeSourceCheckOutput
+
+// KnowledgeSourceCopyCounts is a model used by Loom operations.
+type KnowledgeSourceCopyCounts = wire.KnowledgeSourceCopyCounts
 
 // KnowledgeSourceCrawlOptions is a model used by Loom operations.
 type KnowledgeSourceCrawlOptions = wire.KnowledgeSourceCrawlOptions
@@ -2003,6 +2042,18 @@ type KnowledgeUpsertInput = wire.KnowledgeUpsertInput
 // KnowledgeUpsertOutput is the response from knowledge.upsert.
 type KnowledgeUpsertOutput = wire.KnowledgeUpsertOutput
 
+// KnowledgeVectorSearchSetInput is the request to knowledge.vector_search_set.
+type KnowledgeVectorSearchSetInput = wire.KnowledgeVectorSearchSetInput
+
+// KnowledgeVectorSearchSetOutput is the response from knowledge.vector_search_set.
+type KnowledgeVectorSearchSetOutput = wire.KnowledgeVectorSearchSetOutput
+
+// KnowledgeVectorSearchStatusInput is the request to knowledge.vector_search_status.
+type KnowledgeVectorSearchStatusInput = wire.KnowledgeVectorSearchStatusInput
+
+// KnowledgeVectorSearchStatusOutput is the response from knowledge.vector_search_status.
+type KnowledgeVectorSearchStatusOutput = wire.KnowledgeVectorSearchStatusOutput
+
 // LearningEntry is a model used by Loom operations.
 type LearningEntry = wire.LearningEntry
 
@@ -2062,6 +2113,12 @@ type MemoryAggregateInput = wire.MemoryAggregateInput
 
 // MemoryAggregateOutput is the response from memory.aggregate.
 type MemoryAggregateOutput = wire.MemoryAggregateOutput
+
+// MemoryAmendInput is the request to memory.amend.
+type MemoryAmendInput = wire.MemoryAmendInput
+
+// MemoryAmendOutput is the response from memory.amend.
+type MemoryAmendOutput = wire.MemoryAmendOutput
 
 // MemoryAppendBatchInput is the request to memory.append_batch.
 type MemoryAppendBatchInput = wire.MemoryAppendBatchInput
@@ -2756,6 +2813,12 @@ type NamespaceDeleteOutput = wire.NamespaceDeleteOutput
 // NamespaceEntry is a model used by Loom operations.
 type NamespaceEntry = wire.NamespaceEntry
 
+// NamespaceFindingsHistoryInput is the request to namespace.findings_history.
+type NamespaceFindingsHistoryInput = wire.NamespaceFindingsHistoryInput
+
+// NamespaceFindingsHistoryOutput is the response from namespace.findings_history.
+type NamespaceFindingsHistoryOutput = wire.NamespaceFindingsHistoryOutput
+
 // NamespaceGetInput is the request to namespace.get.
 type NamespaceGetInput = wire.NamespaceGetInput
 
@@ -3401,17 +3464,50 @@ type RunRow = wire.RunRow
 // SavedMessageHit is a model used by Loom operations.
 type SavedMessageHit = wire.SavedMessageHit
 
+// SchemaCheckCounts is a model used by Loom operations.
+type SchemaCheckCounts = wire.SchemaCheckCounts
+
+// SchemaCheckFinding is a model used by Loom operations.
+type SchemaCheckFinding = wire.SchemaCheckFinding
+
+// SchemaCheckGetInput is a model used by Loom operations.
+type SchemaCheckGetInput = wire.SchemaCheckGetInput
+
+// SchemaCheckGetOutput is a model used by Loom operations.
+type SchemaCheckGetOutput = wire.SchemaCheckGetOutput
+
 // SchemaCheckItem is a model used by Loom operations.
 type SchemaCheckItem = wire.SchemaCheckItem
 
+// SchemaCheckLastResult is a model used by Loom operations.
+type SchemaCheckLastResult = wire.SchemaCheckLastResult
+
+// SchemaCheckListInput is a model used by Loom operations.
+type SchemaCheckListInput = wire.SchemaCheckListInput
+
+// SchemaCheckListOutput is a model used by Loom operations.
+type SchemaCheckListOutput = wire.SchemaCheckListOutput
+
 // SchemaCheckObject is a model used by Loom operations.
 type SchemaCheckObject = wire.SchemaCheckObject
+
+// SchemaCheckResult is a model used by Loom operations.
+type SchemaCheckResult = wire.SchemaCheckResult
+
+// SchemaCheckRunInput is a model used by Loom operations.
+type SchemaCheckRunInput = wire.SchemaCheckRunInput
+
+// SchemaCheckRunOutput is a model used by Loom operations.
+type SchemaCheckRunOutput = wire.SchemaCheckRunOutput
 
 // SchemaCheckSetInput is a model used by Loom operations.
 type SchemaCheckSetInput = wire.SchemaCheckSetInput
 
 // SchemaCheckSetOutput is a model used by Loom operations.
 type SchemaCheckSetOutput = wire.SchemaCheckSetOutput
+
+// SchemaCheckSummary is a model used by Loom operations.
+type SchemaCheckSummary = wire.SchemaCheckSummary
 
 // SchemaFieldInput is a model used by Loom operations.
 type SchemaFieldInput = wire.SchemaFieldInput
@@ -3518,6 +3614,15 @@ type SkillFile = wire.SkillFile
 // SkillFileEntry is a model used by Loom operations.
 type SkillFileEntry = wire.SkillFileEntry
 
+// SkillForkInput is the request to skill.fork.
+type SkillForkInput = wire.SkillForkInput
+
+// SkillForkOutput is the response from skill.fork.
+type SkillForkOutput = wire.SkillForkOutput
+
+// SkillForkedFrom is a model used by Loom operations.
+type SkillForkedFrom = wire.SkillForkedFrom
+
 // SkillGetInput is the request to skill.get.
 type SkillGetInput = wire.SkillGetInput
 
@@ -3622,6 +3727,12 @@ type StewardshipReviewOutput = wire.StewardshipReviewOutput
 
 // StewardshipReviewRow is a model used by Loom operations.
 type StewardshipReviewRow = wire.StewardshipReviewRow
+
+// StoredFindingCode is a model used by Loom operations.
+type StoredFindingCode = wire.StoredFindingCode
+
+// StoredFindingDay is a model used by Loom operations.
+type StoredFindingDay = wire.StoredFindingDay
 
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
@@ -3967,6 +4078,27 @@ type UserSummary = wire.UserSummary
 
 // ValidBasis is a model used by Loom operations.
 type ValidBasis = wire.ValidBasis
+
+// VectorIndexSkip is a model used by Loom operations.
+type VectorIndexSkip = wire.VectorIndexSkip
+
+// VectorSearchEstimate is a model used by Loom operations.
+type VectorSearchEstimate = wire.VectorSearchEstimate
+
+// VectorSearchReference is a model used by Loom operations.
+type VectorSearchReference = wire.VectorSearchReference
+
+// VectorSearchSetInput is a model used by Loom operations.
+type VectorSearchSetInput = wire.VectorSearchSetInput
+
+// VectorSearchSetOutput is a model used by Loom operations.
+type VectorSearchSetOutput = wire.VectorSearchSetOutput
+
+// VectorSearchStatusInput is a model used by Loom operations.
+type VectorSearchStatusInput = wire.VectorSearchStatusInput
+
+// VectorSearchStatusOutput is a model used by Loom operations.
+type VectorSearchStatusOutput = wire.VectorSearchStatusOutput
 
 // WebhookDeliveriesInput is the request to webhook.deliveries.
 type WebhookDeliveriesInput = wire.WebhookDeliveriesInput
@@ -5615,6 +5747,20 @@ func (s ConversationService) Get(ctx context.Context, threadID string, opts ...O
 	return callOperation[ConversationGetOutput](s.client, ctx, "conversation.get", in)
 }
 
+// Import calls conversation.import.
+func (s ConversationService) Import(ctx context.Context, in ConversationImportInput) (*ConversationImportOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ConversationImportOutput](s.client, ctx, "conversation.import", in)
+}
+
 // List calls conversation.list.
 // Use WithInput to supply additional request fields.
 func (s ConversationService) List(ctx context.Context, threadID string, opts ...Option[ConversationListInput]) (*ConversationListOutput, error) {
@@ -6843,6 +6989,47 @@ func (s KnowledgeService) Restore(ctx context.Context, sourceURI string, opts ..
 	return callOperation[KnowledgeRestoreOutput](s.client, ctx, "knowledge.restore", in)
 }
 
+// SchemaChecksGet calls knowledge.schema_checks.get.
+func (s KnowledgeService) SchemaChecksGet(ctx context.Context, in KnowledgeSchemaChecksGetInput) (*KnowledgeSchemaChecksGetOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSchemaChecksGetOutput](s.client, ctx, "knowledge.schema_checks.get", in)
+}
+
+// SchemaChecksList calls knowledge.schema_checks.list.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SchemaChecksList(ctx context.Context, opts ...Option[KnowledgeSchemaChecksListInput]) (*KnowledgeSchemaChecksListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSchemaChecksListOutput](s.client, ctx, "knowledge.schema_checks.list", in)
+}
+
+// SchemaChecksRun calls knowledge.schema_checks.run.
+func (s KnowledgeService) SchemaChecksRun(ctx context.Context, in KnowledgeSchemaChecksRunInput) (*KnowledgeSchemaChecksRunOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSchemaChecksRunOutput](s.client, ctx, "knowledge.schema_checks.run", in)
+}
+
 // SchemaChecksSet calls knowledge.schema_checks.set.
 func (s KnowledgeService) SchemaChecksSet(ctx context.Context, in KnowledgeSchemaChecksSetInput) (*KnowledgeSchemaChecksSetOutput, error) {
 	if in.Agent == nil && s.client.identity.Agent != "" {
@@ -7313,6 +7500,33 @@ func (s KnowledgeService) Upsert(ctx context.Context, in KnowledgeUpsertInput) (
 	return callOperation[KnowledgeUpsertOutput](s.client, ctx, "knowledge.upsert", in)
 }
 
+// VectorSearchSet calls knowledge.vector_search_set.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) VectorSearchSet(ctx context.Context, method string, opts ...Option[KnowledgeVectorSearchSetInput]) (*KnowledgeVectorSearchSetOutput, error) {
+	in := applyOptions(opts)
+	in.Method = method
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeVectorSearchSetOutput](s.client, ctx, "knowledge.vector_search_set", in)
+}
+
+// VectorSearchStatus calls knowledge.vector_search_status.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) VectorSearchStatus(ctx context.Context, opts ...Option[KnowledgeVectorSearchStatusInput]) (*KnowledgeVectorSearchStatusOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeVectorSearchStatusOutput](s.client, ctx, "knowledge.vector_search_status", in)
+}
+
 // List calls learnings.list.
 // Use WithInput to supply additional request fields.
 func (s LearningsService) List(ctx context.Context, opts ...Option[LearningsListInput]) (*LearningsListOutput, error) {
@@ -7380,6 +7594,17 @@ func (s MemoryService) Aggregate(ctx context.Context, opts ...Option[MemoryAggre
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryAggregateOutput](s.client, ctx, "memory.aggregate", in)
+}
+
+// Amend calls memory.amend.
+func (s MemoryService) Amend(ctx context.Context, in MemoryAmendInput) (*MemoryAmendOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryAmendOutput](s.client, ctx, "memory.amend", in)
 }
 
 // AppendBatch calls memory.append_batch.
@@ -8699,6 +8924,19 @@ func (s NamespaceService) Delete(ctx context.Context, namespace string, opts ...
 	return callOperation[NamespaceDeleteOutput](s.client, ctx, "namespace.delete", in)
 }
 
+// FindingsHistory calls namespace.findings_history.
+// Use WithInput to supply additional request fields.
+func (s NamespaceService) FindingsHistory(ctx context.Context, opts ...Option[NamespaceFindingsHistoryInput]) (*NamespaceFindingsHistoryOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceFindingsHistoryOutput](s.client, ctx, "namespace.findings_history", in)
+}
+
 // Get calls namespace.get.
 // Use WithInput to supply additional request fields.
 func (s NamespaceService) Get(ctx context.Context, opts ...Option[NamespaceGetInput]) (*NamespaceGetOutput, error) {
@@ -9701,6 +9939,17 @@ func (s SkillService) Delete(ctx context.Context, name string, opts ...Option[Sk
 	return callOperation[SkillDeleteOutput](s.client, ctx, "skill.delete", in)
 }
 
+// Fork calls skill.fork.
+func (s SkillService) Fork(ctx context.Context, in SkillForkInput) (*SkillForkOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillForkOutput](s.client, ctx, "skill.fork", in)
+}
+
 // Get calls skill.get.
 // Use WithInput to supply additional request fields.
 func (s SkillService) Get(ctx context.Context, name string, opts ...Option[SkillGetInput]) (*SkillGetOutput, error) {
@@ -10622,6 +10871,7 @@ var operationPolicies = map[string]operationPolicy{
 	"conversation.create":                {idempotent: true, readOnly: false},
 	"conversation.delete":                {idempotent: true, readOnly: false},
 	"conversation.get":                   {idempotent: true, readOnly: true},
+	"conversation.import":                {idempotent: true, readOnly: false},
 	"conversation.list":                  {idempotent: true, readOnly: true},
 	"conversation.list_saved_messages":   {idempotent: true, readOnly: true},
 	"conversation.save_message":          {idempotent: true, readOnly: false},
@@ -10718,6 +10968,9 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.reports.submit":           {idempotent: true, readOnly: false},
 	"knowledge.reports.update":           {idempotent: false, readOnly: false},
 	"knowledge.restore":                  {idempotent: true, readOnly: false},
+	"knowledge.schema_checks.get":        {idempotent: true, readOnly: true},
+	"knowledge.schema_checks.list":       {idempotent: true, readOnly: true},
+	"knowledge.schema_checks.run":        {idempotent: false, readOnly: false},
 	"knowledge.schema_checks.set":        {idempotent: true, readOnly: false},
 	"knowledge.search":                   {idempotent: true, readOnly: true},
 	"knowledge.source.add":               {idempotent: false, readOnly: false},
@@ -10756,11 +11009,14 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.synthesize":               {idempotent: true, readOnly: false},
 	"knowledge.update_metadata":          {idempotent: true, readOnly: false},
 	"knowledge.upsert":                   {idempotent: true, readOnly: false},
+	"knowledge.vector_search_set":        {idempotent: true, readOnly: false},
+	"knowledge.vector_search_status":     {idempotent: true, readOnly: true},
 	"learnings.list":                     {idempotent: true, readOnly: true},
 	"learnings.quality":                  {idempotent: true, readOnly: true},
 	"learnings.review":                   {idempotent: true, readOnly: false},
 	"memory.agents_list":                 {idempotent: true, readOnly: true},
 	"memory.aggregate":                   {idempotent: true, readOnly: true},
+	"memory.amend":                       {idempotent: false, readOnly: false},
 	"memory.append_batch":                {idempotent: true, readOnly: false},
 	"memory.apply":                       {idempotent: false, readOnly: false},
 	"memory.ask":                         {idempotent: true, readOnly: true},
@@ -10855,6 +11111,7 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.browse":                   {idempotent: true, readOnly: true},
 	"namespace.cancel_request":           {idempotent: true, readOnly: false},
 	"namespace.delete":                   {idempotent: true, readOnly: false},
+	"namespace.findings_history":         {idempotent: true, readOnly: true},
 	"namespace.get":                      {idempotent: true, readOnly: true},
 	"namespace.guide_get":                {idempotent: true, readOnly: true},
 	"namespace.guide_history":            {idempotent: true, readOnly: true},
@@ -10928,6 +11185,7 @@ var operationPolicies = map[string]operationPolicy{
 	"skill.check":                        {idempotent: true, readOnly: true},
 	"skill.decide":                       {idempotent: true, readOnly: false},
 	"skill.delete":                       {idempotent: true, readOnly: false},
+	"skill.fork":                         {idempotent: true, readOnly: false},
 	"skill.get":                          {idempotent: true, readOnly: true},
 	"skill.list":                         {idempotent: true, readOnly: true},
 	"skill.save":                         {idempotent: true, readOnly: false},
@@ -10992,9 +11250,14 @@ var operationPolicies = map[string]operationPolicy{
 // Operations whose answer carries the coverage block: the request fields that ask
 // for another time, and the answer field that holds the block.
 var pastTimeOperations = map[string]pastTimeOperation{
+	"memory.ask":                 {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.bulk_get":            {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.get":                 {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},
 	"memory.get_by_id":           {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.list":                {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.search":              {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"namespace.guide_get":        {fields: []string{"known_as_of"}, block: "coverage"},
 	"namespace.history_coverage": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"search.query":               {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"skill.get":                  {fields: []string{"known_as_of"}, block: "coverage"},
 }

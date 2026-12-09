@@ -308,7 +308,7 @@ back.
 | `LOOM_IDENTITY_PROVIDER` | empty (inferred)                       | Always, in a deployment: `trust-network` or `gateway`. `single-user` turns auth off whatever `LOOM_AUTH_REQUIRED` says. |
 | `LOOM_SELF_SIGNUP`       | `off`                                  | `open` enables browser sign-up in the dashboard; a non-loopback bind needs `LOOM_IDENTITY_PROVIDER=trust-network` too.  |
 | `LOOM_SELF_SIGNUP_ORG`   | `dev`                                  | You want signed-up accounts in your own org.                                                                            |
-| `LOOM_DEFAULT_NAMESPACE` | `local`                                | Renaming the one namespace `single-user` mode serves. Ignored when auth is required.                                    |
+| `LOOM_DEFAULT_NAMESPACE` | `local`                                | Choosing where a `single-user` call naming no namespace lands and the dashboard opens. Ignored when auth is required.   |
 | `LOOM_JWT_SECRET`        | the checked-in development secret      | Always, when auth is on.                                                                                                |
 | `LOOM_PLATFORM_ADMINS`   | empty                                  | Naming the operators. With SSO, `LOOM_OIDC_PLATFORM_ADMIN_GROUP` also confers `platform_admin`.                         |
 | `LOOM_TRUSTED_CALLERS`   | empty                                  | In `gateway` mode, a subject may send `X-Loom-On-Behalf-Of` to act for an end user.                                     |
@@ -613,6 +613,39 @@ directory. When `next` starts `not swapped`, drop the twin with
 inspect both tables by hand.
 
 Start Loom again after cleanup; each process reads the codec settings when it starts.
+
+### Document vector index
+
+A namespace whose document vector search method is `hnsw`
+([document vector search](../features/document-vector-search.md)) keeps an HNSW index
+in `loom.chunk_vectors`. No namespace has one until its administrator sets the method,
+so a deployment that never does needs none of this. ClickHouse loads an index's whole
+graph to search it, and builds graphs on its own thread pool. Both are server settings
+of ClickHouse (`config.xml`), not of Loom:
+
+| ClickHouse server setting                            | Default | What to give it                                                                                                                                                              |
+| ---------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vector_similarity_index_cache_size`                 | 5 GiB   | Room for every graph that is served. Loom fills at most 80% of it, refuses `hnsw` for a namespace whose graph would not fit, and stops serving an index that no longer fits. |
+| `max_build_vector_similarity_index_thread_pool_size` | 16      | The threads that build graphs during merges. More threads shorten a build and take CPU from queries while it runs.                                                           |
+
+`knowledge.vector_search_status` answers the bytes one namespace's graph takes
+(`memory_bytes`, and `estimate.memory_bytes` before it is built). The memory is the
+ClickHouse server's: size its memory limit for the cache beside what queries use. Read
+both with:
+
+```sql
+SELECT name, value FROM system.server_settings
+WHERE name IN ('vector_similarity_index_cache_size',
+               'max_build_vector_similarity_index_thread_pool_size')
+```
+
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` (4) caps the indexed namespaces of
+one org, and `0` turns the index off for the deployment: no server writes or reads an
+index and the index build drops every index's storage.
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size a namespace needs before
+its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
+and `hnsw` is refused while a replica runs a ClickHouse release older than 26.4, the
+oldest release Loom runs on.
 
 ### Log retention
 
@@ -934,8 +967,25 @@ at boot as a real namespace with an admin grant, so it stays administrable if au
 turned on later. Changing the setting leaves the previous namespace's memories in place
 but out of view (the boot log names them).
 
+On a server only this machine reaches, a call without a token acts as the one user,
+`you`, and the decisions a signed-in server takes from a person (publishing a skill,
+accepting a proposal or a correction, verifying as `human:`) are taken from the user's
+own calls over HTTP from this machine, never over MCP
+([the one user](../architecture/security.md#the-one-user)). That needs a server
+listening on loopback: `loom serve` or `make server`. The container stack (the stock
+installer, `compose.yaml`) publishes its port on `127.0.0.1` but listens on
+`LOOM_LISTEN_HOST=0.0.0.0` inside the container, where every peer on its network reaches
+it, so it runs as plain auth off: it takes no person's decision from a call without a
+token.
+
 > **Warning.** Never expose `single-user` mode to a network. Anyone who can reach the
-> port is the admin of its namespace.
+> port is the admin of its namespace. Do not forward its port either: a caller that a
+> relay on this machine carries over loopback without an `X-Forwarded-For` is the user.
+> That is a port forward (`ssh -R`, `socat`, an editor's port forward), a reverse proxy
+> on this machine that does not append `X-Forwarded-For`, and a container that reaches
+> the host's loopback through `host.docker.internal` (Docker Desktop, OrbStack, Lima).
+> The frontend's dev server adds the header, so a caller of `vite --host` from another
+> host is that host while `LOOM_TRUSTED_PROXIES` includes `127.0.0.1` (the default).
 
 ### Gateway: an upstream identity provider
 

@@ -562,6 +562,65 @@ describe("DefinitionsPanel: names with definitions that differ", () => {
     expect(listDefinitions).toHaveBeenCalledTimes(1);
   });
 
+  // Fails when the read is not narrowed to the name, the line does not name it, the
+  // shared list is filtered too, or a read without the name keeps the filter line.
+  it("filters to the term in the address and clears it", async () => {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [ACTIVE_USER] }));
+    vi.mocked(listDefinitions).mockResolvedValue(answer([ARR]));
+    const onClear = vi.fn();
+    const view = render(<DefinitionsPanel listReason={null} term="active user" onClearTerm={onClear} />);
+    await within(section()).findByText(/^Compared: definitions saved for the whole namespace/);
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[0][1]).toMatchObject({ term: "active user" });
+    expect(within(section()).getByRole("status")).toHaveTextContent("Name: active user");
+    expect(within(table()).getByText("ARR")).toBeInTheDocument();
+    await userEvent.click(within(section()).getByRole("button", { name: "Clear the name filter" }));
+    expect(onClear).toHaveBeenCalledTimes(1);
+    // The address without the name: every name is read again, with no filter line.
+    view.rerender(<DefinitionsPanel listReason={null} term={null} onClearTerm={onClear} />);
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[1][1]).toMatchObject({ term: null });
+    await within(section()).findByText(/^Compared: definitions saved for the whole namespace/);
+    expect(within(section()).queryByRole("button", { name: "Clear the name filter" })).toBeNull();
+    expect(within(section()).queryByText(/^Name:/)).toBeNull();
+    expect(listDefinitions).toHaveBeenCalledTimes(1);
+  });
+
+  it("says no definitions of the term differ, with Clear", async () => {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ compared: 7 }));
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
+    const view = render(<DefinitionsPanel listReason={null} term="churn" onClearTerm={vi.fn()} />);
+    expect(await within(section()).findByText('No definitions of "churn" differ.')).toBeInTheDocument();
+    expect(within(section()).getByRole("button", { name: "Clear the name filter" })).toBeInTheDocument();
+    // One sentence says it: the unfiltered one is not drawn beside it.
+    expect(within(section()).queryByText(/^No name has definitions that differ/)).toBeNull();
+    expect(await axeViolations(view.container)).toEqual([]);
+  });
+
+  // Fails when a list a server did not filter is shown as the one name's.
+  it("says the server did not apply the name filter", async () => {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [ACTIVE_USER], ignored_args: ["term"] }));
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
+    render(<DefinitionsPanel listReason={null} term="churn" onClearTerm={vi.fn()} />);
+    expect(await within(section()).findByText("This server did not apply the name filter.")).toBeInTheDocument();
+    // Every name it answered is listed.
+    expect(within(section()).getByRole("region", { name: "active user, au" })).toBeInTheDocument();
+    expect(within(section()).queryByText(/^Name:/)).toBeNull();
+    expect(within(section()).getByRole("button", { name: "Clear the name filter" })).toBeInTheDocument();
+  });
+
+  // Fails when a name the server refuses leaves the tab with an error and no way out of it.
+  it("keeps the filter clearable when the server refuses the term", async () => {
+    vi.mocked(listDefinitionDisputes).mockRejectedValue(new ApiError({ status: 422, code: "VALIDATION_ERROR" }));
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
+    const onClear = vi.fn();
+    render(<DefinitionsPanel listReason={null} term="!!!" onClearTerm={onClear} />);
+    expect(await within(section()).findByText("Couldn't load names with definitions that differ")).toBeInTheDocument();
+    expect(within(section()).getByRole("status")).toHaveTextContent("Name: !!!");
+    await userEvent.click(within(section()).getByRole("button", { name: "Clear the name filter" }));
+    expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
   it("shows no section on a server without the read, and the list as before", async () => {
     vi.mocked(listDefinitionDisputes).mockRejectedValue(new ApiError({ status: 404 }));
     await show(answer([ARR]));

@@ -31,6 +31,7 @@ from contextvars import ContextVar
 from typing import Final, Literal, TypeGuard, get_args
 
 from server.core.errors import ValidationError
+from server.memory.domain.delete_marks import AMEND_TRACE
 
 SOURCE_CLASSES: Final[frozenset[str]] = frozenset(
     {"asserted", "extracted", "observed", "derived", "imported", "external"}
@@ -119,6 +120,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:consolidation",
         "process:embedding-rebuild",
         "process:erasure",
+        "process:knowledge-vector-index",
         "process:knowledge-write",
         "process:loom",
         "process:namespace_reminder",
@@ -139,8 +141,9 @@ def is_pipeline_actor(actor: str) -> bool:
 
 
 def class_from_trace(source_trace: str) -> str:
-    """Class implied by a source_trace convention, or '' when it says nothing."""
-    s = (source_trace or "").strip()
+    """Class implied by a source_trace convention, or '' when it says nothing. The
+    trace of a bounded correction is read behind its `amend:` prefix."""
+    s = (source_trace or "").strip().removeprefix(AMEND_TRACE).strip()
     for prefix, cls in _TRACE_PREFIXES:
         if s.startswith(prefix):
             return cls

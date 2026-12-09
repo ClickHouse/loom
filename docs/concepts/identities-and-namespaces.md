@@ -464,7 +464,10 @@ Each dispute carries its `names` (names held by the same definitions are one dis
 term, aliases, `body` and `applies_to`. None is preferred: the read marks no row, writes
 nothing and changes no search ranking, so a caller shows both or asks which applies. The
 claim an admin approved is the one whose key a `governed: true` search hit carries. `term`
-narrows the answer to the dispute that holds one name.
+narrows the answer to the dispute that holds one name. A name whose dispute is neither
+`alternatives` nor `allowed` is listed on the namespace's
+[worklist](../features/namespaces-and-sharing.md#disputed-definitions-in-the-worklist)
+until a definition is revised or both are recorded as applying.
 
 One definition per name is governed in a namespace. A promotion under a name another
 shared definition holds is refused (409 `DEFINITION_NAME_TAKEN`) whatever scope it
@@ -487,9 +490,13 @@ A dispute's `state` is `alternatives` when every two of its claims whose texts d
 separated: the definitions are for different teams or products, and a caller asks which
 applies. It is `allowed` when every such pair is separated or covered by a decision that
 both apply, at least one of them by a decision: an admin recorded that the definitions
-differ on purpose, and a caller shows both. Otherwise it is `suspected`: the definitions
-may contradict each other. Each pair check counts as 16 characters against the 256 KiB a
-call reads, and a dispute whose pairs that bound does not pay for stays `suspected`.
+differ on purpose, and a caller shows both. It is `confirmed` when every such pair is
+separated, covered by a decision that both apply or covered by a confirmation that the
+two disagree, at least one of them by a confirmation: an admin looked and recorded that
+the definitions disagree, and nothing is settled. Otherwise it is `suspected`: the
+definitions may contradict each other, and no current record covers every pair that
+differs. Each pair check counts as 16 characters against the 256 KiB a call reads, and a
+dispute whose pairs that bound does not pay for stays `suspected`.
 
 A decision that two definitions both apply is bound to both texts. It is recorded with
 the content hash of each definition, and it covers the pair only while both definitions
@@ -499,6 +506,15 @@ so a third definition under the name whose text differs leaves the dispute `susp
 dispute's `exceptions` lists the decisions recorded for pairs of its claims: the two keys
 (`memory_key_a`, `memory_key_b`), `allowed_at`, `allowed_by`, the `reason`, and `current`,
 which is false once either text changed.
+
+A confirmation that two definitions disagree is bound to both texts the same way: it
+holds the content hash of each definition and counts only while both still have those
+hashes, so an edit to either returns the dispute to `suspected`. A dispute's
+`confirmations` lists them, apart from `exceptions`: the two keys, `confirmed_at`,
+`confirmed_by` (the actor of the token that recorded it), the `reason`, and `current`. A
+confirmation settles nothing. It prefers neither definition and exempts no write, and a
+`confirmed` dispute stays unresolved wherever a dispute is read: a search hit that is
+one of its definitions still says so, and `namespace.worklist` still lists the name.
 
 A name leaves the answer when its definitions say the same, and reads as `alternatives`
 or `allowed` when they are meant to differ. A dispute is settled with one of four calls:
@@ -537,6 +553,14 @@ or `allowed` when they are meant to differ. A dispute is settled with one of fou
   `conflict_with`, are that conflict's to resolve: its `allow` records the pair without
   hashes, the dispute stays `suspected`, and one of the other three calls settles it.
   `conflicts.allowlist_remove` with the two keys ends the decision.
+
+An admin who looked and found a real disagreement records it without settling it:
+`conflicts.resolve` with `decision: "confirm"` and the fields of the decision that both
+apply
+([a confirmed disagreement](../features/memory/conflicts-and-refusal.md#a-confirmed-disagreement)).
+The dispute then reads `confirmed` until either definition is edited, one of the four
+calls above settles it, or `conflicts.allowlist_remove` with the two keys withdraws the
+confirmation.
 
 The read compares at most `memory_shared_definitions_max` definitions, in key order, and
 sets `capped` when it left some out. Raising `memory_shared_definitions_max` compares
@@ -606,7 +630,7 @@ name, so the copy the search serves, the latest promotion, carries the other.
   `below_threshold` is never set. A response that serves one has `abstain` false;
   `retrieval_confidence` and `retrieval_risk` describe the other hits.
 - **When it is off.** A page handle, and a field that asks for other rows: `memory_type`,
-  `tags` or `category` (not with `tags_soft` or `category_soft`), `as_of`, `min_body_chars`,
+  `tags` or `category` (not with `tags_soft` or `category_soft`), `min_body_chars`,
   `recent_first` or `anchor_first` above 0, or `legs` without `memory`. An invalid Unicode
   query turns it off when the bounded Unicode check reads it; a query beyond that check's
   work bound reports `timed_out` before validation. A field that says whose rows to read

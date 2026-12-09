@@ -85,7 +85,7 @@ class ClientTest < LoomTest
 
     # an op whose answer has no coverage block keeps its as_of
     respond_json(200, { results: [] })
-    assert_empty client.call("memory.search", { query: "q", as_of: "2030-01-01T00:00:00Z" })["results"]
+    assert_empty client.call("memory.search_trace", { query: "q", as_of: "2030-01-01T00:00:00Z" })["results"]
   end
 
   def test_search_posts_the_query_and_maps_the_hits_in_order

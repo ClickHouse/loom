@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-sdk-adapters test-mixed-version test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-quality-gate bench-revision bench-revision-dry bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-quality-gate bench-revision bench-revision-dry bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -182,6 +182,21 @@ test-sdk-adapter-%:
 # instead).
 test-mixed-version:
 	$(PYTHON) scripts/gates/mixed_version.py $(if $(BASE),--base $(BASE),) $(if $(REQUIRE),--require,)
+
+# Rewrites the statement-shape snapshots (tests/snapshots/write_statement_shapes/)
+# against the server at LOOM_BASE_URL, which runs the ClickHouse storage authority:
+# the ClickHouse statements of each write and of each read sent with no time field.
+write-shapes:
+	LOOM_UPDATE_WRITE_SHAPES=1 $(PYTHON) -m pytest tests/integration/test_write_statement_shapes.py -q
+
+# Write latency of the working tree against BASE (default the merge base with
+# origin/main), per op and mode, under each storage authority or the one AUTHORITY
+# names (clickhouse, postgres), on stores the run starts and removes (docker): a noise
+# check first, then six interleaved pairs held to the bar. OUT names the JSON.
+write-parity:
+	PYTHONPATH=$(CURDIR) $(PYTHON) bench/write_parity.py \
+		--out $(or $(OUT),bench/out/write_parity.json) $(if $(BASE),--base $(BASE),) \
+		$(if $(AUTHORITY),--authority $(AUTHORITY),)
 
 # Unit suite + coverage, as the CI `unit` parts and `unit-coverage` measure it
 # together: branch coverage, the 40% floor, then the per-module floors.

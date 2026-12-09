@@ -17,16 +17,12 @@ export function getSavedNamespace(): string | null {
   return localStorage.getItem(KEY_NAMESPACE);
 }
 
-/** Save the pick in this browser and as the person's server-side default. */
+/** Save the pick in this browser and, signed in, as the person's server-side default. With
+ *  auth off it stays in this browser: a call that names no namespace keeps landing in
+ *  LOOM_DEFAULT_NAMESPACE, so a dashboard pick never retargets agent writes. */
 export function setSavedNamespace(ns: string): void {
-  // Auth-disabled mode serves exactly one namespace: the SPA identity is
-  // pinned to LOOM_DEFAULT_NAMESPACE and the MCP resolver uses the same
-  // setting, so there is no pick to save — and persisting one to
-  // `loom.user_state` would silently retarget agent writes away from the dashboard. Belt
-  // to the picker's suspenders (`NamespacePicker` shows the one namespace as static text in this mode).
-  if (isAuthDisabled()) return;
   keepSavedNamespace(ns);
-  postDefaultNamespace(ns);
+  if (!isAuthDisabled()) postDefaultNamespace(ns);
 }
 
 /** Save the pick in this browser alone (`savePick`). */
@@ -47,22 +43,46 @@ export function forgetSavedNamespace(): void {
   localStorage.removeItem(KEY_NAMESPACE);
 }
 
-// Auth-disabled mode: when LOOM_AUTH_REQUIRED=false, the server accepts
-// all calls without auth. The SPA skips the TokenGate and synthesises an
-// identity for the server-configured default namespace.
+// Auth-disabled mode: when LOOM_AUTH_REQUIRED=false, the server accepts every call
+// without a token, as its single user. The SPA skips the TokenGate and acts as that user.
 const _AUTH_DISABLED: boolean = !!window.__LOOM_AUTH_DISABLED;
 
 export function isAuthDisabled(): boolean {
   return _AUTH_DISABLED;
 }
 
-// The namespace an auth-disabled deployment serves (LOOM_DEFAULT_NAMESPACE,
-// injected by the dashboard's boot snippet). "local" is the default for `npm run dev`
-// against the static globals.
+// Whether this page's user makes the decisions of a single-user server only this
+// machine reaches (publish, accept, review): the server takes them from the dashboard
+// with sign-in off, as the one person there is (`server/auth/single_user.py`).
+const _SINGLE_USER: boolean = !!window.__LOOM_SINGLE_USER;
+
+export function isSingleUser(): boolean {
+  return _SINGLE_USER;
+}
+
+// Where an auth-disabled deployment's calls that name no namespace land
+// (LOOM_DEFAULT_NAMESPACE, injected by the dashboard's boot snippet). "local" is the
+// default for `npm run dev` against the static globals.
 const _DEFAULT_NAMESPACE: string = window.__LOOM_DEFAULT_NAMESPACE || "local";
 
 export function defaultNamespace(): string {
   return _DEFAULT_NAMESPACE;
+}
+
+/** The single user an auth-disabled page acts as: the subject and org every call without a
+ *  token acts as on the server (the boot snippet names both; "you" in "dev" for `npm run
+ *  dev`). Every namespace is the user's to read, so the role is the platform's. */
+export function authOffWhoami(): WhoAmI {
+  return {
+    // As the server's /v1/whoami answers with no token: every gate that reads it admits
+    // what sign-in off admits.
+    authenticated: false,
+    subject: window.__LOOM_AUTH_OFF_SUBJECT || "you",
+    org: window.__LOOM_AUTH_OFF_ORG || "dev",
+    namespaces: [defaultNamespace()],
+    roles: ["PLATFORM_ADMIN"],
+    is_service_account: false,
+  };
 }
 
 function token(): string | null {
@@ -135,6 +155,14 @@ export function onSignInRejected(fn: () => void): void {
   signInRejected = fn;
 }
 
+/** Forget the stored token in this browser only, as signed out, and leave its session on
+ *  the server alone: with auth off the page acts as the single user, and a `loom login`
+ *  token pasted in while auth was on may still serve its CLI. */
+export function forgetToken(): void {
+  localStorage.setItem(KEY_SIGNED_OUT, "1");
+  clearToken();
+}
+
 /** Sign out: forget the stored token here at once, and end its session on the server
  *  when it belongs to one (the dashboard's SSO token, or a `loom login` token pasted in).
  *  The revocation is sent without waiting for it: `keepalive` lets it finish across the
@@ -145,8 +173,7 @@ export function onSignInRejected(fn: () => void): void {
 export function signOut(): boolean {
   const t = token();
   if (!ownsToken(t)) return false;
-  localStorage.setItem(KEY_SIGNED_OUT, "1");
-  clearToken();
+  forgetToken();
   if (!t || !claimsFromToken(t)?.session) return true;
   fetch("/oauth/revoke", {
     method: "POST",
@@ -182,7 +209,10 @@ export interface WhoAmI {
   subject?: string;
   org?: string;
   namespaces?: string[];
+  /** The `roles` claim as minted. */
   roles?: string[];
+  /** The roles the server's checks count; absent from an older replica (`wieldedRoles`). */
+  wielded_roles?: string[];
   is_service_account?: boolean;
   kid?: string;
   exp?: number;
@@ -305,6 +335,58 @@ export interface MemoryListResponse {
   // not an answer for the time asked.
   coverage?: Coverage | null;
   next_cursor?: string | null;
+}
+
+/** One row a bulk change selected, with what the call did or would do to it. The three
+ *  marks describe the row before any write; a server one release behind sends none. */
+export interface MemoryApplyRow {
+  memory_key: string;
+  status: "would_apply" | "applied" | "refused" | "noop" | "failed";
+  /** Why a row was refused or failed, in the server's words. */
+  detail: string;
+  pinned?: boolean;
+  verified?: boolean;
+  has_files?: boolean;
+}
+
+/** A bulk change's answer: its counts, and one row per memory it selected. */
+export interface MemoryApplyResult {
+  dry_run: boolean;
+  matched: number;
+  applied: number;
+  would_apply: number;
+  refused: number;
+  noop: number;
+  failed: number;
+  /** More memories match than the request's row cap. */
+  truncated: boolean;
+  /** How many of `rows` carry each mark; a server one release behind sends none. */
+  protected?: { pinned: number; verified: number; has_files: number };
+  rows: MemoryApplyRow[];
+}
+
+/** What a bulk expire selects: every predicate given must hold. The three marks only narrow
+ *  what the others select, and each is sent only as `false`, which leaves out the rows that
+ *  carry it. */
+export interface MemoryApplyFilter {
+  tags_all?: string[];
+  memory_type?: string;
+  key_prefix?: string;
+  created_before?: string;
+  pinned?: false;
+  verified?: false;
+  has_files?: false;
+}
+
+/** A bulk expire of one agent's memories filed under no user and no session. */
+export interface MemoryApplyBody {
+  agent: string;
+  target: { filter: MemoryApplyFilter };
+  action: "expire";
+  expire: { ttl_seconds: number };
+  reason: string;
+  limit: number;
+  dry_run: boolean;
 }
 
 export interface Identity {
@@ -620,6 +702,9 @@ export interface Coverage {
   complete: boolean;
   /** The kinds the answer speaks for: memory alone on a read of content. */
   kinds?: CoverageKind[];
+  /** What in the answer is today's and not of the time asked: `ranking`, `vectors` and
+   *  `access` on a search. Naming them leaves `complete` as it is. */
+  todays?: string[];
   gaps: CoverageGap[];
   /** The block in one line. */
   summary: string;
@@ -1141,6 +1226,14 @@ export interface NamespaceGuide {
   note: string;
   updated_by: string;
   updated_at: string | null;
+  /** Of a read at a record time: `current` when the revision read is the newest,
+   *  `changed` when a later one exists. */
+  since?: string;
+  /** Of a read at a record time: when the next revision was written. */
+  superseded_at?: string | null;
+  /** Of a read at a record time: what the answer covers. A read with a time whose answer
+   *  has none is today's guide from a server that did not read the time. */
+  coverage?: Coverage | null;
 }
 
 export interface GuideSaveResult {

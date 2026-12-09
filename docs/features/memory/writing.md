@@ -17,11 +17,12 @@ merge, duplicate, conflict or rejected. The verdicts and conflict policies are i
 | Save a standing fact that later writes cannot replace | `memory.pin`                    | Same input as `memory.set`.                                                     |
 | Correct a fact you found through search or ask        | `memory.update`                 | Resolves the key namespace-wide; keeps a pin.                                   |
 | Correct one exact row by id                           | `memory.update_by_id`           | Addressed by `(org, memory_id)`.                                                |
+| Correct what a fact says about a past period          | `memory.amend`                  | Keeps the current text; see [amend or update](#amend-or-update).                |
 | Change only the expiry                                | `memory.touch`                  | One key or up to 1,000 `memory_keys`; value untouched.                          |
 | Retire a fact                                         | `memory.delete`                 | Tombstone and permanent refusal of the removed value.                           |
 | Rename a key and keep the old one readable            | `memory.move`                   | `keep_redirect` (default true) leaves a redirect.                               |
 | Guard a row against edits or deletion                 | `memory.lock` / `memory.unlock` | Unlock is admin.                                                                |
-| Apply one change to many existing rows                | `memory.apply`                  | Dry run by default.                                                             |
+| Apply one change to many existing rows                | `memory.apply`                  | Dry run by default; marks pinned and verified rows.                             |
 | Clear an agent's or a user's rows                     | `memory.clear`                  | Admin; needs `confirm_subject`.                                                 |
 | Import a curated Markdown file section by section     | `memory.import_curated`         | One memory per heading at `heading_level` (default 2).                          |
 | Import facts another memory system already distilled  | `memory.import`                 | Up to 200 `entries`; see [importing](#importing-from-another-memory-system).    |
@@ -212,7 +213,54 @@ key then answers `conflict_verdict: "conflict"`, `peers[0].memory_key:
 | `memory.delete`       | Writes a tombstone, looking past the caller's identity for the key (`found=false` when no live row exists). `memory.delete_version` instead reads only the caller's exact identity (a concrete agent) and, under the key's write lock, deletes only the version it names, else `tombstoned=false, reason="version_changed"`. Consolidated summaries lose the row: retired when no source survives, else `conflicted`. Permanent refusal blocks restoration and later intake of the removed content. |
 | `memory.move`         | Renames a key, carrying value, type, tags, entities, validity and provenance. The source becomes a redirect (`canonical_key`, `follow=true`) or, with `keep_redirect=false`, a tombstone. See [optimize a namespace](../../guides/optimize-namespace.md).                                                                                                                                                                                                                                           |
 | `memory.lock`         | `read_only` refuses value, expiry and deletion changes; `no_delete` refuses tombstone, redact, clear and consolidation. Both refuse `memory.reject` (423 `LOCKED`); a negative-outcome quarantine leaves a locked row as it is, while its negatives keep counting. A writer may lock or tighten (`until`, `ttl_seconds`); `memory.unlock` is admin. `locked=false, reason="not_found"` is not a lock.                                                                                               |
-| `memory.apply`        | A `target` (keys, a filter or a search; filter and search need `limit` ≤ 1,000), an `action` (`delete`, `expire`, `lock`, `label`, `demote`), a `reason`, `dry_run` on by default. Each row goes through the single-row path; refusals come back as `refused` rows. Refuses `agent="*"`, and an unknown key inside `target` or an action block with 422 `VALIDATION_FAILED` naming its path ([unknown fields](../../reference/http-api.md#unknown-and-removed-fields)).                             |
+| `memory.apply`        | A `target` (keys, a filter or a search; filter and search need `limit` ≤ 1,000), an `action` (`delete`, `expire`, `lock`, `label`, `demote`), a `reason`, `dry_run` on by default. Each row goes through the single-row path; refusals come back as `refused` rows. Refuses `agent="*"`, and an unknown key inside `target` or an action block with 422 `VALIDATION_FAILED` naming its path ([unknown fields](../../reference/http-api.md#unknown-and-removed-fields)). Marks: see below.           |
+
+Each row of a `memory.apply` answer says whether it is `pinned`, `verified` (its
+attestation binds its current content) or `has_files` (it carries file rules), whatever
+its status, and `protected` totals the three over the rows listed. In a filter, `pinned`,
+`verified` and `has_files` narrow what the other predicates select (`true`: only such
+rows; `false`: none of them) and select nothing alone: a filter of only these is refused
+with 422 `VALIDATION_FAILED`. A `keys` or `search` target carries the marks and takes no
+predicate. [Writer-set expiry](./retention-and-erasure.md#writer-set-expiry) shows a bulk
+expire that leaves pinned and verified rows out.
+
+An enforcing `memory.apply` writes each row only over the head the call resolved: a row
+it would write that changed during the call answers `refused` with
+`PRECONDITION_FAILED: the row changed during the call`, and the write that changed it
+stays. A `label` or `demote` that would leave the resolved head as it is writes nothing
+and answers `noop`.
+
+### Amend or update
+
+`memory.update` replaces the current text: the correction holds from now on, and the
+text it replaced answers only reads of the past. Use it when the fact changed or was
+wrong all along.
+
+`memory.amend` corrects a period that is over and leaves the current text alone. "The
+on-call owner from 5 to 15 January was B, not A" is an amend: `value` is recorded for
+the half-open span `[valid_from, valid_to)`, the head stays the key's newest version,
+and a read with no time field answers as before. A read about a date inside the span
+answers the corrected text ([past-time reads](./past-time-reads.md#corrections-of-a-past-period)).
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/memory.amend" \
+  -H "Authorization: Bearer $LOOM_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"org":"dev","namespace":"local","memory_key":"oncall/owner",
+       "value":"the on-call owner was B",
+       "valid_from":"<YYYY-MM-DD>T00:00:00Z","valid_to":"<YYYY-MM-DD>T00:00:00Z",
+       "reason":"roster fix"}'
+```
+
+The key is resolved as `memory.update` resolves it. The span must not be empty, end in
+the future or end after the current text's own `valid_to` (422 `VALIDATION_FAILED`
+naming the rule). The call writes nothing `memory.set` would refuse for the caller and
+the key: another member's row answers 403, a locked key 423 `LOCKED`, a refused value
+422 `BLACKLISTED`, and a deleted key `amended: false, reason: "not_found"`. An expired
+key answers 409 `EXPIRED`; revive it with `memory.update` first. `if_match_sha256`
+amends only while the current text carries that hash. The audit row holds the key, the
+span, `reason`, both versions written and the hash, never the text. A repeated call
+writes a second correction, which changes no answer. `loom history amend` and the
+memory drawer's History section send the same call.
 
 ## Provenance fields
 
@@ -230,16 +278,12 @@ source (a path, document id or URL). The values are in
 `valid_to` when it stopped. Default reads drop a row past its `valid_to`. Extraction fills
 `valid_at` for past-tense state changes; most writers leave it unset.
 
-`as_of` on `memory.search` and `memory.ask` replays one of two axes:
-
-| `as_of_basis`          | Returns                                                                                                                      |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `valid_time` (default) | What was true then: `valid_at`, else the event date the row carries, else `created_at`, at or before `as_of`.                |
-| `knowledge_time`       | What Loom knew then: `created_at` at or before `as_of`, and not retired (`invalid_at`) or deleted (`tombstoned_at`) by then. |
-
 `memory.timeline` orders by `coalesce(valid_at, created_at)`. `memory.get`,
-`memory.get_by_id`, `memory.bulk_get` and `memory.list` answer `as_of` and `known_as_of`
-from the version history, with a verdict ([past-time reads](./past-time-reads.md)).
+`memory.get_by_id`, `memory.bulk_get`, `memory.list`, `memory.search`, `search.query` and
+`memory.ask` answer `as_of` (what held on that date) and `known_as_of` (what was
+recorded by then) from the version history, with what the answer covers
+([past-time reads](./past-time-reads.md)). On `memory.search` and `memory.ask`,
+`as_of_basis: "knowledge_time"` reads `as_of` as a record time.
 
 ## Tags, entities and files
 
@@ -477,8 +521,9 @@ keys of the call are decided. The check is the last of an acceptance's refusals,
 rejection reads no checks, and an acceptance whose checks cannot be read fails with a
 5xx and decides nothing. A direct write of new text to the key and a draft approved in
 the review queue meet the same condition at their commit
-([the checks, in order](#the-checks-in-order)); a promotion to shared memory is not
-checked, and neither is a write under a key outside the suite's selection.
+([the checks, in order](#the-checks-in-order)), and a promotion to shared memory meets
+it for the key its shared row is served under; a write under a key outside the suite's
+selection is not checked.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
@@ -593,8 +638,11 @@ the answer while their tokens fit; the first that does not fit and every citing 
 after it answer `checked: false` with `over_budget`. Name such a proposal in
 `memory_keys` to read its counts. A check that fails answers `checked: false` with
 `unavailable`, the listing's `degraded` names `citations_unread`, and neither the
-listing nor a decision fails. A `high` proposal carries no check in the listing, and a
-proposal that cites nothing, a rejection and a key left undecided carry `null`.
+listing nor a decision fails. A listed proposal whose text the listing did not read, as
+when its row is written again while the listing runs, answers the same way with an
+empty `value_preview`: list again to read it. A `high` proposal carries no check in the
+listing, and a proposal that cites nothing, a rejection and a key left undecided carry
+`null`.
 
 The counts inform the reviewer and change nothing else: not `advice`, not the order of
 the listing, and no decision. `found` says the words are in the cited text, not that

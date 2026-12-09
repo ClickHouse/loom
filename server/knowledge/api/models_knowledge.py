@@ -327,6 +327,9 @@ class KnowledgeSearchInput(BaseModel):
     # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
     # "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL).
     rerank: RerankName = ""
+    # Rank this request by brute force even where a namespace's index is on: slower,
+    # highest recall. Default false.
+    brute_force: bool = False
     live_sources: list[LiveSourceRef] = Field(
         default_factory=list,
         max_length=3,
@@ -370,6 +373,19 @@ class KnowledgeSearchInput(BaseModel):
         return out
 
 
+class VectorIndexSkip(BaseModel):
+    # A searched namespace whose document vector search method is `hnsw`.
+    namespace: str
+    # Why this search ranked it by brute force: `building` (the index is not ready),
+    # `merging` (its parts hold too many rows to rescore for this page size), `filtered`
+    # (the request carries a filter, or a source of the namespace is withheld),
+    # `page_size` (the request asks for too many rows),
+    # `requested` (`brute_force`), `unverified` (nothing vouched for the index in the
+    # last ten minutes) or `failed` (a read of the index failed, timed out or came back
+    # short).
+    reason: str
+
+
 class KnowledgeSearchOutput(BaseModel):
     # Hits best first (empty when nothing matched): when `reranked_by` is set, the
     # reranked head in the reranker's order, then the rest by `score`; else by `score`
@@ -389,6 +405,13 @@ class KnowledgeSearchOutput(BaseModel):
     # current version does not serve them (an older version still being retired, a
     # deleted document, a write not committed); 0 otherwise.
     stale_dropped: int = 0
+    # The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a
+    # namespace's vector index, approximate) or both; empty when no vector leg ran.
+    vector_methods: list[str] = Field(default_factory=list)
+    # Each searched namespace whose method is `hnsw` that this search ranked by brute
+    # force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`,
+    # `page_size`, `requested`, `unverified` or `failed`; empty when there is none.
+    vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # With `order: "recent"`: the `cursor` that reads the next page, or null when no
     # document follows this page. A page can hold fewer than `top_k` hits and still
     # have one. Absent in relevance order, which is not paged.

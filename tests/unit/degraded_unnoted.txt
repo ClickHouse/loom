@@ -189,7 +189,11 @@ server/knowledge/app/sources.py::_WorkerViewer._role::1                         
 server/knowledge/app/sources.py::_source_access::1                                     fail_closed  # unverifiable crawl selectors stay private, as for a non-operator
 server/knowledge/app/sources.py::_source_access::2                                     fail_closed  # unverifiable personal-source details stay private, as for another owner
 server/knowledge/app/sources_queue.py::queued::timeout::1                              write  # the wait for a namespace's sources lease ran out: sources_lease refuses the write as OVERLOADED, nothing smaller is served
+server/knowledge/app/vector_index_build.py::run_once::1                                logged_only_nonanswer  # the index build worker's pass; one namespace's failure is counted and its index gets no stamp
+server/knowledge/app/vector_index_read.py::page::1                                     noted_by_caller  # a failed read of a vector index: the scan answers in full, and `vector_index_read.record` names the namespace `failed`
 server/knowledge/app/vector_index_state.py::_state::1                                  write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
+server/knowledge/app/vector_index_state.py::verified_states::1                         noted_by_caller  # the state a search reads before it trusts an index: unreadable means the scan answers in full, and `vector_index_read.record` names the namespace `unverified`
+server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
 server/llm/anthropic.py::AnthropicLLMClient.complete::1                                telemetry  # cost and content capture of the call
@@ -207,6 +211,7 @@ server/llm/fallback.py::FallbackLLMClient.complete::2                           
 server/llm/identity.py::_kept_read::1                                                  full_answer_fallback  # the kept copy names the same identity; both change only on re-registration
 server/llm/openai.py::_report::1                                                       telemetry  # cost and content capture of the call
 server/llm/openai.py::learn_from_refusal::1                                            noted_by_caller  # False sends the 400 on: OpenAILLMClient._read raises it in _raise_for_status
+server/memory/app/amend.py::_mirror_start::1                                           write
 server/memory/app/apply.py::_mirror::1                                                 write
 server/memory/app/apply.py::apply_one::1                                               write
 server/memory/app/ask/cascade.py::_first_answer::1                                     full_answer_fallback
@@ -280,10 +285,11 @@ server/memory/app/conflicts.py::same_key_mark::1                                
 server/memory/app/consolidate.py::_ask_merge::1                                        write
 server/memory/app/consolidate.py::_ask_merge::2                                        write
 server/memory/app/consolidate.py::_link_carried::1                                     write
+server/memory/app/consolidate.py::_link_lineage::1                                     write
 server/memory/app/consolidate.py::_record_consolidation_run::1                         write
 server/memory/app/consolidate.py::_retire_merged::1                                    write
-server/memory/app/consolidate.py::_write_canonical._lineage::1                         write
 server/memory/app/context_pack.py::_value_text::1                                      full_answer_fallback
+server/memory/app/copy_rule_unattended.py::_made::1                                    answer  # the run is recorded and answered with the outcome failed
 server/memory/app/copy_rules.py::_propose::1                                           write
 server/memory/app/coverage_sweep_gate.py::_load::1                                     settings
 server/memory/app/curation.py::quotes_a_redacted_key::1                                cache_fallback

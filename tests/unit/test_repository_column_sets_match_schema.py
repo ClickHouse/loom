@@ -31,6 +31,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ("server.knowledge.store.corrections", "COLUMNS", "loom.corrections", frozenset()),
     ("server.memory.store.copy_rules", "_COLUMNS", "loom.memory_copy_rules", frozenset()),
     (
+        "server.memory.store.copy_rule_runs",
+        "_COLUMNS",
+        "loom.memory_copy_rule_runs",
+        frozenset(),
+    ),
+    (
         "server.memory.store.finding_counts",
         "COLUMNS",
         "loom.namespace_finding_counts",

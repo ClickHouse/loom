@@ -653,3 +653,33 @@ def test_override_writes_are_tagged_with_their_route(client: TestClient) -> None
         == 200
     )
     assert write_tags == ["admin.ratelimit_set", "admin.budget_set"]
+
+
+@pytest.mark.parametrize(("local", "actor"), [(True, "you"), (False, "dev-admin")])
+def test_a_setting_change_without_a_token_names_the_single_user(
+    monkeypatch: pytest.MonkeyPatch, local: bool, actor: str
+) -> None:
+    """Fails when a setting changed without a token on a single-user server only this
+    machine reaches is recorded under another name than `you`, or when another server
+    records `you`."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from server.insights.app import admin_models, settings_changes
+    from server.insights.app import admin_routes as admin
+    from tests.unit.single_user import serve
+
+    serve(monkeypatch, **({} if local else {"public_base_url": "https://loom.example"}))
+    changed: list[str] = []
+
+    async def change(name: str, value: Any, **kw: Any) -> None:
+        changed.append(kw["actor"])
+
+    monkeypatch.setattr(settings_changes, "change", change)
+    request = SimpleNamespace(
+        url=SimpleNamespace(hostname="127.0.0.1", scheme="http", netloc="127.0.0.1:7777"),
+        headers={},
+    )
+    inp = admin_models.SettingSetInput(name="recall_default_limit", value=5)
+    asyncio.run(admin.admin_settings_set(request, inp, None))  # type: ignore[arg-type]
+    assert changed == [actor]

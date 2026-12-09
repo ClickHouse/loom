@@ -160,11 +160,11 @@ instructions.
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer:
 
-| Mode                 | Bearer required on                                                             |
-| -------------------- | ------------------------------------------------------------------------------ |
-| `required` (default) | every method except notifications                                              |
-| `discovery_only`     | `tools/call` only; every other method is open                                  |
-| `open`               | nothing; a cryptographically invalid bearer is ignored (trusted networks only) |
+| Mode                 | Bearer required on                                                                                                                                           |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `required` (default) | every method except notifications                                                                                                                            |
+| `discovery_only`     | `tools/call` only; every other method is open                                                                                                                |
+| `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, which is refused |
 
 A server on a non-loopback `LOOM_BIND_HOST` refuses to start with `open` unless
 `LOOM_ALLOW_INSECURE=1`. A deployment with auth off (`LOOM_AUTH_REQUIRED=false`)
@@ -323,14 +323,28 @@ What a client gets with and without a plugin is in
   namespace. Any trailing 7 to 40 hexadecimal characters count as a hash, so a name
   that ends in such a word or number is matched the same way. Any other unknown name
   is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the caller may be
-  told of (`did_you_mean`). A token whose claim covers every namespace is not
-  refused on the name it gives, so its call runs on that name and nothing is
-  resolved. A call acting in no org, or in one the token may not act in (a plane's org,
-  when the call names none), resolves nothing and suggests nothing: every name it gives
-  is refused on the name as given. Over HTTP a namespace is taken as given,
-  but for a branch spelled `<repository or namespace>@<branch>`, which a code call
-  resolves on both transports (`UNKNOWN_BRANCH` for a branch the caller cannot read,
-  with the branches it can).
+  told of (`did_you_mean`; a restricted or closed one only where the claim names it).
+  Where none is near, the checkout's code scope comes first among them when it is one
+  the caller may be told of. A restricted namespace the caller cannot read counts as
+  no name unless its directory row is active and either it is a repository whose rule
+  resolves to approval or the caller holds a grant or a request there, so a grant
+  holder on one with no active directory row is told of no name. A closed namespace
+  the caller cannot read counts as no name unless the caller holds a grant or a
+  request there, as `namespace.join` answers it, or the token's claim names it. Named,
+  or reached by a near name or a branch spelling, it answers as if it were not
+  configured: `UNKNOWN_NAMESPACE`, or the repository the name would otherwise
+  resolve to ([restricted namespaces](../architecture/security.md#restricted-namespaces)).
+  That is the answer a name that does not exist gets, except for a token whose claim
+  covers every namespace or names it: such a token is not refused on a name that does
+  not exist, so its call runs on that name and nothing is resolved. While a read that
+  decides whether the caller is told of it fails, a name or branch spelling that
+  another configured repository could take, readable or not, is refused as the
+  server's failure instead of answered as it would be without it.
+  A call acting in no org, or in one the token may not act in (a plane's org, when the
+  call names none), resolves nothing and suggests nothing: every name it gives is
+  refused on the name as given. Over HTTP a namespace is taken as given, but for a branch spelled
+  `<repository or namespace>@<branch>`, which a code call resolves on both transports
+  (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
 - **Implicit run.** One run per (org, token subject, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
@@ -398,11 +412,11 @@ listing of code tools alone ([Endpoint](#endpoint)), where they stay callable by
 A `plugin` connection on a toolset with a `coding` part leaves `loom_activate` out
 of every listing, callable by name:
 
-| Tool            | Does                                                                                                                                                                                                                 |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom_search`   | One call searches memory, profile, knowledge and conversations in parallel and returns all four sections. `explain: true` adds why each memory hit ranked.                                                           |
-| `loom_activate` | Returns the session primer (profile, preferences, default workspace), the same text as the `loom` prompt.                                                                                                            |
-| `loom_op`       | `{op, arguments}` runs any op the roster does not list, through the same path as a listed tool; `{op: "help", query}` lists up to 15 matching ops (`_CATALOG_LIMIT`), each with its required and optional arguments. |
+| Tool            | Does                                                                                                                                                                                                                                                                                                                                                                                |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom_search`   | One call searches memory, profile, knowledge and conversations in parallel and returns all four sections. `explain: true` adds why each memory hit ranked. `known_as_of` or `as_of` searches what memory had recorded at another time, in one namespace, and the text starts with what the answer covers ([past-time reads](../features/memory/past-time-reads.md#search-and-ask)). |
+| `loom_activate` | Returns the session primer (profile, preferences, default workspace), the same text as the `loom` prompt.                                                                                                                                                                                                                                                                           |
+| `loom_op`       | `{op, arguments}` runs any op the roster does not list, through the same path as a listed tool; `{op: "help", query}` lists up to 15 matching ops (`_CATALOG_LIMIT`), each with its required and optional arguments.                                                                                                                                                                |
 
 `loom_search` is the registry's `search.query` operation (`POST /v1/search.query`
 over HTTP, the same sections without the text summary). Over MCP it runs the same
@@ -632,6 +646,8 @@ arguments."` followed by each field error, every unknown key with the field
   namespace the token neither names nor holds a grant on answers
   `NAMESPACE_NOT_ACCESSIBLE`. On a code or tracker namespace, or a shared
   collection (not someone else's personal one), the refusal says how to get access.
+  A mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) takes no grant,
+  so its refusal gives the reason HTTP gives and no way in.
 - **Transport errors** stay JSON-RPC errors: parse error `-32700`, invalid
   request `-32600` (an auth refusal carries its HTTP status; a malformed request or a
   batch outside 1 to 64 answers 200), method not found `-32601`, unsupported
@@ -650,8 +666,8 @@ Every refusal body with a `code` and every fault's `error.data` also carries `ca
 and `retryable`, as the HTTP envelope does. A tool's refusal text ends with the same class
 in words (`(auth: do not retry unchanged)`), for a host that shows the model only the text;
 `loom_op`'s own refusals carry the fields in their JSON text. A `NAMESPACE_NOT_ACCESSIBLE`
-refusal of a namespace that is not a collection, from a tool that is not a code or tracker
-tool, on a toolset that reaches `loom_op`, also carries a `next` step
+refusal of a namespace that is not a collection, a mirror or a code store, from a tool that
+is not a code or tracker tool, on a toolset that reaches `loom_op`, also carries a `next` step
 ([errors reference](./errors.md#the-error-envelope-over-http)). Every code, with its
 cause and fix, is in the [errors reference](./errors.md).
 

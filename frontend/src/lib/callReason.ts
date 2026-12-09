@@ -1,6 +1,6 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { OP_MIN_ROLE, RANK, type MinRole, type NamespaceOp } from "./canCall";
-import { hasAdminClaim } from "./role";
+import { OP_MIN_ROLE, RANK, type GatedOp, type MinRole } from "./canCall";
+import { hasAdminClaim, wieldedRoles } from "./role";
 import { needsRole, type NamespaceRole, type NamespaceRoleRead } from "./namespaceRole";
 
 // Apart from canCall.ts and namespaceRole.ts, which the boot chunk holds: in-page controls,
@@ -14,10 +14,11 @@ export const ACCESS_LOADING = "Your access is still loading.";
 
 /** The namespace-gated ops only in-page controls gate: a page's writes, and the reads a page,
  *  a tab or a section makes when it opens (the Review queue's Duplicates, Definitions,
- *  Stewardship, Reports and Curator tabs, the Regression suites page, Health's Namespace tab,
- *  the Audit log's Exposure tab, Settings' Webhooks and Structure). Each has the registry's role
- *  (`callReason.test.ts` checks them against sdk/typescript/src/generated/ops.ts). Here, not in
- *  canCall.ts's table, which the boot chunk holds and no background read needs these from. */
+ *  Stewardship, Reports, Curator and Corrections tabs, the Regression suites page, Health's
+ *  Namespace tab, the Audit log's Exposure tab, Settings' Webhooks and Structure). Each has the
+ *  registry's role (`callReason.test.ts` checks them against
+ *  sdk/typescript/src/generated/ops.ts). Here, not in canCall.ts's table, which the boot chunk
+ *  holds and no background read needs these from. */
 export const PAGE_OP_MIN_ROLE = {
   // The reads a view makes when it opens: the page's own content, or a second read of a
   // memory the caller has already listed. Org-level ops whose gate the client cannot mirror
@@ -136,11 +137,19 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.dedup_list": "admin",
   "memory.definitions.list": "admin",
   "curator.status": "admin",
+  // The settings dialog's Document vector search block reads on open; an admin builds and
+  // removes the index from it.
+  "knowledge.vector_search_status": "viewer",
+  "knowledge.vector_search_set": "admin",
   "memory.set": "writer",
   "memory.update_by_id": "writer",
+  // The memory drawer's History: Correct a past period.
+  "memory.amend": "writer",
   "memory.delete": "writer",
   // The Memories list's Delete tombstones the listed revision of the row's own writer.
   "memory.delete_version": "writer",
+  // The Memories page's Expire by filter.
+  "memory.apply": "writer",
   "memory.verify": "writer",
   "memory.import_curated": "writer",
   "code.refresh": "writer",
@@ -153,6 +162,7 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.suites.results": "admin",
   "knowledge.suites.get": "admin",
   "skill.save": "writer",
+  "skill.fork": "writer",
   "skill.delete": "admin",
   // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
   // an admin assigns from it; the review dialog records a writer's review, and files a
@@ -169,6 +179,11 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.reports.get": "viewer",
   "knowledge.reports.update": "admin",
   "knowledge.reports.evidence": "writer",
+  // The Review queue's Corrections tab reads the list on open and one correction when it is
+  // opened; its opener or an administrator cancels an open one.
+  "knowledge.corrections.list": "writer",
+  "knowledge.corrections.get": "writer",
+  "knowledge.corrections.cancel": "writer",
   // The Copy rules page reads on open. A writer saves a rule and deletes their own; the
   // server also lets an admin delete any rule. A writer previews a rule, and the server
   // lets only its owner run it.
@@ -179,12 +194,12 @@ export const PAGE_OP_MIN_ROLE = {
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */
-export type GatedNamespaceOp = NamespaceOp | keyof typeof PAGE_OP_MIN_ROLE;
+export type GatedNamespaceOp = GatedOp | keyof typeof PAGE_OP_MIN_ROLE;
 
 function minOf(op: GatedNamespaceOp): MinRole {
   return op in PAGE_OP_MIN_ROLE
     ? PAGE_OP_MIN_ROLE[op as keyof typeof PAGE_OP_MIN_ROLE]
-    : OP_MIN_ROLE[op as NamespaceOp].min;
+    : OP_MIN_ROLE[op as GatedOp].min;
 }
 
 /** `canCall` for a namespace-gated op: an admin claim, or a known role reaching the op's. */
@@ -238,7 +253,7 @@ function starOnly(whoami: WhoAmI, namespace: string): boolean {
  *  `ns_write` and a delegated creator grant may, unseen here. */
 function starReaches(whoami: WhoAmI, namespace: string, min: NamespaceRole): boolean {
   if (!starOnly(whoami, namespace)) return false;
-  const roles = (whoami.roles ?? []).map((r) => r.toLowerCase());
+  const roles = wieldedRoles(whoami).map((r) => r.toLowerCase());
   return roles.some((r) => r in RANK && RANK[r as NamespaceRole] >= RANK[min]);
 }
 

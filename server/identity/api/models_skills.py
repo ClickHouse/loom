@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.past_time import Coverage
+
 # The states of a revision, as `server.identity.domain.skill_state` names them; empty
 # where the answer names no revision.
 RevisionState = Literal["", "draft", "published", "rejected", "superseded", "withdrawn"]
@@ -233,6 +235,11 @@ class SkillGetInput(BaseModel):
     revision: int = Field(default=0, ge=0, le=2**32 - 1)
     # Fill `history` with every act recorded on a namespace's skill; default false.
     history: bool = False
+    # A record time: read the revision of a namespace's skill that was published at
+    # that time. Its text is under `content` only while it is still the published
+    # revision, and under `unserved_content` otherwise. Not with a `revision`, and not
+    # for a built-in. The answer carries `coverage`.
+    known_as_of: datetime | None = None
 
 
 class SkillFileEntry(BaseModel):
@@ -283,9 +290,21 @@ class SkillBinding(BaseModel):
     writable: bool = False
 
 
+class SkillForkedFrom(BaseModel):
+    # The namespace that holds the original, the skill a fork copied.
+    namespace: str
+    # The original's name, which the fork keeps.
+    name: str
+    # The original's revision the fork copied: the one published when it was made.
+    revision: int
+    # The hash of that revision's files, as `skill.check` computes it.
+    content_sha256: str
+
+
 class SkillGetOutput(BaseModel):
     # Whether the skill exists and the caller may read it; when false, every other
-    # field is empty.
+    # field is empty, except `coverage`, `since` and `superseded_at` on a read with
+    # `known_as_of`.
     found: bool = False
     # The namespace that holds the skill; empty for a built-in.
     namespace: str = ""
@@ -353,9 +372,30 @@ class SkillGetOutput(BaseModel):
     # The operations and MCP tools the answered revision named when it was saved,
     # against this build's registry.
     operations: list[SkillOperation] = Field(default_factory=list)
+    # Whether the answered revision's text was copied from another namespace's skill
+    # by `skill.fork`, or was saved over such a copy; false for a built-in and when no
+    # revision is answered.
+    forked: bool = False
+    # The original of a forked revision, as `{namespace, name, revision,
+    # content_sha256}`; None unless `forked` is true and the caller may read the
+    # original's namespace.
+    forked_from: SkillForkedFrom | None = None
     # With `history`, every act recorded on the skill, oldest first, each decision with
-    # its note; empty for a caller who may not write to the namespace.
+    # its note; empty for a caller who may not write to the namespace. With
+    # `known_as_of`, the acts recorded by that time.
     history: list[SkillHistoryEntry] = Field(default_factory=list)
+    # With `known_as_of`: when the answered revision became the published one.
+    recorded_at: datetime | None = None
+    # With `known_as_of`: `current` when the revision published then is the published
+    # one now, `changed` when it is not, and `deleted` with `found=false` when it was
+    # deleted since and its text is gone.
+    since: Literal["", "current", "changed", "deleted"] = ""
+    # With `known_as_of`: when the revision published then stopped being served; None
+    # while it is the published one.
+    superseded_at: datetime | None = None
+    # With `known_as_of`: what the answer covers and what it may leave out. `state`
+    # and `revision_state` are today's. A `found=false` answer carries it too.
+    coverage: Coverage | None = None
 
 
 class SkillSaveInput(BaseModel):
@@ -416,6 +456,46 @@ class SkillSaveOutput(BaseModel):
     operations: list[SkillOperation] = Field(default_factory=list)
     # On a conflict, the skill's latest revision; otherwise None.
     current: SkillCurrent | None = None
+
+
+class SkillForkInput(BaseModel):
+    """Copy another namespace's published skill into this namespace as its next draft.
+
+    The copy is the next draft revision of this namespace's skill of the same name.
+    The server reads the files: the copy holds the original's bytes and records where
+    they came from. The caller needs to read `from_namespace` and to write to
+    `namespace`. Every original that cannot be forked answers one 404: a name that
+    does not exist, a skill with no published revision, a namespace the caller cannot
+    read, and a built-in skill. `expected_revision` is compared as `skill.save`
+    compares it. A fork of the revision the namespace's latest revision was already
+    forked from stores nothing. The copy is a draft: an administrator of `namespace`
+    publishes it."""
+
+    org: str
+    # The namespace the fork is saved to.
+    namespace: str
+    # The namespace that holds the original; it must differ from `namespace`.
+    from_namespace: str
+    # The skill's name in `from_namespace`; the fork keeps it.
+    name: str = Field(max_length=512)
+    # The latest revision of this namespace's skill of that name the caller saw; 0
+    # (the default) when it holds none.
+    expected_revision: int = Field(default=0, ge=0, le=2**32 - 1)
+    # What the fork is for, at most 500 characters; empty by default.
+    note: str = ""
+
+
+class SkillForkOutput(SkillSaveOutput):
+    # True when the skill moved past `expected_revision` and the fork would store a
+    # revision, also over files equal to a latest revision that records no original:
+    # nothing was stored, and `current` names that revision.
+    conflict: bool = False
+    # The hash of the files the server read from the original, as `skill.check`
+    # computes it.
+    content_sha256: str = ""
+    # The original's revision the call read, as `{namespace, name, revision,
+    # content_sha256}`, whether or not the call stored a revision.
+    forked_from: SkillForkedFrom | None = None
 
 
 class SkillDeleteInput(BaseModel):

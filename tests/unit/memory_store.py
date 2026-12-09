@@ -298,7 +298,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     monkeypatch.setattr(mr, "get_by_key", store.get_by_key)
     monkeypatch.setattr(mr, "get_by_id", store.get_by_id)
     monkeypatch.setattr(mr, "namespaces_of_id", store.namespaces_of_id)
-    monkeypatch.setattr(update_mod, "_live_rows_for_key", store.live_rows_for_key)
+    monkeypatch.setattr(update_mod, "live_rows_for_key", store.live_rows_for_key)
 
     async def _check(**kw: Any) -> ConflictResult:
         recorded.conflict_checks.append(kw)

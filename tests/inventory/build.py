@@ -84,6 +84,7 @@ _LANG_WORKFLOWS: tuple[str, ...] = (
     "prisma",
     "proto",
     "python",
+    "ruby",
     "rust",
     "shell",
     "sql",
@@ -113,6 +114,7 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     ("tests/fixtures/code_lanes/expected.json", "code-lane-corpus"),
     *((f"tests/fixtures/code_lanes/{lang}/", f"fixtures-{lang}") for lang in _LANG_WORKFLOWS),
     ("tests/integration/", "integration"),
+    ("tests/snapshots/", "snapshots"),
     ("tests/unit/fixtures/", "unit-fixtures"),
     ("tests/unit/sdk_typing/", "sdk-typing"),
     ("tests/unit/snapshots/", "snapshots"),
@@ -245,7 +247,7 @@ def workflow_of(path: str) -> str | None:
 
 def layer_of(path: str) -> str:
     name = path.rsplit("/", 1)[-1]
-    if path.startswith("tests/unit/snapshots/"):
+    if path.startswith(("tests/unit/snapshots/", "tests/snapshots/")):
         return "snapshot"
     if path.startswith("tests/unit/sdk_typing/"):
         return "typing"

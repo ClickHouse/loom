@@ -35,6 +35,18 @@ or their descendants cannot start an answer. A viewer token is delegated from th
 asker's own subject, for this namespace and answer lifetime, ending with the caller's
 session or revocation. No global service account authorizes a tool call.
 
+With auth off, a request without a token asks as the server's single user, in the
+org it names (the chat route's is the sign-up org). The user has no token to delegate
+from, so the answer's token is minted for it with the same role, namespace and
+lifetime, and a tool call still cannot write. Admission gates that token, not the
+user: the user reaches every namespace without a token, but the answer's tool calls
+present one, which a restricted namespace or a collection admits only where the user
+holds a grant. An ask is admitted where its answer can read, and refused before any
+model spend elsewhere. A request that presents a token keeps the delegated path. In
+open mode MCP serves a request whose bearer fails verification as one with no token,
+but it refuses an answer token or one delegated from one: served with no token, a tool
+call would reach what the single user reaches.
+
 The namespace's active mirrored-source registrations mark the answer before budget,
 context or model work. Marked responses send the marker first and use private
 accounting. The delegated token retains session protection and the answer's fixed
@@ -110,8 +122,8 @@ bounded initial context before the first model request. Questions about what wai
 for a decision read `namespace.worklist`, and that rule is checked before the count
 rule; one that also asks for a count or a trend reads the analysis catalog after the
 worklist, because the SQL tools are offered only with the catalog and the worklist
-counts conflicts, stale verifications and proposals alone. Named code questions use a
-symbol lookup;
+counts conflicts, disputed definitions, open reports, stale verifications, reviews,
+proposals and skill drafts alone. Named code questions use a symbol lookup;
 conceptual code questions use code search; Loom usage questions use help search;
 counts use the analysis catalog; other questions use memory and document search.
 Additional calls are adaptive, with a shared total bound and normalized query
@@ -132,10 +144,12 @@ it by key and version in plain words, and a memory citation written from a row r
 completion. What an answer says from the op counts as uncited support. A call found
 something when a kind it read has a total above 0, so an answer of totals alone is a find
 where something waits; an answer whose kinds all have a total of 0 is a miss, and a kind
-that was not read is no find. The worklist holds
-decisions that wait, not the curator's findings, so for an admin the instructions end the
-answer with one fixed sentence: "Facts reported as harmful or out of date are on the
-Review queue's Curator tab." The answer reads nothing for it.
+that was not read is no find. The worklist names an open report by its id, kind and
+state and holds no word of it, and it holds decisions that wait, not the curator's
+findings, so for an admin the instructions end the answer with two fixed sentences:
+"Reports that a fact is missing, incorrect or outdated are on the Review queue's Reports
+tab. Facts reported as harmful or out of date are on the Review queue's Curator tab."
+The answer reads nothing for them.
 
 ## Loom's documentation
 
@@ -621,9 +635,15 @@ OpenAI and Anthropic use the shared guarded HTTP model pool; Bedrock uses a sign
 Converse stream through that pool. The fake route is explicit and offline. Real
 providers need configured credentials and a known price. `assistant_price_model`
 names a price-table reference for an alias; its operator must verify that rate for
-the selected route. Usage records preserve cache reads and both cache-write TTLs;
-reasoning tokens remain unknown when the provider does not report them. No default
-temperature or speculative 400 negotiation is sent.
+the selected route. A `local` server Loom sends no credential (no workload token, no
+userinfo, no customer header) at a host `LOOM_INFERENCE_GATEWAY_HOSTS` does not list is
+priced at the $0 `local` entry, and so are an answer's tool calls to its Chat
+Completions path that carry no credential; a keyed call there (another provider on a
+shared router) or an embeddings call is priced by its body. Behind the gateway it needs a
+price like any route. A model merely named `local` elsewhere reports as
+`<provider>:local`, which has no price. Usage records preserve cache reads and both
+cache-write TTLs; reasoning tokens remain unknown when the provider does not report
+them. No default temperature or speculative 400 negotiation is sent.
 
 Bounds cover total time, model steps, tool count, context bytes, tool result size,
 answer size, per-turn output tokens, total tokens and model cost. Each model turn
@@ -634,7 +654,8 @@ including failures after usage arrived.
 
 Host context and model-selected tools share the answer's remaining cost allowance.
 The shared model HTTP sender reserves a priced upper bound before every provider
-send, including retries and redirects. Only text inputs use the serialized-byte
+send, including retries and redirects; a redirect the sender follows releases its
+hop's reservation, and the request it leads to is reserved and booked. Only text inputs use the serialized-byte
 input bound; image, audio, document and provider-owned tool payloads refuse.
 Serialized request bytes bound text input tokens;
 the output cap and largest cache-write rate bound completion cost. Unpriced models,
@@ -656,7 +677,8 @@ ceiling. A zero cost ceiling refuses calls.
 
 ## Who can use it
 
-Authentication and viewer access to the namespace are required. A model-call switch
+Viewer access to the namespace is required. With auth off, the single user asks, and
+its answer's token needs a grant in a restricted namespace or a collection. A model-call switch
 or an unreadable budget refuses further work. The analysis user remains a separate
 read-only database boundary; a model never receives database credentials.
 

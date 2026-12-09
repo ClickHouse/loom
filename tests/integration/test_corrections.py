@@ -64,6 +64,7 @@ from server.memory.app.handlers import handle_memory_get  # noqa: E402
 from server.memory.app.provenance import writer_actor  # noqa: E402
 from server.memory.app.write import handle_memory_set  # noqa: E402
 from server.operations.base import Role  # noqa: E402
+from server.settings import settings  # noqa: E402
 from server.tasks.api.models_run import RunBeginInput  # noqa: E402
 from server.tasks.app.run import handle_run_begin  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
@@ -189,6 +190,7 @@ async def test_open_stores_every_column_and_get_reads_it_back(team: _Team) -> No
         "plan_items": 0,
         "applied_items": 0,
         "outcomes": [],
+        "reports": [],
         "opened_at": correction["opened_at"],
         "updated_at": correction["updated_at"],
     }
@@ -386,6 +388,9 @@ async def _report(org: str) -> str:
 async def test_a_blank_opener_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     org = unique_org("corrb")
     _as(monkeypatch, org, None, Role.WRITER)
+    # On a single-user server only this machine reaches, a call without a token opens as
+    # the one user (`server.auth.single_user`); a server bound beyond loopback has none.
+    monkeypatch.setattr(settings, "bind_host", "0.0.0.0")
     ref = await _run(org)
     with pytest.raises(ValidationError) as refused:
         await _open(org, [ref])

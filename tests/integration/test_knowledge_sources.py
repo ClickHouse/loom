@@ -224,6 +224,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "reason": "",
         "verified_at": "",
         "copies_expired_at": "",
+        "silent": False,
         "next_due_at": "",
         "documents_seen": 0,
         "changed": 0,

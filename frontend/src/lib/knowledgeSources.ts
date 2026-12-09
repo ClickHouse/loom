@@ -6,6 +6,7 @@
 
 import { PROVIDER_LABELS } from "./connections";
 import { listTimeTitle, parseChTime } from "./format";
+import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
@@ -25,6 +26,10 @@ export interface KnowledgeSourceSync {
   /** Only on an assigned source: when its copies were last removed because its connection
    *  had not been verified within the deployment's bound; "" = never. */
   copies_expired_at?: string;
+  /** Only on an assigned source: true while it is not paused, its last turn ended ok or
+   *  importing, and nobody verified it for more than a day; its copies are still stored.
+   *  Absent from an older server. */
+  silent?: boolean;
   /** Only on an assigned source: when its next turn is due; "" while it waits for a person. */
   next_due_at?: string;
   documents_seen: number;
@@ -128,6 +133,36 @@ export interface KnowledgeSourceList {
   accepts_sources?: boolean;
   /** False where the operator turned add and rotate off; absent from an older server. */
   self_service?: boolean;
+  /** How many of the namespace's assigned sources lost their copies to the age bound
+   *  within seven days, and how many are silent; absent from an older server. */
+  copy_counts?: CopyCounts;
+}
+
+export interface CopyCounts {
+  expired_sources_week: number;
+  silent_sources: number;
+}
+
+/** The line above a namespace's sources: how many are silent and how many lost their
+ *  copies this week, each sentence only when its count is above zero; "" when both are
+ *  zero or the server sent no counts. */
+export function copyCountsLine(counts: CopyCounts | null | undefined): string {
+  const sources = (n: number) => `${n} ${n === 1 ? "source" : "sources"}`;
+  const lines: string[] = [];
+  if ((counts?.silent_sources ?? 0) > 0)
+    lines.push(`${sources(counts?.silent_sources ?? 0)} not verified for more than a day.`);
+  if ((counts?.expired_sources_week ?? 0) > 0)
+    lines.push(`Copies expired this week: ${sources(counts?.expired_sources_week ?? 0)}.`);
+  return lines.join(" ");
+}
+
+/** What a silent source's row says: for how many whole days nobody verified it, counted
+ *  from its creation when it never was; "" for a source that is not silent. */
+export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Date = new Date()): string {
+  if (sync.silent !== true) return "";
+  const since = parseChTime(sync.verified_at) ?? parseChTime(createdAt);
+  const days = since ? Math.max(Math.floor((now.getTime() - since.getTime()) / 86_400_000), 1) : 1;
+  return `Not verified for ${days} ${days === 1 ? "day" : "days"}`;
 }
 
 export interface KnowledgeSourceProbe {
@@ -901,7 +936,7 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
     s.identity?.org,
     s.whoami?.org,
     s.whoami?.subject,
-    s.whoami?.roles,
+    s.whoami && wieldedRoles(s.whoami),
     s.whoami?.is_service_account,
   ]);
 }
