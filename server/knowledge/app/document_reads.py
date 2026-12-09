@@ -81,16 +81,9 @@ async def document_heads(
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
-    served = await _served(org, namespace, source_uris)
+    served = await copy_freshness.served(org, namespace, source_uris)
     with own_write_reads():
         return await documents_repo.document_heads(org, namespace, served)
-
-
-async def _served(org: str, namespace: str, source_uris: list[str]) -> list[str]:
-    """`source_uris` in order, without the copies of an assigned source nobody verified
-    within the bound (`copy_freshness.hidden`): a read that takes its addresses from
-    here answers those as addresses that hold nothing."""
-    return [uri for uri in source_uris if not await copy_freshness.hidden(org, namespace, uri)]
 
 
 async def document_counts(org: str, namespaces: list[str]) -> dict[str, int]:
@@ -112,7 +105,7 @@ async def ordinary_source_uris(org: str, namespace: str, uris: set[str]) -> set[
     from server.core.ch import sequential_reads
     from server.knowledge.store.documents import ordinary_live_source_uris
 
-    served = await _served(org, namespace, sorted(uris))
+    served = await copy_freshness.served(org, namespace, sorted(uris))
     with sequential_reads():
         return await ordinary_live_source_uris(org, namespace, served)
 
@@ -547,7 +540,7 @@ async def known_documents(
 
     wanted = list(dict.fromkeys(targets))
     plan = await source_access.prepare(org, [namespace])
-    own = await _served(org, namespace, [uri for uri, copy in wanted if not copy])
+    own = await copy_freshness.served(org, namespace, [uri for uri, copy in wanted if not copy])
     known = {(uri, "") for uri in await documents_repo.known_uris(org, namespace, own)}
     pairs = {_copy_pair(uri, copy): (uri, copy) for uri, copy in wanted if copy}
     if plan.marked and pairs:

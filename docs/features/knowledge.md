@@ -748,13 +748,16 @@ From then on a copy answers as a document that does not exist:
 
 - `knowledge.search`, `knowledge.list` and every answer built from the chunks leave it
   out.
-- `knowledge.get`, `knowledge.outline`, `knowledge.chunk.read` and the download routes
-  answer "not found".
+- `knowledge.get`, `knowledge.outline` with its read of one section, and
+  `GET /v1/knowledge.download` answer "not found".
 - A citation check answers `missing` for it, `knowledge.dataset_get` and
   `knowledge.dataset_approve` answer `found: false`, and `knowledge.query` does not read
   it.
-- `knowledge.dedup_list`, `knowledge.reads` and the documents `knowledge.inspect` names
-  leave it out. The totals of `knowledge.inspect` still count it, because it is stored.
+- `knowledge.dedup_list`, the documents `knowledge.inspect` names and the documents a
+  draft of `namespace.tune` names leave it out. The totals of `knowledge.inspect` and the
+  counts of a draft still count it, because it is stored.
+- `knowledge.reads` reports the `knowledge.get` calls at its address as it does for an
+  address that holds no document.
 
 The copies are served again when a turn ends without an error, with nothing uploaded or
 embedded again. A document a member stored under the source's address prefix is withheld

@@ -508,14 +508,17 @@ class _Inspect:
         self.authority_down = False
         self._withheld: copy_freshness.Withheld | None = None
 
-    async def hides(self, source_uri: str) -> bool:
-        """Whether the inspection names no document at the address: a copy of an
-        assigned source nobody verified within the bound. The sources past the bound
-        are read once for the inspection. Its totals count what is stored, so they
-        count such a copy."""
+    async def withheld(self) -> copy_freshness.Withheld:
+        """The namespace's sources past the withhold bound, read once for the inspection."""
         if self._withheld is None:
             self._withheld = await copy_freshness.withheld(self.inp.org, [self.inp.namespace])
-        return self._withheld.hides(self.inp.namespace, source_uri)
+        return self._withheld
+
+    async def hides(self, source_uri: str) -> bool:
+        """Whether the inspection names no document at the address: a copy of an
+        assigned source nobody verified within the bound. Its totals count what is
+        stored, so they count such a copy."""
+        return (await self.withheld()).hides(self.inp.namespace, source_uri)
 
     async def named(self, uris: list[str]) -> list[str]:
         """`uris` in order, without the addresses `hides` leaves out."""
@@ -819,13 +822,15 @@ class _Inspect:
         i = self.inp
         if not i.sample_limit:
             return []
+        # The statement leaves the withheld copies out, so they take no place of the page.
+        held = await self.withheld()
         rows = await self.guarded(
             "listed",
-            lambda: store.newest_documents(i.org, i.namespace, limit=i.sample_limit),
+            lambda: store.newest_documents(
+                i.org, i.namespace, limit=i.sample_limit, exclude=held.sql
+            ),
             None,
         )
-        # A withheld copy is dropped before its chunks and jobs are read.
-        rows = [r for r in rows or [] if not await self.hides(str(r["source_uri"]))]
         if not rows:
             return []
         rows = await self.served(rows)

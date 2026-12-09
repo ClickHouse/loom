@@ -494,7 +494,7 @@ def test_a_withheld_copy_answers_as_a_missing_document(
     read never names the address, and a source that passes the bound while the
     statement runs is refused as changed."""
     from server.knowledge.app import copy_freshness
-    from tests.unit.withheld_copies import withhold
+    from tests.unit.withheld_copies import SOURCE_ID, withhold
 
     uri = withhold("o", "ns")
     stores.versions[uri] = 7
@@ -513,10 +513,13 @@ def test_a_withheld_copy_answers_as_a_missing_document(
     assert asked == [[]] and stores.ran == []
 
     # Served when the query starts, withheld once its statement ran.
-    async def passes_the_bound(org: str, namespace: str, source_uri: str, **_: Any) -> bool:
-        return bool(stores.ran)
+    async def passes_the_bound(
+        org: str, namespaces: list[str], **_: Any
+    ) -> copy_freshness.Withheld:
+        past = {(namespace, SOURCE_ID) for namespace in namespaces} if stores.ran else set()
+        return copy_freshness.Withheld(pairs=frozenset(past))
 
-    monkeypatch.setattr(copy_freshness, "hidden", passes_the_bound)
+    monkeypatch.setattr(copy_freshness, "withheld", passes_the_bound)
     with pytest.raises(PreconditionFailedError, match="changed while the query ran"):
         _run(datasets=datasets)
     assert asked[1:] == [[uri], []]

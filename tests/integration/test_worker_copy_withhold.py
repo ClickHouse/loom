@@ -12,10 +12,12 @@ stamp of the namespace yet.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import time
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -805,12 +807,14 @@ async def test_dataset_get_query_and_dedup_list_leave_it_out(
 
 
 @pytest.mark.asyncio
-async def test_reads_and_the_inspection_name_no_withheld_copy(
+async def test_the_inspection_names_no_withheld_copy_and_reads_counts_its_address_as_an_absent_one(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when `knowledge.reads` reports the reads of a withheld copy or
-    `knowledge.inspect` names it among its listed documents or its samples, or when
-    the inspection's totals stop counting the copy, which is still stored."""
+    """Fails when `knowledge.inspect` names a withheld copy among its listed documents
+    or its samples, when the inspection's totals stop counting the copy, which is still
+    stored, or when `knowledge.reads` reports the `knowledge.get` calls at the withheld
+    address otherwise than it reports those at an address that never held a document:
+    it counts the calls of the event log, whatever the address holds."""
     from tests.integration._eventually import eventually
 
     base = control_plane_url
@@ -830,8 +834,16 @@ async def test_reads_and_the_inspection_name_no_withheld_copy(
     assert code == 200 and uri in {doc["source_uri"] for doc in before["listed"]}, before
 
     await _withhold(ch_client, base, reader, org, uri)
-    code, out = _op(base, reader, "knowledge.reads", org, days=1)
-    assert code == 200 and uri not in json.dumps(out), out
+
+    async def counted() -> bool:
+        # One call at each address; a call that finds nothing is counted too.
+        for address in (uri, ABSENT):
+            assert not _op(base, reader, "knowledge.get", org, source_uri=address)[1]["found"]
+        code, out = _op(base, reader, "knowledge.reads", org, days=1, source_uris=[uri, ABSENT])
+        assert code == 200, out
+        return {row["source_uri"] for row in out["reads"]} == {uri, ABSENT}
+
+    assert await eventually(counted)
     code, after = _op(base, reader, "knowledge.inspect", org, sample_limit=10)
     assert code == 200 and uri not in json.dumps(after), after
     assert after["documents"] == before["documents"] and after["documents"]["live"] == 1
@@ -855,8 +867,49 @@ def _packed(base: str, token: str, org: str) -> str:
     return json.dumps(answer)
 
 
+async def _asked(base: str, mint_test_token: Any, org: str) -> list[str]:
+    """What `memory.ask` hands the suite's fake model for the kiln question, asked in
+    this process of a home that holds one memory: the user prompt of each call."""
+    from unittest.mock import patch
+
+    from server.knowledge.app import copy_freshness
+    from server.llm.fake import FakeLLMClient
+    from server.memory.api.models_ask import MemoryAskInput
+    from server.memory.app.ask.handler import handle_memory_ask
+
+    writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
+    fact = {"agent": "reader", "memory_key": "kiln/shelves", "value": "The kiln cools overnight."}
+    code, stored = _op(base, writer, "memory.set", org, **fact)
+    assert code == 200, stored
+    handed: list[str] = []
+    complete = FakeLLMClient.complete
+
+    async def recorded(client: Any, system: str, user: str, **more: Any) -> Any:
+        handed.append(user)
+        return await complete(client, system, user, **more)
+
+    ask = MemoryAskInput(
+        org=org,
+        namespace=HOME,
+        agent="reader",
+        query=QUERY,
+        namespace_scope="this",
+        reinforce=False,
+        precedents=False,
+        llm_cache=False,
+    )
+    copy_freshness.reset()
+    try:
+        with patch.object(FakeLLMClient, "complete", recorded):
+            answer = await handle_memory_ask(ask)
+    finally:
+        copy_freshness.reset()
+    assert answer.source == "synthesized" and handed, answer
+    return handed
+
+
 @pytest.mark.asyncio
-async def test_synthesis_the_context_pack_the_stack_and_the_documentation_leg_leave_it_out(
+async def test_synthesis_the_context_pack_the_stack_ask_and_the_documentation_leg_leave_it_out(
     control_plane_url: str,
     mint_test_token: Any,
     ch_client: Any,
@@ -864,9 +917,9 @@ async def test_synthesis_the_context_pack_the_stack_and_the_documentation_leg_le
     connected: Any,  # noqa: F811
 ) -> None:
     """Fails when a withheld copy reaches the passages of `knowledge.synthesize` over
-    named documents, `context.pack`, `memory.stack` or the documentation leg of a code
-    scope. Each is given the copy of a source verified an hour ago in the same
-    namespace, so the reader ran and reads a copy of that form."""
+    named documents, `context.pack`, `memory.stack`, `memory.ask` or the documentation
+    leg of a code scope. Each is given the copy of a source verified an hour ago in the
+    same namespace, so the reader ran and reads a copy of that form."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
     from server.knowledge.app import copy_freshness, repo_docs
     from server.knowledge.domain.assigned_source import assigned_uri
@@ -891,6 +944,10 @@ async def test_synthesis_the_context_pack_the_stack_and_the_documentation_leg_le
     assert _stack(base, reader, org) and not any(
         uri.startswith(stale) for uri in _stack(base, reader, org)
     )
+
+    # The ask, run here so that the passages its model is handed can be read.
+    passages = "\n".join(await _asked(base, mint_test_token, org))
+    assert f"[knowledge:{fresh}" in passages and stale not in passages, passages[:600]
 
     # The documentation leg of a code scope, run here over the home as its repository
     # namespace: an ordinary search of that namespace merged into the caller's.
@@ -1077,3 +1134,178 @@ async def test_verified_again_every_reader_serves_it(
 
     assert await within_cache_life(served_again)
     assert _stored(ch_client, org, f"source-doc:{source_id}:") == before
+
+
+STAMP_NAMESPACES = 20
+# The `knowledge.get` calls of each namespace's copy: many within one life of a process's
+# kept stamps, so a build that reads a stamp for each call is told from one that keeps it.
+STAMP_GETS = 20
+# The calls in flight at once.
+STAMP_IN_FLIGHT = 8
+# How often one call is asked of a process that refuses it for its load or its rate
+# before the case fails.
+STAMP_ASKS = 8
+
+
+def _stamp_source(org: str, namespace: str) -> Any:
+    """The registry row of a source assigned in `namespace`, as the assign op writes it."""
+    from server.knowledge.domain import assigned_source
+
+    return assigned_source.encode_assigned_source(
+        org=org,
+        namespace=namespace,
+        name="notes",
+        source_id=str(uuid.uuid4()),
+        worker_subject="sa:stamp-worker",
+        registrant="sa:stamp-host",
+        config=assigned_source.AssignedSourceConfig(
+            version=1,
+            reader="pages",
+            ref="notes-1",
+            generation=1,
+            profile_digest="0" * 64,
+            selection="selected",
+            changed_since=False,
+            max_documents=assigned_source.DEFAULT_MAX_DOCUMENTS,
+            paused=False,
+        ),
+        items=(assigned_source.AssignedItem(id="page-1"),),
+    )
+
+
+async def _each(calls: list[Any], at_once: int = STAMP_IN_FLIGHT) -> list[Any]:
+    """The answers of `calls`, awaited `at_once` at a time."""
+    gate = asyncio.Semaphore(at_once)
+
+    async def one(call: Any) -> Any:
+        async with gate:
+            return await call()
+
+    return list(await asyncio.gather(*(one(call) for call in calls)))
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_gets_of_copy_addresses_read_a_namespaces_stamps_once_in_a_cache_life(
+    control_plane_url: str,
+    mint_test_token: Any,
+    worker_source_org: Any,
+    connected: Any,  # noqa: F811
+) -> None:
+    """Fails when, under concurrent `knowledge.get` calls of the copies of 20 namespaces,
+    half of their sources two days unverified, a withheld copy is answered or a served
+    one is not; when a process of the server reads a namespace's stamps more often
+    than its cache allows, one registry statement and one state statement in each 30
+    seconds, however many calls name the namespace; or when a get of an address that is
+    no copy address, in a namespace that holds a withheld source, reads a stamp at all.
+    The statements are counted in `system.query_log` by the org their text names and
+    the process that sent them, so another test's reads count for nothing here."""
+    from functools import partial
+
+    from server.knowledge.app.copy_freshness import STAMP_CACHE_SECONDS
+    from server.knowledge.domain.assigned_source import assigned_uri
+    from server.knowledge.store import sources as sources_store
+    from tests.integration._resources import unique_org
+
+    org, plain = (worker_source_org(unique_org(label)) for label in ("stamps", "plain"))
+    names = [f"stamp-ns-{n:02d}" for n in range(STAMP_NAMESPACES)]
+    sources = {name: _stamp_source(org, name) for name in names}
+    # One more org, whose one namespace holds a withheld source and is asked only for
+    # addresses of another form.
+    aside = _stamp_source(plain, "stamp-ns-plain")
+    old = (datetime.now(UTC) - TWO_DAYS).replace(microsecond=0).isoformat()
+    new = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=0).isoformat()
+
+    def state(source: Any, verified: str) -> Any:
+        detail = {"status": "ok", "verified_at": verified, "turn_ended_at": verified}
+        return partial(
+            sources_store.write_state,
+            source.org,
+            source.namespace,
+            source.name,
+            state_value="",
+            detail=detail,
+        )
+
+    # Every second namespace's source is two days unverified. The rows go in before a
+    # process reads a namespace, which would keep that it holds no assigned source.
+    withheld = set(names[::2])
+    await _each(
+        [state(sources[name], old if name in withheld else new) for name in names]
+        + [state(aside, old)]
+    )
+    await _each(
+        [partial(sources_store.insert_assigned_source, s) for s in (*sources.values(), aside)]
+    )
+    uris = {name: assigned_uri(sources[name].source_id, "page-1") for name in names}
+    tokens = {
+        o: mint_test_token(org=o, namespaces=["*"], roles=["writer"], subject="wes")
+        for o in (org, plain)
+    }
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as client:
+
+        async def call(source: Any, op: str, **body: Any) -> Any:
+            """The op's answer in the source's namespace. A process refuses a call for
+            its load with a 503 and for its rate with a 429, and says when to ask again:
+            the case judges what is answered, not how much a process takes."""
+            for _ in range(STAMP_ASKS):
+                answer = await client.post(
+                    f"/v1/{op}",
+                    json={"org": source.org, "namespace": source.namespace, **body},
+                    headers={"Authorization": f"Bearer {tokens[source.org]}"},
+                )
+                if answer.status_code not in (429, 503):
+                    break
+                await asyncio.sleep(float(answer.json()["detail"].get("retry_after_s") or 1))
+            assert answer.status_code == 200, answer.text[:300]
+            return answer.json()
+
+        text = "Kiln firing log. " + "Stack the shelves before dusk. " * 6
+        await _each(
+            [
+                partial(call, sources[name], "knowledge.add", source_uri=uris[name], content=text)
+                for name in names
+            ]
+        )
+        await connected.execute("SYSTEM FLUSH LOGS query_log")
+        began_at = (await connected.query_one("SELECT toString(now64(6)) AS at"))["at"]
+        began = time.monotonic()
+
+        async def get(n: int) -> tuple[str, bool]:
+            name = names[n % STAMP_NAMESPACES]
+            got = await call(sources[name], "knowledge.get", source_uri=uris[name])
+            if n % STAMP_GETS == 0:
+                await call(aside, "knowledge.get", source_uri=f"notes/{n}.md")
+            return name, bool(got["found"])
+
+        # Round after round over the namespaces, so the calls of one are spread over the run.
+        answers = await _each([partial(get, n) for n in range(STAMP_NAMESPACES * STAMP_GETS)])
+        took = time.monotonic() - began
+
+    served = {name for name, found in answers if found}
+    refused = {name for name, found in answers if not found}
+    assert served == set(names) - withheld and refused == withheld, (served, refused)
+
+    await connected.execute("SYSTEM FLUSH LOGS query_log")
+    logged = await connected.query_all(
+        "SELECT http_user_agent AS process, tables[1] AS read, "
+        "extract(query, '(stamp-ns-[0-9a-z]+)') AS namespace, count() AS statements "
+        "FROM system.query_log WHERE type = 'QueryFinish' AND event_date >= yesterday() "
+        "AND event_time_microseconds >= toDateTime64({began:String}, 6) "
+        "AND startsWith(log_comment, 'knowledge.copy_stamps') "
+        "AND multiSearchAny(query, {orgs:Array(String)}) "
+        "GROUP BY process, read, namespace",
+        params={"orgs": [org, plain], "began": began_at},
+    )
+    read = {str(row["namespace"]) for row in logged}
+    assert aside.namespace not in read, "a stamp was read for an address that is no copy address"
+    # Every namespace's stamps were read in the run, by the two statements of the read.
+    assert read == set(names), sorted(read ^ set(names))[:5]
+    assert {str(row["read"]) for row in logged} == {
+        "loom.knowledge_sources",
+        "loom.code_index_state",
+    }
+    # One read when the run begins, and one more each time the kept stamps run out.
+    allowed = int(took // STAMP_CACHE_SECONDS) + 1
+    over = [row for row in logged if int(row["statements"]) > allowed]
+    assert not over, (allowed, took, over[:5])

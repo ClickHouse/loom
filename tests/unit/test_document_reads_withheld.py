@@ -171,26 +171,25 @@ async def test_synthesis_over_named_documents_sends_a_withheld_copy_to_the_mirro
     mirrored.assert_awaited_once_with(plan, NS, uri)
 
 
-async def test_the_reads_report_names_no_withheld_copy(
+async def test_the_reads_report_counts_a_withheld_address_as_one_that_holds_nothing(
     store: Store, uri: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when `knowledge.reads` reports the reads of a copy made before its source
-    passed the bound."""
+    """Fails when `knowledge.reads` drops the calls at a withheld address: it counts
+    the `knowledge.get` calls of the event log at any address, so it reports them at an
+    address that holds nothing, and a dropped row would tell the two apart."""
 
     async def agent_opens(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
         row = {"reads": 4, "agents": 2, "last_read_at": "2026-01-02 00:00:00"}
-        return [{"source_uri": uri, **row}, {"source_uri": THERE, **row}]
+        return [{"source_uri": uri, **row}, {"source_uri": ABSENT, **row}]
 
     monkeypatch.setattr(documents_store, "agent_opens", agent_opens)
     out = await reads.handle_knowledge_reads(KnowledgeReadsInput(org=ORG, namespace=NS))
-    assert [r["source_uri"] for r in out.reads] == [THERE]
+    assert [r["source_uri"] for r in out.reads] == [uri, ABSENT]
 
 
-async def test_a_hit_whose_source_passed_the_bound_reads_no_document_row(
-    store: Store, uri: str
-) -> None:
-    """Fails when the page's document read names a copy whose source passed the bound
-    after the legs ranked it."""
+async def test_a_hit_whose_source_passed_the_bound_leaves_the_page(store: Store, uri: str) -> None:
+    """Fails when the page keeps a hit of a copy whose source passed the bound after
+    the legs ranked it, or reads its document row."""
 
     def hit(source_uri: str) -> _SearchHit:
         return _SearchHit(
@@ -205,7 +204,7 @@ async def test_a_hit_whose_source_passed_the_bound_reads_no_document_row(
 
     hits = [hit(uri), hit(THERE)]
     await hit_documents.fill(ORG, hits)
-    assert store.asked == [THERE] and hits[0].title == ""
+    assert [h.source_uri for h in hits] == [THERE] and store.asked == [THERE]
 
 
 async def test_a_reference_to_a_withheld_copy_finds_nothing(store: Store, uri: str) -> None:

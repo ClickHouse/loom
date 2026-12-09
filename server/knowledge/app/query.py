@@ -42,9 +42,7 @@ async def _live_versions(input: KnowledgeQueryInput, uris: list[str]) -> dict[st
     """Each source's live document version. A copy of an assigned source nobody
     verified within the bound is not read: its datasets answer as those of a source
     with no live document."""
-    served = [
-        uri for uri in uris if not await copy_freshness.hidden(input.org, input.namespace, uri)
-    ]
+    served = await copy_freshness.served(input.org, input.namespace, uris)
     return await documents_repo.live_versions(input.org, input.namespace, served)
 
 

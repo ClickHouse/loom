@@ -123,11 +123,7 @@ async def revisions_now(
 
     async def documents(addresses: list[str]) -> dict[str, int]:
         # A withheld copy is not read: its reference answers as one that finds nothing.
-        addresses = [
-            address
-            for address in addresses
-            if not await copy_freshness.hidden(org, namespace, address)
-        ]
+        addresses = await copy_freshness.served(org, namespace, addresses)
         heads = await documents_store.revision_heads(org, namespace, addresses)
         return {f"document:{address}": head.revision for address, head in heads.items()}
 

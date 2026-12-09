@@ -538,13 +538,16 @@ withhold every copy of a source whose worker is healthy.
 
 Past the bound every served read answers as for a document that does not exist. A search,
 a list and every answer ranked from the chunks leave the copy out. A read of one document
-(`knowledge.get`, `knowledge.outline`, `knowledge.chunk.read`, the download routes, a
-citation check, `knowledge.dataset_get`, `knowledge.dataset_approve` and
-`knowledge.query`) answers what it answers at an address that holds nothing.
-`knowledge.dedup_list`, `knowledge.reads` and the documents `knowledge.inspect` names
-leave it out. The rows are not changed, so the copies are served again once a turn ends
-without an error, with no upload and no embedding: by the next request on the process
-that took the worker's commit, and within 30 s on every other.
+(`knowledge.get`, `knowledge.outline` and its read of one section,
+`GET /v1/knowledge.download`, a citation check, `knowledge.dataset_get`,
+`knowledge.dataset_approve` and `knowledge.query`) answers what it answers at an address
+that holds nothing. `knowledge.dedup_list`, the documents `knowledge.inspect` names and
+the documents a draft of `namespace.tune` names leave it out. `knowledge.reads` counts the
+`knowledge.get` calls of the event log at any address, so it reports those at a withheld
+address as it reports those at an address that holds nothing. The rows are not changed,
+so the copies are served again once a turn ends without an error, with no upload and no
+embedding: by the next request on the process that took the worker's commit, and within
+30 s on every other.
 
 The address decides: a document a member stored under the source's address prefix
 (`source-doc:<source id>:`) in the source's namespace is withheld with the copies and
@@ -553,16 +556,16 @@ statement.
 
 A withheld copy is still seen by the readers that do not serve it, each for one reason:
 
-| Reader                                                   | Why it sees a withheld copy                                         |
-| -------------------------------------------------------- | ------------------------------------------------------------------- |
-| The worker subject's page of stored copies and its turn  | A turn that verifies again uploads only what changed.               |
-| Erasure, and the erasure export                          | A withheld copy is stored content, so an erasure covers it.         |
-| The retirement worker and the sync passes                | They retire and reconcile the stored rows.                          |
-| A write at the address, a move, a restore                | A write goes over the stored head, as at a served address.          |
-| The CLI's offline commands                               | They run on the operator's host and serve no request.               |
-| Totals (`knowledge.inspect`, health, tuning, the limits) | A count of stored rows names no document.                           |
-| The mirrors of a source's permissions and documents      | They hold what the upstream said, not what a reader is served.      |
-| A store read inside a reader that applies the bound      | Its caller dropped the address or the row before or after the read. |
+| Reader                                                                               | Why it sees a withheld copy                                                |
+| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| The worker subject's page of stored copies and its turn                              | A turn that verifies again uploads only what changed.                      |
+| Erasure, and the erasure export                                                      | A withheld copy is stored content, so an erasure covers it.                |
+| The retirement worker and the sync passes                                            | They retire and reconcile the stored rows.                                 |
+| A write at the address, a move, a restore                                            | A write goes over the stored head, as at a served address.                 |
+| The CLI's offline commands                                                           | They run on the operator's host and serve no request.                      |
+| Totals (`knowledge.inspect`, health, the limits) and the figures of `namespace.tune` | A count of stored rows names no document.                                  |
+| Reads of a mirror namespace                                                          | A mirror namespace holds no assigned source, so nothing in it is withheld. |
+| A store read inside a reader that applies the bound                                  | Its caller dropped the address or the row before or after the read.        |
 
 `tests/unit/test_document_store_readers.py` lists every function that reads the document
 tables as applying the bound or as one of these. A statement an analyst runs against the

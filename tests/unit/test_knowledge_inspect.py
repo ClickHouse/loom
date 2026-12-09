@@ -1638,13 +1638,13 @@ async def test_under_postgres_a_clickhouse_outage_at_the_job_comparison_fails_th
 @pytest.mark.asyncio
 async def test_a_withheld_copy_answers_as_a_missing_document(stubs: Stubs) -> None:
     """Fails when the inspection names a copy of a source nobody verified within the
-    bound: among the listed documents, whose chunks and jobs are then read, or in a
-    finding's samples. The totals count what is stored, so they still count it."""
-    from tests.unit.withheld_copies import withhold
+    bound: when the statement of the listed documents is not told to leave the source
+    out, so its page of the newest documents could hold nothing but withheld copies, or
+    in a finding's samples. The totals count what is stored, so they still count it."""
+    from tests.unit.withheld_copies import SOURCE_ID, withhold
 
     before = await ki.handle_knowledge_inspect(_inp(sample_limit=5))
     uri = withhold("o", "ns")
-    stubs.answers["newest_documents"] = [{**NEWEST[0], "source_uri": uri}, *NEWEST]
     stubs.answers["chunk_health"] = _health(
         without_chunks=([uri, "docs/empty.md"], [uri]),
         other_model=(["a", "b", "c"], ["b", "c"]),
@@ -1666,9 +1666,9 @@ async def test_a_withheld_copy_answers_as_a_missing_document(stubs: Stubs) -> No
 
     out = await ki.handle_knowledge_inspect(_inp(sample_limit=5))
     assert [d.source_uri for d in out.listed] == [d.source_uri for d in before.listed]
-    for read in ("document_chunks", "document_retired_versions", "source_jobs"):
-        ((_org, _ns, uris, *_rest),) = stubs.calls[read]
-        assert uri not in uris, read
+    ((_org, _ns, listing),) = stubs.calls["newest_documents"]
+    params: dict[str, Any] = {}
+    assert listing["exclude"](params) and params["wh_pairs"] == [("ns", SOURCE_ID)]
     named = [
         *(u for f in out.findings for u in (*f.samples, *f.ingested_samples)),
         *(u for f in out.ingest_findings for u in f.samples),

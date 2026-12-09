@@ -12,7 +12,8 @@ Four tables:
 - `READS` and `NOT_READS` classify every public function of the store modules in
   `STORES`.
 - `APPLIES` names the functions that read and apply the bound: each calls
-  `copy_freshness.hidden`, `copy_freshness.withheld` or another function listed there.
+  `copy_freshness.hidden`, `copy_freshness.served`, `copy_freshness.withheld` or
+  another function listed there.
 - `EXEMPT` names the functions that read without the bound, each with one reason of
   `REASONS`.
 - `TABLE_MODULES` names every module whose text names `loom.documents` or
@@ -61,7 +62,6 @@ REASONS = {
 READS: dict[str, frozenset[str]] = {
     "knowledge.store.documents": frozenset(
         {
-            "agent_opens",
             "committed_lists",
             "current_document_counts",
             "current_document_tally",
@@ -141,10 +141,11 @@ READS: dict[str, frozenset[str]] = {
     ),
 }
 
-# The rest: a write, a claim, a row builder, a pure helper.
+# The rest: a write, a claim, a row builder, a pure helper, a read of no document row.
 NOT_READS: dict[str, frozenset[str]] = {
     "knowledge.store.documents": frozenset(
         {
+            "agent_opens",  # the `knowledge.get` calls of the event log, at any address
             "build_document_row",
             "check_storable",
             "drop_committed",
@@ -202,12 +203,10 @@ APPLIES = frozenset(
     {
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
-        "knowledge.app.citations._served",
         "knowledge.app.datasets.handle_knowledge_dataset_approve",
         "knowledge.app.datasets.handle_knowledge_dataset_get",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
         "knowledge.app.document_reads._ordinary_get_row",
-        "knowledge.app.document_reads._served",
         "knowledge.app.document_reads.document_chunks",
         "knowledge.app.document_reads.document_heads",
         "knowledge.app.document_reads.handle_knowledge_outline",
@@ -222,11 +221,13 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.ingestions",
         "knowledge.app.inspect._Inspect.listed",
         "knowledge.app.inspect._Inspect.named",
+        "knowledge.app.inspect._Inspect.withheld",
         "knowledge.app.query._live_versions",
-        "knowledge.app.reads.handle_knowledge_reads",
         "knowledge.app.report_refs.revisions_now",
         "knowledge.app.search._where",
         "knowledge.app.source_corpus.load",
+        "knowledge.app.tune._chunking",
+        "knowledge.app.tune._routes",
         "knowledge.app.vector_index_read.plan",
     }
 )
@@ -276,8 +277,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_sync_mirror._refresh_lists": "retirement and sync",
     "knowledge.app.source_sync_mirror._write_lists": "retirement and sync",
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
-    "knowledge.app.tune._chunking": "count",
-    "knowledge.app.tune._routes": "count",
     "knowledge.app.tune.document_drafts": "count",
     "knowledge.app.writes._bulk_delete": "writer",
     "knowledge.app.writes._delete": "writer",
@@ -296,10 +295,11 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
 }
 
 # Modules that name `loom.documents` or `loom.chunks`: `store` (walked above),
-# `listed` (functions of it are in APPLIES or EXEMPT), `through: <function>` (its
-# statements take their WHERE from that APPLIES function), `text` (it names the
-# table in prose, a setting or DDL and holds no statement that reads its rows), or
-# reasons of REASONS, comma-separated.
+# `listed` (functions of it are in APPLIES or EXEMPT), `text` (it names the table in
+# prose, a setting or DDL and holds no statement that reads its rows), or, separated
+# by commas, one part for each kind of statement it holds: `through: <function>` (the
+# statements take their WHERE from that APPLIES function, or their keys from a
+# statement that did) and reasons of REASONS.
 TABLE_MODULES: dict[str, str] = {
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
@@ -344,7 +344,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/pg_documents.py": "store",
     "server/knowledge/store/restore.py": "writer",
     "server/knowledge/store/source_access.py": "mirror",
-    "server/knowledge/store/source_candidates.py": "mirror",
+    "server/knowledge/store/source_candidates.py": "through: knowledge.app.search._where, mirror",
     "server/knowledge/store/source_documents.py": "mirror",
     "server/knowledge/store/sources.py": "worker, retirement and sync, count",
     "server/knowledge/store/tune.py": "store",
@@ -362,6 +362,7 @@ _TABLE = re.compile(r"\bloom\.(documents|chunks)\b")
 _BOUND = frozenset(
     {
         "server.knowledge.app.copy_freshness.hidden",
+        "server.knowledge.app.copy_freshness.served",
         "server.knowledge.app.copy_freshness.withheld",
     }
 )
@@ -514,7 +515,8 @@ def table_modules() -> set[str]:
 
 _HOW = (
     "Apply the bound before the store is asked (`copy_freshness.hidden` for one "
-    "address, `copy_freshness.withheld` for a statement over many) and add the function "
+    "address, `copy_freshness.served` for a list of them, `copy_freshness.withheld` for "
+    "a statement over many) and add the function "
     "to APPLIES, or add it to EXEMPT with one of REASONS."
 )
 
@@ -544,7 +546,7 @@ def test_every_reader_of_the_document_store_applies_the_bound_or_is_exempt() -> 
     unbound = sorted(name for name in APPLIES if not applies_bound(found[name]))
     assert unbound == [], (
         "listed in APPLIES, yet none of these calls copy_freshness.hidden, "
-        f"copy_freshness.withheld or a function of APPLIES. {_HOW}"
+        f"copy_freshness.served, copy_freshness.withheld or a function of APPLIES. {_HOW}"
     )
     stale = sorted(name for name in EXEMPT if name not in readers())
     assert stale == [], "listed in EXEMPT and no longer a reader of the document store"
@@ -585,12 +587,14 @@ def test_every_module_that_names_the_document_tables_is_known() -> None:
             assert any(name.startswith(f"{dotted}.") for name in listed), (
                 f"{module}: `listed` needs a function of it in APPLIES or EXEMPT"
             )
-        elif why.startswith("through: "):
-            assert why.removeprefix("through: ") in APPLIES, f"{module}: {why!r} is not in APPLIES"
         elif why != "text":
-            for reason in why.split(", "):
-                assert reason in REASONS and reason != "inner", (
-                    f"{module}: {reason!r} is not a reason a module may give"
+            for part in why.split(", "):
+                if part.startswith("through: "):
+                    through = part.removeprefix("through: ")
+                    assert through in APPLIES, f"{module}: {through!r} is not in APPLIES"
+                    continue
+                assert part in REASONS and part != "inner", (
+                    f"{module}: {part!r} is not a reason a module may give"
                 )
     assert sorted(set(STORES) - set(TABLE_MODULES)) == []
 

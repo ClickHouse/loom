@@ -262,7 +262,9 @@ async def _identified(
             continue
         listed = _keys_that_fit(pending)
         with own_write_reads():
-            heads = await documents_repo.revision_heads(org, ns, await _served(org, ns, listed))
+            heads = await documents_repo.revision_heads(
+                org, ns, await copy_freshness.served(org, ns, listed)
+            )
         for p in pending:
             head = heads.get(p.ref.key)
             if p.ref.key not in listed:
@@ -309,7 +311,7 @@ async def _compared(
     left = MAX_TEXT_BYTES
     for ns, documents in chosen.items():
         # Asked again: a source may pass the bound between the two reads.
-        served = await _served(org, ns, [d.key for d in documents])
+        served = await copy_freshness.served(org, ns, [d.key for d in documents])
         with own_write_reads():
             read = await documents_repo.get_many_by_uris(org, ns, served)
         rows = {row.source_uri: row for row in read}
@@ -342,13 +344,6 @@ async def _compared(
                         answer._doc_source_class = row.source_class
                         answer._doc_ingested_at = row.ingested_at
                 answers.update(compared)
-
-
-async def _served(org: str, namespace: str, keys: Iterable[str]) -> list[str]:
-    """`keys` in order, without the copies of an assigned source nobody verified
-    within the bound: such a copy is not read, so its citation is answered `missing`
-    as one of an address that holds nothing is."""
-    return [key for key in keys if not await copy_freshness.hidden(org, namespace, key)]
 
 
 async def _readable(org: str, namespace: str) -> bool:

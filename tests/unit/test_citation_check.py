@@ -1344,7 +1344,7 @@ async def test_a_withheld_copy_answers_as_a_missing_document(
     a source that passes the bound between the two. Neither statement may name the
     address."""
     from server.knowledge.app import copy_freshness
-    from tests.unit.withheld_copies import withhold
+    from tests.unit.withheld_copies import SOURCE_ID, withhold
 
     uri = withhold(ORG, NS)
     docs.put(uri)
@@ -1354,13 +1354,15 @@ async def test_a_withheld_copy_answers_as_a_missing_document(
     assert all(uri not in call.params["uris"] for call in ch.statements(HEADS_SQL))
 
     # Served at the identifier read, withheld at the text read.
-    answers = iter([False, True])
+    answers = iter([frozenset(), frozenset({(NS, SOURCE_ID)})])
 
-    async def passes_the_bound(org: str, namespace: str, source_uri: str, **_: Any) -> bool:
-        assert (org, namespace, source_uri) == (ORG, NS, uri)
-        return next(answers)
+    async def passes_the_bound(
+        org: str, namespaces: list[str], **_: Any
+    ) -> copy_freshness.Withheld:
+        assert (org, namespaces) == (ORG, [NS])
+        return copy_freshness.Withheld(pairs=next(answers))
 
-    monkeypatch.setattr(copy_freshness, "hidden", passes_the_bound)
+    monkeypatch.setattr(copy_freshness, "withheld", passes_the_bound)
     ch = docs.install(monkeypatch)
     assert await _check(_cite(uri)) == [_unchecked("missing")]
     assert [call.params["uris"] for call in ch.statements(HEADS_SQL)] == [[uri]]
