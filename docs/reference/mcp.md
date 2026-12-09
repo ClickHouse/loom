@@ -323,13 +323,16 @@ What a client gets with and without a plugin is in
   namespace. Any trailing 7 to 40 hexadecimal characters count as a hash, so a name
   that ends in such a word or number is matched the same way. Any other unknown name
   is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the caller may be
-  told of (`did_you_mean`). Where none is near, the checkout's code scope comes first
-  among them when it is one the caller may be told of. A restricted namespace the
-  caller cannot read counts as no name unless its directory row is active and either
-  it is a repository whose rule resolves to approval or the caller holds a grant or a
-  request there, so a grant holder on one with no active directory row is told of no
-  name. Named, or reached by a near name or a branch spelling, it answers as if it
-  were not configured: `UNKNOWN_NAMESPACE`, or the repository the name would otherwise
+  told of (`did_you_mean`; a restricted or closed one only where the claim names it).
+  Where none is near, the checkout's code scope comes first among them when it is one
+  the caller may be told of. A restricted namespace the caller cannot read counts as
+  no name unless its directory row is active and either it is a repository whose rule
+  resolves to approval or the caller holds a grant or a request there, so a grant
+  holder on one with no active directory row is told of no name. A closed namespace
+  the caller cannot read counts as no name unless the caller holds a grant or a
+  request there, as `namespace.join` answers it, or the token's claim names it. Named,
+  or reached by a near name or a branch spelling, it answers as if it were not
+  configured: `UNKNOWN_NAMESPACE`, or the repository the name would otherwise
   resolve to ([restricted namespaces](../architecture/security.md#restricted-namespaces)).
   That is the answer a name that does not exist gets, except for a token whose claim
   covers every namespace or names it: such a token is not refused on a name that does

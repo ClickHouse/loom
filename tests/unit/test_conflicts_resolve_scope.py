@@ -488,7 +488,7 @@ async def test_allow_refuses_two_definitions_whose_texts_agree(
 
 
 @pytest.mark.parametrize("decision", ["revise", "contract"])
-async def test_only_an_allow_decides_on_two_unmarked_definitions(
+async def test_a_revise_or_a_contract_decides_nothing_on_two_unmarked_definitions(
     table: _Table, admin_of_a: None, decision: str
 ) -> None:
     """Fails when a revise or a contract of two unmarked definitions writes anything."""

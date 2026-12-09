@@ -1409,7 +1409,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `frontend/src/flows/KnowledgeSourceDialog.test.tsx` checks N's side, and the
     mixed-version gate does not check this rule.
 
-87. **Captured-memory provenance** (migration `163_captured_conflict_provenance.sql`): a
+87. **Captured-memory provenance** (migration `164_captured_conflict_provenance.sql`): a
     captured service-account token is issued only when every live replica advertises the
     resolver capability and its namespace uses `manual_review` as the general conflict
     policy. Captured writes check the live capability again, so a mixed rollout pauses them.
@@ -2649,6 +2649,30 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      gate holds the rollout. `tests/unit/test_auth_routes.py`,
      `frontend/src/lib/role.test.ts` and `frontend/src/lib/role.pages.test.tsx` check
      N's side, and the mixed-version gate does not check this rule.
+
+144. **A confirmed disagreement between two definitions** (`decision: "confirm"` on
+     `conflicts.resolve`, `confirmations` on `memory.definitions.disputes`, migration
+     `163_conflict_allowlist_confirmed.sql`): N stores the content hash of each
+     definition in `loom.conflict_allowlist.confirmed_sha256_a` and
+     `confirmed_sha256_b` with both content hash columns `''`, serves the name as
+     `confirmed` while both hashes are the definitions' own, and leaves such a row out
+     of the pair read a write makes and out of `conflicts.allowlist_list`. N-1 refuses
+     `decision: "confirm"` as an unknown value (422). It reads no confirmed hash: its
+     dispute read serves the name as `suspected`, and its write check and its exception
+     list read a confirmation as a pair without hashes, so the two keys are exempt by
+     key there and the pair is listed. So N's `confirm` answers 503 `OVERLOADED` until
+     every live replica of every deployment on the store runs migration 163, and while
+     the fleet cannot be read. The columns are `String DEFAULT ''`, and a pair either
+     build writes without naming them confirms nothing: N-1's `allow` of the same two
+     definitions replaces a confirmation with a decision that both apply, as N's does,
+     and an `allow` of either build that resolves a conflict between rows under the
+     same two keys replaces it with an exception by key. After a rollback a confirmed
+     disagreement reads `suspected`, and N-1 treats its row as a pair without hashes
+     until `conflicts.allowlist_remove` withdraws it; the stored confirmations apply
+     again once N serves, and nothing is turned off first.
+     `tests/unit/test_definition_confirm.py` checks the gate, the constant against the
+     migration's file name and the read a build one release behind makes; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -323,7 +323,7 @@ export function DockBody() {
   return (
     <div className="flex flex-col flex-1 min-h-0">
       {showHistory && !owner ? (
-        // No owner (auth off, or a whoami that names no subject): nothing is saved.
+        // No owner (a whoami that names no subject): nothing is saved.
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3">
           <p className="assistant-column text-sm text-text-muted">{NOT_SAVED}</p>
         </div>

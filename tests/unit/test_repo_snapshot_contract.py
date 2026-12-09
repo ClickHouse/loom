@@ -375,6 +375,7 @@ def test_a_name_whose_cached_directory_row_is_restricted_is_not_suggested(monkey
         github_token="",
     )
     monkeypatch.setattr(repos, "configured_repos", lambda: [entry])
+    monkeypatch.setattr(namespace_classification, "_closed", {"o": frozenset()})
     monkeypatch.setattr(namespace_classification, "is_restricted_cached", lambda org, ns: True)
     assert "code-x" not in namespace_resolve.suggestable("o", lambda org, ns: False)
     monkeypatch.setattr(namespace_classification, "is_restricted_cached", lambda org, ns: False)

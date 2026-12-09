@@ -101,7 +101,11 @@ class _Ch:
         if "FROM loom.qa_sources" in sql:
             return self._sources()
         if "classification = 'restricted'" in sql:  # the directory's restricted set
-            return [r for r in self.namespace_rows if r.get("classification") == "restricted"]
+            return [
+                {**r, "restricted": True, "closed": False}
+                for r in self.namespace_rows
+                if r.get("classification") == "restricted"
+            ]
         if "FROM loom.namespaces" in sql:
             return [r for r in self.namespace_rows if r["namespace"] in p.get("names", [])]
         if "FROM loom.namespace_grants" in sql:

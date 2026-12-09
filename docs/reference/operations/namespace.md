@@ -46,9 +46,9 @@ Discover the namespaces in the org a person can join or ask for: public ones and
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `query` | `str` | `''` | Substring match on the namespace name or description, or on a public namespace's guide summary. |
-| `limit` | `int` | `50` | At most this many rows, most members first; `closed` rows are dropped after the limit. |
-| `include_closed` | `bool` | `False` | `closed` rows (bench/scratch) are omitted unless asked for; `kinds` narrows the directory (e.g. ["code"] for the Code view). |
-| `kinds` | `list[str]` | *(computed)* | Only these kinds (`memory`, `code`, `bench`); empty lists every kind. |
+| `limit` | `int` | `50` | At most this many rows, most members first. |
+| `include_closed` | `bool` | `False` | `closed` rows (bench/scratch) are omitted unless asked for, and then listed only where the caller holds a grant or request, or to a flat admin. |
+| `kinds` | `list[str]` | *(computed)* | Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty lists every kind. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -288,9 +288,9 @@ Self-join a namespace or ask its admins for a role, writer unless role names ano
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `joined` | `bool` | True when this call granted access or recorded an elevation on an existing grant; false for a no-op or a request that left the caller with no access yet. |
+| `joined` | `bool` | True when this call granted access or filed a request beside a role the caller holds; false for a no-op or a request that left the caller with no access yet. |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role after the call; while the request of a caller holding no grant waits, the role it asks for, which gives no access until an admin approves it. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role after the call, an inheriting service account's creator's where it holds none of its own; while the request of a caller holding no role waits, the role it asks for, which gives no access until an admin approves it. |
 | `status` | `str` | `active` when the role this call asked for is in effect, `pending` while it waits for an admin. |
 | `requested_role` | `Literal['viewer', 'writer', 'admin'] \| None` | The role a waiting request asks for; None when no request waits. |
 | `pending_admins` | `list[str]` | Active admins who can approve the pending request; empty when nothing is pending, or when the namespace has no admin and the request waits on the org's admins. |

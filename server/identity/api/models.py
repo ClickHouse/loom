@@ -409,12 +409,13 @@ class NamespaceBrowseInput(BaseModel):
     # Substring match on the namespace name or description, or on a public
     # namespace's guide summary.
     query: str = ""
-    # At most this many rows, most members first; `closed` rows are dropped after the limit.
+    # At most this many rows, most members first.
     limit: int = Field(default=50, ge=1, le=500)
-    # `closed` rows (bench/scratch) are omitted unless asked for;
-    # `kinds` narrows the directory (e.g. ["code"] for the Code view).
+    # `closed` rows (bench/scratch) are omitted unless asked for, and then listed only
+    # where the caller holds a grant or request, or to a flat admin.
     include_closed: bool = False
-    # Only these kinds (`memory`, `code`, `bench`); empty lists every kind.
+    # Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty
+    # lists every kind.
     kinds: list[str] = Field(default_factory=list)
 
 
@@ -463,12 +464,13 @@ class NamespaceJoinInput(BaseModel):
 
 
 class NamespaceJoinOutput(BaseModel):
-    # True when this call granted access or recorded an elevation on an existing grant;
-    # false for a no-op or a request that left the caller with no access yet.
+    # True when this call granted access or filed a request beside a role the caller
+    # holds; false for a no-op or a request that left the caller with no access yet.
     joined: bool
     namespace: str
-    # The caller's role after the call; while the request of a caller holding no grant
-    # waits, the role it asks for, which gives no access until an admin approves it.
+    # The caller's role after the call, an inheriting service account's creator's where it
+    # holds none of its own; while the request of a caller holding no role waits, the role
+    # it asks for, which gives no access until an admin approves it.
     role: GrantRoleStr
     # `active` when the role this call asked for is in effect, `pending` while it waits for
     # an admin.

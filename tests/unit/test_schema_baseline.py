@@ -209,7 +209,8 @@ def test_the_journal_files() -> None:
         "160_copy_rule_schedule.sql",
         "161_memory_copy_rule_runs.sql",
         "162_authority_copy.sql",
-        "163_captured_conflict_provenance.sql",
+        "163_conflict_allowlist_confirmed.sql",
+        "164_captured_conflict_provenance.sql",
     ]
 
 

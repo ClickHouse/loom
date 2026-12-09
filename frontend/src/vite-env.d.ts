@@ -16,6 +16,9 @@ interface Window {
   __LOOM_ASSISTANT?: boolean;
   __LOOM_SSO?: boolean;
   __LOOM_DEFAULT_NAMESPACE?: string;
+  /** With auth off: the single user's subject and org, the ones every call without a token acts as. */
+  __LOOM_AUTH_OFF_SUBJECT?: string;
+  __LOOM_AUTH_OFF_ORG?: string;
   /** Whether a page of Loom's own origin asked for this load (`Sec-Fetch-Site`, else the `Referer`). */
   __LOOM_OWN_ORIGIN?: boolean;
 }

@@ -162,8 +162,12 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["order"].append("exceptions")
         state["excepted"].append(list(keys))
         held = set(keys)
+        # As the table: a row that names no confirmed hash holds '' for it.
+        blank = {"confirmed_sha256_a": "", "confirmed_sha256_b": ""}
         return [
-            r for r in state["allowlist"] if r["memory_key_a"] in held and r["memory_key_b"] in held
+            {**blank, **r}
+            for r in state["allowlist"]
+            if r["memory_key_a"] in held and r["memory_key_b"] in held
         ]
 
     monkeypatch.setattr(disputes, "definition_heads", located)

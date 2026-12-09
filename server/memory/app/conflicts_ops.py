@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
+from server.core.errors import ValidationError
 from server.core.hashing import sha256_value_json as _sha256
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
@@ -372,7 +373,7 @@ async def handle_conflicts_resolve(
     write_fence_locked: set[str] | None = None,
     write_fence_protected: set[str] | None = None,
 ) -> ConflictsResolveOutput:
-    """Three decision paths:
+    """Three decision paths settle a marked conflict:
 
     revise:   the chosen memory wins. Peers become tombstoned.
     contract: the chosen memory is wrong. It becomes tombstoned;
@@ -386,12 +387,17 @@ async def handle_conflicts_resolve(
 
     An `allow` whose `peer_id` the target does not name as a peer settles nothing: it
     is a decision that two definitions both apply (`definition_allow`), which checks
-    the admin role itself and writes one allowlist row and no memory.
+    the admin role itself and writes one allowlist row and no memory. A `confirm` is the
+    same record of a disagreement, and takes only such a pair: it settles no marked
+    conflict.
     """
     from server.memory.store import conflicts as conflicts_repo
 
     now = naive_utc_now()
     reason = (input.reason or "")[:512]
+    confirm = input.decision == "confirm"
+    if confirm and not input.peer_id:
+        raise ValidationError("a confirm names the other definition in peer_id")
     # An allow is recorded under the token's actor, whatever name the body carries.
     allow = input.decision == "allow"
     by = definition_allow.allowed_by() if allow else (input.resolved_by or "")[:128]
@@ -401,10 +407,22 @@ async def handle_conflicts_resolve(
         resolved=False, decision=input.decision, affected_memory_ids=[]
     )
     target = await _head(input, input.memory_id)
-    if allow and input.peer_id and target is not None and input.peer_id not in _named(target):
+    marked = target is not None and input.peer_id in _named(target)
+    if confirm and marked:
+        raise ValidationError(
+            "the memory names peer_id in conflict_with: a marked conflict is settled "
+            "with revise, contract or allow, and a confirm records nothing about it"
+        )
+    if (allow or confirm) and input.peer_id and target is not None and not marked:
         # The live target does not name this peer, so no conflict marks the pair: an
-        # allow of it is a decision about two definitions, and settles nothing.
-        return await definition_allow.allow_definitions(input, input.peer_id, now=now) or unresolved
+        # allow or a confirm of it is a decision about two definitions, and settles
+        # nothing.
+        decided = await definition_allow.decide_definitions(
+            input, input.peer_id, now=now, decision="confirm" if confirm else "allow"
+        )
+        return decided or unresolved
+    if confirm:
+        return unresolved  # no live target: as for an unknown memory
     sides = await _sides(input, target)
     if sides is None:
         return unresolved

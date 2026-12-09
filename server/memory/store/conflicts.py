@@ -445,7 +445,8 @@ async def allowlist_list(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Active (non-tombstoned) allowlist entries for one namespace. `bound` says the
-    pair holds a content hash: it exempts only the texts it was allowed for."""
+    pair holds a content hash: it exempts only the texts it was allowed for. A
+    confirmation that two definitions disagree exempts nothing and is not listed."""
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -454,6 +455,7 @@ async def allowlist_list(
         FROM loom.conflict_allowlist FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND tombstoned_at IS NULL
+          AND confirmed_sha256_a = '' AND confirmed_sha256_b = ''
         ORDER BY allowed_at DESC
         LIMIT {lim:UInt32}
         """,
@@ -641,7 +643,8 @@ async def allowlisted_peers(
 ) -> dict[str, tuple[str, str]]:
     """The keys a live allowlist pair joins to `memory_key`, each with the content
     hashes the pair holds: the one kept for `memory_key`, then the one kept for the
-    peer. Both are '' on an exception by key."""
+    peer. Both are '' on an exception by key. A confirmation that two definitions
+    disagree exempts no write and is not read."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
@@ -649,6 +652,7 @@ async def allowlisted_peers(
         FROM loom.conflict_allowlist FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND tombstoned_at IS NULL
+          AND confirmed_sha256_a = '' AND confirmed_sha256_b = ''
           AND (memory_key_a = {k:String} OR memory_key_b = {k:String})
         """,
         params={"org": org, "ns": namespace, "k": memory_key},
