@@ -316,6 +316,49 @@ async def test_a_global_regex_within_the_program_budget_passes_the_argument_chec
     held.assert_awaited_once_with("global", "*", "*")
 
 
+async def test_a_setting_the_state_in_force_refuses_is_refused_before_the_started_audit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The argument check judges a change with the overrides stored now, as the change does,
+    so a value the settings in force refuse is a refusal, not an unsettled outcome."""
+    from fastapi import HTTPException
+
+    from server.core import runtime_overrides as ro
+    from server.core import settings_overrides as so
+    from server.insights.app import cell_admin_actions as actions
+    from server.settings import settings
+
+    stored: dict[tuple[str, ...], Any] = {}
+
+    async def load(*, ch: Any = None) -> ro.Snapshot:
+        return {so.KIND: dict(stored)}
+
+    monkeypatch.setattr(ro, "load", load)
+    for state in ("_applied", "_started_with"):
+        monkeypatch.setattr(so, state, {})
+    monkeypatch.setattr(so, "_warned", set())
+    for name in ("assistant_provider", "assistant_model"):
+        monkeypatch.setattr(settings, name, "")
+    models = importlib.import_module("server.insights.api.models_cell_admin")
+
+    def body(**arguments: Any) -> Any:
+        return models.CellSettingsSetInput.model_validate({"context": _context(), **arguments})
+
+    async def refused(**arguments: Any) -> None:
+        with pytest.raises(HTTPException) as refusal:
+            await actions.check_arguments(body(**arguments))
+        assert refusal.value.status_code == 422
+        assert refusal.value.detail == {"code": "invalid_arguments"}
+
+    await refused(name="assistant_provider", value="local")  # needs a model
+    await refused(name="assistant_provider", value="no-such-provider")
+    await refused(name="assistant_model", clear=True)  # no override to reset
+    stored.update({("assistant_model",): "qwen3:4b", ("assistant_provider",): "local"})
+    await actions.check_arguments(body(name="assistant_provider", value="openai"))
+    await refused(name="assistant_model", clear=True)  # the provider still needs it
+    await actions.check_arguments(body(name="assistant_provider", clear=True))
+
+
 def test_a_newer_defaulted_argument_keeps_the_digest_of_a_body_that_omits_it() -> None:
     from server.core.hashing import sha256_value
     from server.insights.app import cell_admin_routes as routes

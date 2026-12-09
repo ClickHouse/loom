@@ -2822,6 +2822,12 @@ pub struct ContextPackInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub exclude_keys: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub read_scope: Option<ContextPackInputReadScope>,
     #[serde(
         default,
@@ -2915,6 +2921,7 @@ impl ContextPackInput {
             procedure_explore_rate: None,
             token_budget: None,
             top_k: None,
+            exclude_keys: None,
             read_scope: None,
             mode: None,
             include_knowledge: None,
@@ -2976,6 +2983,13 @@ impl ContextPackInput {
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
         self.top_k = Some(top_k.into());
+        self
+    }
+    pub fn exclude_keys(
+        mut self,
+        exclude_keys: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.exclude_keys = Some(exclude_keys.into_iter().map(Into::into).collect());
         self
     }
     pub fn read_scope(mut self, read_scope: ContextPackInputReadScope) -> Self {
@@ -57680,6 +57694,8 @@ pub struct MineEntry {
     pub is_new: bool,
     #[serde(default = "default_mine_entry_inherited")]
     pub inherited: bool,
+    #[serde(default = "default_mine_entry_in_sessions")]
+    pub in_sessions: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82965,6 +82981,9 @@ fn default_mine_entry_is_new() -> bool {
 }
 fn default_mine_entry_inherited() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_mine_entry_in_sessions() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_ontology_entry_cardinality() -> String {
     serde_json::from_str("\"\"").expect("schema default")
