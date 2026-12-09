@@ -519,8 +519,10 @@ for the workers pods. */}}
 {{- $replicas = int $chart.Values.workers.replicaCount }}
 {{- $knob = "workers.replicaCount" }}
 {{- else if $chart.Values.autoscaling.enabled }}
-{{- $replicas = int $chart.Values.autoscaling.maxReplicas }}
-{{- $knob = "autoscaling.maxReplicas" }}
+{{- /* The Deployment renders max(minReplicas, live count) and the HPA may reach
+       maxReplicas, so the worst case is the larger of the two knobs. */}}
+{{- $replicas = max (int $chart.Values.autoscaling.minReplicas) (int $chart.Values.autoscaling.maxReplicas) }}
+{{- $knob = "autoscaling.minReplicas and autoscaling.maxReplicas" }}
 {{- end }}
 {{- if gt $replicas 1 }}
 {{- fail (printf "cache.volume existingClaim: a ReadWriteOnce claim is held by one pod, but the %s Deployment can run %d (%s); run one replica, or give each pod its own volume with cache.volume ephemeral" $role $replicas $knob) }}
@@ -530,7 +532,7 @@ for the workers pods. */}}
 {{- end }}
 - name: cache
   persistentVolumeClaim:
-    claimName: {{ $cache.existingClaim }}
+    claimName: {{ $cache.existingClaim | quote }}
 {{- else }}
 {{- fail "cache.volume must be emptyDir, ephemeral or existingClaim" }}
 {{- end }}
