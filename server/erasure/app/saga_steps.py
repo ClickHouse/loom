@@ -265,7 +265,7 @@ async def _step_retire_personal_collection_by_user(org: str, user_id: str) -> in
     from server.auth.authz import identity_write
 
     async with account_change(org, personal_name(org, "user:" + user_id)):
-        with identity_write():
+        with identity_write(org):
             return await principal_steps.retire_personal_collection_by_user(org, user_id)
 
 
@@ -320,7 +320,7 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
             await held.enter_async_context(account_change(org, namespace))
         await held.enter_async_context(collections_change(org))
         # The tree cache holds parents; the person memo also reads these owners.
-        with identity_write():
+        with identity_write(org):
             return await principal_steps.forget_collection_owner_by_user(org, user_id)
 
 

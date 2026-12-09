@@ -271,9 +271,7 @@ def test_worker_cost_event_reaches_record_cost_and_drains(monkeypatch: pytest.Mo
 
     (event,) = emitted
     assert event.operation == "worker.code_ingest" and event.upstream_cost_usd == 0.0125
-    assert cost_rec.calls == [
-        (0.0125, {"loom.operation": "worker.code_ingest", "loom.namespace": "code-x"})
-    ]
+    assert cost_rec.calls == [(0.0125, {"loom.operation": "worker.code_ingest"})]
     kinds = {c[1]["kind"]: c[0] for c in tok_rec.calls}
     assert kinds == {"embed": 400, "llm_input": 1000, "llm_output": 50}
     # Drained: a transport reading the same accumulator afterwards (code.refresh

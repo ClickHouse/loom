@@ -1016,6 +1016,50 @@ def classified(detail: dict[str, Any], status: int) -> dict[str, Any]:
     }
 
 
+def default_code(status: int) -> str:
+    """The code a 4xx raised with no code of its own is answered under on MCP."""
+    return {
+        400: "BAD_REQUEST",
+        403: "AUTH_INSUFFICIENT",
+        404: "RESOURCE_NOT_FOUND",
+        409: "CONFLICT",
+        422: "VALIDATION_FAILED",
+        423: "LOCKED",
+        429: "RATE_LIMITED",
+    }.get(status, f"HTTP_{status}")
+
+
+# A 401 means the credential itself failed: the client must re-authenticate, so MCP
+# answers it as a transport error, never a refusal.
+NOT_REFUSALS = frozenset({401})
+
+
+def status_and_detail(e: BaseException) -> tuple[int, Any, dict[str, str]] | None:
+    """The status, detail and headers of a LoomServerError or an HTTPException; None for
+    any other error."""
+    if isinstance(e, LoomServerError):
+        return int(e.status_code), e.to_detail(), {}
+    status = getattr(e, "status_code", None)
+    if isinstance(status, int) and hasattr(e, "detail"):  # fastapi/starlette HTTPException
+        return status, getattr(e, "detail", None), dict(getattr(e, "headers", None) or {})
+    return None
+
+
+def wire_code(error: BaseException | str | None, row_code: str) -> str:
+    """The code MCP answers `error` under, which the request metrics carry for it on both
+    transports: the detail's own code, else the default code of a 4xx refusal, else
+    INTERNAL_ERROR. A 401 is never a refusal, so without a code it is INTERNAL_ERROR.
+    `row_code` for an error with no status."""
+    if not isinstance(error, BaseException) or (got := status_and_detail(error)) is None:
+        return row_code
+    status, detail, _ = got
+    if isinstance(detail, dict) and detail.get("code"):
+        return str(detail["code"])
+    if 400 <= status < 500 and status not in NOT_REFUSALS:
+        return default_code(status)
+    return "INTERNAL_ERROR"
+
+
 def handler_failure_detail(detail: Any, status: int, idempotent: bool) -> Any:
     """A handler's 5xx on an op that is not idempotent may follow a write the call
     made, so resending it unchanged is not safe: `retryable` false. A 4xx, an idempotent

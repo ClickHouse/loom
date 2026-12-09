@@ -294,12 +294,8 @@ def test_success_row_carries_no_error_keys(emitter: _Emitter) -> None:
 def test_paid_error_reaches_the_counter(emitter: _Emitter, monkeypatch: pytest.MonkeyPatch) -> None:
     from server.observability import metrics
 
-    seen: list[tuple[str, str, str]] = []
-    monkeypatch.setattr(
-        metrics,
-        "record_paid_error",
-        lambda op, *, namespace, error_code: seen.append((op, namespace, error_code)),
-    )
+    seen: list[str] = []
+    monkeypatch.setattr(metrics, "record_paid_error", seen.append)
     _paid_ask()
     ledger.emit_agent_event(
         op_name="memory.set_from_messages",
@@ -310,7 +306,7 @@ def test_paid_error_reaches_the_counter(emitter: _Emitter, monkeypatch: pytest.M
         error_code="RATE_LIMITED",
         raw_args=_ASK_ARGS,
     )
-    assert seen == [("memory.set_from_messages", "team", "RATE_LIMITED")]
+    assert seen == ["memory.set_from_messages"]
     # an unpaid failure is not a paid error (fresh accumulator, nothing spent)
     _cost.begin_op()
     ledger.emit_agent_event(

@@ -460,7 +460,7 @@ async def handle_namespace_register(
         now = naive_utc_now_seconds()
         row = registry_row(input, existing, now)
         refuse_curator_mode(row)
-        with identity_write():
+        with identity_write(input.org):
             await ch.insert("loom.namespaces", [row])
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(input.org)
@@ -763,7 +763,7 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
             row["active"] = False
             # Never behind the row it replaces: on a tie the row inserted last wins.
             row["updated_at"] = max(now, existing["updated_at"])
-            with identity_write():
+            with identity_write(org):
                 await ch.insert("loom.namespaces", [row])
         if existing.get("kind") == "collection":
             # The tree last, and on every delete: only it decides access, so a

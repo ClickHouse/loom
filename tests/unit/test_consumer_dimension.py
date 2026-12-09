@@ -374,7 +374,7 @@ async def test_budget_violation_row_carries_the_consumer(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(events_stream, "record", _record)
     monkeypatch.setattr(settings, "budget_violation_audit_interval_s", 0.0)
-    _common._BUDGET_LAST_EMIT.clear()
+    _common._BUDGET_WINDOWS.clear()
     cons.set_current_consumer("qa-agent")
     await _common.emit_budget_violation(
         op_name="memory.search",

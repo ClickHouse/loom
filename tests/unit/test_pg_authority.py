@@ -2647,26 +2647,34 @@ async def test_a_refused_audit_row_fails_the_attempt_after_the_search_document_i
 
 
 @pytest.mark.asyncio
-async def test_a_commit_waits_for_its_locks_at_most_the_commit_lock_timeout(
+async def test_a_commit_does_not_queue_for_its_refusal_locks_and_bounds_its_other_lock_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An erasure holds its scope's generations while it runs: a commit queued behind it
-    gives its pooled connection back after LOOM_PG_COMMIT_LOCK_TIMEOUT_MS."""
+    """A commit does not queue for its organization's or namespace's refusal lock, so an
+    erasure holding one answers it 503 at once; it waits for its user lock and later locks
+    at most LOOM_PG_COMMIT_LOCK_TIMEOUT_MS, so a forget or a slow commit gives its pooled
+    connection back."""
     from contextlib import asynccontextmanager
 
     from server.core import pg
+    from server.memory.store import refusals
     from server.settings import settings
 
     monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 1234)
-    first: list[str] = []
+    first: list[tuple[str, tuple[object, ...]]] = []
 
     class _Stop(Exception):
         pass
 
     class _Conn:
         async def execute(self, sql: str, *args: object) -> None:
-            first.append(sql)
-            raise _Stop()
+            first.append((sql, args))
+            if len(first) == 4:  # the user lock: what follows is not this test's
+                raise _Stop()
+
+        async def fetchval(self, sql: str, *args: object) -> bool:
+            first.append((sql, args))
+            return True
 
     @asynccontextmanager
     async def _transaction():
@@ -2685,7 +2693,14 @@ async def test_a_commit_waits_for_its_locks_at_most_the_commit_lock_timeout(
     }
     with pytest.raises(_Stop):
         await pg_memory.commit_versions([row], [{}])
-    assert first == ["SET LOCAL lock_timeout = 1234"]
+    try_lock = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))"
+    lock = "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
+    assert first == [
+        (try_lock, (refusals._scope("org", "o", ""),)),
+        (try_lock, (refusals._scope("namespace", "o", "n"),)),
+        ("SET LOCAL lock_timeout = 1234", ()),
+        (lock, (refusals._scope("user_id", "o", "-"),)),
+    ]
 
 
 @pytest.mark.asyncio
@@ -3621,6 +3636,8 @@ async def test_a_verdict_linking_an_erased_memory_is_reached_again(
             return [{"org": "o", "scope": "n", "generation": 5}]
 
         async def fetchval(self, sql: str, *args: Any) -> bool:
+            if "pg_try_advisory" in sql:
+                return True
             if "loom.memory_refusals" in sql:
                 return False
             asked.append(list(args[2]))
@@ -3920,6 +3937,62 @@ async def test_a_postgres_error_in_the_last_stub_ends_the_pass_uncounted(
     with pytest.raises(PostgresUnavailableError):
         await pg_delivery.publish_claims([spent])
     assert seen["counted"] == [] and seen["released"] == [1]
+
+
+@pytest.mark.parametrize("where", ["batch", "alone", "stub"])
+@pytest.mark.asyncio
+async def test_a_pass_releases_an_erased_namespaces_claims_and_goes_on(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """An erasure holding namespace a's refusal lock answers its publishes at once, from
+    a's batch, from a claim sent alone after the batch was refused, or from a spent
+    claim's stub: a's claims are released uncounted and b's are published."""
+    from server.memory.app import pg_delivery
+    from server.memory.store import refusals
+    from server.settings import settings
+
+    async def _publish(batch: list[Any]) -> None:
+        if batch[0].namespace != "a":
+            return
+        if where == "alone" and len(batch) > 1:
+            raise RuntimeError("ClickHouse refused a row")
+        raise refusals.RefusalLocked("an erasure holds the namespace")
+
+    seen = _delivery_pass(monkeypatch, _publish)
+
+    async def _stub(c: Any, run: Any) -> bool:
+        raise refusals.RefusalLocked("an erasure holds the namespace")
+
+    attempts = 0
+    if where == "stub":
+        monkeypatch.setattr(pg_delivery, "_publish_stub", _stub)
+        attempts = settings.pg_delivery_max_attempts
+    claims = [
+        _pass_claim(1, ns="a", attempts=attempts),
+        _pass_claim(2, ns="a", attempts=attempts),
+        _pass_claim(3, ns="b"),
+    ]
+    assert await pg_delivery.publish_claims(claims) == (1, 0)
+    assert seen["released"] == [1, 2] and seen["counted"] == []
+    assert seen["published"][-1] == [3]
+
+
+@pytest.mark.asyncio
+async def test_a_postgres_outage_ends_the_pass_and_releases_every_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.pg import PostgresUnavailableError
+    from server.memory.app import pg_delivery
+
+    async def _down(batch: list[Any]) -> None:
+        raise PostgresUnavailableError("failover")
+
+    seen = _delivery_pass(monkeypatch, _down)
+    claims = [_pass_claim(1, ns="a"), _pass_claim(2, ns="a"), _pass_claim(3, ns="b")]
+    with pytest.raises(PostgresUnavailableError):
+        await pg_delivery.publish_claims(claims)
+    assert seen["published"] == [[1, 2]]
+    assert seen["released"] == [1, 2, 3] and seen["counted"] == []
 
 
 @pytest.mark.asyncio
@@ -6534,7 +6607,7 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
             return [{"org": "o", "scope": "n", "generation": 5}]
 
         async def fetchval(self, sql: str, *args: Any) -> bool:
-            return False
+            return "pg_try_advisory" in sql
 
     @asynccontextmanager
     async def _transaction():

@@ -20,9 +20,9 @@ gate's grant map (`server.core.grant_cache`) and the `grants.list` fold
 further fails closed, an unverified pair still ties: the grant map reads it
 to cap a claim, never to admit one, and a revocation (`spellings`) reaches it.
 
-Reads are cached per (org, subject) for `grant_cache_ttl_seconds`, the bound
-other processes see a grant change within: the auth context, the login
-widening and the restricted gate each ask once per request. A change to a
+Reads are cached per (org, subject) for `grant_cache_ttl_seconds` from the read's
+start, the bound other processes see a grant change within: the auth context, the
+login widening and the restricted gate each ask once per request. A change to a
 row's spellings calls `invalidate`, and a link or an unlink of an email
 `invalidate_org`; each clears this process's entries only.
 `canonical_subject`, which picks the subject a grant is written under, reads
@@ -40,11 +40,15 @@ from server.auth.fail_closed import note_unreadable
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
 from server.core.principals import has_aliases
+from server.core.ttl_cache import TtlCache
+from server.settings import settings
 
 log = logging.getLogger("loom.auth.aliases")
 
-_CACHE: dict[tuple[str, str], tuple[float, tuple[str, ...]]] = {}
-_CACHE_MAX = 10_000
+# (org, subject) -> the spellings tied to it, kept grant_cache_ttl_seconds from read start.
+_CACHE: TtlCache[tuple[str, str], tuple[str, ...]] = TtlCache(
+    lambda: settings.grant_cache_ttl_seconds, name="auth.aliases", maxsize=10_000
+)
 # Bumped by each invalidation of an org: a read in flight across one is not kept.
 _GENERATION: dict[str, int] = {}
 
@@ -58,15 +62,13 @@ def lowered(subjects: Iterable[str]) -> list[str]:
 async def subject_aliases(org: str, subject: str, *, ch: object | None = None) -> list[str]:
     """`subject` first, then the other spelling(s) the directory ties to it;
     the subject alone when the read fails or nothing is tied to it."""
-    from server.settings import settings
-
     if not has_aliases(subject):
         return [subject] if subject else []
     key = (org, subject)
     hit = _CACHE.get(key)
-    now = time.monotonic()
-    if hit is not None and now - hit[0] < settings.grant_cache_ttl_seconds:
-        return list(hit[1])
+    if hit is not None:
+        return list(hit)
+    started = time.monotonic()
     generation = _GENERATION.get(org, 0)
     try:
         out = await read_aliases(org, subject, ch)
@@ -81,9 +83,9 @@ async def subject_aliases(org: str, subject: str, *, ch: object | None = None) -
         return [subject]
     if _GENERATION.get(org, 0) != generation:
         return out  # the directory changed while this read ran
-    if len(_CACHE) >= _CACHE_MAX:
-        _CACHE.clear()
-    _CACHE[key] = (now, tuple(out))
+    left = settings.grant_cache_ttl_seconds - (time.monotonic() - started)
+    if left > 0:
+        _CACHE.put(key, tuple(out), ttl_s=left)
     return out
 
 
@@ -132,9 +134,11 @@ def invalidate(org: str, subjects: Iterable[str]) -> None:
     `subjects`: a row naming them changed."""
     lowered = {s.lower() for s in subjects if s}
     _GENERATION[org] = _GENERATION.get(org, 0) + 1
-    for key, (_, spellings) in list(_CACHE.items()):
-        if key[0] == org and lowered & {s.lower() for s in (key[1], *spellings)}:
-            del _CACHE[key]
+    _CACHE.pop_where(
+        lambda key, spellings: (
+            key[0] == org and bool(lowered & {s.lower() for s in (key[1], *spellings)})
+        )
+    )
 
 
 def invalidate_org(org: str) -> None:
@@ -142,8 +146,7 @@ def invalidate_org(org: str) -> None:
     its accounts' emails are verified, and a link's owner may not be among
     the spellings a cached read found."""
     _GENERATION[org] = _GENERATION.get(org, 0) + 1
-    for key in [k for k in _CACHE if k[0] == org]:
-        del _CACHE[key]
+    _CACHE.pop_where(lambda key, _: key[0] == org)
 
 
 async def spellings(org: str, subject: str, *, ch: object | None = None) -> list[str]:
