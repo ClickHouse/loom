@@ -65,10 +65,9 @@ async def attached(
 ) -> list[dict[str, Any]]:
     """One row per target of the namespace whose newest `define` or `remove` row is a
     `define`: that definition (`d`), read over the (org, namespace) prefix without
-    `objects` or `evidence`. Only `define` and `remove` rows reach the aggregate, so the
-    `result` rows of the range cost the read of their `event` alone. At most `cap` rows;
-    the caller treats a result that reaches the cap as a failure, never as the whole
-    list."""
+    `objects` or `evidence`. Only `define` and `remove` rows reach the GROUP BY; the
+    range's `result` rows are read and filtered out. At most `cap` rows; the caller
+    treats a result that reaches the cap as a failure, never as the whole list."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         """
