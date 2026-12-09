@@ -174,6 +174,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "SENSITIVE_DEFINITION_REFUSED": ValidationError,  # a 422 with no SDK class
     "ERASURE_RUNNING": PreconditionFailed,  # a 409 the server names retryable
     "WRONG_CELL": WrongCell,
+    "ORG_SUSPENDED": AuthInsufficient,  # a 403 with no SDK class: mapped by status
+    "ORG_NOT_FOUND": NotFound,  # a 404 with no SDK class: mapped by status
     "TENANCY_REFUSED": BackendUnavailable,  # a 503 with no SDK class, never retried
     "MODEL_CALL_UNATTRIBUTED": BackendUnavailable,  # a 500 with no SDK class: mapped by status
     "MODEL_CALLS_DISABLED": AuthInsufficient,  # a 403 with no SDK class: mapped by status

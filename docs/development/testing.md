@@ -186,6 +186,18 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   fixtures that redact derive their timeout from them (`tests/integration/_publisher_wait.py`);
   the tests that redact through an SDK keep the SDK's own timeout for the call.
   Against a ClickHouse-authority server all but the tests that use the API alone skip.
+  Two tests read the six reports of a namespace (`namespace.audit`, `namespace.validate`,
+  `namespace.worklist`, `namespace.inventory`, `namespace.tune`, `curator.status`) across
+  an authority failover. The session cut
+  (`test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_and_recover`)
+  is in this file and runs under both profiles of CI's Postgres job: it ends every
+  client session of the test database but its own, so it needs a database no other test
+  run uses at the same time. The lost revisions
+  (`test_no_report_names_a_revision_the_authority_lost_before_or_after_the_reconcile`
+  and the test of the reads beside it) are in `tests/integration/test_restore_reconcile.py`,
+  because they run `loom reconcile`, which acts on the whole deployment: CI runs that
+  file alone, in file order (`pytest -p no:randomly`), as the last step of the storage
+  profile.
 - `tests/integration/test_pg_clickhouse_live_ch.py` reads the
   [SQL surface](../reference/sql-surface.md) from a Postgres with `pg_clickhouse`: start
   one with `dev/ci_start_pg_clickhouse.sh` (host network, port 5433, so a Linux Docker host:

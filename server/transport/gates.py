@@ -385,6 +385,7 @@ async def authorize(
     from server.auth.gateway import is_end_user
     from server.auth.personal_namespace import ensure_personal_namespace_cached
     from server.code.app.member_writes import authorize_op
+    from server.core import org_registry
 
     # First contact for a federated subject that never ran self-signup.
     # Idempotent and process-cached; after impersonation, so a trusted caller
@@ -401,11 +402,13 @@ async def authorize(
         # subject naming no active bot) is refused before anything is provisioned for it
         # (`check_acted_for` admits every other call).
         # The personal namespace is the token's own org's: on a cell, written only
-        # where that org is held (a platform admin of another org acting here is not).
+        # where that org is held and its registry row admits it (a platform admin of
+        # another org acting here is not). The call itself is judged by its target.
         # An assistant answer only reads, and with auth off its token is minted in
         # whatever org the ask names, so it provisions nothing.
         if not is_answer_token(auth) and (
-            auth.org == target.org or await tenancy.is_held(auth.org)
+            auth.org == target.org
+            or (await tenancy.is_held(auth.org) and (await org_registry.lookup(auth.org)).admits)
         ):
             await ensure_personal_namespace_cached(
                 org=auth.org, subject=auth.subject, is_service_account=auth.is_service_account

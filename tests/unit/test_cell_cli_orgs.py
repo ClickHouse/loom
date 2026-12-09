@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -828,7 +829,8 @@ def test_a_cli_with_loom_cell_set_judges_only_its_stores(monkeypatch: pytest.Mon
         cell,
         "_view",
         cell._decoded(
-            {"first": first, "mode": "enforced", "own": own, "tenancy": True, "marked": True}
+            {"first": first, "mode": "enforced", "own": own, "tenancy": True, "marked": True},
+            time.monotonic(),
         ),
     )
     assert cell.gate_reason() != ""
