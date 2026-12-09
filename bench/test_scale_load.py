@@ -33,6 +33,8 @@ from bench.scale_load import (
     published,
     tenant_sql,
 )
+from tests.unit import clickhouse_local
+from tests.unit.clickhouse_local import ddl, view
 
 
 def test_the_single_shape_puts_every_key_in_one_namespace() -> None:
@@ -234,8 +236,9 @@ def test_part_rates_are_per_second_over_the_window_and_skip_tables_with_no_new_p
     }
     # the window is sent in microseconds, the unit of event_time_microseconds
     assert ch.parameters == {"a": 100_000_000, "b": 110_000_000}
-    # The fake cannot run the statement, so it is pinned: new parts, merges and the parts
-    # each merge took, in that order, of every loom table, failed events left out.
+    # clickhouse-local keeps no part log to run the statement on, so it is pinned: new
+    # parts, merges and the parts each merge took, in that order, of every loom table,
+    # failed events left out.
     assert ch.sql == (
         "SELECT table, countIf(event_type = 'NewPart'), countIf(event_type = 'MergeParts'), "
         "sumIf(length(merged_from), event_type = 'MergeParts') "
@@ -300,14 +303,6 @@ def test_the_backlog_keeps_the_peak_of_every_sample_and_the_parts_before_and_aft
         "max_in_partition": 2,
         "max_merges": 0,
     }
-
-
-def test_published_counts_the_orgs_keys() -> None:
-    ch = _Fixed([[1920]])
-    assert published(ch, "scale-fleet-r1") == 1920
-    assert ch.parameters == {"org": "scale-fleet-r1"}
-    # distinct keys of the one org: a key's later versions count once
-    assert ch.sql == "SELECT uniqExact(memory_key) FROM loom.memory WHERE org = {org:String}"
 
 
 def test_flush_logs_flushes_the_named_log_alone() -> None:
@@ -443,16 +438,7 @@ def test_a_partition_sample_is_each_tables_peak_partition_active_parts_and_merge
         },
         "merges": {"memory": 2, "audit_log": 1},
     }
-    # active parts of every loom table, counted per partition and then per table
-    assert ch.sqls[0] == (
-        "SELECT table, max(c), sum(c) FROM (SELECT table, partition, count() AS c "
-        "FROM system.parts WHERE database = 'loom' AND active "
-        "GROUP BY table, partition) GROUP BY table"
-    )
-    assert ch.sqls[1] == (
-        "SELECT table, count() FROM system.merges WHERE database = 'loom' AND NOT is_mutation "
-        "GROUP BY table"
-    )
+    assert len(ch.sqls) == 2
 
 
 def test_the_backlog_peak_and_merges_count_the_runs_start() -> None:
@@ -796,7 +782,9 @@ def _parts_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> SimpleNamespac
         release.set()
 
     def clock() -> float:
-        events.append("clock")
+        # the window's reads; a publisher stamping its batch reads the clock too
+        if threading.current_thread() is threading.main_thread():
+            events.append("clock")
         return now[0]
 
     # the module's own names only: the time module stays as it is
@@ -870,26 +858,95 @@ def test_the_parts_publishers_insert_at_their_pace_and_skip_no_key(
     assert {int(n) for _, n in keys} == {4} and starts == list(range(0, 4 * len(keys), 4))
 
 
+class _LocalCH:
+    """A ClickHouse client over clickhouse-local whose database is kept under `path`."""
+
+    def __init__(self, path: Any) -> None:
+        self.path = path
+        setup = [ddl("memory"), ddl("memory_versions"), view("memory_versions_mv")]
+        clickhouse_local.run([*clickhouse_local.EMBEDDINGS, *setup], "SELECT 1", path=path)
+
+    def command(self, sql: str, settings: dict[str, Any] | None = None) -> None:
+        clickhouse_local.run([sql], "SELECT 1", path=self.path)
+
+    def query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
+        rows = clickhouse_local.run([], sql, parameters, path=self.path)
+        return _Rows([list(r.values()) for r in rows])
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs clickhouse-local")
 def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    # The fake cannot run the inserts, so their expressions are pinned.
+    # The run's first batch, inserted on clickhouse-local and read back. Each key's versions
+    # are read from `memory_versions`: `loom.memory` keeps one insert's head of a key alone.
     events = _parts_run(monkeypatch, tmp_path).events
-    inserted_sql = [e[1] for e in events if isinstance(e, tuple) and e[0] == "memory_sql"]
-    assert inserted_sql and all("'scale-parts-t' AS org" in sql for sql in inserted_sql)
-    # created now, as a flush's rows are: one month's partition, not a spread over two
-    assert all("now() AS created_at" in sql for sql in inserted_sql)
-    # the single shape's keys: its namespace, one agent and no user
-    shape = ("'big' AS namespace", "toString(n % 1)) AS agent", "'-' AS user_id")
-    assert all(all(part in sql for part in shape) for sql in inserted_sql)
-    # each vector, and its reinforcement, stamped a minute a version after its key
-    vector_sql = [e[1] for e in events if isinstance(e, tuple) and e[0] == "vector_sql"]
-    assert vector_sql and all(sql.count("created_at + nversions * 60") == 2 for sql in vector_sql)
-    # ids from the org and the key number apart, so no two orgs share one
-    assert all("MD5(concat('scale-parts-t', '/', toString(n)))" in sql for sql in inserted_sql)
-    # each version stamped a minute after the one before, and versioned in that order
-    stamps = "created_at + v * 60, created_at + v * 60, created_at + v * 60"
-    assert all(stamps in sql and "* 1000000000 + v * 1000" in sql for sql in inserted_sql)
+    batch = [
+        next(e[1] for e in events if isinstance(e, tuple) and e[0] == kind)
+        for kind in ("memory_sql", "vector_sql")
+    ]
+    ch = _LocalCH(tmp_path / "ch")
+    for sql in batch:
+        ch.command(sql)
+    keys = clickhouse_local.run(
+        [],
+        "SELECT memory_key, any(org) AS org, any(namespace) AS namespace, any(agent) AS agent, "
+        "any(user_id) AS user_id, uniqExact(memory_id) AS ids, "
+        "toUnixTimestamp(min(created_at)) - 60 AS made, "
+        "arraySort(groupArray(toUnixTimestamp(created_at))) AS stamps, "
+        "arraySort(groupArray(version)) AS versions FROM loom.memory_versions GROUP BY memory_key",
+        path=ch.path,
+    )
+    assert len(keys) == 4 and published(ch, "scale-parts-t") == 4
+    # the single shape's keys under the run's org: its namespace, one agent and no user
+    assert {(k["org"], k["namespace"], k["agent"], k["user_id"]) for k in keys} == {
+        ("scale-parts-t", "big", "agent0", "-")
+    }
+    # created at the run's clock, as a flush's rows are, each version a minute and a version
+    # step after the one before
+    (made,) = {k["made"] for k in keys}
+    assert 1000 <= made < 1000 + 3600  # the fake clock's, not the host's
+    for k in keys:
+        assert k["ids"] == 1
+        assert k["stamps"] == [made + 60 * v for v in range(1, len(k["stamps"]) + 1)]
+        versions = [int(v) for v in k["versions"]]
+        assert versions == [made * 10**9 + 1000 * v for v in range(1, len(versions) + 1)]
+    # only the head's value has no version suffix, as `memory.set` stores it
+    values = clickhouse_local.run(
+        [],
+        "SELECT countIf(match(value, ' v[0-9]+\"$')) AS older, count() AS n "
+        "FROM loom.memory_versions",
+        path=ch.path,
+    )
+    assert values == [
+        {"older": sum(len(k["stamps"]) - 1 for k in keys), "n": sum(len(k["stamps"]) for k in keys)}
+    ]
+    # one vector per key, at its head's stamp, version and content hash
+    heads = clickhouse_local.run(
+        [],
+        "SELECT count() AS n, countIf(e.created_at = h.at AND e.version = h.v "
+        "AND e.content_sha256 = h.sha AND h.sha = lower(hex(SHA256(h.value)))) AS at_head "
+        "FROM loom.memory_embeddings AS e JOIN (SELECT memory_key, created_at AS at, "
+        "version AS v, content_sha256 AS sha, value FROM loom.memory) AS h USING memory_key",
+        path=ch.path,
+    )
+    assert heads == [{"n": 4, "at_head": 4}]
+    # the active parts the batch made, one a table,, counted per table; no merge is running
+    sample = _partition_sample(ch)
+    assert sample["merges"] == {}
+    assert sample["parts"]["memory"] == {"max_in_partition": 1, "active": 1}
+    assert sample["parts"]["memory_embeddings"] == {"max_in_partition": 1, "active": 1}
+    # ids from the org and the key number: another org's same keys share none
+    ch.command(batch[0].replace("'scale-parts-t'", "'scale-parts-u'"))
+    shared = clickhouse_local.run(
+        [],
+        "SELECT count() AS n FROM (SELECT memory_id FROM loom.memory GROUP BY memory_id "
+        "HAVING uniqExact(org) > 1)",
+        path=ch.path,
+    )
+    assert shared == [{"n": 0}]
+    # `published` counts the org's keys alone, a key's later versions once
+    assert published(ch, "scale-parts-t") == 4 and published(ch, "scale-parts-u") == 4
 
 
 def test_the_parts_run_reports_its_window_rates_and_backlog(

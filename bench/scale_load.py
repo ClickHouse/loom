@@ -200,8 +200,8 @@ async def own_pg_stores(pg: Any) -> None:
 
 def _insert_keys(ch: Any, keys: str) -> None:
     """Insert the keys of `keys` (`_key_cte`): every version into `loom.memory`, which its
-    views `memory_versions_mv` and `memory_code_link_queue_mv` copy, and the head's vectors
-    into `loom.memory_embeddings`."""
+    views `memory_versions_mv` and `memory_code_link_queue_mv` copy (the table's own part
+    keeps each key's head alone), and the head's vectors into `loom.memory_embeddings`."""
     ch.command(
         f"""
         INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
@@ -1100,7 +1100,8 @@ def publish_parts(args: argparse.Namespace) -> None:
                 agents=1,
                 users=0,
                 org_name=args.org,
-                created_at="now()",
+                # one stamp for the batch's two inserts: `now()` is read once per statement
+                created_at=f"toDateTime({int(time.time())})",
             )
             # a refused batch counts under its error; a landed memory insert is in the rates
             try:
