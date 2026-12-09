@@ -636,6 +636,40 @@ def test_a_module_directory_ending_in_a_newline_is_still_indexed(tmp_path: Path)
     assert [f["path"] for f in delta["files"]] == [f"{module}/x.go"]
 
 
+@pytest.mark.parametrize(
+    ("module", "sibling"),
+    [("svc[old]", "svco"), ("svc*", "svc-new"), ("svc?", "svcs"), ("a\\b", "ab"), (":svc", "svc")],
+    ids=["brackets", "star", "question mark", "backslash", "leading colon"],
+)
+def test_a_module_directory_is_matched_literally_in_its_window(
+    tmp_path: Path, module: str, sibling: str
+) -> None:
+    """The module's window is a Git pathspec: its directory, then a glob for the suffix.
+    A directory holding `[`, `*`, `?` or `\\`, or starting with `:` (pathspec magic), is
+    read as written: the window holds the module's own files and no other directory's.
+    Read as a pattern, the window of `svc[old]` misses `svc[old]/pkg/x.go`, so the run
+    skips the module and the worker advances its watermark past the edit."""
+    w = _Window(tmp_path, "go")
+    for d in (module, sibling):
+        (w.repo / d / "pkg").mkdir(parents=True)
+        (w.repo / d / "go.mod").write_text("module example.com/m\n")
+        (w.repo / d / "pkg" / "x.go").write_text("package pkg\n")
+    w.base = _commit(w.repo, "add the modules")
+    out = tmp_path / "out" / f"{module}.json"
+
+    (w.repo / sibling / "pkg" / "x.go").write_text("package pkg\n\nvar X = 1\n")
+    head = _commit(w.repo, f"edit {sibling}")
+    w.run(head, ["pkg/x.go"])
+    assert not out.exists(), w.output
+
+    (w.repo / module / "pkg" / "x.go").write_text("package pkg\n\nvar X = 1\n")
+    w.base, head = head, _commit(w.repo, f"edit {module}")
+    w.run(head, ["pkg/x.go"])
+    assert out.exists(), w.output
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == [f"{module}/pkg/x.go"]
+
+
 # One name per way a name fails to be UTF-8: a lone continuation byte, a byte no sequence
 # starts with, and a sequence cut short.
 _BAD_SUFFIXES = {"edited": b"\xe9", "deleted": b"\xff\xfe", "added": b"\xc3"}
