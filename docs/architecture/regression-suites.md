@@ -660,7 +660,7 @@ keeps a stored report entry through its own publish, finds no run of that id and
 nothing of it; it answers 422 to a publish or a draft whose entry names only a report.
 A stored run id that starts with `report:` is read as a report entry: no report has
 that id, so it is served to nobody
-([rule 143](rolling-upgrades.md#the-rules)).
+([rule 145](rolling-upgrades.md#the-rules)).
 
 ## Limits
 

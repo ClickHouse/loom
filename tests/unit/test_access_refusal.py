@@ -394,12 +394,15 @@ def code_registry(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
     repositories (`mcp_auth._plane_namespace`)."""
     import server.tracker.domain.namespaces as tracker_ns
     from server.code.domain.index import repos
+    from server.identity.app import namespace_classification
 
     if request.param == "registry read":
         loom = repo_config(org="clickhouse", namespace="code-loom", repo="clickhouse/loom")
         monkeypatch.setattr(repos, "registry_unread", lambda: False)
         monkeypatch.setattr(repos, "configured_repos", lambda: [loom])
         monkeypatch.setattr(tracker_ns, "configured_namespaces", dict)
+        # The snapshot the gate's read would note: no row's rule is closed.
+        monkeypatch.setattr(namespace_classification, "_closed", {"clickhouse": frozenset()})
     else:
         monkeypatch.setattr(repos, "registry_unread", lambda: True)
     state: str = request.param

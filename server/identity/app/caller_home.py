@@ -134,9 +134,9 @@ async def default_and_readable(
     was minted for, and the assistant writes nothing, so the first namespace the token
     may write is not where it reads.
 
-    Single-user mode serves exactly ONE namespace (LOOM_DEFAULT_NAMESPACE): the
-    SPA pins its identity to it and the boot-time bootstrap provisions only it,
-    so the default is that name, unless the token claims one. Any other mode
+    Single-user mode lands such a call in LOOM_DEFAULT_NAMESPACE, the one the
+    boot-time bootstrap provisions, unless the token claims one: the dashboard's
+    namespace pick stays in its browser and steers no agent call. Any other mode
     takes the first memory namespace the gate lets the token WRITE, else the
     first it lets it READ, else "" (its calls must name a namespace), looking
     at a list token's recorded `saves_to` and its list alone; for any other

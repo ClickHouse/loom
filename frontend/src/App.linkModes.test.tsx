@@ -56,6 +56,33 @@ describe("a link token where the page sends none", () => {
   }
 });
 
+describe("the identity with auth off", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useStore.setState({ authed: false, whoami: null, myNamespaces: null, identity: null, view: "memories" });
+    Element.prototype.scrollTo = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ rows: [] }), { status: 200 })),
+    );
+    mode.authOff = true;
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    mode.authOff = false;
+  });
+
+  // Fails when the dashboard draws the auth-off caller as signed in, which offers the
+  // actions sign-in off refuses and locks the ones it admits (`role.ts`, `namespaceUpdate.ts`),
+  // or names it otherwise than the single user the server acts as.
+  it("is the server's single user, not signed in", async () => {
+    render(<App />);
+    await waitFor(() => expect(useStore.getState().identity).not.toBeNull());
+    expect(useStore.getState().whoami).toMatchObject({ authenticated: false, subject: "you" });
+  });
+});
+
 describe("a link whose namespace is a collection, with auth off", () => {
   beforeEach(() => {
     localStorage.clear();

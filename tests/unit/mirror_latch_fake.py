@@ -31,6 +31,7 @@ class KeeperWorld:
         # What the real client keeps for the proofs its requests share, and its gate.
         self.proof_waiting = {}
         self.proof_tasks = set()
+        self.kept_answers = {}
         self.slots = asyncio.Semaphore(slots)
         self.running = self.peak = 0
 
@@ -188,11 +189,11 @@ def one_proof_a_request(monkeypatch):
     does then sees one proof's statements, log line and timings."""
     real, refused = mirror_latch._answer, {}
 
-    async def answer(ch, proof):
+    async def answer(ch, proof, arrived):
         request = asyncio.current_task()
         if request in refused:
             return refused.pop(request)
-        outcome = await real(ch, proof)
+        outcome = await real(ch, proof, arrived)
         if outcome in ("unreadable", "unavailable"):
             refused[request] = outcome
         return outcome
