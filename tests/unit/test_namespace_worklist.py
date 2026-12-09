@@ -1364,6 +1364,94 @@ def test_a_shared_read_that_fails_is_unavailable_in_each_call_that_shared_it(
     assert (_read_number(after), after.not_listed) == (3, [])
 
 
+class _Noting(_Numbered):
+    """A numbered lister whose every read notes that it could not read the stamps of
+    the namespace's copies, as the report lister's read of them does."""
+
+    async def __call__(
+        self, org: str, namespace: str, limit: int, caller: Caller
+    ) -> tuple[int, bool, list[Entry]]:
+        degradations.partial("knowledge", "copy_stamps_unread")
+        return await super().__call__(org, namespace, limit, caller)
+
+
+UNREAD = "knowledge: copy_stamps_unread"
+
+
+async def _noted_call() -> tuple[NamespaceWorklistOutput, list[str]]:
+    """A call under a note list of its own, as a transport binds one a request: its
+    answer and the notes its response carries."""
+    degradations.begin()
+    out = await _call()
+    return out, degradations.current()
+
+
+def test_every_call_a_shared_read_answers_carries_the_reads_notes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a note a lister's read made reaches only the call the read was started
+    for: a call that joined the read is answered its entries with no word that they are
+    fewer than the whole."""
+    _ch([]).install(monkeypatch)
+
+    async def scenario() -> list[tuple[NamespaceWorklistOutput, list[str]]]:
+        (lister,) = _table(monkeypatch, _kind("report"), report=_Noting("report")).values()
+        # Two calls share the first read and two the read after it.
+        pair = [asyncio.create_task(_noted_call()) for _ in range(2)]
+        await lister.reading.wait()
+        later = [asyncio.create_task(_noted_call()) for _ in range(2)]
+        await _asked()
+        lister.gate.set()
+        answers = await asyncio.gather(*pair, *later)
+        assert lister.reads == 2
+        return answers
+
+    answers = asyncio.run(scenario())
+    assert [_read_number(out) for out, _notes in answers] == [1, 1, 2, 2]
+    # Each call's own list names the note, once.
+    assert [notes for _out, notes in answers] == [[UNREAD]] * 4
+
+
+def test_a_call_gets_a_shared_reads_notes_after_the_call_that_started_it_was_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the notes of a read stay with the request it was started under: that
+    call was cancelled, and the call the read still answers gets none."""
+    _ch([]).install(monkeypatch)
+
+    async def scenario() -> tuple[NamespaceWorklistOutput, list[str]]:
+        (lister,) = _table(monkeypatch, _kind("report"), report=_Noting("report")).values()
+        started, joined = (asyncio.create_task(_noted_call()) for _ in range(2))
+        await lister.reading.wait()
+        started.cancel()
+        await asyncio.wait([started])
+        assert started.cancelled() and lister.stopped == []
+        lister.gate.set()
+        return await joined
+
+    out, notes = asyncio.run(scenario())
+    assert (_read_number(out), notes) == (1, [UNREAD])
+
+
+def test_the_notes_of_a_shared_read_that_fails_are_dropped_with_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call is answered a note of a read that gave it no entries: the kind
+    is unavailable in each call the read answers, and that is the one note of each."""
+    _ch([]).install(monkeypatch)
+
+    async def scenario() -> list[tuple[NamespaceWorklistOutput, list[str]]]:
+        listers = _table(monkeypatch, _kind("report"), report=_Noting("report", fails=(1,)))
+        pair = [asyncio.create_task(_noted_call()) for _ in range(2)]
+        await listers["report"].reading.wait()
+        listers["report"].gate.set()
+        return await asyncio.gather(*pair)
+
+    for out, notes in asyncio.run(scenario()):
+        assert [(n.kind, n.cause) for n in out.not_listed] == [("report", "unavailable")]
+        assert notes == ["namespace.worklist: kind_unavailable (report)"]
+
+
 def test_a_kind_with_no_lister_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     _table(monkeypatch, _kind("report"))
     _ch([]).install(monkeypatch)
