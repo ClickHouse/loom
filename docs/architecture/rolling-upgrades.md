@@ -2589,7 +2589,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      nothing, `tests/unit/test_vector_index_worker.py` the drop under the setting,
      and the mixed-version gate does not check this rule.
 142. **The usage fold's counter rows** (`loom.memory_usage_counters`, Postgres migration
-     `019_memory_usage_counters.sql`): under the Postgres authority, N's fold raises a
+     `020_memory_usage_counters.sql`): under the Postgres authority, N's fold raises a
      memory's `evidence_count`, `recall_count` and `last_recalled_at` in that table and
      leaves the head's row alone; N-1's fold still merges them into the row. N's head reads
      serve the greater of the two, so N loses nothing either fold raised. N-1's head reads
