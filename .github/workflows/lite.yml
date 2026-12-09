@@ -9,8 +9,9 @@ name: lite
 # must carry) -> scan (a critical CVE with a fix in the pinned set fails, as for the
 # images; the SBOM is kept) and smoke (a clean binary-only install on each supported
 # platform and Python, started through the SDK, a memory and a document through it)
-# -> publish, which is release.yml's `pypi-lite` job: release.yml calls this workflow
-# on its tag, and publishes both wheels of a final release once the release is out.
+# -> publish, in release.yml: it calls this workflow at its tag, `pypi-lite` publishes
+# both wheels of a final once the release is out, and then `pypi` the Python SDK that
+# runs that Lite.
 #
 # The smoke runs the whole server on chDB, so a change anywhere in what the server
 # wheel ships can break it: a pull request that touches Lite's own files runs every
@@ -49,6 +50,10 @@ on:
       release:
         type: boolean
         default: false
+      # A release dry run keeps its files a day, as the release's own.
+      dry_run:
+        type: boolean
+        default: false
   schedule:
     - cron: "41 3 * * *"
   workflow_dispatch:
@@ -58,7 +63,7 @@ permissions:
 
 concurrency:
   # A release run apart from the push and nightly runs on its ref.
-  group: lite-${{ github.ref }}${{ inputs.release && '-release' || '' }}
+  group: lite-${{ github.ref }}${{ inputs.release && '-release' || '' }}${{ inputs.dry_run && '-dry-run' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -155,7 +160,7 @@ jobs:
           path: dist/
           if-no-files-found: error
           # In a release run, as long as the run can be re-run: pypi-lite reads it.
-          retention-days: ${{ inputs.release && 30 || 7 }}
+          retention-days: ${{ inputs.dry_run && 1 || inputs.release && 30 || 7 }}
 
   scan:
     name: Scan the pinned set

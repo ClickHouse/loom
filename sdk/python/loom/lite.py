@@ -7,9 +7,10 @@ Lite serving a data directory, starting one when none is, for `Agent(base_url=..
         ...
 
 Lite runs as its own program (`clickhouse-loom-lite`, from PATH, or through `uvx` at
-this SDK's version), so its pinned dependencies never meet the application's. It
-outlives the application: the next `start()` on the same directory finds it through
-the file it keeps there while it runs, and `loom lite` in a terminal finds it too.
+this SDK's version, the newest for a candidate SDK), so its pinned dependencies never
+meet the application's. It outlives the application: the next `start()` on the same
+directory finds it through the file it keeps there while it runs, and `loom lite` in a
+terminal finds it too.
 """
 
 from __future__ import annotations
@@ -81,12 +82,13 @@ def _lite_release(version: str) -> str:
     """The Lite package `uvx` runs for an SDK at `version`: that release, or for a
     candidate (`1.5.0rc1`), for which no Lite is published, the newest one."""
     final = version.replace(".", "").isdigit()
-    return f"clickhouse-loom-lite=={version}" if final else "clickhouse-loom-lite"
+    # @latest: a bare name reuses whatever Lite uvx cached.
+    return f"clickhouse-loom-lite=={version}" if final else "clickhouse-loom-lite@latest"
 
 
 def command() -> list[str]:
     """How to run Loom Lite here: the installed `clickhouse-loom-lite`, else `uvx` with
-    the release this SDK belongs to, on an interpreter it supports."""
+    the Lite `_lite_release` names, on an interpreter it supports."""
     if installed := shutil.which("clickhouse-loom-lite"):
         return [installed]
     if uvx := shutil.which("uvx"):

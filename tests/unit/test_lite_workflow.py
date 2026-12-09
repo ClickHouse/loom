@@ -50,7 +50,8 @@ def test_lite_publishes_nothing_on_its_own_events() -> None:
 def test_a_final_release_publishes_both_wheels_after_the_release_is_out() -> None:
     jobs = _jobs("release.yml")
     assert jobs["lite"]["uses"] == "./.github/workflows/lite.yml"
-    assert jobs["lite"]["with"] == {"release": True}
+    # A dry run keeps its files a day and runs apart from the tag's real run.
+    assert jobs["lite"]["with"] == {"release": True, "dry_run": "${{ inputs.dry_run == true }}"}
     publish = jobs["pypi-lite"]
     assert publish["environment"]["name"] == "pypi-lite"
     assert publish["permissions"] == {"id-token": "write"}

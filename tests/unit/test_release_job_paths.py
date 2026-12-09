@@ -178,10 +178,18 @@ def test_a_failed_file_signature_attaches_nothing_and_skips_the_release_check(fa
     assert not ran & (({"attach-signatures"} | OUTSIDE | REGISTRIES) - {failed})
 
 
-def test_a_failed_lite_build_holds_its_wheels_and_the_sdk_that_runs_it() -> None:
-    held = {"pypi-lite", "pypi", "sdk-check"}
-    ran = run(event="push", dry_run=None, published=False, fail=frozenset({"lite"}))
-    assert not ran & held and PUBLISH - held <= ran
+@pytest.mark.parametrize("failed", ["lite", "pypi-lite"])
+def test_a_failed_lite_holds_a_finals_sdk_that_runs_it(failed: str) -> None:
+    held = {"pypi", "sdk-check"} | ({"pypi-lite"} if failed == "lite" else set())
+    ran = run(event="push", dry_run=None, published=False, fail=frozenset({failed}))
+    assert not ran & held and PUBLISH - held - {failed} <= ran
+
+
+def test_a_candidates_sdk_does_not_wait_on_lite() -> None:
+    ran = run(
+        event="push", dry_run=None, published=False, prerelease=True, fail=frozenset({"lite"})
+    )
+    assert "pypi" in ran and "pypi-lite" not in ran
 
 
 def test_a_failed_outside_check_blocks_registry_publication() -> None:

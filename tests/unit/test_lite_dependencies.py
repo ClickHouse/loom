@@ -123,20 +123,21 @@ def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships(
     assert triggers["push"]["branches"] == ["main"] and triggers["schedule"]
 
 
-def test_the_release_holds_only_the_python_sdk_for_the_engine() -> None:
+def test_the_release_holds_only_lite_and_the_sdk_that_runs_it_for_the_engine() -> None:
     import yaml
 
     jobs = yaml.safe_load((paths.REPO_ROOT / ".github/workflows/release.yml").read_text())["jobs"]
-    # The preflight, which every build needs, warns; the SDK that runs Lite waits on
-    # lite, whose engine check refuses outside a pull request.
+    # The preflight, which every build needs, warns; lite's own engine check, which
+    # refuses outside a pull request, holds pypi-lite, and a final's SDK waits on that.
     assert "python3 scripts/gates/lite_engine.py --report" in _runs(jobs["preflight"])
-    assert "lite" in jobs["pypi"]["needs"]
-    assert "needs.lite.result == 'success'" in jobs["pypi"]["if"]
-    assert not any(
-        "lite" in str(job.get("needs", ""))
-        for name, job in jobs.items()
-        if name not in {"pypi", "pypi-lite", "sdk-check"}
-    )
+    assert "needs.pypi-lite.result == 'success'" in jobs["pypi"]["if"]
+
+    def needs(job: dict) -> list[str]:
+        value = job.get("needs", [])
+        return [value] if isinstance(value, str) else list(value)
+
+    waiting = {name for name, job in jobs.items() if {"lite", "pypi-lite"} & set(needs(job))}
+    assert waiting == {"pypi-lite", "pypi"}
 
 
 def test_lite_runs_the_images_extras_and_lemma_where_it_has_wheels() -> None:

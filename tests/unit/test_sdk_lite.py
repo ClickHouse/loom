@@ -154,8 +154,8 @@ def test_start_runs_lite_through_uvx_at_the_sdks_release(
     [
         ("1.5.0", "clickhouse-loom-lite==1.5.0"),
         # A candidate publishes no Lite: its SDK runs the newest one.
-        ("1.5.0rc1", "clickhouse-loom-lite"),
-        ("1.5.0.dev3", "clickhouse-loom-lite"),
+        ("1.5.0rc1", "clickhouse-loom-lite@latest"),
+        ("1.5.0.dev3", "clickhouse-loom-lite@latest"),
     ],
 )
 def test_a_candidate_sdk_runs_the_newest_lite(version: str, package: str) -> None:

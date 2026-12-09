@@ -129,7 +129,8 @@ them once, from it:
   URL of the Lite serving `path` (by default `LOOM_CHDB_PATH` from the environment, else
   `~/.loom/lite`) once it is ready, by the same `lite.json`, `instance` and
   `/v1/health/ready` checks, and starts `clickhouse-loom-lite` when none is named there
-  (else `uvx --python ">=3.12,<3.14"` at the SDK's version), so Lite's pinned
+  (else `uvx --python ">=3.12,<3.14"` at the SDK's version, or `@latest` for a candidate
+  SDK), so Lite's pinned
   dependencies never share the application's environment.
 
 The settings refuse what would open the directory from a second process:
@@ -272,10 +273,11 @@ release is out. It runs on a pull request that touches anything the server wheel
 or the Python SDK the smoke drives, on every cell when Lite's own files change and on
 one cell (Linux x86_64, Python 3.12) otherwise, and on every cell on main and nightly.
 In the release workflow the preflight reports the same engine check as a warning, and
-the job that publishes the Python SDK waits on `lite`, so no tag publishes an SDK whose
-`uvx` fallback names a Lite that does not install and serve, while the images and the
-other packages do not wait on it. A candidate publishes no Lite, so an SDK at a
-candidate version runs the newest Lite (`loom.lite.command`).
+the job that publishes a final's Python SDK waits until `pypi-lite` published that Lite,
+so no tag publishes an SDK whose `uvx` fallback names a Lite that is not on PyPI, while
+the images and the other packages do not wait on it. A candidate publishes no Lite, so
+an SDK at a candidate version runs the newest (`@latest`, `loom.lite.command`) and does
+not wait on it.
 
 ## The one user
 
