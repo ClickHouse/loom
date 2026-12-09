@@ -172,7 +172,7 @@ def test_the_erasure_reads_each_named_namespace_once_with_an_idle_limit_for_it(
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
     monkeypatch.setattr(steps_pg, "documents_in_clickhouse", evidence)
-    monkeypatch.setattr(steps_pg, "_evidence_idle_ms", lambda: 1234)
+    monkeypatch.setattr(pg, "idle_across_ch_read_ms", lambda: 1234)
     asyncio.run(steps_pg._erase_knowledge_once("o", ["a", "a"], None))
     assert read == [["a"]]
     assert "SET LOCAL idle_in_transaction_session_timeout = 1234" in executed
@@ -192,7 +192,7 @@ def test_the_erasure_idle_limit_covers_every_attempt_of_one_read(
     monkeypatch.setattr(ch, "class_timeout_s", lambda cls: read_s)
     monkeypatch.setattr(settings, "ch_replica_bound_retries", retries)
     monkeypatch.setattr(pg, "idle_timeout_ms", lambda: str(pool_ms))
-    assert steps_pg._evidence_idle_ms() == expected
+    assert pg.idle_across_ch_read_ms() == expected
 
 
 def test_the_knowledge_erasure_deletes_the_scope_s_dataset_catalog_rows_last(
@@ -230,6 +230,6 @@ def test_the_knowledge_erasure_deletes_the_scope_s_dataset_catalog_rows_last(
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
     monkeypatch.setattr(steps_pg, "documents_in_clickhouse", evidence)
-    monkeypatch.setattr(steps_pg, "_evidence_idle_ms", lambda: 1)
+    monkeypatch.setattr(pg, "idle_across_ch_read_ms", lambda: 1)
     removed, _ = asyncio.run(steps_pg._erase_knowledge_once("o", ["a"], None))
     assert deleted == ["loom.knowledge_jobs", "loom.knowledge_datasets"] and removed == 3
