@@ -129,9 +129,11 @@ class CodeReviewBriefOutput(BaseModel):
     verdict: Literal[
         "", "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"
     ] = ""
-    # The gaps (`uncovered_symbol`, `symbol_with_regressions`, `randomized_setting`,
-    # `rationale_check`), or each check that did not run in full, decide or rest on more
-    # than a co-change, as `<section>:<verdict or cause>` (`tests:not_claimed:3`,
+    # Under gaps, the gap names (`uncovered_symbol`, `symbol_with_regressions`,
+    # `randomized_setting`, `rationale_check`), then what the brief did not read in full,
+    # then the tests, history and settings causes; under unsettled, what was not read in
+    # full, or else each check that did not run in full, decide or rest on more than a
+    # co-change, as `<section>:<cause>` (`symbols:not_read:46`, `tests:not_claimed:3`,
     # `tests:cooccurrence_only:2`, `rationale:not_requested`).
     verdict_causes: list[str] = Field(default_factory=list)
     # The PR the brief is of (from the stored brief when the request named only `merge_sha`).
@@ -190,9 +192,13 @@ class CodeReviewBriefOutput(BaseModel):
     # name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated};
     # `rows_total` counts every row, of which `paths` stores the first 200; `failed` names
     # the reads of a section that raised, among its causes except the advice reads
-    # (`code.test_home`, `code.test_gate`); `symbols` adds `collapsed` ({registration |
-    # factory | constructor | one_line: count}) for the wiring the PR adds that it lists as
-    # counts, not rows, and marks a function an open PR's overlay adds `via: added`.
+    # (`code.test_home`, `code.test_gate`). `symbols` adds `not_read`, the touched
+    # definitions it did not read ([{path, definitions_left_out, definitions:
+    # [[qualified_name, start_line], ...]}]; a budget drops `definitions` and counts each
+    # row it trims in its file's group, adding a group without `definitions` for a file
+    # not there yet), `collapsed` ({registration | factory | constructor | one_line:
+    # count}) for the wiring the PR adds that it lists as counts, not rows, and marks a
+    # function an open PR's overlay adds `via: added`.
     sections: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

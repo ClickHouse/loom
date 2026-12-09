@@ -83,6 +83,7 @@ from server.code.domain.index.verdicts import (
     verdict_is_exact,
 )
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
+from server.code.domain.spread import round_robin_by_file
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.ch import shared_work
@@ -127,10 +128,20 @@ def _page_by_hop(
     return page, truncated
 
 
-def _touched_wire(touched_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The touched rows on the wire: the index's rows (first 200) and then every function
-    the PR adds (at most 200 more). The added seeds are the rows a pre-merge reader came
-    for, so a wide PR's master rows never push them off the list."""
+# The most index rows `touched_symbols` lists, and the most functions the PR adds after
+# them; `touched_source_left_out` counts the source rows past it.
+# not a setting: it bounds one answer's list
+TOUCHED_ROWS = 200
+
+
+def _touched_wire(
+    touched_rows: list[dict[str, Any]], *, ids: bool = False
+) -> tuple[list[dict[str, Any]], int]:
+    """(the touched rows on the wire, how many source rows it left out): the index's rows,
+    and then the functions the PR adds, each list cut by `_cap_touched`; with `ids` each
+    row's end line and id too, and the tier ids of a row both tiers hold. The added seeds
+    are the rows a pre-merge reader came for, so a wide PR's master rows never push them
+    off."""
     wire = [
         {
             "qualified_name": str(r["qualified_name"]),
@@ -138,11 +149,41 @@ def _touched_wire(touched_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "start_line": int(r["start_line"] or 0),
             "tier": str(r["tier"]),
             "via": r["via"],
+            **(
+                {
+                    "end_line": int(r.get("end_line") or 0),
+                    "symbol_id": str(r["symbol_id"]),
+                    **({"tier_ids": [str(t) for t in r["tier_ids"]]} if r.get("tier_ids") else {}),
+                }
+                if ids
+                else {}
+            ),
         }
         for r in touched_rows
     ]
-    index_rows = [r for r in wire if r["via"] != "added"][:200]
-    return index_rows + [r for r in wire if r["via"] == "added"][:200]
+    index_rows, index_left = _cap_touched([r for r in wire if r["via"] != "added"])
+    added, added_left = _cap_touched([r for r in wire if r["via"] == "added"])
+    return index_rows + added, index_left + added_left
+
+
+def _cap_touched(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """(`rows`, or `TOUCHED_ROWS` of them past the cap; how many source rows it left out).
+    Past the cap the source rows come before the test files', so a test takes no source
+    row's place, and each part is picked one per file before a second and listed in
+    `rows`' order. A test is never a brief's subject, so the tests left out are not
+    counted."""
+    if len(rows) <= TOUCHED_ROWS:
+        return rows, 0
+    source = [r for r in rows if not is_test_path(r["path"])]
+    tests = [r for r in rows if is_test_path(r["path"])]
+    kept = _spread(source, TOUCHED_ROWS)
+    return kept + _spread(tests, TOUCHED_ROWS - len(kept)), len(source) - len(kept)
+
+
+def _spread(rows: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
+    """`n` of `rows`, picked by `round_robin_by_file` and listed in their order."""
+    picked = round_robin_by_file(range(len(rows)), lambda i: rows[i]["path"])[:n]
+    return [rows[i] for i in sorted(picked)]
 
 
 async def _impact_inputs(
@@ -394,7 +435,7 @@ async def _diff_seeds(
         [r for r in gate_touched if not is_test_path(str(r["path"]))],
         [r for r in definitions if not is_test_path(str(r["path"]))],
     )
-    seed_ids = list(dict.fromkeys(sid for r in touched_rows for sid in r["tier_ids"]))
+    seed_ids = _seed_ids_of(touched_rows)
     symbol_rows = [r for r in definitions if str(r.get("kind")) != "class"]
     if added_rows:
         # a prototype placed on an added function names it already
@@ -577,6 +618,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     if diff_shaped and not (in_files or in_diff):
         route = "impact_diff"
     touched_symbols: list[dict[str, Any]] = []
+    touched_source_left_out = 0
     co_change_missing: list[dict[str, Any]] = []
     dispatch_n = 0
     dispatch_rows: list[dict[str, Any]] = []
@@ -589,7 +631,9 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
             repo, org, ns, in_files, in_diff, overlay, input.new_side_sha
         )
         seeds = touched_rows
-        touched_symbols = _touched_wire(touched_rows)
+        touched_symbols, touched_source_left_out = _touched_wire(
+            touched_rows, ids=input.touched_ids
+        )
     else:
         seeds, seed_ids, seed_paths, dispatch_rows, dispatch_n = await _symbol_seeds(
             repo, org, ns, input
@@ -690,12 +734,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     if verdict_is_exact(verdict, seen_paths):
         env.epistemic, env.causes = "exact", []
     abstain = is_abstain(verdict)
-    if impacted_rows:
-        risk = risk_for(impacted_rows)
-    elif abstain:
-        risk = "abstain"
-    else:
-        risk = risk_for(seeds) if seeds else "low"
+    risk = _impact_risk(impacted_rows, seeds, abstain=abstain)
     trace_run_id = new_trace_run_id()
     schedule_code_trace(
         org=org,
@@ -740,6 +779,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         co_change_files=[{"path": p, "prs": n} for p, n in co_ranked[:20]],
         blast_radius_score=round(min(1.0, len(impacted) / 50.0 + len(tests) / 40.0), 3),
         touched_symbols=touched_symbols,
+        touched_source_left_out=touched_source_left_out,
         co_change_missing=co_change_missing,
         owners=owners,
         reverts=reverts,
@@ -772,6 +812,18 @@ def _co_change_gaps(
     from server.code.app.index.packs import render_co_change_gaps
 
     return render_co_change_gaps(co_changed, list(seed_paths))
+
+
+def _impact_risk(
+    impacted_rows: list[dict[str, Any]], seeds: list[dict[str, Any]], *, abstain: bool
+) -> str:
+    """The answer's retrieval risk: the radius's tier, an abstain, or the seeds' tier when
+    nothing calls them."""
+    if impacted_rows:
+        return risk_for(impacted_rows)
+    if abstain:
+        return "abstain"
+    return risk_for(seeds) if seeds else "low"
 
 
 async def _symbol_seeds(

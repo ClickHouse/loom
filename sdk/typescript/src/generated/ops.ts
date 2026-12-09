@@ -1195,6 +1195,7 @@ export interface CodeImpactInput {
   offset?: number;
   pr_number?: number;
   new_side_sha?: string;
+  touched_ids?: boolean;
 }
 
 export interface CodeImpactOutput {
@@ -1205,6 +1206,7 @@ export interface CodeImpactOutput {
   co_change_files: Array<Record<string, unknown>>;
   blast_radius_score?: number;
   touched_symbols?: Array<Record<string, unknown>>;
+  touched_source_left_out?: number;
   co_change_missing?: Array<Record<string, unknown>>;
   owners?: Array<Record<string, unknown>>;
   reverts?: Array<Record<string, unknown>>;
