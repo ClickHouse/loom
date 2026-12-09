@@ -58,26 +58,30 @@ provider the environment set keeps the routed model it started with, so set
 `assistant_model` with it. A value with an `@` after a URL's `//`, before the next `/` or
 whitespace, whichever comes later, is refused, `***@` included: it may end the URL's
 userinfo, so `http://host/v1?user=a@b` counts too. A live value is stored and audited, so
-a credential stays in the environment. A listing, the audit and a refusal show a URL up
-to that `@` as `***` (`http://***@host/v1`), whichever source set it. The check uses the values in force in
-the process that runs it: a `loom settings set` from a CLI whose environment differs from the
-servers' is judged against the CLI's values, and each server judges the stored overrides
-again when it adopts them. The override is one row of `loom.runtime_overrides`. The process
-that stores it applies it at once; every other process, the workers included, applies it
-within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10). It outlives a restart and
-wins over the environment and the settings file until it is reset; resetting puts back each
-process's own value or the default. `reset` refuses a setting with no stored override, and
-one whose started-with value does not hold with the settings in force (resetting
-`assistant_model` while `assistant_provider=local` is overridden: reset the provider
-first). It removes the override of a setting a later build no longer has. Each change
-writes a `setting.changed` audit row with the value before and after.
+a credential stays in the environment. A listing, the audit and a refusal show such a
+URL's text after its `//` as `***`, at least up to the last such `@`, and keep its scheme
+and `//` (`http://***@host/v1`), whichever source set it. The mask can run past the `@` a
+refusal counts: `//a/b@c d@e/f` shows as `//***@e/f`, though the refusal counts only `b@`.
+The check uses the values in force in the process that runs it: a `loom settings set` from
+a CLI whose environment differs from the servers' is judged against the CLI's values, and
+each server judges the stored overrides again when it adopts them. The override is one row
+of `loom.runtime_overrides`. The process that stores it applies it at once; every other
+process, the workers included, applies it within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`
+(default 10). It outlives a restart and wins over the environment and the settings file
+until it is reset; resetting puts back each process's own value or the default. `reset`
+refuses a setting with no stored override, and one whose started-with value does not hold
+with the settings in force (resetting `assistant_model` while `assistant_provider=local`
+is overridden: reset the provider first). It removes the override of a setting a later
+build no longer has. Each change writes a `setting.changed` audit row with the value
+before and after.
 
 `--expect <value>` (`expected` over HTTP) changes nothing unless that is the value in
 force after a fresh read of the stored overrides, and answers `409 PRECONDITION_FAILED`
 with the value it found: a change made since through another replica or the CLI is not
 overwritten unseen. Two changes sent in the same instant can still both pass. A URL
-masked in a listing (above) matches as `--expect` (the dashboard sends it): it hides only
-a credential from the environment, since no override holds one.
+masked in a listing (above) matches as `--expect` (the dashboard sends it). Only a value
+from the environment or the settings file shows masked, since no override holds an `@`
+after a URL's `//`.
 
 ## See and undo past changes
 
