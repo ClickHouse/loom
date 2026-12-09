@@ -1832,9 +1832,7 @@ async def count_by_namespace(
 
 async def _overlay_usage_totals(row: MemoryRow, ch: _CHClient) -> MemoryRow:
     """The row with its usage counters raised to its usage totals (`usage_counters`). A
-    failed read keeps the row's own counters and is noted (`memory: usage_totals_unread`):
-    the counters are optional to every caller (`memory.get` and the bulk get under the
-    ClickHouse authority, `memory.list`, a merge's read of the row it absorbs into)."""
+    failed read keeps the row's own counters and is noted (`memory: usage_totals_unread`)."""
     [raised] = await overlay_usage_totals_many([row], ch=ch)
     return raised
 
