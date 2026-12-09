@@ -79,8 +79,8 @@ def cell_pg(monkeypatch: pytest.MonkeyPatch) -> _PG:
     monkeypatch.setattr(settings, "cell_router_url", "https://router.test")
     monkeypatch.setattr(settings, "cell_router_token", "lcr_" + "0" * 128)
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
-    monkeypatch.setattr(tenancy, "_not_held", {})
+    tenancy._elsewhere.clear()
+    tenancy._not_held.clear()
     monkeypatch.setattr(tenancy, "_placing", {})
     # The directory answers that this first cell is `attaching` (its own tests are in
     # test_cell_router.py).
@@ -383,7 +383,7 @@ def test_admit_org_refuses_a_subject_the_gate_refuses_before_the_cells_check(
     from server.insights.app.admin_routes import admit_org
 
     cell_pg.mode = mode
-    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    tenancy._elsewhere.put("placed-elsewhere", "us-1")
     calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
     monkeypatch.setattr(authz, "check_acted_for", _acted_for_refused)
     admin = _auth("ops", Role.PLATFORM_ADMIN)
@@ -443,7 +443,7 @@ def test_an_allowed_rate_limit_is_written_after_the_cells_check(
 
     monkeypatch.setattr(authz, "check_acted_for", _acted_for)
     monkeypatch.setattr(tenancy, "ensure_held", _held)
-    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    tenancy._elsewhere.put("placed-elsewhere", "us-1")
     monkeypatch.setattr(runtime_overrides, "put", _put)
     monkeypatch.setattr(ratelimit, "get_limiter", MagicMock())
     admin = _auth("ops", Role.PLATFORM_ADMIN)
@@ -586,7 +586,7 @@ def test_an_allowed_admin_read_naming_an_org_checks_its_cell_before_it_reads(
     from server.insights.store import admin as admin_repo
 
     cell_pg.mode = mode
-    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    tenancy._elsewhere.put("placed-elsewhere", "us-1")
     monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
     read = AsyncMock(return_value=[])
     for name in (
@@ -740,7 +740,7 @@ def test_an_sso_unlink_naming_no_org_checks_each_orgs_cell_as_naming_it_would(
     from server.observability import audit
 
     cell_pg.mode = mode
-    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    tenancy._elsewhere.put("placed-elsewhere", "us-1")
     calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
     monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
     other = "placed-elsewhere" if mode == "enforced" else "new"
@@ -1127,7 +1127,7 @@ def test_a_task_watch_for_a_subject_the_gate_refuses_is_refused_before_the_cells
     from server.auth.context import set_current_auth
     from server.tasks.app import watch_routes
 
-    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    tenancy._elsewhere.put("placed-elsewhere", "us-1")
     monkeypatch.setattr(authz, "check_acted_for", _acted_for_refused)
     token = _auth("ops", Role.PLATFORM_ADMIN)
 
@@ -1844,7 +1844,7 @@ def test_a_token_of_another_org_is_refused_first_and_records_and_learns_nothing(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, mode: str, org: str
 ) -> None:
     cell_pg.mode = mode
-    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    tenancy._elsewhere.put("placed-elsewhere", "us-1")
     calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
     with pytest.raises(PermissionError) as raised:
         asyncio.run(tenancy.ensure_held(org, _auth("acme")))
@@ -2126,7 +2126,7 @@ def test_the_mcp_pre_check_refuses_a_subject_the_gate_refuses_before_the_cells_c
     from server.transport import mcp_call
 
     cell_pg.mode = mode
-    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
+    tenancy._elsewhere.put("placed-elsewhere", "us-1")
     calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
     ledgered: list[str] = []
 
@@ -2154,8 +2154,8 @@ def _pre_check_rows(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, boo
     from server.transport import mcp_call
 
     monkeypatch.setattr(settings, "self_signup_org", "placed-elsewhere")
-    monkeypatch.setattr(tenancy, "_elsewhere", {"placed-elsewhere": "us-1"})
-    monkeypatch.setattr(authz, "_ENDED", {})
+    tenancy._elsewhere.put("placed-elsewhere", "us-1")
+    authz._ENDED.clear()
     rows: list[tuple[str, str, bool]] = []
     monkeypatch.setattr(
         mcp_call,
@@ -2605,7 +2605,7 @@ def test_an_org_not_held_is_read_once_per_cache_window(
     monkeypatch.setattr(pg, "fetchval", _counted)
     assert [asyncio.run(tenancy.is_held("other")) for _ in range(3)] == [False] * 3
     assert reads == ["other"]
-    tenancy._not_held["other"] -= settings.tenancy_mode_cache_s  # the window has passed
+    tenancy._not_held.pop("other")  # the window has passed
     assert asyncio.run(tenancy.is_held("other")) is False
     assert reads == ["other", "other"]
 
@@ -2745,3 +2745,16 @@ async def test_the_middleware_keeps_acted_for_refusal_text_out_of_the_response(
     assert private.encode() not in body["body"]
     assert b"AUTH_INVALID" in body["body"] and b"PermissionError" in body["body"]
     assert private in caplog.text
+
+
+def test_past_its_cap_the_least_recently_placed_org_is_forgotten(monkeypatch) -> None:
+    from server.core.errors import WrongCellError
+
+    monkeypatch.setattr(tenancy._elsewhere, "maxsize", 2)
+    for org in ("a", "b", "c"):
+        if org == "c":
+            assert tenancy._elsewhere.get("a") == "us-1"  # a is now the most recent
+        with pytest.raises(WrongCellError):
+            tenancy._wrong_cell(org, "us-1")
+    assert "a" in tenancy._elsewhere and "c" in tenancy._elsewhere
+    assert "b" not in tenancy._elsewhere

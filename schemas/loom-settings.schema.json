@@ -6709,6 +6709,11 @@
           "type": "integer",
           "description": "`procedure.evolve` quarantines a procedure whose trace log ends in this many consecutive failed runs (out of procedure.match and the pack until a run succeeds). 0 = off."
         },
+        "process_cache_entries": {
+          "default": "",
+          "type": "string",
+          "description": "JSON map {cache name: entries} that replaces the cap of each process cache it names (the `cache` attribute of loom.cache.evictions), read when the cache is built: raise the one whose counter keeps rising, then restart. A value that is not a positive integer stops startup; a name no cache has is logged and ignored."
+        },
         "profile_consolidation_cooldown_seconds": {
           "default": 86400,
           "type": "integer",

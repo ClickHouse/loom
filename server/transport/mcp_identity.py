@@ -10,6 +10,7 @@ No imports back into ``server.transport.mcp``; constants come from ``mcp_config`
 
 from __future__ import annotations
 
+import math
 import uuid
 from contextvars import ContextVar
 from typing import Any
@@ -18,6 +19,7 @@ from server.auth import tenancy
 from server.auth.authz import acts_in_other_orgs
 from server.code.app.common import plane_org_for
 from server.core.naming import present, slugify
+from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import (
     caller_org,
     default_and_readable,
@@ -27,11 +29,13 @@ from server.operations.base import Operation, Role
 from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport.assistant_call import assistant_call
-from server.transport.mcp_config import _DEFAULT_MCP_AGENT, _MCP_SESSION_AGENT_CAP
+from server.transport.mcp_config import _DEFAULT_MCP_AGENT
 
-# Bounded session→agent cache (sessions are short-lived; cap so a churning
-# long-running process can't grow it unbounded).
-_MCP_AGENT_BY_SESSION: dict[str, str] = {}
+# Session -> agent, kept while the session is in use. A session the cap drops writes as
+# the agent its id names, or the default agent, until it initializes again.
+_MCP_AGENT_BY_SESSION: TtlCache[str, str] = TtlCache(
+    math.inf, name="transport.mcp_agents", maxsize=4096, fresh_s=3600.0
+)
 
 
 # A client whose MCP `clientInfo.name` differs from the agent id its own hooks
@@ -58,11 +62,7 @@ def _remember_client_for_session(session_id: str | None, client_name: str | None
     agent = _client_name_to_agent(client_name)
     if agent == _DEFAULT_MCP_AGENT:
         return
-    # Drop the whole cache rather than track LRU — a miss only reverts to the
-    # default agent, and in-flight sessions re-populate on next initialize.
-    if len(_MCP_AGENT_BY_SESSION) >= _MCP_SESSION_AGENT_CAP:
-        _MCP_AGENT_BY_SESSION.clear()
-    _MCP_AGENT_BY_SESSION[session_id] = agent
+    _MCP_AGENT_BY_SESSION.put(session_id, agent)
 
 
 def new_session_id(client_name: str | None) -> str:

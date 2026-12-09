@@ -46,6 +46,7 @@ import httpx
 
 from server.clients._http import refuse_off_gateway
 from server.core.errors import LoomServerError, ModelCallDeferred, ModelCallRefused
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.settings.catalog import IDENTITY_REFUSAL_FIELDS, url_host
 
@@ -92,12 +93,15 @@ class _Hold:
     wait: bool
 
 
-_held: dict[Identity, dict[Route, _Hold]] = {}
-_HELD_MAX = 10_000  # not a setting: bounds memory; an identity dropped is asked once more
 # A "wait" answer's hold without a Retry-After, and the most of one that is kept.
 _WAIT_S = 5.0  # not a setting: the common gateway default
 _WAIT_MAX_S = 300.0  # not a setting: a longer wait is asked about again after it
 _LOG_EVERY_S = 60.0  # not a setting: how often a refusal's log line repeats
+# Each identity's holds, kept until its last hold ends: every put names that end. An
+# identity the cap drops is asked once more.
+_held: TtlCache[Identity, dict[Route, _Hold]] = TtlCache(
+    _WAIT_MAX_S, name="llm.gateway_held", maxsize=10_000
+)
 _logged_at: dict[tuple[int, str], float] = {}
 # A request's call (never a job's) asked to wait this long or less waits it out once in
 # process and lets its sender ask again, as Loom retried a busy provider before; a
@@ -387,10 +391,11 @@ def _hold(response: httpx.Response, entry: Mapping[str, Any], *, wait: bool) -> 
     code = str(entry.get("code") or entry.get("type") or "")
     seconds = _retry_after(response) if wait else settings.inference_refusal_cooldown_seconds
     if seconds > 0:
-        if len(_held) >= _HELD_MAX:
-            _held.clear()
-        hold = _Hold(time.monotonic() + seconds, status, code, wait)
-        _held.setdefault(identity_of(request.headers), {})[_route(request)] = hold
+        started = time.monotonic()
+        identity = identity_of(request.headers)
+        routes = _held.get(identity) or {}
+        routes[_route(request)] = _Hold(started + seconds, status, code, wait)
+        _held.put(identity, routes, ttl_s=max(h.until for h in routes.values()) - started)
     now = time.monotonic()
     if now - _logged_at.get((status, code), -_LOG_EVERY_S) >= _LOG_EVERY_S:
         _logged_at[(status, code)] = now

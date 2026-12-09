@@ -617,8 +617,8 @@ def held_cell(orgs: _Orgs, router: _Router, monkeypatch: pytest.MonkeyPatch) -> 
     placement read."""
     orgs.held = {"acme", "off", "home", "gone"}
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
-    monkeypatch.setattr(tenancy, "_absent", {})
+    tenancy._elsewhere.clear()
+    tenancy._absent.clear()
     monkeypatch.setattr(tenancy, "_place_once", AsyncMock(return_value=("eu-1", "dep-a")))
     monkeypatch.setattr(pg, "execute", AsyncMock(return_value="INSERT 0 1"))
     monkeypatch.setattr(cell, "_deployment_id", "dep-a")
@@ -678,7 +678,7 @@ async def test_an_org_an_early_read_found_absent_costs_one_read_a_window(
         with pytest.raises(OrgNotFoundError):
             await tenancy.ensure_held("gone", _auth("gone"))
     assert held_cell.cell_reads == 2  # the first, and one early read
-    tenancy._absent["gone"] -= settings.tenancy_mode_cache_s  # the window has passed
+    tenancy._absent.pop("gone")  # the window has passed
     with pytest.raises(OrgNotFoundError):
         await tenancy.ensure_held("gone", _auth("gone"))
     assert held_cell.cell_reads == 3
@@ -796,7 +796,7 @@ async def test_calls_one_after_another_for_an_unregistered_org_read_its_placemen
         with pytest.raises(OrgNotFoundError):
             await tenancy.ensure_held("nobody", _auth("nobody"))
     assert len(router.calls) == 1 and held_cell.holds_reads == 1
-    tenancy._absent["nobody"] -= settings.tenancy_mode_cache_s  # the window has passed
+    tenancy._absent.pop("nobody")  # the window has passed
     with pytest.raises(OrgNotFoundError):
         await tenancy.ensure_held("nobody", _auth("nobody"))
     assert len(router.calls) == 2
@@ -949,8 +949,8 @@ async def test_a_cli_declaring_an_org_the_registry_refuses_is_refused_and_places
     monkeypatch.setattr(cell, "cli_gate_reason", lambda: "")
     monkeypatch.setattr(cell, "mode", lambda: "recording")
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
-    monkeypatch.setattr(tenancy, "_absent", {})
+    tenancy._elsewhere.clear()
+    tenancy._absent.clear()
     monkeypatch.setattr(tenancy, "_place_once", AsyncMock(side_effect=AssertionError("placed")))
     monkeypatch.setattr(org_registry, "_read_row", AsyncMock(return_value=answer))
     reads: list[str] = []

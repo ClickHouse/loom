@@ -39,13 +39,13 @@ from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
 from server.code.app.symbol.impact import STAGE_READ_TTL_S, placement_held
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.epistemic import CAUSE_PLACEMENT_PENDING
 from server.code.domain.time_window import iso_z
 from server.code.store.index import CodeRepo
 from server.core.datetimes import to_naive_utc
 from server.core.errors import ValidationError
+from server.core.ttl_cache import TtlCache
 from server.memory.app.recall_credit import is_measurement_label
 from server.observability import degradations
 from server.settings import settings
@@ -377,7 +377,7 @@ class _Hold(NamedTuple):
 # the stored brief with the kept cause and notes. By default a hold lasts `code.impact`'s
 # STAGE_READ_TTL_S, which outlasts any build; a failed build's hold is shorter (`_rebuild`).
 _HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], _Hold] = TtlCache(
-    STAGE_READ_TTL_S, maxsize=4096
+    STAGE_READ_TTL_S, name="code.held_rebuilds", maxsize=4096
 )
 
 

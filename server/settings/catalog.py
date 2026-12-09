@@ -42,6 +42,7 @@ from server.core import org_patterns
 from server.core.document_formats import route_key
 from server.core.embedding_space import inferred_provider
 from server.core.numbers import parse_budget_value
+from server.core.ttl_cache import parse_entries as parse_cache_entries
 from server.settings._env import (
     DEV_JWT_SECRET,
     CaseFolded,
@@ -5819,6 +5820,16 @@ class RateLimitSettings(BaseModel):
 # ===== Runtime ================================================================
 
 
+def _process_cache_entries(raw: str) -> str:
+    parse_cache_entries(raw)
+    return raw
+
+
+# Startup refuses a cap that is not a positive integer. A cache name is not checked
+# here: builds N-1 and N read one settings file (server.core.ttl_cache logs it).
+ProcessCacheEntries = AfterValidator(_process_cache_entries)
+
+
 class RuntimeSettings(BaseModel):
     """Process shape, deployment, event stream and cost budgets."""
 
@@ -5862,6 +5873,11 @@ class RuntimeSettings(BaseModel):
     # uvicorn processes per container (the image's default: server.core.web_workers);
     # the rate limiter counts N workers as N replicas.
     web_workers: int = Field(default=1, ge=1)
+    # JSON map {cache name: entries} that replaces the cap of each process cache it
+    # names (the `cache` attribute of loom.cache.evictions), read when the cache is
+    # built: raise the one whose counter keeps rising, then restart. A value that is
+    # not a positive integer stops startup; a name no cache has is logged and ignored.
+    process_cache_entries: Annotated[str, JsonObject, ProcessCacheEntries] = ""
     # Directory of the files one server's web processes share (the rate-limit
     # table); "" = chosen per process by server/core/runtime_files.py.
     # scripts/serve.sh sets it once, before the workers start, so all of them

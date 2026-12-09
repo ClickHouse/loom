@@ -26,15 +26,17 @@ from server.code.app.common import (
     schedule_code_trace,
 )
 from server.code.app.spans import code_span, set_code_span_attributes
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index import setting_facts as sf
 from server.code.store.index import CodeRepo
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
-_history_cache: TtlCache[str, list[dict[str, Any]]] = TtlCache(600.0, maxsize=256)
+_history_cache: TtlCache[str, list[dict[str, Any]]] = TtlCache(
+    600.0, name="code.history_chunks", maxsize=256
+)
 
 
 async def history_chunks(repo: CodeRepo, org: str, ns: str) -> list[dict[str, Any]]:

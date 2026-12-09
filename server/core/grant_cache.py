@@ -28,7 +28,7 @@ import functools
 import itertools
 import logging
 import time
-from collections import OrderedDict, defaultdict
+from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Hashable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -40,11 +40,10 @@ from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
 from server.core.principals import has_aliases
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 log = logging.getLogger(__name__)
-
-_MAX_ENTRIES = 10_000
 
 # The kinds of change the watermark counts apart: what each one drops.
 GRANTS, GROUPS, COLLECTIONS = "grants", "groups", "collections"
@@ -69,11 +68,19 @@ class GrantMap:
 _Key = tuple[str, str]
 # (when stored, monotonic; the mark when its read began; the value)
 _Entry = tuple[float, int | None, Any]
+
+
+def _kept_s() -> float:
+    """How long an entry is held: served for grant_cache_ttl_seconds, and until
+    jwt_revocation_max_stale_seconds it may stand in for a failed re-read."""
+    return max(settings.grant_cache_ttl_seconds, settings.jwt_revocation_max_stale_seconds)
+
+
 # Each subject's grants, keyed (org, lowered subject).
-_entries: OrderedDict[_Key, _Entry] = OrderedDict()
+_entries: TtlCache[_Key, _Entry] = TtlCache(_kept_s, name="auth.grants", maxsize=10_000)
 # The org values the watermark tracks (`org_value`): the collection tree
 # (COLLECTIONS) and the group members (GROUPS), keyed (org, kind) as the marks are.
-_org_values: OrderedDict[_Key, _Entry] = OrderedDict()
+_org_values: TtlCache[_Key, _Entry] = TtlCache(_kept_s, name="auth.org_values", maxsize=10_000)
 # The read in flight per key of each, and the mark when it began.
 _Loading = dict[_Key, tuple[asyncio.Task[Any], int | None]]
 _loading: _Loading = {}
@@ -91,7 +98,6 @@ async def grant_map(org: str, subject: str) -> GrantMap:
     writes = _writes(org, GRANTS)
     hit = _entries.get(key)
     if hit is not None and _served(hit, writes):
-        _entries.move_to_end(key)
         served: GrantMap = hit[2]
         return served
     # Only an entry the TTL aged may stand in for a failed read, not one a
@@ -110,7 +116,6 @@ async def org_value[T](kind: str, org: str, load: Callable[[str], Awaitable[T]])
     writes = _writes(org, kind)
     hit = _org_values.get(key)
     if hit is not None and _served(hit, writes):
-        _org_values.move_to_end(key)
         served: T = hit[2]
         return served
     loaded: T = await shared_load(
@@ -159,11 +164,8 @@ def _loaded[K: Hashable](
         task.exception()  # read here, so a failure nobody awaited is not logged as lost
 
 
-def _keep(entries: OrderedDict[_Key, _Entry], key: _Key, writes: int | None, value: Any) -> None:
-    entries[key] = (time.monotonic(), writes, value)
-    entries.move_to_end(key)
-    while len(entries) > _MAX_ENTRIES:
-        entries.popitem(last=False)
+def _keep(entries: TtlCache[_Key, _Entry], key: _Key, writes: int | None, value: Any) -> None:
+    entries.put(key, (time.monotonic(), writes, value), fresh_s=settings.grant_cache_ttl_seconds)
 
 
 def _may_stand_in(hit: _Entry, mark: _Key, writes: int | None) -> bool:
@@ -192,13 +194,15 @@ def invalidate(org: str, subjects: Iterable[str] | None = None, *, kind: str = G
     `changed` also tells every other process."""
     _generation[(org, kind)] += 1
     if kind != GRANTS:
-        _org_values.pop((org, kind), None)
+        _org_values.pop((org, kind))
         _org_loading.pop((org, kind), None)
         return
     lowered = None if subjects is None else {s.lower() for s in subjects}
-    for key, entry in list(_entries.items()):
-        if key[0] == org and (lowered is None or lowered & (entry[2].spellings | {key[1]})):
-            del _entries[key]
+    _entries.pop_where(
+        lambda key, entry: (
+            key[0] == org and (lowered is None or bool(lowered & (entry[2].spellings | {key[1]})))
+        )
+    )
     for key in [k for k in _loading if k[0] == org]:
         del _loading[key]
 

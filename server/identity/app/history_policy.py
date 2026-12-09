@@ -18,6 +18,7 @@ from typing import Any
 
 from server.core.background import detached_task
 from server.core.errors import caller_text
+from server.core.ttl_cache import TtlCache
 from server.identity.domain.policy_rules import (
     All,
     AnyOf,
@@ -227,18 +228,27 @@ async def evaluate(
 # Live-row count cache
 # --------------------------------------------------------------------------
 
-# The last count of each namespace as (counted_at, rows), and the count running now.
-_row_counts: dict[tuple[str, str], tuple[float, int]] = {}
+
+def _rows_ttl_s() -> float:
+    from server.settings import settings
+
+    return float(settings.policy_namespace_rows_ttl_seconds)
+
+
+# The last count of each namespace as (counted_at, rows), kept the two TTLs it may be
+# served for (the setting is live, so a reader checks its age too), and the count
+# running now.
+_row_counts: TtlCache[tuple[str, str], tuple[float, int]] = TtlCache(
+    lambda: 2 * _rows_ttl_s(), name="identity.namespace_rows", maxsize=50_000
+)
 _count_tasks: dict[tuple[str, str], asyncio.Task[int]] = {}
 
 
 async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
     """How many live rows the namespace holds, recounted once the count is a TTL old;
     while one recount runs, a count under two TTLs old is served and an older one waits."""
-    from server.settings import settings
-
     key = (org, namespace)
-    ttl = float(settings.policy_namespace_rows_ttl_seconds)
+    ttl = _rows_ttl_s()
     now = time.monotonic()
     counted_at, rows = _row_counts.get(key, (-math.inf, 0))
     age = now - counted_at
@@ -273,31 +283,42 @@ def _count_done(key: tuple[str, str], started: float, task: asyncio.Task[int]) -
     if e is not None:
         log.warning("policy live-row count of %s/%s failed: %s", key[0], key[1], e)
         return
-    _row_counts[key] = (started, task.result())
+    left = 2 * _rows_ttl_s() - (time.monotonic() - started)
+    if left > 0:
+        _row_counts.put(key, (started, task.result()), ttl_s=left)
 
 
 # --------------------------------------------------------------------------
 # Rule cache — per (org, namespace), TTL + explicit invalidation
 # --------------------------------------------------------------------------
 
-_cache: dict[tuple[str, str], tuple[float, list[PolicyRule]]] = {}
+
+def _rules_ttl_s() -> float:
+    from server.settings import settings
+
+    return float(settings.policy_cache_ttl_seconds)
+
+
+# Kept policy_cache_ttl_seconds from the read's start.
+_cache: TtlCache[tuple[str, str], list[PolicyRule]] = TtlCache(
+    _rules_ttl_s, name="identity.history_rules", maxsize=50_000
+)
 
 
 def invalidate(org: str | None = None, namespace: str | None = None) -> None:
     if org is None:
         _cache.clear()
         return
-    _cache.pop((org, namespace or ""), None)
+    _cache.pop((org, namespace or ""))
 
 
 async def rules_for(org: str, namespace: str, ch: Any | None = None) -> list[PolicyRule]:
     from server.identity.store import policy as policy_repo
-    from server.settings import settings
 
-    now = time.monotonic()
     hit = _cache.get((org, namespace))
-    if hit and (now - hit[0]) < float(settings.policy_cache_ttl_seconds):
-        return hit[1]
+    if hit is not None:
+        return hit
+    started = time.monotonic()
     from server.core.ch import sequential_reads
 
     with sequential_reads():  # a rule another replica just stored
@@ -315,7 +336,9 @@ async def rules_for(org: str, namespace: str, ch: Any | None = None) -> list[Pol
                 str(e)[:200],
             )
             continue
-    _cache[(org, namespace)] = (now, rules)
+    left = _rules_ttl_s() - (time.monotonic() - started)
+    if left > 0:
+        _cache.put((org, namespace), rules, ttl_s=left)
     return rules
 
 

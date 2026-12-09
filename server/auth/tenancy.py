@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import math
 import time
 from collections.abc import Callable, Coroutine
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -55,6 +56,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.logging_config import log_value
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -67,17 +69,22 @@ log = logging.getLogger(__name__)
 _held: set[str] = set()
 # Orgs the router answered are placed in another cell, and where: a placement never
 # changes, so a client calling the wrong cell costs no router call after the first.
-# Bounded: past the bound the oldest is forgotten and asked for again.
-_ORG_CACHE_MAX = 10_000  # not a setting: a memory bound on each per-org cache here
-_elsewhere: dict[str, str] = {}
+# Past the cap the least recently used is forgotten and asked for again.
+_elsewhere: TtlCache[str, str] = TtlCache(
+    math.inf, name="auth.tenancy_elsewhere", maxsize=10_000, fresh_s=3600.0
+)
 # Orgs `is_held` read as not held, and when (monotonic): read again after
 # LOOM_TENANCY_MODE_CACHE_S, so a caller acting in another org reads it once a window.
-_not_held: dict[str, float] = {}
+_not_held: TtlCache[str, float] = TtlCache(
+    lambda: settings.tenancy_mode_cache_s, name="auth.tenancy_not_held", maxsize=10_000
+)
 # Orgs an early read found with no row in the required registry, and when (monotonic):
 # for LOOM_TENANCY_MODE_CACHE_S a call naming one answers 404 with no early read, so the
 # callers of a deleted org cost one read a window, not one each. The map, refreshed as
 # often, still serves an org created since. Tombstones stay out of the map: they only grow.
-_absent: dict[str, float] = {}
+_absent: TtlCache[str, float] = TtlCache(
+    lambda: settings.tenancy_mode_cache_s, name="auth.tenancy_absent", maxsize=10_000
+)
 # The placement call, and the placement read, running in this process for each org:
 # requests arriving together for one org share one router call.
 _placing: dict[str, asyncio.Task[tuple[str, str]]] = {}
@@ -122,25 +129,21 @@ async def is_held(org: str, *, unread_raises: bool = False) -> bool:
         return False
     if held:
         _held.add(org)
-        _not_held.pop(org, None)
+        _not_held.pop(org)
     else:
         _note_read(_not_held, org)
     return held
 
 
-def _read_lately(reads: dict[str, float], org: str) -> bool:
+def _read_lately(reads: TtlCache[str, float], org: str) -> bool:
     """Whether `reads` noted `org` within the last LOOM_TENANCY_MODE_CACHE_S."""
     read_at = reads.get(org)
     return read_at is not None and time.monotonic() - read_at < settings.tenancy_mode_cache_s
 
 
-def _note_read(reads: dict[str, float], org: str) -> None:
-    """Note `org` as read now; a re-read goes to the back, and past the bound the oldest
-    is forgotten."""
-    reads.pop(org, None)
-    if len(reads) >= _ORG_CACHE_MAX:
-        reads.pop(next(iter(reads)))
-    reads[org] = time.monotonic()
+def _note_read(reads: TtlCache[str, float], org: str) -> None:
+    """Note `org` as read now."""
+    reads.put(org, time.monotonic())
 
 
 async def check_registry(org: str) -> None:
@@ -280,8 +283,9 @@ def _refuse_remembered(
 ) -> None:
     """Refuse with no read what this process learnt lately: an org placed on another cell
     (409), or a token's own org an early read found with no row (404)."""
-    if org in _elsewhere:
-        raise WrongCellError(org, cell=_elsewhere[org])
+    winner = _elsewhere.get(org)
+    if winner is not None:
+        raise WrongCellError(org, cell=winner)
     if found.missing and scoped_to(auth, org) and _read_lately(_absent, org):
         raise OrgNotFoundError(org)
 
@@ -317,9 +321,7 @@ async def _refuse_unregistered(org: str, found: org_registry.RegistryAnswer) -> 
 
 def _wrong_cell(org: str, winner: str) -> NoReturn:
     """Remember that the router placed `org` in cell `winner`, and refuse (409)."""
-    if len(_elsewhere) >= _ORG_CACHE_MAX:
-        _elsewhere.pop(next(iter(_elsewhere)))
-    _elsewhere[org] = winner
+    _elsewhere.put(org, winner)
     raise WrongCellError(org, cell=winner)
 
 
