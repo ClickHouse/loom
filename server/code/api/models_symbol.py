@@ -92,8 +92,9 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
     # docs/features/code-index/operations.md gives the bounds and the files that name no
     # line. Not with `name`, `names` or `clues`.
     diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
-    # Estimated-token cap on a `diff`'s definitions and candidates; 0 (default) is no cap.
-    # The definitions past it are listed in `names_not_read`. Only with `diff`.
+    # Estimated-token cap on the definitions and candidates of a `diff` or `names`; 0
+    # (default) is no cap. The names past it are listed in `names_not_read`. Not with
+    # `name` or `clues`.
     token_budget: int = Field(default=0, ge=0, json_schema_extra=MCP_HIDDEN)
 
 
@@ -411,10 +412,11 @@ class CodeSymbolOutput(BaseModel):
     # `last` is the last of them. Off the wire otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
     # code.edit_context with a `diff`: up to 256 names it did not answer, in the diff's
-    # order, to send as `names`, eight per call, with the same `at_commit`: one per
-    # definition it did not answer, by its first changed line, each run of a file past the
-    # ones it took and each run in no definition past `token_budget`
-    # (docs/features/code-index/operations.md). Off the wire otherwise.
+    # order, to send as `names`, eight per call, with the same `at_commit` and
+    # `token_budget`: one per definition it did not answer, by its first changed line, each
+    # run of a file past the ones it took and each run in no definition past `token_budget`
+    # (docs/features/code-index/operations.md). With `names` and a `token_budget`, the
+    # names past the budget. Off the wire otherwise.
     names_not_read: list[str] = Field(default_factory=list)
     # code.edit_context with a `diff`: how many names it neither answered nor lists, the
     # runs in no definition past the bound among them; send a smaller diff for them. Off the

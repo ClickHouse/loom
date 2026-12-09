@@ -418,9 +418,48 @@ def test_a_token_budget_ends_the_answer_at_the_first_read_past_it(monkeypatch) -
     assert (trace["args"]["read_n"], trace["args"]["unread_n"]) == (3, 7)
 
 
-def test_a_token_budget_needs_a_diff() -> None:
-    with pytest.raises(ValidationError, match="token_budget caps a diff"):
-        run_edit_context(EditRepo([]), names=["a.py:1"], token_budget=100)
+def test_a_definition_two_reads_return_is_priced_once(monkeypatch) -> None:
+    """A run in a lambda reads it with the function around it, and a run in that function
+    reads the function alone: a budget one token short of two copies of the function
+    answers both."""
+    from server.code.domain.units import estimate_unit_tokens
+
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    rows = [
+        edit_row("run", "pkg.a.x::run", "pkg/a/x.py", start_line=1, end_line=40),
+        edit_row("cb", "pkg.a.x::run::$lambda", "pkg/a/x.py", start_line=20, end_line=25),
+    ]
+    whole = run_edit_context(EditRepo(rows), diff=_runs([22, 30]))
+    sizes = {d.unit_id: estimate_unit_tokens(d) for d in whole.definitions}
+    assert sorted(sizes) == ["cb", "run"]
+    budget = sizes["cb"] + 2 * sizes["run"] - 1
+    out = run_edit_context(EditRepo(rows), diff=_runs([22, 30]), token_budget=budget)
+    assert [t.name for t in out.edit_targets] == ["pkg/a/x.py:22", "pkg/a/x.py:30"]
+    assert [d.unit_id for d in out.definitions] == ["cb", "run"]
+    assert not out.names_not_read
+
+
+def test_a_token_budget_caps_the_names_sent_back() -> None:
+    """The names a budget cut, sent back as `names` with the same budget, are cut the
+    same way: the ones that fit are answered and the rest listed."""
+    from server.code.domain.units import estimate_unit_tokens
+
+    names = [f"pkg/a/x.py:{10 * n + 1}" for n in range(1, 4)]
+    whole = run_edit_context(EditRepo(_definitions(3)), names=names)
+    budget = sum(estimate_unit_tokens(d) for d in whole.definitions[:2])
+    repo = EditRepo(_definitions(3))
+    out = run_edit_context(repo, names=names, token_budget=budget)
+    assert [t.name for t in out.edit_targets] == names[:2]
+    assert [d.unit_id for d in out.definitions] == ["f1", "f2"]
+    assert out.names_not_read == names[2:]
+    (trace,) = [t for t in repo.traces if t["route"] == "edit_context_named_batch"]
+    assert (trace["args"]["read_n"], trace["args"]["unread_n"]) == (2, 1)
+
+
+@pytest.mark.parametrize("one", [{"name": "a.py:1"}, {"clues": ["def f"]}])
+def test_a_token_budget_needs_a_diff_or_names(one) -> None:
+    with pytest.raises(ValidationError, match="token_budget caps the answer of a diff or names"):
+        run_edit_context(EditRepo([]), token_budget=100, **one)
 
 
 @pytest.mark.parametrize("other", [{"names": ["a.py:1"]}, {"name": "f"}, {"clues": ["def f"]}])

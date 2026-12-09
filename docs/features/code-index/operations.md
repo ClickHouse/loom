@@ -304,18 +304,20 @@ the 256 names a response lists.
 - Listed: `names_not_read` holds, in the diff's order, one name for each definition past
   the bound (its first changed line, which stands for all of its runs) and each run of a
   file past the ones taken, at most 256 names. Send them as `names`, eight per call,
-  with the same `at_commit`. `names_not_listed` counts the names past them and the runs
-  taken in no definition past the bound, which a `names` item would only answer with
-  candidates. A file past the ones taken is listed run by run, since the call reads none
-  of its definitions to group them; its runs cost fewer calls sent as another `diff` of
-  those files' hunks, which takes up to the bound of files and reads each definition once.
+  with the same `at_commit` and `token_budget`. `names_not_listed` counts the names past
+  them and the runs taken in no definition past the bound, which a `names` item would
+  only answer with candidates. A file past the ones taken is listed run by run, since the
+  call reads none of its definitions to group them; its runs cost fewer calls sent as
+  another `diff` of those files' hunks, which takes up to the bound of files and reads
+  each definition once.
 - Cut to `token_budget`: a positive `token_budget` caps the estimated tokens of the
   definitions and candidates answered, in the diff's order, a definition two reads return
   counted once. The answer ends at the first read that does not fit, which may be the
   first, and the reads past it are listed in `names_not_read` with the others. Caller
   lessons and read sources are not counted (`include_related_source: false` leaves the
-  read sources out), and every read up to the bound still runs. `token_budget` without a
-  `diff` is refused.
+  read sources out), and every read up to the bound still runs. A `names` batch takes
+  `token_budget` the same way and lists the names past it in `names_not_read`; with
+  `name` or `clues` it is refused.
 
 The batch reads at most eight names, files, git diffs and caller lessons at a time; the
 caller lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of the batch's

@@ -289,6 +289,35 @@ def test_a_diffs_unread_definition_is_listed_once_under_the_diffs_own_name(
     assert out.at_commit["names"][-1]["last"] == "lib/old.cc:14"
 
 
+def test_a_diffs_runs_past_its_token_budget_are_listed_under_the_diffs_own_names(
+    mirror, monkeypatch
+) -> None:
+    """Under `at_commit`, the read past `token_budget` and the run in no definition after
+    it are listed by their old-side names, not counted, and the cut read's first run keeps
+    its `at_commit` row with the last of its runs."""
+    from server.code.domain.units import estimate_unit_tokens
+
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    # lib/old.cc's line n is the head's lib/new.cc line n + 1 from line 3 on
+    rows = [
+        edit_row("f3", "lib::f3", "lib/new.cc", start_line=4, end_line=4),
+        edit_row("f4", "lib::f4", "lib/new.cc", start_line=5, end_line=5),
+        edit_row("f12", "lib::f12", "lib/new.cc", start_line=13, end_line=16),
+    ]
+    hunks = "".join(f"@@ -{n} +{n} @@\n-o{n}\n+x\n" for n in (3, 4, 12, 14, 18))
+    diff = f"--- a/lib/old.cc\n+++ b/lib/new.cc\n{hunks}"
+    asked = {"org": "o", "namespace": "n", "diff": diff, "at_commit": mirror["old"]}
+    whole = run_edit_context(_HeadRepo(rows, mirror["head"]), **asked)
+    sizes = {d.unit_id: estimate_unit_tokens(d) for d in whole.definitions}
+    budget = sizes["f3"] + sizes["f4"] + sizes["f12"] // 2
+    out = run_edit_context(_HeadRepo(rows, mirror["head"]), token_budget=budget, **asked)
+    assert [t.name for t in out.edit_targets] == ["lib/old.cc:3", "lib/old.cc:4"]
+    assert out.names_not_read == ["lib/old.cc:12", "lib/old.cc:18"]
+    assert out.names_not_listed == 0
+    rows_by_name = {row["name"]: row for row in out.at_commit["names"]}
+    assert rows_by_name["lib/old.cc:12"]["last"] == "lib/old.cc:14"
+
+
 def test_a_diff_diffs_only_the_files_it_takes(tmp_path, monkeypatch) -> None:
     """Under `at_commit`, a bound of eight takes the first eight of twelve files: eight git
     diffs, and each file's run above its definition is answered `not_found` with the
@@ -543,6 +572,25 @@ def test_two_names_that_read_as_one_head_name_are_each_answered(mirror, monkeypa
         ("./app/jobs.cc:3", "resolved"),
     ]
     assert [d.unit_id for d in out.definitions] == ["run"]
+
+
+def test_a_names_batch_lists_what_its_token_budget_cut_under_the_callers_names(
+    mirror,
+) -> None:
+    from server.code.domain.units import estimate_unit_tokens
+
+    rows = [
+        edit_row("f3", "lib::f3", "lib/new.cc", start_line=4, end_line=4),
+        edit_row("f12", "lib::f12", "lib/new.cc", start_line=13, end_line=16),
+    ]
+    names = ["lib/old.cc:3", "lib/old.cc:12", "lib/old.cc:14"]
+    asked = {"org": "o", "namespace": "n", "names": names, "at_commit": mirror["old"]}
+    whole = run_edit_context(_HeadRepo(rows, mirror["head"]), **asked)
+    sizes = {d.unit_id: estimate_unit_tokens(d) for d in whole.definitions}
+    budget = sizes["f3"] + sizes["f12"] // 2
+    out = run_edit_context(_HeadRepo(rows, mirror["head"]), token_budget=budget, **asked)
+    assert [(t.name, t.status) for t in out.edit_targets] == [("lib/old.cc:3", "resolved")]
+    assert out.names_not_read == names[1:]
 
 
 def test_one_name_is_read_at_the_head(mirror, monkeypatch) -> None:

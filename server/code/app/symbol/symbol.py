@@ -794,13 +794,15 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
     require_code_intel()
     if input.diff:
         return await _edit_context_for_diff(input)
-    if input.token_budget:
-        raise ValidationError("code.edit_context token_budget caps a diff's answer; send a diff")
     if input.names:
         if input.name or input.clues:
             raise ValidationError("code.edit_context names cannot be combined with name or clues")
     elif not input.name and not input.clues:
         raise ValidationError("code.edit_context requires a name or literal clues")
+    elif input.token_budget:
+        raise ValidationError(
+            "code.edit_context token_budget caps the answer of a diff or names; send one of them"
+        )
     if input.at_commit:
         return await _edit_context_at_commit(input)
     return await (_batched_edit_context(input) if input.names else _single_edit_context(input))
@@ -860,8 +862,8 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
 
 
 async def _diff_at_commit(input: CodeEditContextInput, diff_reads: int) -> CodeSymbolOutput:
-    """A diff's batch read at `at_commit`: the head names answered as `_cut_to_reads`
-    says, under the diff's names. Only the first run of each read, and of each file gone
+    """A diff's batch read at `at_commit`: the head names answered as `_read_batch` cuts
+    them, under the diff's names. Only the first run of each read, and of each file gone
     at the head, gets a target, and an unread head name is listed by its first run. The
     definitions carry head spans, so the `at_commit` row of a first run that stands for
     later runs gives the last of them as `last`."""
@@ -988,7 +990,7 @@ async def _names_at_head(
 
 async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutput:
     """The answer for a caller's names read at `at_commit`: each name as the head reads
-    it, the targets under the caller's own names."""
+    it, the targets and the names `token_budget` cut under the caller's own names."""
     at, at_head, differs = await _names_at_head(input)
     # a name of a file the head no longer holds ('') is answered not found, unresolved
     kept = [name for name in at_head if name]
@@ -1001,6 +1003,10 @@ async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutp
         out = await _single_edit_context(input.model_copy(update={"name": kept[0]}))
     if input.names:
         out.edit_targets = _caller_targets(out.edit_targets, input.names, at_head)
+        cut = set(out.names_not_read)
+        out.names_not_read = [
+            name for name, head in zip(input.names, at_head, strict=True) if head in cut
+        ]
     if differs:
         out.at_commit = {"sha": at.sha, "head": at.head, "names": differs}
     return out
@@ -1010,13 +1016,13 @@ def _caller_targets(
     answered: list[CodeEditContextTarget], asked: list[str], at_head: list[str]
 ) -> list[CodeEditContextTarget]:
     """Rename the batch's targets to the caller's names. A name whose file is gone at the
-    head is not_found."""
+    head is not_found, and one whose head name `token_budget` cut has no target."""
     by_head = {target.name: target for target in answered}
     targets: list[CodeEditContextTarget] = []
     for name, head in zip(asked, at_head, strict=True):
         if not head:
             targets.append(CodeEditContextTarget(name=name, status="not_found"))
-        else:
+        elif head in by_head:
             targets.append(by_head[head].model_copy(update={"name": name}))
     return targets
 
@@ -1188,10 +1194,11 @@ async def _read_batch(
 ) -> tuple[CodeSymbolOutput, dict[str, str]]:
     """The answer for a batch of names, each resolved once before any read, and each name
     mapped to the first name that shares its read (`_shared_read_key`). `diff_reads` is
-    None for a caller's batch, which answers every name. A diff's batch sets it to the
-    bound: only the names `_cut_to_reads` keeps and `_cut_to_budget` fits are answered,
-    and the rest get no target and are listed in `names_not_read`. `runs_of` counts the
-    diff's runs behind each name, one where it is not set."""
+    None for a caller's batch, which reads every name. A diff's batch sets it to the
+    bound, and only the names `_cut_to_reads` keeps are read. With `token_budget`, only
+    the names read that `_cut_to_budget` fits are answered. The rest get no target and
+    are listed in `names_not_read`. `runs_of` counts the diff's runs behind each name,
+    one where it is not set."""
     from server.code.app.enrich import deduplicate_indirect_caller_sources
     from server.code.app.symbol.edit_reads import batch_read_sources
     from server.code.domain.units import estimate_json_tokens, estimate_unit_tokens
@@ -1220,7 +1227,7 @@ async def _read_batch(
     }
     rest = [name for name in read if name not in near]
     by_name = near | await _read_edit_targets(input, rest, lookups, keys)
-    if diff_reads is not None and input.token_budget:
+    if input.token_budget:
         read, unread, by_name = _cut_to_budget(names, read, unread, by_name, input.token_budget)
     definitions, targets = _placed_definitions(requested, by_name)
     deduplicate_indirect_caller_sources(definitions)
@@ -1245,10 +1252,10 @@ async def _read_batch(
         else []
     )
     tokens += estimate_json_tokens([source.model_dump() for source in read_sources])
-    # only a diff's batch reads fewer names than it holds
+    # only a diff's batch, or one with a token_budget, answers fewer names than it holds
     cut = (
         {"read_n": len(read), "unread_n": len(unread) + outside_left}
-        if diff_reads is not None
+        if diff_reads is not None or input.token_budget
         else {}
     )
     route = f"edit_context_{shape}"
@@ -1308,17 +1315,7 @@ def _placed_definitions(
         result = by_name[name]
         indices: list[int] = []
         for unit in result.definitions:
-            # Optional enrichment and calls can complete for one spelling of the same
-            # definition: the key leaves them out and the merge keeps either's.
-            unit_key = unit.model_dump_json(
-                exclude={
-                    "examples": {"__all__": {"via": {"context"}}},
-                    "callers": True,
-                    "callees": True,
-                    "callees_truncated": True,
-                }
-            )
-            index = positions.setdefault(unit_key, len(definitions))
+            index = positions.setdefault(_unit_key(unit), len(definitions))
             if index == len(definitions):
                 definitions.append(unit)
             else:
@@ -1327,6 +1324,20 @@ def _placed_definitions(
             indices.append(index)
         targets.append(_edit_target_entry(name, result, indices))
     return definitions, targets
+
+
+def _unit_key(unit: CodeUnit) -> str:
+    """What makes two reads' units one definition of a batch's answer. Optional enrichment
+    and calls can complete for one spelling of the same definition: the key leaves them
+    out and the merge keeps either's."""
+    return unit.model_dump_json(
+        exclude={
+            "examples": {"__all__": {"via": {"context"}}},
+            "callers": True,
+            "callees": True,
+            "callees_truncated": True,
+        }
+    )
 
 
 def _edit_target_entry(
@@ -1396,25 +1407,26 @@ def _cut_to_budget(
     by_name: dict[str, CodeSymbolOutput],
     token_budget: int,
 ) -> tuple[list[str], list[str], dict[str, CodeSymbolOutput]]:
-    """A diff's `read` names cut to the first whose definitions and candidates fit in
-    `token_budget` estimated tokens, a definition two reads return counted once; the
-    answer ends at the first name that does not fit. Returns the names kept, `unread` with
-    the names cut, in the order of `names`, and the reads of the names kept."""
+    """A batch's `read` names cut to the first whose definitions and candidates fit in
+    `token_budget` estimated tokens, a definition two reads return counted once, as
+    `_placed_definitions` places it once; the answer ends at the first name that does not
+    fit. Returns the names kept, `unread` with the names cut, in the order of `names`, and
+    the reads of the names kept."""
     from server.code.domain.units import estimate_json_tokens, estimate_unit_tokens
 
-    seen: set[tuple[str, int, int, str]] = set()
+    seen: set[str] = set()
     tokens = 0
     kept = read
-    for count, name in enumerate(read):
+    for index, name in enumerate(read):
         result = by_name[name]
         for unit in result.definitions:
-            span = (unit.path, unit.start_line, unit.end_line, unit.symbol)
-            if span not in seen:
-                seen.add(span)
+            key = _unit_key(unit)
+            if key not in seen:
+                seen.add(key)
                 tokens += estimate_unit_tokens(unit)
         tokens += estimate_json_tokens(result.candidates)
         if tokens > token_budget:
-            kept = read[:count]
+            kept = read[:index]
             break
     left = set(read[len(kept) :]) | set(unread)
     return kept, [name for name in names if name in left], {name: by_name[name] for name in kept}
