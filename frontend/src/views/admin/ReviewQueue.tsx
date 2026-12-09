@@ -31,11 +31,14 @@ import {
   proposeRevision,
   type RevisionSuggestion,
 } from "../../api";
+import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { CuratorPanel } from "./Curator";
+import { CuratorDraftPanel, DRAFT_NEEDS_PERSON, DRAFT_NOT_READ } from "./CuratorDraftReview";
 import { DefinitionsPanel } from "./Definitions";
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
-import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
+import { STEWARDSHIP_ITEM_KEYS, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
+import { useUrlParam } from "../../lib/useUrlParam";
 import { Panel } from "../../components/ui/Panel";
 import { LoadingSkeleton, PageHeader, SectionHeading, TabTrigger, Unavailable } from "../../components/ui";
 import { Skeleton, TableSkeleton } from "../../components/Skeleton";
@@ -64,6 +67,8 @@ const StewardshipPanel = lazy(() => import("./Stewardship").then((m) => ({ defau
 const SkillDraftsPanel = lazy(() => import("./SkillDrafts").then((m) => ({ default: m.SkillDraftsPanel })));
 // The Reports tab's code loads the same way, with its client and the report dialog.
 const ReportsPanel = lazy(() => import("./Reports").then((m) => ({ default: m.ReportsPanel })));
+// The Corrections tab's code loads the same way, with its client and the correction's view.
+const CorrectionsPanel = lazy(() => import("./Corrections").then((m) => ({ default: m.CorrectionsPanel })));
 
 /**
  * Review queue — the decisions of a namespace waiting for a person, one sub-tab each:
@@ -88,6 +93,9 @@ const ReportsPanel = lazy(() => import("./Reports").then((m) => ({ default: m.Re
  *   - Curator:     what in the namespace needs a person: the proposal queue in counts, the
  *                  facts to look at again, the startup budget and the pins (admin only;
  *                  every other role sees what it needs)
+ *   - Corrections: the recorded investigations of doubtful shared knowledge, each opened in
+ *                  place of the list with its stages, evidence and cost (a writer's read:
+ *                  an admin lists every correction, anyone else their own)
  */
 
 type QueueTab =
@@ -101,7 +109,8 @@ type QueueTab =
   | "definitions"
   | "stewardship"
   | "reports"
-  | "curator";
+  | "curator"
+  | "corrections";
 // One name per tab, for its trigger and the document title.
 const QUEUE_TABS: Record<QueueTab, string> = {
   conflicts: "Conflicts",
@@ -115,17 +124,19 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   stewardship: "Stewardship",
   reports: "Reports",
   curator: "Curator",
+  corrections: "Corrections",
 };
 
 function isQueueTab(v: string | null): v is QueueTab {
   return v !== null && Object.hasOwn(QUEUE_TABS, v);
 }
 
-/** The tab the address asks for: its `tab`, else Proposals when it names a proposal's
- *  `key`; null when it asks for none. */
+/** The tab the address asks for: its `tab`, else Corrections when it names a `correction`,
+ *  else Proposals when it names a proposal's `key`; null when it asks for none. */
 function readTab(): QueueTab | null {
   const tab = urlParam("tab");
   if (isQueueTab(tab)) return tab;
+  if (urlParam("correction") !== null) return "corrections";
   return urlParam("key") === null ? null : "proposals";
 }
 
@@ -178,6 +189,10 @@ export function ReviewQueue() {
   const definitionsReason = callReason("memory.definitions.list", queueRole, whoami, identity.namespace);
   // A role that decides on a skill draft: the first count asks how many wait only for it.
   const decidesSkills = canCall("skill.decide", role, whoami);
+  // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
+  // rewrites the address in place, which draws nothing: the count draws the page again.
+  const term = useUrlParam("term");
+  const [, setTermCleared] = useState(0);
   // The address carries the open tab (`?tab=`), so a link, a reload and Back reopen it.
   const [asked] = useState(readTab);
   const [tab, setTab] = useState<QueueTab>(asked ?? "conflicts");
@@ -223,6 +238,8 @@ export function ReviewQueue() {
       if (urlParam("tab") !== null && !isQueueTab(urlParam("tab"))) setViewParam("tab", null);
       const next = readTab();
       if (!next) return;
+      // A tab opened for a `correction` alone is written, so it outlives that correction.
+      if (next === "corrections" && urlParam("tab") === null) setViewParam("tab", next);
       settled.current = true;
       picks.current += 1;
       setTab(next);
@@ -243,6 +260,7 @@ export function ReviewQueue() {
     stewardship: true,
     reports: true,
     curator: true,
+    corrections: true,
   };
   // A tab the address asks for is held while the probe that offers it is unanswered.
   const pending: Record<QueueTab, boolean> = {
@@ -257,6 +275,7 @@ export function ReviewQueue() {
     stewardship: false,
     reports: false,
     curator: false,
+    corrections: false,
   };
   const tabOffered = offered[tab];
   const tabPending = pending[tab];
@@ -362,6 +381,14 @@ export function ReviewQueue() {
           // the Reports tab.
           if (t !== "proposals" && t !== "reports") setViewParam("key", null);
           if (t !== "reports") setViewParam("report", null);
+          // The item a link marked on the Stewardship tab: a later return marks nothing.
+          if (t !== "stewardship") for (const key of STEWARDSHIP_ITEM_KEYS) setViewParam(key, null);
+          // A review candidate belongs to the Learnings tab, which opens its review.
+          if (t !== "learnings") setViewParam("candidate", null);
+          // A correction belongs to the Corrections tab, which opens it.
+          if (t !== "corrections") setViewParam("correction", null);
+          // The name the differing definitions are filtered to belongs to Definitions.
+          if (t !== "definitions") setViewParam("term", null);
         }}
       >
         <Tabs.TriggersList className="mb-5" aria-label="Review queue">
@@ -403,6 +430,9 @@ export function ReviewQueue() {
           </TabTrigger>
           <TabTrigger value="curator" icon="light-bulb">
             {QUEUE_TABS.curator}
+          </TabTrigger>
+          <TabTrigger value="corrections" icon="pencil">
+            {QUEUE_TABS.corrections}
           </TabTrigger>
         </Tabs.TriggersList>
         <Tabs.Content value="conflicts">
@@ -459,7 +489,16 @@ export function ReviewQueue() {
         <Tabs.Content value="definitions">
           {/* Keyed by namespace: another namespace's definitions are a new panel. Always
               mounted while the tab is open: the panel shows the reason itself. */}
-          <DefinitionsPanel key={scopeKey} listReason={definitionsReason} onAllowed={onAllowed} />
+          <DefinitionsPanel
+            key={scopeKey}
+            listReason={definitionsReason}
+            onAllowed={onAllowed}
+            term={term}
+            onClearTerm={() => {
+              setViewParam("term", null);
+              setTermCleared((n) => n + 1);
+            }}
+          />
         </Tabs.Content>
         <Tabs.Content value="stewardship">
           {/* Keyed by namespace: another namespace's stewards are a new panel. Shown to every
@@ -482,6 +521,14 @@ export function ReviewQueue() {
               role: the panel reads for a role that reaches the report, and tells any other
               what it needs. It reads each time the tab opens. */}
           <CuratorPanel key={scopeKey} />
+        </Tabs.Content>
+        <Tabs.Content value="corrections">
+          {/* Keyed by namespace: another namespace's corrections are a new panel. Shown to
+              every role: the panel reads for a role that reaches the list, and tells any
+              other what it needs. It reads each time the tab opens. */}
+          <Suspense fallback={<TableSkeleton label="Loading corrections" />}>
+            <CorrectionsPanel key={scopeKey} />
+          </Suspense>
         </Tabs.Content>
       </Tabs>
     </PageContainer>
@@ -955,6 +1002,7 @@ const isAgentRule = (r: LearningEntry) => r.source_kind === "assistant_turn";
 const SOURCE_LABEL: Record<string, string> = {
   assistant_turn: "A bot's rule about itself",
   conversation_seeder: "Seen in conversations",
+  curator_draft: "Drafted by the curator from a shared document",
   knowledge_gap: "Drafted from a knowledge gap",
   memory_supporters: "Backed by several writers",
   query_history: "Drafted from query history",
@@ -986,6 +1034,9 @@ function supportLabel(r: LearningEntry): string {
 
 const isDefinitionDraft = (r: LearningEntry) => r.source_kind === "query_history" || r.source_kind === "knowledge_gap";
 
+// An answer the curator drafted from a shared document: only an admin lists one.
+const isCuratorDraft = (r: LearningEntry) => r.source_kind === "curator_draft";
+
 function DefinitionDraftValue({ value }: { value: unknown }) {
   const [expanded, setExpanded] = useState(false);
   const text = formatValue(value);
@@ -1013,6 +1064,19 @@ function LearningsPanel({
   const [reason, setReason] = useState<Record<string, string>>({});
   const seeded = useRef(initialPending != null);
   const [reload, setReload] = useState(0);
+  // What the curator's report holds of each pending draft in the list: the question it
+  // answers and the passage it quotes. A draft the report does not hold, from a server
+  // without the section or a read that failed, stays an ordinary candidate.
+  const statusReason = useOpReason("curator.status", identity.namespace);
+  const whoami = useStore((s) => s.whoami);
+  const [drafts, setDrafts] = useState<Map<string, CuratorDraft>>(new Map());
+  // The draft whose review is open: the one the address names, until another is opened.
+  const [opened, setOpened] = useState<string | null>(() => urlParam("candidate"));
+  const draftIds = status === "pending" ? (rows ?? []).filter(isCuratorDraft).map((r) => r.candidate_id) : [];
+  const draftKey = draftIds.join(",");
+  // Accept stays in view for a caller who is no person, with the server's reason.
+  const personReason =
+    !whoami?.authenticated || !whoami.subject || whoami.is_service_account !== false ? DRAFT_NEEDS_PERSON : null;
   // A reload after a decision keeps the list on screen, marked busy; another namespace or
   // status is another list, so it starts from the skeleton.
   const [refreshing, setRefreshing] = useState(false);
@@ -1051,10 +1115,45 @@ function LearningsPanel({
     [identity.org, identity.namespace, status, reload],
   );
 
-  const decide = async (id: string, decision: "promote" | "reject") => {
+  useAbortableEffect(
+    (signal, live) => {
+      // What is held stays on screen while the report is read again: the rows of a list
+      // read again after a decision keep their reviews.
+      if (!draftKey || statusReason) {
+        setDrafts(new Map());
+        return;
+      }
+      curatorStatus(
+        { org: identity.org, namespace: identity.namespace },
+        { limit: 1, sections: ["drafts"], candidateIds: draftKey.split(","), signal },
+      )
+        .then((r) => {
+          if (live()) setDrafts(new Map((r.drafts?.items ?? []).map((d) => [d.candidate_id, d])));
+        })
+        // Without the report the drafts are listed as ordinary candidates.
+        .catch(() => {
+          if (live()) setDrafts(new Map());
+        });
+    },
+    [identity.org, identity.namespace, draftKey, statusReason, reload],
+  );
+
+  // A draft's review opens and closes in its row, and the address names the open one. Closing
+  // one whose evidence was read for other text reads the list and the report again.
+  const toggle = (r: LearningEntry) => {
+    const closing = opened === r.candidate_id;
+    setOpened(closing ? null : r.candidate_id);
+    setViewParam("candidate", closing ? null : r.candidate_id);
+    if (closing && drafts.get(r.candidate_id)?.content_sha256 !== r.content_sha256) setReload((n) => n + 1);
+  };
+
+  const decide = async (id: string, decision: "promote" | "reject", approvedSha256?: string) => {
     if (reviewReason) return;
     try {
-      await reviewLearning({ org: identity.org, namespace: identity.namespace }, id, decision, reason[id] || "");
+      const scope = { org: identity.org, namespace: identity.namespace };
+      // The hash goes only with a draft's acceptance: it names the text the reviewer read.
+      if (approvedSha256) await reviewLearning(scope, id, decision, reason[id] || "", approvedSha256);
+      else await reviewLearning(scope, id, decision, reason[id] || "");
       toast(decision === "promote" ? "Promoted" : "Rejected", "ok");
       setReload((n) => n + 1);
     } catch (e) {
@@ -1100,87 +1199,110 @@ function LearningsPanel({
       )}
       {!error && rows !== null && rows.length > 0 && (
         <div className="space-y-2" aria-busy={refreshing || undefined}>
-          {rows.map((r) => (
-            <Panel key={r.candidate_id}>
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
-                <span className="min-w-0 break-all font-mono text-sm text-text-muted">{r.memory_key}</span>
-                <span className="text-xs text-text-muted tabular">
-                  {supportLabel(r)} · conf {(r.confidence_avg ?? 0).toFixed(2)} ·{" "}
-                  <ListTime time={r.proposed_at} quiet />
-                </span>
-              </div>
-              <div className="text-xs text-text-muted mb-2">
-                {sourceLabel(r)}
-                {isAgentRule(r) && r.agent !== undefined && <> · {agentLabel(r)}</>}
-              </div>
-              {isAgentRule(r) && (r.proposed_value === null || r.proposed_value === "") ? (
-                // A user erasure took the rule's last supporter: only the decision is kept.
-                <div className="text-sm text-text-muted mb-2">Rule removed by a user erasure; the decision stands.</div>
-              ) : isDefinitionDraft(r) ? (
-                <DefinitionDraftValue value={r.proposed_value} />
-              ) : (
-                <div className="text-sm text-text mb-2">{truncate(formatValue(r.proposed_value), 240)}</div>
-              )}
-              {/* A bot rule's rationale quotes the user turn, then what the assistant said, one per line. */}
-              {r.rationale && (
-                <div className="text-sm text-text-muted mb-2 italic whitespace-pre-line">{r.rationale}</div>
-              )}
-              {status === "pending" && (
-                <>
-                  {isAgentRule(r) && r.agent !== undefined && (
-                    <div className="text-sm text-text-muted mb-2">{promoteNote(r)}</div>
-                  )}
-                  {isDefinitionDraft(r) && (
-                    <div className="text-sm text-text-muted mb-2">
-                      Promote publishes this entire definition, including all evidence, to everyone who can read this
-                      namespace.
-                    </div>
-                  )}
-                  <TextAreaField
-                    label="Reason for the decision"
-                    value={reason[r.candidate_id] || ""}
-                    onChange={(value) => setReason((m) => ({ ...m, [r.candidate_id]: value }))}
-                    placeholder="Optional — recorded in the audit trail"
-                    rows={2}
-                  />
-                  <div className="mt-2 flex items-center justify-end gap-2">
-                    <Unavailable reason={reviewReason}>
-                      <Button
-                        type="secondary"
-                        htmlType="button"
-                        iconLeft="cross"
-                        onClick={() => decide(r.candidate_id, "reject")}
-                      >
-                        Reject
-                      </Button>
-                    </Unavailable>
-                    <Unavailable reason={reviewReason}>
-                      <Button
-                        type="secondary"
-                        htmlType="button"
-                        iconLeft="check"
-                        onClick={() => decide(r.candidate_id, "promote")}
-                      >
-                        Promote
-                      </Button>
-                    </Unavailable>
-                  </div>
-                </>
-              )}
-              {status !== "pending" && (
-                <div className="mt-1 text-sm text-text-muted">
-                  {status === "promoted" ? "Promoted" : "Rejected"}
-                  {r.decided_at && (
-                    <>
-                      {" "}
-                      <ListTime time={r.decided_at} quiet />
-                    </>
-                  )}
-                  {r.decided_by && <> by {r.decided_by}</>}
+          {rows.map((r) => {
+            const draft = status === "pending" ? drafts.get(r.candidate_id) : undefined;
+            if (draft)
+              return (
+                <CuratorDraftPanel
+                  key={r.candidate_id}
+                  entry={r}
+                  draft={draft}
+                  open={opened === r.candidate_id}
+                  onToggle={() => toggle(r)}
+                  reason={reason[r.candidate_id] || ""}
+                  onReason={(value) => setReason((m) => ({ ...m, [r.candidate_id]: value }))}
+                  reviewReason={reviewReason}
+                  personReason={personReason}
+                  onDecide={(decision) =>
+                    void decide(r.candidate_id, decision, decision === "promote" ? r.content_sha256 : undefined)
+                  }
+                />
+              );
+            return (
+              <Panel key={r.candidate_id}>
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+                  <span className="min-w-0 break-all font-mono text-sm text-text-muted">{r.memory_key}</span>
+                  <span className="text-xs text-text-muted tabular">
+                    {supportLabel(r)} · conf {(r.confidence_avg ?? 0).toFixed(2)} ·{" "}
+                    <ListTime time={r.proposed_at} quiet />
+                  </span>
                 </div>
-              )}
-            </Panel>
-          ))}
+                <div className="text-xs text-text-muted mb-2">
+                  {sourceLabel(r)}
+                  {isAgentRule(r) && r.agent !== undefined && <> · {agentLabel(r)}</>}
+                </div>
+                {isAgentRule(r) && (r.proposed_value === null || r.proposed_value === "") ? (
+                  // A user erasure took the rule's last supporter: only the decision is kept.
+                  <div className="text-sm text-text-muted mb-2">
+                    Rule removed by a user erasure; the decision stands.
+                  </div>
+                ) : isDefinitionDraft(r) ? (
+                  <DefinitionDraftValue value={r.proposed_value} />
+                ) : (
+                  <div className="text-sm text-text mb-2">{truncate(formatValue(r.proposed_value), 240)}</div>
+                )}
+                {/* A bot rule's rationale quotes the user turn, then what the assistant said, one per line. */}
+                {r.rationale && (
+                  <div className="text-sm text-text-muted mb-2 italic whitespace-pre-line">{r.rationale}</div>
+                )}
+                {status === "pending" && (
+                  <>
+                    {isAgentRule(r) && r.agent !== undefined && (
+                      <div className="text-sm text-text-muted mb-2">{promoteNote(r)}</div>
+                    )}
+                    {isDefinitionDraft(r) && (
+                      <div className="text-sm text-text-muted mb-2">
+                        Promote publishes this entire definition, including all evidence, to everyone who can read this
+                        namespace.
+                      </div>
+                    )}
+                    <TextAreaField
+                      label="Reason for the decision"
+                      value={reason[r.candidate_id] || ""}
+                      onChange={(value) => setReason((m) => ({ ...m, [r.candidate_id]: value }))}
+                      placeholder="Optional — recorded in the audit trail"
+                      rows={2}
+                    />
+                    <div className="mt-2 flex items-center justify-end gap-2">
+                      <Unavailable reason={reviewReason}>
+                        <Button
+                          type="secondary"
+                          htmlType="button"
+                          iconLeft="cross"
+                          onClick={() => decide(r.candidate_id, "reject")}
+                        >
+                          Reject
+                        </Button>
+                      </Unavailable>
+                      {/* A draft is accepted by the hash of the text read in its review. */}
+                      <Unavailable reason={reviewReason ?? (isCuratorDraft(r) ? DRAFT_NOT_READ : null)}>
+                        <Button
+                          type="secondary"
+                          htmlType="button"
+                          iconLeft="check"
+                          onClick={() => decide(r.candidate_id, "promote")}
+                        >
+                          Promote
+                        </Button>
+                      </Unavailable>
+                    </div>
+                  </>
+                )}
+                {status !== "pending" && (
+                  <div className="mt-1 text-sm text-text-muted">
+                    {status === "promoted" ? "Promoted" : "Rejected"}
+                    {r.decided_at && (
+                      <>
+                        {" "}
+                        <ListTime time={r.decided_at} quiet />
+                      </>
+                    )}
+                    {r.decided_by && <> by {r.decided_by}</>}
+                  </div>
+                )}
+              </Panel>
+            );
+          })}
         </div>
       )}
     </div>
@@ -1559,6 +1681,7 @@ function AllowlistPanel({ initial, onSeedUsed }: { initial?: AllowlistRow[] | nu
         size="sm"
         headers={[
           { label: "Pair" },
+          { label: "Applies to", width: "220px" },
           { label: "Allowed by", width: "180px" },
           { label: "When", width: "110px" },
           { label: "Reason" },
@@ -1576,6 +1699,9 @@ function AllowlistPanel({ initial, onSeedUsed }: { initial?: AllowlistRow[] | nu
                   <span className="truncate">{r.memory_key_b}</span>
                 </span>
               ),
+            },
+            {
+              label: <span className="text-xs">{r.bound ? "Only the text it was allowed for" : "Any text"}</span>,
             },
             { label: <span className="text-xs">{r.allowed_by}</span> },
             { label: <ListTime time={r.allowed_at} quiet className="text-xs text-text-muted" /> },
@@ -1601,6 +1727,12 @@ function AllowlistPanel({ initial, onSeedUsed }: { initial?: AllowlistRow[] | nu
           ],
         }))}
       />
+      {rows !== null && (
+        <p className="mt-2 text-xs text-text-muted">
+          An exception for any text stays until it is removed. Removing an exception makes the next write of either
+          memory be checked again.
+        </p>
+      )}
     </div>
   );
 }

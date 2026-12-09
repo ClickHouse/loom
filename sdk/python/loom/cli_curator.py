@@ -12,8 +12,14 @@ newest pass did, how many of the questions people keep asking it drafted an answ
 how many a shared document could answer and why not the others, what the curator spent
 of its share of the namespace's daily cost cap, and one line per opinion: whether the
 model read the pending proposal as fitting the namespace's guide, why, and the
-proposal's key. No fact's value and no question is printed. `--json` prints the
-operation's answer, which holds each write's arguments. The caller is a namespace admin.
+proposal's key, and one line per drafted answer that waits for review: its key, whether
+its question is still kept and whether its quotes stand in the document it cites. The
+last lines count the items under stewardship that wait, by state,
+and say which task inbox receives the weekly reminder, or that reminders are off or not
+posted, with the week and the status of the newest reminder. No fact's value, no
+question and no passage of a document is printed. `--json` prints the
+operation's answer, which holds each write's arguments and, for a drafted answer, its
+question and the passage it quotes. The caller is a namespace admin.
 
 `loom curator mode`: whether the curator's scheduled pass reads a namespace.
 
@@ -37,8 +43,31 @@ from typing import Any
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 
 # The sections in the order they are printed; `proposals` and `primer` are counts,
-# `opinions` lists the model's answers, the others list findings.
-_SECTIONS = ("proposals", "opinions", "flagged", "stale", "primer", "pin", "unpin")
+# `opinions` lists the model's answers, `drafts` the drafted answers that wait for
+# review, `stewardship` counts the items that wait and names the reminder's inbox, the
+# others list findings.
+_SECTIONS = (
+    "proposals",
+    "opinions",
+    "drafts",
+    "flagged",
+    "stale",
+    "primer",
+    "pin",
+    "unpin",
+    "stewardship",
+)
+# The stewardship states that wait for a person, in the order the server lists them; a
+# state this build does not know is printed after them.
+_WAITING_STATES = (
+    "missing",
+    "never_reviewed",
+    "out_of_date",
+    "correction_requested",
+    "needs_evidence",
+    "overdue",
+    "due",
+)
 # The modes `namespace.register` takes in `curator_mode`.
 MODES = ("off", "findings", "assist")
 
@@ -380,6 +409,28 @@ def _opinion(item: Mapping[str, Any]) -> str:
     )
 
 
+def _drafts(section: Mapping[str, Any]) -> list[str]:
+    """The drafted answers that wait for review, against the most that may: one line a
+    draft with its key, whether its question is still kept and the verdict of the quote
+    check, with the reason of one that is not `found`. A namespace with none prints no
+    line. The question and the passage are left to `--json`."""
+    items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
+    waiting = _count(section.get("open"))
+    if not waiting and not items:
+        return []
+    out = [f"drafts: {waiting} of {_count(section.get('cap'))} waiting for review"]
+    for item in items:
+        evidence = item.get("evidence")
+        checked = evidence if isinstance(evidence, Mapping) else {}
+        reason = f" ({_line(checked['reason'])})" if checked.get("reason") else ""
+        out.append(
+            f"  {_line(item.get('memory_key'))}: question "
+            f"{_line(item.get('question_state') or 'unknown')}, evidence "
+            f"{_line(checked.get('verdict') or 'unchecked')}{reason}"
+        )
+    return out
+
+
 def _proposals(section: Mapping[str, Any]) -> list[str]:
     out = [
         f"proposals: {section.get('pending', 0)} pending, oldest "
@@ -417,6 +468,44 @@ def _primer(section: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _count(value: object) -> int:
+    """A count the answer sends; 0 for anything that is no number."""
+    return int(value) if isinstance(value, int | float) else 0
+
+
+def _stewardship(section: Mapping[str, Any]) -> list[str]:
+    """The stewardship lines: the items that wait by state, `current` left out, then the
+    items nobody can act on; the reminder's inbox, or that reminders are off or not
+    posted; and the newest reminder. A section that was not computed says why: with
+    `too_large` the reminder lines follow, with any other code nothing does."""
+    code = section.get("unavailable")
+    if code:
+        out = [f"stewardship: not computed ({_line(code)})"]
+        if code != "too_large":
+            return out
+    else:
+        by_state = section.get("by_state")
+        counts = {str(k): _count(v) for k, v in (by_state or {}).items()}
+        states = [s for s in _WAITING_STATES if s in counts]
+        states += [s for s in counts if s not in _WAITING_STATES and s != "current"]
+        parts = [f"{counts[s]} {_line(s.replace('_', ' '))}" for s in states if counts[s] > 0]
+        nobody = _count(section.get("nobody_to_act"))
+        if nobody > 0:
+            parts.append(f"{nobody} with nobody to act")
+        out = ["stewardship: " + (", ".join(parts) or "nothing waits")]
+    inbox = section.get("reminder_inbox")
+    if not inbox:
+        out.append("reminders: off")
+    elif section.get("inbox_ok"):
+        out.append(f"reminders: inbox {_line(inbox)}")
+    else:
+        out.append("reminders: not posted, the inbox is not this namespace's")
+    last = section.get("last_reminder")
+    if isinstance(last, Mapping):
+        out.append(f"  last reminder: {_line(last.get('week'))}, {_line(last.get('status'))}")
+    return out
+
+
 def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
     """The report as lines: the state and the newest pass, then each section the
     answer holds with its findings."""
@@ -429,11 +518,17 @@ def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
         if name == "primer":
             out += _primer(section)
             continue
+        if name == "stewardship":
+            out += _stewardship(section)
+            continue
         if section.get("unavailable"):
             out.append(f"{name}: not computed ({_line(section['unavailable'])})")
             continue
         if name == "proposals":
             out += _proposals(section)
+            continue
+        if name == "drafts":
+            out += _drafts(section)
             continue
         items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
         if name == "opinions":

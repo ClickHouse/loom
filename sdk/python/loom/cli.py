@@ -1,5 +1,5 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | worklist`:
+copy-rule | proposals | history | corrections | worklist | memory`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -26,7 +26,9 @@ a revision or a whole skill, `loom skill pull` writes a published skill to a fol
 `loom skill status` compares such folders with the server (`loom skill --help`).
 
 `loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`
-proposes each new match (`loom copy-rule --help`).
+proposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent
+that the rule runs unattended at the revision previewed, and `loom copy-rule list`
+prints a namespace's rules with their schedules (`loom copy-rule --help`).
 
 `loom proposals list` prints a namespace's pending proposals, `loom proposals show`
 prints one whole with the hash of that read, and `loom proposals accept` and
@@ -37,11 +39,15 @@ the answer covers (`loom history --help`).
 
 `loom corrections list` prints a namespace's corrections with the interrupted ones
 marked, `loom corrections show` prints one with its inputs and the review calls the
-caller may make, and `loom corrections cancel` ends an open one with a reason
+caller may make, `loom corrections cancel` ends an open one with a reason, and
+`loom corrections accept` publishes a change plan named by its hash
 (`loom corrections --help`).
 
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, and
 with `--kind` one kind's rows (`loom worklist --help`).
+
+`loom memory apply` previews one change over the memories a filter selects, with the
+pinned and verified rows counted, and writes it with `--apply` (`loom memory --help`).
 
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). A path starting with `/` is sent as
@@ -69,6 +75,7 @@ from loom import (
     cli_corrections,
     cli_curator,
     cli_history,
+    cli_memory,
     cli_proposals,
     cli_skill,
     cli_worklist,
@@ -93,6 +100,7 @@ COMMANDS = (
     "history",
     "corrections",
     "worklist",
+    "memory",
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
@@ -440,7 +448,8 @@ def run(args: argparse.Namespace) -> int:
         elif args.cmd == "skill":
             return cli_skill.run(args, _server(args))
         elif args.cmd == "copy-rule":
-            print(cli_copy_rule.run(args, _server(args)))
+            if out := cli_copy_rule.run(args, _server(args)):
+                print(out)
         elif args.cmd == "proposals":
             return cli_proposals.run(args, _server(args))
         elif args.cmd == "history":
@@ -449,6 +458,8 @@ def run(args: argparse.Namespace) -> int:
             return cli_corrections.run(args, _server(args))
         elif args.cmd == "worklist":
             return cli_worklist.run(args, _server(args))
+        elif args.cmd == "memory":
+            return cli_memory.run(args, _server(args))
         elif args.list:
             _list_ops()
         else:
@@ -535,6 +546,7 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
         cli_history,
         cli_corrections,
         cli_worklist,
+        cli_memory,
     ):
         command.add_parser(sub)
     # Fields may follow options (`--namespace x query=…`), which argparse

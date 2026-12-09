@@ -189,8 +189,10 @@ def test_the_codes_the_transports_record_through_a_name_are_the_caller_s() -> No
         "IDEMPOTENT_IN_PROGRESS",
         "IDEMPOTENT_CONFLICT",
         nr.unknown_result("nope", [])["structuredContent"]["code"],
-        _not_accessible_result("loom_memory_get", None, "n")["structuredContent"]["code"],
-        _not_accessible_result("loom_code_search", None, "code-x")["structuredContent"]["code"],
+        _not_accessible_result("loom_memory_get", None, "n", org="o")["structuredContent"]["code"],
+        _not_accessible_result("loom_code_search", None, "code-x", org="o")["structuredContent"][
+            "code"
+        ],
     }
     assert {c: sli.status_class(False, c, None) for c in codes} == dict.fromkeys(codes, "client")
 
@@ -1290,6 +1292,15 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/common.py", "_owner_check", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
+        # A copy rule run's audit row is served either way; this picks whether the
+        # counts of its source namespace are shown.
+        ("server/memory/app/copy_rule_audit.py", "readable_sources", never),
+        # A copy rule is listed either way; this picks whether the reason of its last
+        # run is shown.
+        ("server/memory/app/copy_rules.py", "_reason_readers", never),
+        # A requested run of a copy rule is made and answered either way; this picks
+        # whether the counts of its source namespace are shown.
+        ("server/memory/app/copy_rules.py", "_run_on_request", never),
         # One namespace of a tracker source: marked when the source is refused.
         ("server/tracker/app/sources.py", "_admits", never),
         # An unread grant refuses with a 503 (BACKEND_UNAVAILABLE), which the request's

@@ -66,6 +66,19 @@ afterEach(() => {
   invalidateShared();
 });
 
+describe("Users gate", () => {
+  // admin.users requires ORG_ADMIN: the page opened by URL without it reads nothing.
+  it.each(["ADMIN", "WRITER"])("opened by URL with only %s, it sends no admin.users read", async (role) => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: [role], namespaces: [] },
+    });
+    render(<Users />);
+    expect(screen.getByText("Operators only")).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(adminListUsers).not.toHaveBeenCalled();
+  });
+});
+
 describe("Users table", () => {
   // The count's live region is there before the first read answers, so the count is said.
   it("mounts its count region before the read answers", async () => {

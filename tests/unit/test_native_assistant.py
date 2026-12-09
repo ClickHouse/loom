@@ -1593,7 +1593,7 @@ def test_a_worklist_row_is_not_a_memory_citation():
 
 # The most lines the worklist paragraph of the instructions holds: every answer pays for
 # each of them.
-_WORKLIST_PARAGRAPH_LINES = 10
+_WORKLIST_PARAGRAPH_LINES = 13
 
 
 def _worklist_paragraph() -> str:
@@ -1626,6 +1626,20 @@ def test_the_worklist_paragraph_names_the_curator_tab():
         "Review queue's Curator tab."
     )
     assert len(paragraph.splitlines()) <= _WORKLIST_PARAGRAPH_LINES
+
+
+def test_the_worklist_paragraph_says_how_a_dispute_and_a_skill_draft_are_named():
+    """Fails when an answer may pick the right definition of a disputed name, or names a
+    skill draft without the revision an admin decides."""
+    said = " ".join(_worklist_paragraph().split())
+    assert (
+        "For a disputed definition, give the names it holds and its state, and do not say "
+        "which definition is right."
+    ) in said
+    assert (
+        "Name a skill draft by its skill and revision; an admin publishes it or sends it "
+        "back on the skill's Changes tab."
+    ) in said
 
 
 @pytest.mark.parametrize("cited", [False, True], ids=("plain words", "memory citations"))

@@ -17,7 +17,7 @@ from server.core.ch import sequential_reads, set_query_tag, write_limit_s
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendUnavailableError, ChecksRequiredError, ValidationError
 from server.core.hashing import hash_text, served_row_value, sha256_value
 from server.core.repo_base import _CHClient
 from server.erasure.domain.scopes import may_cover
@@ -107,6 +107,46 @@ def assert_shared_publication(row: Mapping[str, Any], *, vector: bool = False) -
         raise ValidationError("A promotion requires its live source's admission")
 
 
+async def _refuse_unchecked_publication(
+    ch: _CHClient, source: Any, target_key: str, identity: tuple[str, ...]
+) -> None:
+    """Refuse to publish `source`'s content under `target_key` of the shared layer while
+    a required regression suite of the namespace that will serve it holds that content:
+    409 `CHECKS_REQUIRED`, or 503 when the suites did not answer. Content the live shared
+    row already holds is no new content and passes under any answer, so a repair of a
+    shared row's vector is never refused; that row is read only when the check would
+    otherwise refuse."""
+    from server.memory.domain import suite_gate
+    from server.memory.store import suite_gate as suite_reads
+    from server.memory.store.shared import fetch_shared
+
+    # The hash the publication permit binds and a runner records results under.
+    sha = sha256_value(source.value)
+    pair = (str(source.org), str(source.namespace), target_key, sha)
+    answer = await suite_reads.read_pairs(pair[0], pair[1], [(target_key, sha)], ch)
+    try:
+        check = suite_gate.verdict(pair, answer)
+    except suite_gate.Unanswered:
+        check = None  # not read: 503 below, unless the content is already shared
+    else:
+        if check is None:
+            return
+    shared = await fetch_shared(pair[0], pair[1], target_key, strong=True, ch=ch)
+    if (
+        shared is not None
+        and shared["tombstoned_at"] is None
+        and sha256_value(served_row_value(shared)) == sha
+    ):
+        return
+    if check is None:
+        raise BackendUnavailableError(suite_gate.SUITES_UNREAD)
+    # A source graded `high` is refused before this check, so the hash is served.
+    raise ChecksRequiredError(
+        [suite_gate.hold(pair, check, high=False, identity=identity)],
+        narrowed=answer.narrowed,
+    )
+
+
 @asynccontextmanager
 async def source_publication(
     ch: _CHClient, source: Any, target_key: str, *, refusal_users: set[str] | None = None
@@ -125,6 +165,8 @@ async def source_publication(
         raise ValidationError("Only an approved live source can be promoted")
     row = build_memory_version_row(source)
     key = identity_key(row)
+    # Before the fence: a refused promotion takes no admission fence of its source key.
+    await _refuse_unchecked_publication(ch, source, target_key, key)
     async with lease_writes.fenced_many(
         fence_names([row]), ch=_lease_client(ch), wait_s=_admission_wait_s()
     ) as mark:
@@ -1009,8 +1051,12 @@ async def publication(
                     current = await pg_memory.heads_on_connection(
                         conn, [identity_key(r) for r in rows], lock=True
                     )
+                    # A usage fold between the two reads changes only the counters, which
+                    # `pg_memory.unchanged` ignores.
                     unchanged = {
-                        identity_key(r) for r in sources if current.get(identity_key(r)) == r
+                        identity_key(r)
+                        for r in sources
+                        if pg_memory.unchanged(r, current.get(identity_key(r)))
                     }
                     admitted = [
                         r

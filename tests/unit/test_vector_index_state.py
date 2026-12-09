@@ -5,7 +5,8 @@ and read it, run on clickhouse-local against the table as schemas/schema.sql has
 A defect these fail on: a second writer of a slot, a state write outside the store
 module, a state write that leaves a column of the table to its default, a method that
 an older row turns back on, a second reset that ClickHouse drops as a duplicate of the
-first, a reset that loses to an older one written by a clock that is ahead, an erasure
+first, a reset or a method that loses to an older one written by a clock that is ahead,
+a cache check that counts the asking namespace's own graph or one turned off, an erasure
 that drops a partition while a fill statement can still commit, and a fleet gate that
 names another migration.
 """
@@ -26,23 +27,26 @@ from tests.unit.schema_ddl import column_names
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# Each slot's writer, and the only modules under server/ that may call it. `method`
-# and `build` have none here: no statement under server/ writes either slot.
+# Each slot's writer, and the only modules under server/ that may call it.
 SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
-    vector_index.METHOD: {},
+    # the op that sets a namespace's method
+    vector_index.METHOD: {"write_method": {"server/knowledge/app/vector_search_option.py"}},
     vector_index.RESET: {
         # the two statements, called by the app module that owns the slot
         "write_reset": {"server/knowledge/app/vector_index_state.py"},
         "write_reset_every_index": {"server/knowledge/app/vector_index_state.py"},
-        # an erasure's step, and a write, a move or a restore that raced an erasure
+        # an erasure's step, a write, a move or a restore that raced an erasure, and
+        # the op that sets the method, before its `hnsw` row
         "request_reset": {
             "server/erasure/app/saga_steps.py",
             "server/knowledge/app/chunk_writes.py",
+            "server/knowledge/app/vector_search_option.py",
         },
         # the embedding rebuild's publication
         "request_reset_every_index": {"server/insights/app/provider_rebuild_backend.py"},
     },
-    vector_index.BUILD: {},
+    # the index build, which alone says what an index is
+    vector_index.BUILD: {"write_build": {"server/knowledge/app/vector_index_build.py"}},
 }
 STORE = "server/knowledge/store/vector_index.py"
 
@@ -77,16 +81,19 @@ def test_each_slot_has_its_writers() -> None:
         or re.search(r"""insert\(\s*["']loom\.chunk_vector_state["']""", text)
     }
     assert writing == {STORE}
-    inserts = [
-        s
-        for s in (repo.WRITE_RESET, repo.WRITE_RESET_EVERY_INDEX)
-        if s.startswith("INSERT INTO loom.chunk_vector_state ")
-    ]
+    inserts = {
+        repo.WRITE_METHOD: vector_index.METHOD,
+        repo.WRITE_RESET: vector_index.RESET,
+        repo.WRITE_RESET_EVERY_INDEX: vector_index.RESET,
+        repo.WRITE_BUILD: vector_index.BUILD,
+    }
+    assert all(s.startswith("INSERT INTO loom.chunk_vector_state ") for s in inserts)
     assert len(inserts) == (ROOT / STORE).read_text().count("INSERT INTO loom.chunk_vector_state")
-    for statement in inserts:
+    for statement, slot in inserts.items():
         # the slot is a literal of the statement, and the version is ClickHouse's clock
-        assert f", '{vector_index.RESET}', " in statement and "now64(3)" in statement
-        assert f"'{vector_index.BUILD}'" not in statement.split(" FROM ")[0]
+        written = statement.split(" FROM ")[0]
+        assert f", '{slot}', " in written and "now64(3)" in statement
+        assert not any(f"'{other}'" in written for other in vector_index.SLOTS if other != slot)
 
 
 def test_the_fleet_gate_names_its_migration_file() -> None:
@@ -246,7 +253,7 @@ def test_a_state_write_names_every_column_of_the_table() -> None:
     column out would land that column's default over the value the slot held."""
     named = re.findall(r"\w+", repo._STATE_COLUMNS)
     assert named == column_names("chunk_vector_state")
-    for statement in (repo.WRITE_RESET, repo.WRITE_RESET_EVERY_INDEX):
+    for statement in (repo.WRITE_METHOD, repo.WRITE_RESET, repo.WRITE_RESET_EVERY_INDEX):
         assert statement.startswith(f"INSERT INTO loom.chunk_vector_state {repo._STATE_COLUMNS} ")
 
 
@@ -308,3 +315,91 @@ def test_the_wait_is_what_is_left_of_the_fill_limit(tmp_path: Path) -> None:
     assert wait("garbled") == float(vector_index.FILL_TIME_LIMIT_SECONDS)
     ch.run(_BUILD_ROW, org="other", ns="old", detail=ch.state()[("recent", "build")]["detail"])
     assert wait("old") == 0.0  # another org's build of the same namespace name
+
+
+_METHOD_AHEAD = _METHOD_ROW.replace("toIntervalSecond({at:Int32})", "toIntervalHour({at:Int32})")
+
+
+@needs_clickhouse
+def test_a_method_set_replaces_the_one_held_whatever_clock_wrote_it(tmp_path: Path) -> None:
+    """The op's `method` row is newer than the row the namespace holds, also one a
+    replica whose clock is ahead wrote, and a method set twice is two rows: the second
+    is not dropped as a duplicate of the first. Another namespace's and another org's
+    rows are neither read nor replaced."""
+    ch = _Local(tmp_path)
+    ch.run(_METHOD_AHEAD, org="o", ns="a", value="hnsw", at=1)
+    ch.run(_METHOD_AHEAD, org="other", ns="a", value="hnsw", at=1)
+    ahead = ch.state()[("a", "method")]["written_at"]
+
+    ch.run(repo.WRITE_METHOD, org="o", ns="a", value="brute_force", actor="user:ada")
+    ch.run(repo.WRITE_METHOD, org="o", ns="b", value="hnsw", actor="user:ada")
+
+    state = ch.state()
+    assert state[("a", "method")]["value"] == "brute_force"
+    assert state[("b", "method")]["value"] == "hnsw"
+    assert state[("a", "method")]["written_at"] > ahead > state[("b", "method")]["written_at"]
+    assert ch.state("other")[("a", "method")]["value"] == "hnsw"
+    ch.run(repo.WRITE_METHOD, org="o", ns="a", value="brute_force", actor="user:ada")
+    written = ch.run(
+        "SELECT value, actor, detail FROM loom.chunk_vector_state "
+        "WHERE org = 'o' AND namespace = 'a' AND slot = 'method' ORDER BY written_at"
+    )
+    assert written == [
+        {"value": "hnsw", "actor": "", "detail": "{}"},
+        {"value": "brute_force", "actor": "user:ada", "detail": "{}"},
+        {"value": "brute_force", "actor": "user:ada", "detail": "{}"},
+    ]
+
+
+_GRAPH_ROW = (
+    "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, written_at) "
+    "SELECT {org:String}, {ns:String}, 'build', {value:String}, {detail:String}, now64(3)"
+)
+
+
+@needs_clickhouse
+def test_the_other_graphs_are_the_ready_indexes_of_every_other_namespace(tmp_path: Path) -> None:
+    """The room in the index cache that is taken: the graphs of the namespaces whose
+    method is `hnsw` and whose index is ready, or has been and is catching up, in every
+    org. The asking namespace's own graph, an index that was never ready and one whose
+    method was turned off take none."""
+    ch = _Local(tmp_path)
+    ready_at = ch.run(_FILL_STARTED, ago=60)[0]["t"]
+
+    def index(org: str, ns: str, value: str, graph: int, *, was_ready: bool = False) -> None:
+        detail: dict[str, Any] = {"graph_bytes": graph}
+        if was_ready:
+            detail[vector_index.READY_AT] = ready_at
+        ch.run(_METHOD_ROW, org=org, ns=ns, value="hnsw", at=0)
+        ch.run(_GRAPH_ROW, org=org, ns=ns, value=value, detail=json.dumps(detail))
+
+    def others(org: str, ns: str) -> int:
+        (row,) = ch.run(repo.OTHER_GRAPH_BYTES, org=org, ns=ns)
+        return int(row["bytes"] or 0)
+
+    assert others("o", "mine") == 0  # an empty table sums to nothing
+    index("o", "mine", "ready", 1)
+    index("o", "ready", "ready", 10, was_ready=True)
+    index("p", "ready", "ready", 100)  # another org's index shares the cache
+    index("o", "catching-up", "building", 1000, was_ready=True)
+    index("o", "building", "building", 10_000)
+    index("o", "failed", "failed", 100_000)
+    index("o", "off", "ready", 1_000_000)
+    ch.run(_METHOD_ROW, org="o", ns="off", value="brute_force", at=1)
+
+    assert others("o", "mine") == 1110
+    assert others("o", "ready") == 1101
+    assert others("p", "mine") == 1111  # the same name in another org is another namespace
+
+
+@needs_clickhouse
+def test_the_build_state_holds_when_the_build_row_was_written(tmp_path: Path) -> None:
+    ch = _Local(tmp_path)
+    ch.run(_METHOD_ROW, org="o", ns="a", value="hnsw", at=0)
+    (row,) = ch.run(repo.BUILD_STATE, org="o", ns="a")
+    assert vector_index.index_state(row).build_written_at is None
+
+    ch.run(_BUILD_ROW, org="o", ns="a", detail="{}")
+    (row,) = ch.run(repo.BUILD_STATE, org="o", ns="a")
+    written = ch.state()[("a", "build")]["written_at"]
+    assert str(vector_index.index_state(row).build_written_at)[:19] == str(written)[:19]

@@ -92,12 +92,9 @@ async def test_the_pool_keeps_only_what_the_authority_serves(monkeypatch) -> Non
     monkeypatch.setattr(pg_memory, "live_versions", _live)
     monkeypatch.setattr(pg_memory, "chunk_heads", _chunk_heads)
     chunk = _chunk()
-    si = SimpleNamespace(org="o", namespace="n", as_of=None)
+    si = SimpleNamespace(org="o", namespace="n")
     assert await pool._served_pool([served, deleted, chunk], si) == [served, chunk]
     assert sorted(asked) == [("n", "a", "-", "-", k, "semantic", 5) for k in ("k1", "k2")]
-    # An as_of replay reads the past: nothing is checked against the present.
-    replay = SimpleNamespace(org="o", namespace="n", as_of="2026-01-01")
-    assert await pool._served_pool([served, deleted], replay) == [served, deleted]
 
 
 @pytest.mark.asyncio

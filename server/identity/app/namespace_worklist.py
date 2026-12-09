@@ -30,7 +30,7 @@ from server.operations.base import Role
 from server.settings import settings
 
 
-async def _caller(org: str, namespace: str) -> Caller:
+async def caller_on(org: str, namespace: str) -> Caller:
     """The highest of admin, writer and viewer the token holds on the namespace, asked
     of the gate, with the token's subject. With no principal the role is admin where the
     deployment requires no auth and viewer otherwise: a role that cannot be verified
@@ -49,7 +49,7 @@ async def _caller(org: str, namespace: str) -> Caller:
 
 async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceWorklistOutput:
     """List what waits for a person's decision in one namespace, by kind."""
-    caller = await _caller(input.org, input.namespace)
+    caller = await caller_on(input.org, input.namespace)
     async with pg_validation.published_reads(input.org, [input.namespace]):
         computed_at = naive_utc_now_seconds()
         found = await worklist.waiting(

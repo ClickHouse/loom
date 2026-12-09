@@ -9,11 +9,16 @@ other code derives them from the rows by a rule of its own.
 
 It fails closed. An ``archive``, an act this build does not know, and rows that
 share the deciding ``seq`` and disagree all serve nothing, until a decision with
-a higher ``seq`` settles them. Pure, no I/O.
+a higher ``seq`` settles them.
+
+`lineage_of` answers the skill a revision was forked from. It is read from the
+``save`` rows the fold kept, so no row stores a lineage it only inherits. Pure,
+no I/O.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal, NamedTuple
@@ -45,6 +50,11 @@ NEVER_DECIDE = (SAVE, REJECT, DELETE)
 # these and from the rows at the highest `seq` of the acts that decide: a read that
 # answers only what is served may leave every other row out.
 VOIDING = (DELETE,)
+
+# The class of a ``save`` row whose text was copied from elsewhere, and the key of
+# its `origin` under which a fork records the skill it copied.
+IMPORTED: Final = "imported"
+FORKED_FROM: Final = "forked_from"
 
 # A row of one skill: `seq`, `act`, `revision`, `content_sha256`, and any column
 # its caller selected, which the fold hands back untouched.
@@ -104,13 +114,7 @@ def fold(rows: Iterable[Row]) -> SkillState:
     # give the same answers: by `seq`, and within a `seq` by act, revision and
     # hash. Rows equal in all four keep the order given, so the `row` carried
     # for such a tie follows the read's order.
-    acts = sorted(
-        (
-            _Act(int(r["seq"]), str(r["act"]), int(r["revision"]), str(r["content_sha256"]), r)
-            for r in rows
-        ),
-        key=lambda a: a[:4],
-    )
+    acts = _ordered(rows)
     void = _void(acts)
     served = _served(acts, void)
     revisions = _revisions(acts, void, served)
@@ -132,6 +136,16 @@ def fold(rows: Iterable[Row]) -> SkillState:
         next_revision=max((a.revision for a in acts), default=0) + 1,
         next_seq=max((a.seq for a in acts), default=0) + 1,
         revisions=revisions,
+    )
+
+
+def _ordered(rows: Iterable[Row]) -> list[_Act]:
+    return sorted(
+        (
+            _Act(int(r["seq"]), str(r["act"]), int(r["revision"]), str(r["content_sha256"]), r)
+            for r in rows
+        ),
+        key=lambda a: a[:4],
     )
 
 
@@ -162,6 +176,22 @@ def _served(acts: list[_Act], void: Callable[[int], bool]) -> Served | None:
     return Served(first.revision, first.sha256, first.row)
 
 
+def serving_ended(served: Served, later: Iterable[Row]) -> Row | None:
+    """The first of `later`, rows recorded after a fold named `served`, that ends its
+    serving; None while it is served. By the rules `_served` and `_void` apply: a
+    ``delete`` that voids its number ends it, and so does a row at or above its
+    deciding `seq` that decides and is not a ``publish`` of the same number and hash."""
+    serving = (PUBLISH, served.revision, served.content_sha256)
+    decided_at = int(served.row["seq"])
+    for a in _ordered(later):
+        if a.act in VOIDING:
+            if a.revision == served.revision if a.sha256 else a.revision >= served.revision:
+                return a.row
+        elif a.act not in NEVER_DECIDE and a.seq >= decided_at and a[1:4] != serving:
+            return a.row
+    return None
+
+
 def _revisions(
     acts: list[_Act], void: Callable[[int], bool], served: Served | None
 ) -> dict[int, Revision]:
@@ -190,3 +220,26 @@ def _revisions(
             state = SUPERSEDED if served else WITHDRAWN
         revisions[number] = Revision(number, save.sha256, state, save.row)
     return revisions
+
+
+def lineage_of(state: SkillState, revision: int) -> Mapping[str, Any] | None:
+    """The skill `revision` was forked from, as its fork recorded it
+    (`namespace`, `name`, `revision`, `content_sha256`); None for a revision
+    with no fork behind it.
+
+    The nearest revision at or below `revision` whose ``save`` row is `IMPORTED`
+    decides: its `origin` names the lineage under `FORKED_FROM`, or names none. So
+    a save of the writer's own text over a fork keeps the lineage, a save that
+    declares its text imported from elsewhere ends it, a second fork replaces
+    it, and a deleted fork takes its lineage with it. `state` is folded from
+    rows that carry `source_class` and `origin`."""
+    imports = [
+        held
+        for number, held in state.revisions.items()
+        if number <= revision and held.row["source_class"] == IMPORTED
+    ]
+    if revision not in state.revisions or not imports:
+        return None
+    nearest = max(imports, key=lambda held: held.revision)
+    recorded = json.loads(str(nearest.row["origin"]) or "{}").get(FORKED_FROM)
+    return recorded if isinstance(recorded, dict) else None

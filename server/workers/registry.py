@@ -304,6 +304,14 @@ _WORKERS: tuple[_Worker, ...] = (
         None,
         "keeper_sweep_interval_seconds",
     ),
+    # Always on: the exports and imports a platform admin queued over the API, one a pass.
+    _Worker(
+        "instance_transfers",
+        "server.cli.instance_jobs",
+        None,
+        "instance_transfer_interval_seconds",
+        max_pass_setting="instance_transfer_max_pass_seconds",
+    ),
     # One LLM call per write the conflict check marked.
     _Worker(
         "conflict_resolver",
@@ -534,6 +542,16 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="knowledge_source_sync_idle_interval_seconds",
         # one page of the assigned sources and their states for a quarter of it, then
         # the retirement queue, which stops starting sources at three quarters
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    # Builds, verifies and drops the document vector index of each namespace whose
+    # method is `hnsw`; one read of the state table when there is none.
+    _Worker(
+        "knowledge_vector_index",
+        "server.knowledge.workers.vector_index",
+        None,
+        60,
+        # the work a pass starts inside its budget, and the statements that end it
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     _Worker(

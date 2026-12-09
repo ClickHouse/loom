@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 from server.knowledge.api.models_corrections import (
+    KnowledgeCorrectionsApplyInput,
+    KnowledgeCorrectionsApplyOutput,
     KnowledgeCorrectionsCancelInput,
     KnowledgeCorrectionsCancelOutput,
     KnowledgeCorrectionsCheckpointInput,
@@ -25,6 +27,7 @@ from server.knowledge.app.corrections import (
     handle_knowledge_corrections_list,
     handle_knowledge_corrections_open,
 )
+from server.knowledge.app.corrections_apply import handle_knowledge_corrections_apply
 from server.operations.base import Operation, Role
 
 # A repeat finds the stored correction by its id base and answers it with `resumed`, so a
@@ -101,6 +104,21 @@ knowledge_corrections_close = Operation(
     required_role=Role.WRITER,
 )
 
+# Admin: the handler passes a person who administers the namespace, did not prepare the
+# plan and filed no report an item rests on alone. A repeat finds each published item by
+# its trace and content hash, so a retry with or without an Idempotency-Key publishes
+# nothing twice.
+knowledge_corrections_apply = Operation(
+    name="knowledge.corrections.apply",
+    maturity="experimental",
+    input_model=KnowledgeCorrectionsApplyInput,
+    output_model=KnowledgeCorrectionsApplyOutput,
+    handler=handle_knowledge_corrections_apply,
+    idempotent=True,
+    required_role=Role.ADMIN,
+    audit=True,
+)
+
 OPERATIONS = [
     knowledge_corrections_open,
     knowledge_corrections_get,
@@ -108,4 +126,5 @@ OPERATIONS = [
     knowledge_corrections_cancel,
     knowledge_corrections_checkpoint,
     knowledge_corrections_close,
+    knowledge_corrections_apply,
 ]

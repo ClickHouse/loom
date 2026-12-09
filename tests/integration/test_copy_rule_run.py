@@ -159,6 +159,9 @@ def test_every_row_a_run_writes_names_the_owner(control_plane_url: str, ch_clien
         "applied": 2,
         "failed": 0,
         "pending": 0,
+        "source_counts": "served",
+        "outcome": None,
+        "reason": None,
     }
     held = pair.copies()
     assert sorted(held) == ["share/deploys", "share/pager"]
@@ -590,7 +593,7 @@ def test_a_source_erasure_leaves_the_copy(
     result = ok(control_plane_url, admin, "erasure.request", {"org": pair.org, **request})
     assert result["status"] == "completed", result
     assert pair.copies() == held
-    assert ok(control_plane_url, pair.alice, "memory.copy_rule.list", pair.scope) == {"rules": []}
+    assert ok(control_plane_url, pair.alice, "memory.copy_rule.list", pair.scope)["rules"] == []
 
 
 # ---------------------------------------------------------------- the record and the reversal
@@ -602,9 +605,10 @@ def test_the_run_row_holds_revision_actor_counts_and_receipts(
     pair = _proposed(control_plane_url, ch_client, "share/a", "share/b")
     held = pair.copies()
     wait_until(lambda: len(pair.audit("memory.copy_rule.run")) >= 1, description="the run row")
+    # Read by the owner, who reads the rule's source and so the row's counts of it.
     listed = ok(
         control_plane_url,
-        pair.bob,
+        pair.alice,
         "audit.list",
         {**pair.scope, "event_type": "memory.copy_rule.run"},
     )
@@ -626,6 +630,10 @@ def test_the_run_row_holds_revision_actor_counts_and_receipts(
         "pending": 0,
         "truncated": False,
         "reasons": {},
+        # The owner ran it by hand, on their own authority.
+        "trigger": "manual",
+        "executed_as": "copy_rule:shared@1",
+        "authorized_by": "alice",
     }
     assert subject["applied_rows"] == [
         {
@@ -642,6 +650,9 @@ def test_the_run_row_holds_revision_actor_counts_and_receipts(
         ("alice", "share/b", True, "shared@1"),
     ]
     assert {s["to_memory_id"] for _, s in copied} == {row["memory_id"] for row in held.values()}
+    assert {(s["trigger"], s["executed_as"], s["authorized_by"]) for _, s in copied} == {
+        ("manual", "copy_rule:shared@1", "alice")
+    }
 
 
 def test_reversal_by_origin_deletes_one_revisions_copies(
@@ -721,3 +732,96 @@ def test_the_flow_runs_through_loom_call(
     printed = capsys.readouterr().out
     assert "applied 1" in printed and "  applied: share/b" in printed
     assert sorted(pair.copies()) == ["share/a", "share/b"]
+
+
+# What a run's audit row counts of the rule's source namespace, and what it records of
+# the destination.
+_SOURCE_COUNTS = (
+    "matched",
+    "would_apply",
+    "noop",
+    "refused",
+    "already_copied",
+    "truncated",
+    "reasons",
+)
+_DESTINATION = (
+    "rule_id",
+    "revision",
+    "conditions_sha256",
+    "from_namespace",
+    "dry_run",
+    "applied",
+    "failed",
+    "pending",
+    "applied_rows",
+    "trigger",
+    "executed_as",
+    "authorized_by",
+)
+
+
+def _run_subjects(rows: list[dict[str, Any]], field: str = "subject") -> list[dict[str, Any]]:
+    """The subjects of the copy rule run rows among `rows` of an answer."""
+    return [json.loads(r[field]) for r in rows if r.get("event_type") == "memory.copy_rule.run"]
+
+
+def _withheld(stored: dict[str, Any]) -> dict[str, Any]:
+    """`stored` as a reader of the destination alone gets it."""
+    return {**{name: stored[name] for name in _DESTINATION}, "source_counts": "withheld"}
+
+
+def _run_recorded(control_plane_url: str, ch_client: Any) -> tuple[_Run, dict[str, Any]]:
+    """A pair after one run that proposed two memories, and the run's stored subject.
+    `alice` reads both namespaces and owns the rule; `bob` administers the destination
+    and does not read the source."""
+    pair = _proposed(control_plane_url, ch_client, "share/a", "share/b")
+    wait_until(lambda: len(pair.audit("memory.copy_rule.run")) >= 1, description="the run row")
+    [(_, stored)] = pair.audit("memory.copy_rule.run")
+    assert (stored["matched"], stored["applied"], stored["reasons"]) == (2, 2, {})
+    assert set(stored) == {*_SOURCE_COUNTS, *_DESTINATION}
+    return pair, stored
+
+
+def test_a_destination_reader_without_the_source_reads_no_source_counts_in_audit_list(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    pair, stored = _run_recorded(control_plane_url, ch_client)
+    ask = {**pair.scope, "event_type": "memory.copy_rule.run"}
+    # The owner reads the source: the row is whole, with no mark added.
+    [whole] = _run_subjects(ok(control_plane_url, pair.alice, "audit.list", ask)["rows"])
+    assert whole == stored
+    # Another administrator of the destination reads what was written into it.
+    [scoped] = _run_subjects(ok(control_plane_url, pair.bob, "audit.list", ask)["rows"])
+    assert scoped == _withheld(stored)
+    assert not set(_SOURCE_COUNTS) & set(scoped)
+    assert [r["memory_key"] for r in scoped["applied_rows"]] == ["share/a", "share/b"]
+    # A call that asks for the subject without the event type gets the same.
+    only = ok(control_plane_url, pair.bob, "audit.list", {**ask, "fields": ["subject"]})
+    assert [json.loads(r["subject"]) for r in only["rows"]] == [scoped]
+    assert all("event_type" not in r for r in only["rows"])
+    # The stored row is not changed by a read.
+    assert pair.audit("memory.copy_rule.run") == [("alice", stored)]
+
+
+def test_an_export_of_the_destination_withholds_source_counts_from_a_non_reader(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    pair, stored = _run_recorded(control_plane_url, ch_client)
+    ask = {"org": pair.org, "scope_type": "namespace", "scope_value": pair.team, "requester": "t"}
+    exported = ok(control_plane_url, pair.bob, "erasure.export", ask)["audit_log"]["rows"]
+    assert _run_subjects(exported) == [_withheld(stored)]
+    # The owner administers the destination and reads the source.
+    exported = ok(control_plane_url, pair.alice, "erasure.export", ask)["audit_log"]["rows"]
+    assert _run_subjects(exported) == [stored]
+
+
+def test_a_snapshot_of_the_destination_withholds_source_counts(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    pair, stored = _run_recorded(control_plane_url, ch_client)
+    # The payload is a file read later by people no scope check saw: the owner, who
+    # reads the source, gets the tail without its counts too.
+    for token in (pair.alice, pair.bob):
+        tail = ok(control_plane_url, token, "namespace.snapshot", pair.scope)["audit_tail"]
+        assert _run_subjects(tail, "subject_json") == [_withheld(stored)]

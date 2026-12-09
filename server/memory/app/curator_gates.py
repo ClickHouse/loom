@@ -60,6 +60,13 @@ async def fleet_ready(org: str = "", namespace: str = "") -> bool:
     return await fleet_at(get_client(), codes.CURATOR_MODE_MIGRATION)
 
 
+async def counts_ready() -> bool:
+    """Every live replica has the migration that adds the finding counts' table. A pass
+    stores its counts only then; it is no prerequisite of the pass, so it is in neither
+    `GATES` nor `codes.SETUP`. A fleet that cannot be read is not ready (`fleet_at`)."""
+    return await fleet_at(get_client(), codes.FINDING_COUNTS_MIGRATION)
+
+
 async def mode_on(org: str, namespace: str) -> bool:
     """The namespace's registry row holds a mode other than `off`."""
     return await store.pass_mode(org, namespace) != codes.MODE_OFF

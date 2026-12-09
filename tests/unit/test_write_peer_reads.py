@@ -176,8 +176,8 @@ def _no_reads(monkeypatch: pytest.MonkeyPatch, policy: str) -> list[str]:
     async def threshold(*_a: Any, **_k: Any) -> float:
         return 0.85
 
-    async def no_allowlist(*_a: Any) -> set[str]:
-        return set()
+    async def no_allowlist(*_a: Any) -> dict[str, tuple[str, str]]:
+        return {}
 
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", read_policy)
     monkeypatch.setattr(conflicts, "_resolve_threshold", threshold)

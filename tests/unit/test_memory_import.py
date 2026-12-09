@@ -1286,3 +1286,47 @@ async def test_an_entry_the_blacklist_could_not_check_names_that_reason(
     out = await handle_memory_import(_input({"value": long_text}, {"value": "Dog is Biscuit."}))
     assert _outcomes(out) == [("refused", "blacklist_unchecked"), ("written", "")]
     assert out.totals.refused == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.suite_gate
+async def test_a_suite_refusal_reads_refused_checks_required(harness) -> None:
+    """Fails when an item a required regression suite holds ends the import, is written,
+    or is reported without the hash to record results under; a dry run must agree."""
+    from server.memory.domain.suite_gate import Check, SuiteAnswer
+    from server.memory.store import suite_gate
+
+    held_text, free_text = "Deploys go out on Friday.", "Dog is Biscuit."
+
+    async def _required(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
+        return SuiteAnswer(
+            answered=frozenset((org, namespace, key, sha) for key, sha in pairs),
+            checks={
+                (org, namespace, key, sha): Check("deploys", 2, "missing")
+                for key, sha in pairs
+                if sha == sha256_value(held_text)
+            },
+        )
+
+    before = suite_gate._reader
+    suite_gate.use_reader(_required)
+    try:
+        ch = _StoreCH()
+        harness(ch)
+        entries = ({"value": held_text}, {"value": free_text}, {"value": held_text})
+        dry = await handle_memory_import(_input(*entries, dry_run=True))
+        assert ch.rows_for("loom.memory") == []
+        out = await handle_memory_import(_input(*entries))
+    finally:
+        suite_gate.use_reader(before)
+
+    expected = [("refused", "checks_required"), ("written", ""), ("refused", "checks_required")]
+    assert _outcomes(out) == _outcomes(dry) == expected
+    assert [r.content_sha256 for r in out.results] == [r.content_sha256 for r in dry.results]
+    assert [r.content_sha256 for r in out.results] == [
+        sha256_value(held_text),
+        "",
+        sha256_value(held_text),
+    ]
+    assert out.totals.model_dump() == {"written": 1, "held": 0, "skipped": 0, "refused": 2}
+    assert [json.loads(r["value"]) for r in ch.rows_for("loom.memory")] == [free_text]

@@ -54,10 +54,14 @@ from server.erasure.store.predicates import (
     label_actors,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
+from server.identity.domain.instance_map import DELETED_VERSION
 from server.knowledge.domain.corrections import (
     writer_lease_name as correction_writer_lease_name,
 )
 from server.knowledge.domain.reports import writer_lease_name as report_writer_lease_name
+from server.knowledge.domain.schema_checks import (
+    writer_lease_name as schema_check_writer_lease_name,
+)
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.observability import events_stream
 from server.observability.budget_notifications import writer_lease_name
@@ -194,6 +198,81 @@ async def delete_idempotency_by_namespace(
     n += await delete_pg_idempotency(org)
     await _drop_vectors(org, ch=ch)
     return n
+
+
+async def drop_instance_transfers(
+    org: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every instance transfer that names the org, whatever the scope: a bundle is one tar
+    of many namespaces' and users' rows, none of which can be taken out of it, and an
+    import's map and plan name its subjects, so any erasure in the org ends the transfer
+    whole. Its parts are deleted, and its ledger row is left as `instance.transfer.delete`
+    leaves it: `deleted`, at the version no later write replaces (a run still under way
+    ends without an outcome), with no map, result or error, and no older version. The rows
+    naming the transfers' orgs, which the census counts, go last: a step cut off part way
+    finds the transfers again. A transfer's ledger row is written before its org rows, and
+    the statements name the transfers read here as parameters (a mutation with a subquery
+    is refused on a replicated table), so a transfer named after the read keeps its org
+    row and fails the census. Every read is sequential: the rows were written on any
+    replica. Returns the org rows deleted."""
+    del scope  # a bundle is dropped whole
+    ch = ch or _default_client()
+    total = 0
+    with sequential_reads():
+        found = await ch.query_all(
+            "SELECT DISTINCT transfer_id FROM loom.instance_transfer_orgs WHERE org = {org:String}",
+            params={"org": org},
+        )
+        for ids in chunks(sorted(str(r["transfer_id"]) for r in found)):
+            params = {"ids": ids, "deleted": DELETED_VERSION}
+            named = "transfer_id IN {ids:Array(String)}"
+            await count_then_mutate(
+                "loom.instance_transfer_parts",
+                count_where=named,
+                mutation="DELETE",
+                mutation_where=named,
+                params=params,
+                final=False,
+                lightweight=True,
+                ch=ch,
+            )
+            await ch.execute(
+                "INSERT INTO loom.instance_transfers SELECT * REPLACE ("
+                "{deleted:UInt64} AS version, 'deleted' AS status, '' AS map_yaml, "
+                "'' AS result, '' AS error) FROM (SELECT * FROM loom.instance_transfers FINAL "
+                "WHERE id IN {ids:Array(String)})",
+                params=params,
+            )
+            # The org rows are the only way back to a transfer: keep them until every
+            # transfer reads as deleted.
+            live = await ch.query_one(
+                "SELECT count() AS n FROM loom.instance_transfers FINAL "
+                "WHERE id IN {ids:Array(String)} AND status != 'deleted'",
+                params=params,
+            )
+            if live and live["n"]:
+                raise BackendUnavailableError(
+                    f"{live['n']} instance transfers are not deleted yet; retry erasure"
+                )
+            older = "id IN {ids:Array(String)} AND version < {deleted:UInt64}"
+            await count_then_mutate(
+                "loom.instance_transfers",
+                count_where=older,
+                mutation="DELETE",
+                mutation_where=older,
+                params=params,
+                final=False,
+                lightweight=True,
+                ch=ch,
+            )
+            total += await delete_scoped(
+                "loom.instance_transfer_orgs",
+                org=org,
+                scope_where=named,
+                params=params,
+                ch=ch,
+            )
+    return total
 
 
 async def delete_idempotency_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
@@ -648,18 +727,18 @@ async def delete_query_history_by_namespace(
         return count
 
 
+_COPY_RULE_TABLES = ("loom.memory_copy_rule_runs", "loom.memory_copy_rules")
+
+
 async def delete_copy_rules_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every copy rule stored in the namespace or reading from it, tombstones included:
-    names, typed conditions and the owner's subject."""
-    return await delete_scoped(
-        "loom.memory_copy_rules",
-        org=org,
-        scope_where=COPY_RULE_NS_EQ,
-        params={"ns": namespace},
-        ch=ch,
-    )
+    names, typed conditions and the owner's subject. Before them, the last unattended
+    run of each such rule, a deleted rule's included: times, counts and codes. The run
+    rows go first: a step that stops between the two leaves rules to delete, never a
+    run row whose rule is gone."""
+    return await _delete_many(_COPY_RULE_TABLES, org, COPY_RULE_NS_EQ, {"ns": namespace}, ch)
 
 
 async def delete_group_members_by_namespace(
@@ -695,6 +774,20 @@ async def delete_chunk_vector_state_by_namespace(
             "loom.chunk_vector_state", where=where, params=params, ch=ch
         )
     return n
+
+
+async def delete_chunk_vector_build_row(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> None:
+    """The namespace's `build` row alone (a status word, counters and a cursor that is a
+    copy of a `loom.chunks` key). The slot is in the predicate, so a `method` or a
+    `reset` row written while the delete runs stays."""
+    await erasure_mutations.run_lightweight_delete(
+        "loom.chunk_vector_state",
+        where="org = {org:String} AND namespace = {ns:String} AND slot = 'build'",
+        params={"org": org, "ns": namespace},
+        ch=ch,
+    )
 
 
 async def delete_memory_drops_by_namespace(
@@ -755,6 +848,54 @@ async def scrub_stewardship_by_user(
         final=False,
         ch=ch,
     )
+
+
+async def delete_schema_checks_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every definition, detach and result of the namespace's schema checks, under the
+    lease their writes take, and counts in sequence: a replica behind an acknowledged
+    row counts none."""
+    async with lease_writes.fenced(schema_check_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        with sequential_reads():
+            count = await delete_scoped(
+                "loom.knowledge_schema_checks",
+                org=org,
+                scope_where=NS_EQ,
+                params={"ns": namespace},
+                ch=ch,
+            )
+        uncertain(False)
+        return count
+
+
+# The user leaves the rows they wrote; the rows stay. `actor` takes the sentinel, so a
+# definition whose author was erased is told from one that had none.
+SCHEMA_CHECKS_SCRUB = f"UPDATE actor = if({LABEL_ACTOR}, '{ERASED}', actor)"
+
+
+async def scrub_schema_checks_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The schema-check rows the user wrote under any of their spellings
+    (`LABEL_ACTOR`), in every namespace of the org, under the lease their writes take,
+    and counts in sequence: a replica behind an acknowledged row counts none."""
+    where = f"org = {{org:String}} AND {LABEL_ACTOR}"
+    async with lease_writes.fenced(schema_check_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        with sequential_reads():
+            count = await erasure_mutations.count_then_mutate(
+                "loom.knowledge_schema_checks",
+                count_where=where,
+                mutation=SCHEMA_CHECKS_SCRUB,
+                mutation_where=where,
+                params={"org": org, "label_actors": label_actors(spellings)},
+                final=False,
+                ch=ch,
+            )
+        uncertain(False)
+        return count
 
 
 async def delete_skills_by_namespace(

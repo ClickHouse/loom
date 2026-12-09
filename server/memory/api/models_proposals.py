@@ -42,9 +42,10 @@ class MemoryProposalsInput(BaseModel):
     only: Literal["", "ready"] = ""
     # At most this many proposals returned, from the end `order` names.
     limit: int = Field(default=50, ge=1, le=500)
-    # Which end of the queue is listed first, by when each proposal was first written:
-    # `newest` (the default) or `oldest`, the proposals that waited longest. Past the scan
-    # cap the listing reads that end only. `count_only` counts the same rows either way.
+    # Which end of the queue is listed first: `newest` (the default) or `oldest`, the
+    # proposals that waited longest; both go by first write, to the second, then by last
+    # write in the same direction, then by id in one order for both. Past the scan cap
+    # the listing reads that end only. `count_only` counts the same rows either way.
     order: Literal["newest", "oldest"] = "newest"
     # Answer `total`, the exact number of pending proposals that match prefix, tags and
     # memory_keys, and the namespace's `policy`, with no proposal or graded count read;
@@ -97,7 +98,8 @@ class ProposalCitationCheck(BaseModel):
     # False when no check ran for this row; `reason` then says why.
     checked: bool
     # "" when checked; `over_budget` (the rows before it used the check's 50 citations:
-    # list the proposal alone by `memory_keys`) or `unavailable` (the check failed).
+    # list the proposal alone by `memory_keys`) or `unavailable` (the check failed, or
+    # the listing did not read the proposal's text: list it again).
     reason: str = ""
     # The proposal's citations by verdict, checked now under the caller's token: always
     # `found`, `not_in_cited_revision` and `unchecked` when checked. A citation that did
@@ -128,7 +130,9 @@ class MemoryProposal(BaseModel):
     # the writing client sent.
     actor: str = ""
     memory_type: str = ""
-    # The first 400 characters of the value; "" for a high row, read by key (memory.get).
+    # The first 400 characters of the value; "" for a high row, read by key (memory.get),
+    # and for a row whose text the listing did not read, whose `citation_check` then
+    # says `unavailable`.
     value_preview: str = ""
     # Sensitivity tier ('' | low | medium | high).
     sensitivity: str = ""
@@ -167,8 +171,9 @@ class MemoryProposal(BaseModel):
     # and "" with `copied_from`.
     copy_rule: str = ""
     # The proposal's citations, checked now under the caller's token. None for a
-    # proposal that cites nothing and for a `high` row. Advice for the reviewer: it
-    # changes no `advice` and nothing `memory.proposal_decide` allows.
+    # proposal that cites nothing and for a `high` row; a proposal whose text the
+    # listing did not read answers `unavailable`, never None. Advice for the reviewer:
+    # it changes no `advice` and nothing `memory.proposal_decide` allows.
     citation_check: ProposalCitationCheck | None = None
 
 

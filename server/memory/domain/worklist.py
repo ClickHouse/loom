@@ -47,6 +47,18 @@ KINDS: tuple[Kind, ...] = (
         settle_role="admin",
     ),
     Kind(
+        kind="definition_dispute",
+        reason=(
+            "Two or more current definitions of one name in the namespace disagree and "
+            "none is preferred, so a reader is served one of them or told to ask. A writer "
+            "revises the definition that is wrong; an admin can instead record that both "
+            "apply."
+        ),
+        settle_op="memory.update_by_id",
+        settle_role="writer",
+        row=False,
+    ),
+    Kind(
         kind="stale_verification",
         reason=(
             "The row's verification went stale: its content changed after someone "
@@ -58,6 +70,20 @@ KINDS: tuple[Kind, ...] = (
         settle_role="writer",
     ),
     Kind(
+        kind="review",
+        reason=(
+            "The item is under stewardship and its review needs a person: no review is "
+            "recorded, the content changed since the last one, the last one asked for a "
+            "correction or for evidence, the review ran out, or the item is unavailable. A "
+            "signed-in person who can write the namespace records a review; an agent's "
+            "token cannot. An unavailable item leaves the list when it is live again or an "
+            "admin ends its stewardship."
+        ),
+        settle_op="stewardship.review",
+        settle_role="writer",
+        row=False,
+    ),
+    Kind(
         kind="proposal",
         reason=(
             "The row was written as a proposal and waits for a person to accept or reject "
@@ -67,6 +93,17 @@ KINDS: tuple[Kind, ...] = (
         ),
         settle_op="memory.proposal_decide",
         settle_role="admin",
+    ),
+    Kind(
+        kind="skill_draft",
+        reason=(
+            "A saved revision of one of the namespace's skills is a draft: no reader is "
+            "served it until an admin publishes it or sends it back."
+        ),
+        settle_op="skill.decide",
+        settle_role="admin",
+        row=False,
+        listing_role="writer",
     ),
 )
 

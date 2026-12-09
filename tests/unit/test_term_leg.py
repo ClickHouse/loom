@@ -185,7 +185,6 @@ def _input(**over: Any) -> MemorySearchInput:
         {"memory_type": "decision"},
         {"tags": ["x"]},
         {"category": "c"},
-        {"as_of": NOW},
         {"min_body_chars": 10},
         {"recent_first": 2},
         {"anchor_first": 1},
@@ -735,7 +734,7 @@ async def test_a_parked_definition_must_still_be_governed_for_its_query(
     async def clear(*args: Any) -> list[bool]:
         return [False] * len(args[-1])
 
-    monkeypatch.setattr(output, "_stale_flags", clear)
+    monkeypatch.setattr(output.pg_validation, "stale_flags", clear)
     monkeypatch.setattr(output, "withheld_definition_flags", clear)
     hits, next_offset, dropped = await output._parked_slice(_input(top_k=1), page, 0, {"n"})
     assert [h.memory_key for h in hits] == ([] if lapse else ["definition/arr"])
@@ -791,7 +790,7 @@ async def test_governed_pages_apply_the_requested_bodies_and_budget(
         return await task
 
     monkeypatch.setattr(search_pages, "load_page", load)
-    monkeypatch.setattr(output, "_stale_flags", clear)
+    monkeypatch.setattr(output.pg_validation, "stale_flags", clear)
     monkeypatch.setattr(output, "withheld_definition_flags", clear)
     monkeypatch.setattr(term_leg, "outcome", finish_read)
     for budget in (200, 4000):
@@ -1005,7 +1004,7 @@ async def test_parked_oversized_source_is_not_hydrated_by_the_shared_label_check
     monkeypatch.setattr(reads.pg_memory, "heads_for_identity", heads)
     monkeypatch.setattr(reads, "_hydrate", hydrate)
     monkeypatch.setattr(term_leg, "source_reasons", definitions.source_reasons)
-    monkeypatch.setattr(output, "_stale_flags", fresh)
+    monkeypatch.setattr(output.pg_validation, "stale_flags", fresh)
     hits, next_offset, dropped = await output._parked_slice(_input(top_k=2), page, 0, {"n"})
     assert "definition/arr" not in hydrated
     assert "definition/ordinary" in hydrated

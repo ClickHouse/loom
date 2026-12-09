@@ -231,3 +231,65 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     waiting = _ended({}, listing="partial", error="access_revoked")
     shown = schedule.shown(waiting, version=VERSION, interval=INTERVAL, now=NOW)
     assert (shown["next_due_at"], shown["removed"]) == ("", 0)
+
+
+DAY = schedule.SILENT_SECONDS
+BOUND = 7 * DAY
+
+
+@pytest.mark.parametrize(
+    ("status", "paused", "ago", "expected"),
+    [
+        ("ok", False, DAY, False),  # exactly a day is not yet over it
+        ("ok", False, DAY + 1, True),
+        ("importing", False, DAY + 1, True),
+        ("ok", False, BOUND, True),  # at the bound the copies are still served
+        ("ok", False, BOUND + 1, False),  # past it they expire: the pass counts that
+        ("ok", True, DAY + 1, False),
+        ("importing", True, BOUND, False),
+        ("failed", False, DAY + 1, False),
+        ("needs_reconnect", False, DAY + 1, False),
+        ("blocked", False, DAY + 1, False),
+        ("revoked", False, DAY + 1, False),
+        ("", False, DAY + 1, False),
+        ("ok", False, 60, False),
+    ],
+)
+def test_silent_is_one_predicate(status: str, paused: bool, ago: int, expected: bool) -> None:
+    """Fails when a paused source, one whose last turn did not end ok or importing, one
+    verified within a day or one past the copy age bound reads as silent, or a healthy
+    source nobody verified for over a day does not; and when a source never verified is
+    not judged by its creation time."""
+    stamp = NOW - timedelta(seconds=ago)
+    verified = _state(status=status, verified_at=_iso(stamp))
+    args: dict[str, Any] = {"paused": paused, "now": NOW, "max_age": BOUND}
+    assert schedule.silent(verified, created_at=NOW - timedelta(days=90), **args) is expected
+    # Never verified: the creation time is the stamp, whatever else the state holds.
+    never = _state(status=status)
+    assert schedule.silent(never, created_at=stamp, **args) is expected
+
+
+def test_expired_within_counts_a_week() -> None:
+    """Fails when a source whose copies expired six days ago is not counted, one of
+    eight days ago is, or an empty or unreadable time counts."""
+    week = schedule.EXPIRED_WEEK_SECONDS
+    assert week == 7 * 86_400
+    assert schedule.expired_within(_iso(NOW - timedelta(days=6)), now=NOW)
+    assert schedule.expired_within(_iso(NOW - timedelta(seconds=week)), now=NOW)
+    assert not schedule.expired_within(_iso(NOW - timedelta(days=8)), now=NOW)
+    assert not schedule.expired_within("", now=NOW)
+    assert not schedule.expired_within("not a time", now=NOW)
+
+
+def test_the_stamp_is_the_verified_time_or_the_creation() -> None:
+    """Fails when a source's stamp is anything but its last turn with no error, or its
+    creation when that never happened or its time does not parse; and when the copy age
+    bound counts from another time than the stamp."""
+    created = NOW - timedelta(days=90)
+    verified = NOW - timedelta(hours=5)
+    state = _state(verified_at=_iso(verified))
+    assert schedule.verified_stamp(state, created_at=created) == verified
+    assert schedule.unverified_seconds(state, created_at=created, now=NOW) == 5 * 3600
+    for never in (_state(), _state(verified_at="not a time"), _state(turn_ended_at=_iso(NOW))):
+        assert schedule.verified_stamp(never, created_at=created) == created
+        assert schedule.unverified_seconds(never, created_at=created, now=NOW) == 90 * 86_400

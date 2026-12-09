@@ -70,7 +70,7 @@ describe("LibraryPassages", () => {
   });
 
   it("drops the hits of other places as soon as it searches new places, and keeps none on a failure", async () => {
-    vi.mocked(searchKnowledge).mockResolvedValueOnce([{ ...HIT, namespace: "a" }]);
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [{ ...HIT, namespace: "a" }] });
     const props = {
       navEnabled: true,
       onHitsShown: vi.fn(),
@@ -127,19 +127,21 @@ describe("LibraryPassages", () => {
   });
 
   it("cites each hit by revision and place, and opens its document", async () => {
-    vi.mocked(searchKnowledge).mockResolvedValue([
-      HIT,
-      {
-        ...HIT,
-        source_uri: "repo://conf/limits.toml",
-        chunk_idx: 0,
-        format: "toml",
-        revision: 1,
-        section: "",
-        locator: { line_start: 3, line_end: 4, key_path: "retention.days" },
-        keys_matched: ["retention.days"],
-      },
-    ]);
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [
+        HIT,
+        {
+          ...HIT,
+          source_uri: "repo://conf/limits.toml",
+          chunk_idx: 0,
+          format: "toml",
+          revision: 1,
+          section: "",
+          locator: { line_start: 3, line_end: 4, key_path: "retention.days" },
+          keys_matched: ["retention.days"],
+        },
+      ],
+    });
     const { user, onOpen, onHitsShown } = await openAndFind("how long are events kept");
     const list = await screen.findByRole("list", { name: "Passages found" });
     expect(vi.mocked(searchKnowledge).mock.calls[0].slice(0, 2)).toEqual([identity, "how long are events kept"]);
@@ -172,13 +174,15 @@ describe("LibraryPassages", () => {
   });
 
   it("says a full page is the best passages, not all of them", async () => {
-    vi.mocked(searchKnowledge).mockResolvedValue(Array.from({ length: 10 }, (_, i) => ({ ...HIT, chunk_idx: i })));
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: Array.from({ length: 10 }, (_, i) => ({ ...HIT, chunk_idx: i })),
+    });
     await openAndFind("events");
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The best 10 passages"));
   });
 
   it("says the best passage, not the best 1 passage, for a single hit", async () => {
-    vi.mocked(searchKnowledge).mockResolvedValue([HIT]);
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT] });
     await openAndFind("events");
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^The best passage$/));
   });
@@ -187,9 +191,9 @@ describe("LibraryPassages", () => {
     const page = (n: number) => Array.from({ length: n }, (_, i) => ({ ...HIT, chunk_idx: i }));
     // Six for ten: sections folded, more may be left.
     vi.mocked(searchKnowledge)
-      .mockResolvedValueOnce(page(6))
-      .mockResolvedValueOnce(page(14))
-      .mockResolvedValueOnce(page(14));
+      .mockResolvedValueOnce({ results: page(6) })
+      .mockResolvedValueOnce({ results: page(14) })
+      .mockResolvedValueOnce({ results: page(14) });
     const { user } = await openAndFind("events");
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The best 6 passages"));
     // Text typed since does not change what "Show more" asks.
@@ -209,8 +213,8 @@ describe("LibraryPassages", () => {
 
   it("stops at the hundred the op lists, still saying they are the best, not all", async () => {
     const page = (n: number) => Array.from({ length: n }, (_, i) => ({ ...HIT, chunk_idx: i }));
-    vi.mocked(searchKnowledge).mockResolvedValueOnce(page(10));
-    for (let k = 20; k <= 100; k += 10) vi.mocked(searchKnowledge).mockResolvedValueOnce(page(k));
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: page(10) });
+    for (let k = 20; k <= 100; k += 10) vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: page(k) });
     const { user } = await openAndFind("events");
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The best 10 passages"));
     for (let k = 20; k <= 100; k += 10) {
@@ -225,7 +229,9 @@ describe("LibraryPassages", () => {
 
   it("keeps the hits on screen when Show more fails", async () => {
     const page = Array.from({ length: 10 }, (_, i) => ({ ...HIT, chunk_idx: i }));
-    vi.mocked(searchKnowledge).mockResolvedValueOnce(page).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    vi.mocked(searchKnowledge)
+      .mockResolvedValueOnce({ results: page })
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
     const { user } = await openAndFind("events");
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The best 10 passages"));
     await user.click(screen.getByRole("button", { name: "Show more" }));
@@ -236,7 +242,7 @@ describe("LibraryPassages", () => {
 
   it("shows a hit from a server older than revisions and locators, uncited", async () => {
     const { revision, format, block_type, locator, keys_matched, ...old } = HIT;
-    vi.mocked(searchKnowledge).mockResolvedValue([old]);
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [old] });
     await openAndFind("events");
     const [row] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
     expect(row).toHaveTextContent("retention.pdf");
@@ -245,7 +251,7 @@ describe("LibraryPassages", () => {
   });
 
   it("says when no passage answers, and when the search failed", async () => {
-    vi.mocked(searchKnowledge).mockResolvedValueOnce([]);
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [] });
     const { user } = await openAndFind("nothing like this");
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("No passage answers that."));
     vi.mocked(searchKnowledge).mockRejectedValueOnce(new TypeError("Failed to fetch"));
@@ -254,7 +260,7 @@ describe("LibraryPassages", () => {
   });
 
   it("marks the hits on screen busy while a new search runs", async () => {
-    vi.mocked(searchKnowledge).mockResolvedValueOnce([HIT]);
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [HIT] });
     const { user } = await openAndFind("events");
     const list = await screen.findByRole("list", { name: "Passages found" });
     expect(list).not.toHaveAttribute("aria-busy");
@@ -276,7 +282,9 @@ describe("LibraryPassages", () => {
   });
 
   it("cuts a long excerpt before a character that does not fit, not inside it", async () => {
-    vi.mocked(searchKnowledge).mockResolvedValue([{ ...HIT, content: `${"a".repeat(278)}😀 and more after it` }]);
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [{ ...HIT, content: `${"a".repeat(278)}😀 and more after it` }],
+    });
     await openAndFind("events");
     const [row] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
     // 280 units with the ellipsis: the emoji would take the 279th and 280th, so the cut
@@ -289,14 +297,16 @@ describe("LibraryPassages", () => {
   // sits inside the row's open button or opens without leaving the referrer behind.
   it("heads an imported passage with its title, says its source and age, and links to the document at the host", async () => {
     const link = "https://pages.example.com/page-1";
-    vi.mocked(searchKnowledge).mockResolvedValue([
-      {
-        ...IMPORTED,
-        source_link: link,
-        synced_from: { ...SYNCED, synced_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString() },
-      },
-      HIT,
-    ]);
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [
+        {
+          ...IMPORTED,
+          source_link: link,
+          synced_from: { ...SYNCED, synced_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString() },
+        },
+        HIT,
+      ],
+    });
     const { user, onOpen } = await openAndFind("sluice");
     const [row, plain] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
     expect(row).toHaveTextContent("Tide tables");
@@ -323,8 +333,8 @@ describe("LibraryPassages", () => {
   // check refuses becomes an href.
   it("shows an imported passage's title and source as text, and no link for one that is not https", async () => {
     const title = '<img src=x onerror="alert(1)">';
-    vi.mocked(searchKnowledge).mockResolvedValue(
-      ["javascript:alert(1)", "http://pages.example.com/page-1", "https://name@pages.example.com/x", ""].map(
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: ["javascript:alert(1)", "http://pages.example.com/page-1", "https://name@pages.example.com/x", ""].map(
         (link, i) => ({
           ...IMPORTED,
           chunk_idx: i,
@@ -333,7 +343,7 @@ describe("LibraryPassages", () => {
           synced_from: { ...SYNCED, name: "<b>notes</b>" },
         }),
       ),
-    );
+    });
     await openAndFind("sluice");
     const list = await screen.findByRole("list", { name: "Passages found" });
     const rows = within(list).getAllByRole("listitem");
@@ -352,10 +362,12 @@ describe("LibraryPassages", () => {
   // the referrer behind, or when the document's title and source date are not shown.
   it("a hit with a source link shows an external link and keeps the row button", async () => {
     const link = "https://wiki.example.com/retention";
-    vi.mocked(searchKnowledge).mockResolvedValue([
-      { ...HIT, title: "Retention policy", source_link: link, source_modified_at: "2031-02-03T04:05:06+00:00" },
-      { ...HIT, chunk_idx: 5 },
-    ]);
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [
+        { ...HIT, title: "Retention policy", source_link: link, source_modified_at: "2031-02-03T04:05:06+00:00" },
+        { ...HIT, chunk_idx: 5 },
+      ],
+    });
     const { user, onOpen } = await openAndFind("retention");
     const [row, bare] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
     // The title heads the row, and the address still tells two documents of one title apart.
@@ -392,15 +404,15 @@ describe("LibraryPassages", () => {
       "https://name@wiki.example.com/retention",
       "https://wiki.example.com/a b",
     ];
-    vi.mocked(searchKnowledge).mockResolvedValue(
-      refused.map((source_link, i) => ({
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: refused.map((source_link, i) => ({
         ...HIT,
         chunk_idx: i,
         title: "Retention policy",
         source_link,
         source_modified_at: "soon",
       })),
-    );
+    });
     const { user, onOpen } = await openAndFind("retention");
     const list = await screen.findByRole("list", { name: "Passages found" });
     const rows = within(list).getAllByRole("listitem");
@@ -411,5 +423,91 @@ describe("LibraryPassages", () => {
     // The row still opens the document in Loom.
     await user.click(within(rows[0]).getByRole("button"));
     expect(onOpen).toHaveBeenCalledWith(HIT.source_uri, undefined);
+  });
+
+  // Fails when the count hides that an approximate index ranked the hits, or names a
+  // method no leg used.
+  it.each([
+    [["hnsw"], "HNSW index"],
+    [["brute_force"], "Brute force"],
+    [["brute_force", "hnsw"], "HNSW index and Brute force"],
+  ])("labels the method that served the search: %j", async (vector_methods, label) => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT], vector_methods, vector_index_skipped: [] });
+    await openAndFind("events");
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe(`The best passage. Vector search method: ${label}.`),
+    );
+  });
+
+  // Fails when an indexed namespace is scanned and the page does not say why.
+  it.each([
+    ["building", "index building"],
+    ["merging", "index merging"],
+    ["filtered", "filtered search"],
+    ["page_size", "large page"],
+    ["requested", "brute force requested"],
+    ["unverified", "index not verified"],
+    ["failed", "index failed"],
+  ])("shows why an indexed namespace was scanned: %s", async (reason, words) => {
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [HIT],
+      vector_methods: ["brute_force"],
+      vector_index_skipped: [{ namespace: "docs", reason }],
+    });
+    await openAndFind("events");
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe(
+        `The best passage. Vector search method: Brute force (${words}).`,
+      ),
+    );
+  });
+
+  // Fails when a search of several places gives a reason without the place it is about,
+  // or prints a reason word this dashboard has no words for.
+  it("names the place an index was skipped in, on a search of several", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [{ ...HIT, namespace: "docs" }],
+      vector_methods: ["brute_force", "hnsw"],
+      vector_index_skipped: [
+        { namespace: "docs", reason: "building" },
+        { namespace: "wiki", reason: "a word a later server sends" },
+      ],
+    });
+    render(
+      <LibraryPassages
+        identity={identity}
+        namespaces={["wiki", "notes"]}
+        everywhere
+        placeLabel={(n) => `Place ${n}`}
+        navEnabled
+        onHitsShown={vi.fn()}
+        onOpen={vi.fn()}
+      />,
+    );
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Passage to find"), "events");
+    await user.click(screen.getByRole("button", { name: "Find" }));
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toBe(
+        "The best passage. Vector search method: HNSW index and Brute force (index building in Place docs).",
+      ),
+    );
+  });
+
+  // Fails when a search with no vector leg, or an answer from a server older than the
+  // fields, is labelled with a method.
+  it.each([[{ vector_methods: [], vector_index_skipped: [] }], [{}]])(
+    "shows no label for a lexical search: %j",
+    async (ranked) => {
+      vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT], ...ranked });
+      await openAndFind("events");
+      await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The best passage"));
+    },
+  );
+
+  it("shows no label when nothing was found", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [], vector_methods: ["hnsw"] });
+    await openAndFind("events");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("No passage answers that."));
   });
 });

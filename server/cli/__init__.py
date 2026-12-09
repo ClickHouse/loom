@@ -32,7 +32,8 @@ module and registers its own subcommands:
   init           init
   install        install
   instance*      instance export, instance import; its bodies: instance_bundle,
-                 instance_export, instance_plan, instance_import
+                 instance_export, instance_plan, instance_import; instance_jobs, the
+                 instance_transfers worker that runs them for `instance.*`
   maintenance    reconcile-status, period-digest, demote-activity-narration,
                  reextract, reembed
   okf            export-okf, import-okf, okf-lint
@@ -49,6 +50,7 @@ module and registers its own subcommands:
   tracker        tracker-probe, tracker-contract-check, tracker-dupcheck-fit,
                  tracker-embed-reset
   up             up
+  workers_cmd    workers
 
 Imports run one way: `app` imports the family modules; a family module never
 imports `app`. `dispatch` imports neither, and both may import it.

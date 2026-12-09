@@ -388,7 +388,7 @@ upgrade does not make older writers participate in those fences
     know the label columns and its census does not count them, so it verifies clean while a
     user erasure leaves the user's principal and run on the labels the newer build stamped
     in `loom.memory_usage_events`, and a namespace erasure leaves the namespace's events
-    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 73). As in step 10, a
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 72). As in step 10, a
     user erasure requested again also erases what the user wrote since. This counts the
     labels one user's principal is still on, for each spelling the erasure covers, where
     `<person>`, `<end user>` and `<service account>` are `human:<spelling>`,
@@ -405,7 +405,7 @@ upgrade does not make older writers participate in those fences
 
 20. Moving to a build whose SCIM user delete erases the user's worker sources: once the
     newer build serves every replica, send again each delete an older replica answered
-    409 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 74). The older
+    409 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 73). The older
     build answers it for a user who owns worker sources and finishes none of the user's
     source erasure, and the 409 is not retryable, so a provider does not send it again.
     Send `DELETE /scim/v2/Users/<id>` again with the SCIM token for every delete the
@@ -607,7 +607,16 @@ audit.
 
 ## Rollback
 
-Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. A rollback to a
+Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
+back to a build without the document vector index, turn the index off and wait until
+its table is empty: an erasure that build runs does not reach the index's rows. Set
+`knowledge_vector_index_max_namespaces_per_org` to `0` (`loom settings set`, or
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG=0` and a restart), then run
+`SELECT count() FROM loom.chunk_vectors` until it answers 0; the index build drops each
+index about 90 seconds after it reads the setting, and needs the `knowledge_vector_index`
+worker running. The chosen methods stay stored, and each index is built again once the
+newer build serves alone and the setting is raised
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 141). A rollback to a
 build that does not know a curator's drafted answers is not supported while a
 `curator_draft` row is in `loom.learnings_queue`: set `curator_mode` to `off` in every
 namespace and delete those rows first
@@ -646,24 +655,71 @@ fed; request again each one run without `purge` once the newer build serves, as 
 10; a purge it completed is not found again (rule 37).
 An erasure the previous build runs leaves the user's principal and run on the usage
 labels, or the namespace's usage events; run it again once the newer build serves, as in
-step 19 (rule 73).
+step 19 (rule 72).
+The knowledge gaps, read receipts, knowledge reports and corrections steps below delete
+a table's rows twice: before the rollback, and again once every process of the newer
+build has exited and the send bound has passed since the last one exited. Removing a
+replica from the load balancer alone does not stop its background workers, and a
+process leaves the list of live replicas before its shutdown drains send their last
+rows, so record when the last newer process exits. The send bound is 15 s plus the
+largest write limit among the newer processes (`LOOM_CH_TIMEOUT_WRITE_S`, or 60 s when
+that setting is zero) plus 5 s, 80 s by default (`send_bound_s` in
+`server/core/rmt_carry.py`). Knowledge-gap rows and read receipts are not guarded
+inserts, so elapsed time alone does not settle them, and a waited async insert whose
+query timed out or was killed leaves `system.processes` while its rows stay queued.
+Before the second delete of those tables, confirm that on every ClickHouse replica
+neither `system.processes` nor `system.asynchronous_inserts` shows an insert into the
+table, and wait for one that does to end: killing it leaves its rows queued, and
+`SYSTEM FLUSH ASYNC INSERT QUEUE` on that replica (or `ON CLUSTER <LOOM_CH_CLUSTER>`)
+sends the queued ones at once.
+Before rolling back to a build without knowledge gaps (one before
+`095_knowledge_gaps.sql`), turn `LOOM_KNOWLEDGE_GAPS_ENABLED` off where it is on (read at
+startup: restart each newer process) and run
+`TRUNCATE TABLE <LOOM_CH_DATABASE>.search_misses SETTINGS max_table_size_to_drop = 0`
+and the same for `knowledge_gaps`, then run both again once every process of the newer
+build has exited, the send bound (80 s by default) has passed since the last one exited
+and the check above finds no insert into either table: that build's erasure has no step
+for either table
+([knowledge gaps](../architecture/knowledge-gaps.md#rolling-upgrades), rule 48).
 Before rolling back to a build without read receipts, turn `read_receipts_enabled` off
 for the deployment (`loom settings set read_receipts_enabled false`, which every replica
 applies within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which wins over a replica's
 environment) and run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.read_receipts SETTINGS max_table_size_to_drop = 0`
 (`loom.read_receipts` by default; without the setting ClickHouse refuses to truncate a
-table above its `max_table_size_to_drop`, 50 GB by default), then run it again once the
-first replica of the previous build serves, for the rows written in between: that
-build's erasure has no step for the table
-([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 76). Once the
-newer build serves alone again, `loom settings reset read_receipts_enabled` turns
+table above its `max_table_size_to_drop`, 50 GB by default), then run it again once
+every process of the newer build has exited, the send bound (80 s by default) has passed
+since the last one exited and the check above finds no insert into the table, for the
+rows written in between. That build's erasure has no step for the table
+([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75).
+Once the newer build serves alone again, `loom settings reset read_receipts_enabled` turns
 receipts back on.
+Before rolling back to a build without knowledge reports, delete the rows of
+`loom.knowledge_reports`
+(`TRUNCATE TABLE <LOOM_CH_DATABASE>.knowledge_reports SETTINGS max_table_size_to_drop = 0`),
+then again once every process of the newer build has exited and the send bound (80 s by
+default) has passed since the last one exited, for the rows written in between: that
+build's erasure has no step for the table, so an erasure it completes leaves the erased
+user's or namespace's rows in the table
+([knowledge reports](../architecture/knowledge-reports.md#rolling-upgrades), rule 101).
+Before rolling back to a build without corrections, do the same for `loom.corrections`
+([corrections](../architecture/corrections.md#rolling-upgrades), rule 122). The deletes
+are permanent: once the newer build serves again, every org's reports and corrections
+are gone, open reports and plans awaiting review included.
 An erasure a build without stewardship runs leaves the namespace's rows in
 `loom.stewardship_events`, or the user as steward and actor on them: that build's
 erasure has no step for the table. Run again each erasure that completed while it
 served, once the newer build serves alone
 ([stewardship](../architecture/stewardship.md#rolling-upgrades), rule 87).
+An erasure a build without schema checks runs leaves the namespace's rows in
+`loom.knowledge_schema_checks`, or the user as actor on them: that build's erasure has
+no step for the table. Run again each erasure that completed while it served, once the
+newer build serves alone
+([schema checks](../architecture/schema-checks.md#rolling-upgrades), rule 135).
+A build without the `query_log` column drafts from every stored query-history
+registration, a source registered for schema checks only included. Before a rollback to
+it, remove those registrations with `knowledge.query_history.remove`; `.list` names
+them with `query_log` false (rule 136).
 After a rollback to a build without copy rules, the stored rules stay and nothing reads
 them. A namespace erasure the previous build runs leaves the rules stored in that
 namespace or reading from it: namespace names, conditions and the owner's subject, no

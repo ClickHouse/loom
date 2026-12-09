@@ -322,6 +322,66 @@ async def test_a_key_whose_head_rows_differ_is_returned_for_the_caller_to_judge(
             assert not differs.get(key), (key, differs)
 
 
+async def test_the_as_of_set_holds_a_key_whose_head_rows_differ(store_client, ch_client) -> None:
+    """The as-of set of a search reads without FINAL too: a key whose head version holds
+    an `active` row and a `rejected` row is in the set, for the caller to judge, whichever
+    of the two the statement reads as the head; a key whose one head row is `rejected`
+    is not, and a key whose one head row is `active` is. The keys differ in their
+    expiry, so the statement reads the `active` row as the head of some and the
+    `rejected` row as the head of others. A merge may fold two rows into one: the test
+    asserts on the rows the history held at the call."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.past_time import ScopeQuery
+    from server.memory.store.past_time_search import SearchSet, as_of_set
+
+    org = unique_org("past-search-differs")
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=3)
+    version = _stamp(start)
+    twice = [f"status-{i}" for i in range(4)]
+
+    def row(status: str, day: int = 1) -> SimpleNamespace:
+        return SimpleNamespace(
+            version=version,
+            invalid_at=None,
+            tombstoned_at=None,
+            expires_at=datetime(2090, 1, day, tzinfo=UTC),
+            created_at=start,
+            status=status,
+            redacted_at=None,
+            redaction_reason="",
+        )
+
+    # One insert a row: rows of one insert are folded before they are stored.
+    for status in ("active", "rejected"):
+        both = {key: [row(status, day)] for day, key in enumerate(twice, start=1)}
+        _insert(ch_client, org, both | {"same" if status == "active" else "refused": [row(status)]})
+
+    def held() -> dict[str, int]:
+        rows = ch_client.query(
+            "SELECT memory_key, count() FROM loom.memory_versions WHERE org = {org:String}"
+            " GROUP BY memory_key",
+            parameters={"org": org},
+        ).result_rows
+        return {str(key): int(n) for key, n in rows}
+
+    search = SearchSet(
+        query=ScopeQuery(org, "twin", "a", "-", "-"),
+        served=("active", "conflicted"),
+        excluded_types=("episodic",),
+    )
+    as_of = as_of_set(search, version + 999, scope=WHOLE_NAMESPACE, **_FENCE)
+    for _ in range(5):
+        before = held()
+        rows = await store_client.query_all(as_of.by_version(), as_of.params)
+        if before == held():  # no merge folded rows while the statement ran
+            break
+    heads = {str(r["memory_key"]): int(r["head_version"]) for r in rows}
+    assert heads.get("same") == version and "refused" not in heads, heads
+    for key in twice:
+        if before[key] == 2:
+            assert heads.get(key) == version, (key, heads)
+
+
 async def test_head_rows_that_differ_in_a_filtered_column_are_returned_and_flagged(
     store_client, ch_client
 ) -> None:
@@ -469,3 +529,92 @@ async def test_the_keys_of_a_user_under_an_unfinished_erasure_are_not_named(
     # Completed an hour before the read started: outside the margin.
     _ledger_version(ch_client, me, erasure_id, "user_id", "erased", "completed", 2)
     assert await named() == both
+
+
+def _expected_change(rows: list[SimpleNamespace], since_ns: int, until_ns: int) -> Any:
+    """What `change_kind` says of one key between two record bounds, with the two
+    versions it compares; None for a key the window does not list."""
+    from server.memory.domain.past_time import _counts, change_kind
+
+    at_since = [r for r in rows if _counts(r, since_ns)]
+    at_until = [r for r in rows if _counts(r, until_ns)]
+    if not any(not _counts(r, since_ns) for r in at_until):
+        return None
+    before = max(at_since, key=lambda r: r.version) if at_since else None
+    after = max(at_until, key=lambda r: r.version)
+    if before is not None and before.version == after.version:
+        return None
+    kind = change_kind(
+        before_status=None if before is None else before.status,
+        before_deleted=before is not None and before.tombstoned_at is not None,
+        after_status=after.status,
+        after_deleted=after.tombstoned_at is not None,
+        deleted_between=before is not None
+        and any(r.tombstoned_at is not None and r.version > before.version for r in at_until),
+    )
+    return kind, None if before is None else before.version, after.version
+
+
+async def test_change_kinds_sql_agrees_with_function(store_client, ch_client) -> None:
+    """For seeded random histories and windows, the keys the change statement returns,
+    the kind and the two versions of each, and the counts by kind are those
+    `change_kind` gives over the versions the rule counts at each bound. Fails when the
+    `multiIf` and the function disagree for any key, or a key is listed or left out
+    against the rule."""
+    from collections import Counter
+
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.past_time import ChangeQuery, change_counts, changed_keys
+
+    seed = random.SystemRandom().randrange(2**32)
+    rng = random.Random(seed)
+    org = unique_org("past-twin-changes")
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(days=2)
+    histories = {f"k{i:04d}": _history(rng, start) for i in range(_HISTORIES)}
+    _insert(ch_client, org, histories)
+    bounds = _instants(rng, histories)
+    windows = [tuple(sorted(rng.sample(bounds, 2))) for _ in range(12)]
+    windows.append((bounds[0] - 10**12, bounds[-1] + 10**12))
+    kinds_seen: Counter[str] = Counter()
+    for since_ns, until_ns in windows:
+        expected = {
+            key: change
+            for key, rows in histories.items()
+            if (change := _expected_change(rows, since_ns, until_ns)) is not None
+        }
+        query = ChangeQuery(org, "twin", "a", None, None, since_ns, until_ns)
+        got = await changed_keys(
+            query,
+            scope=WHOLE_NAMESPACE,
+            kinds=[],
+            after=None,
+            limit=_HISTORIES + 1,
+            ch=store_client,
+        )
+        where = f"seed {seed}, window {since_ns}..{until_ns}"
+        # A page that holds every history: nothing follows it.
+        assert got is not None and not got.more, where
+        listed = {r.key[3]: (r.kind, r.version_before, r.version_after) for r in got.keys}
+        assert listed == expected, where
+        assert [r.key[3] for r in got.keys] == sorted(expected), f"{where}: not in key order"
+        counts = await change_counts(query, scope=WHOLE_NAMESPACE, ch=store_client)
+        assert counts == dict(Counter(kind for kind, _, _ in expected.values())), where
+        kinds_seen.update(counts)
+        # The page of some kinds holds those kinds alone, and after a key the keys after it.
+        some = sorted(counts)[:2]
+        middle = sorted(expected)[len(expected) // 2] if expected else "k"
+        page = await changed_keys(
+            query,
+            scope=WHOLE_NAMESPACE,
+            kinds=some,
+            after=("a", "-", "-", middle),
+            limit=_HISTORIES + 1,
+            ch=store_client,
+        )
+        assert page is not None and not page.more, where
+        assert [r.key[3] for r in page.keys] == [
+            key for key in sorted(expected) if key > middle and expected[key][0] in some
+        ], where
+    assert set(kinds_seen) == {"added", "revised", "retired", "deleted", "restored"}, (
+        f"seed {seed}: the histories exercised {sorted(kinds_seen)} only"
+    )

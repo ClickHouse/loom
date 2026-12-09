@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import uuid
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, cast
 
 from server.core import lease_writes
@@ -23,6 +25,7 @@ from server.tasks.app.budget_notifications import inbox_owned_by
 from server.tasks.app.common import (
     TERMINAL,
     _drop_lease,
+    _loads,
     _log_transition,
     _naive,
     _next_row,
@@ -57,6 +60,43 @@ async def open_reminders(org: str, namespace: str, inbox: str) -> list[TaskRow]:
     )
     # `list_tasks` reads an empty owner as no filter.
     return [row for row in rows if not row.get("owner")]
+
+
+@dataclass(frozen=True, slots=True)
+class LastReminder:
+    """A reminder as a report names it: its id, the week its brief was posted for ('' for
+    a brief that does not say), its status and when it was posted. No account."""
+
+    task_id: str
+    week: str
+    status: str
+    created_at: datetime
+
+
+async def last_reminder(org: str, namespace: str, inbox: str) -> LastReminder | None:
+    """The newest reminder of `namespace` in `inbox`, in any status; None when none was
+    posted there. The read names the namespace, so an inbox another namespace owns now
+    shows none of that namespace's tasks."""
+    rows = await repo.list_tasks(
+        org,
+        inbox=inbox,
+        namespace=namespace,
+        kinds=[REMINDER_KIND],
+        from_subject=REMINDER_SUBJECT,
+        limit=1,
+        newest_first=True,
+    )
+    if not rows:
+        return None
+    row = rows[0]
+    brief = _loads(row.get("brief"), {})
+    week = brief.get("week") if isinstance(brief, dict) else ""
+    return LastReminder(
+        task_id=str(row["task_id"]),
+        week=str(week or ""),
+        status=str(row["status"]),
+        created_at=row["created_at"],
+    )
 
 
 async def post_weekly(

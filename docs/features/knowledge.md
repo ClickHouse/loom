@@ -124,35 +124,37 @@ document's date: its `source_modified_at`, or its write time when it has none.
 All operations are in the [knowledge group](../reference/operations.md#knowledge) of
 the operations reference.
 
-| Operation                    | Role   | Does                                                                                                                   |
-| ---------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `knowledge.add`              | writer | Store one document and its chunks.                                                                                     |
-| `knowledge.bulk_add`         | writer | Store up to 500 documents in one call, each as `add` does; with `replace`, each replaces its document.                 |
-| `knowledge.upsert`           | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                          |
-| `knowledge.search`           | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                             |
-| `knowledge.get`              | viewer | One document's full text and metadata by `source_uri`.                                                                 |
-| `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, by write time or by date, filterable by tag, date and URI prefix. |
-| `knowledge.outline`          | viewer | A document's table of contents, and optionally one section's assembled text.                                           |
-| `knowledge.synthesize`       | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                        |
-| `knowledge.citations.check`  | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                                  |
-| `knowledge.update_metadata`  | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context.                                    |
-| `knowledge.delete`           | writer | Supersede a document and its chunks.                                                                                   |
-| `knowledge.bulk_delete`      | writer | The same for up to 500 `source_uris`.                                                                                  |
-| `knowledge.restore`          | writer | Undo a delete: the document's last version and its chunks are live again.                                              |
-| `knowledge.reads`            | viewer | How often agents opened each document over the last `days` (1–30).                                                     |
-| `knowledge.inspect`          | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).                                   |
-| `knowledge.dedup_list`       | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.                                    |
-| `knowledge.dedup_resolve`    | admin  | Supersede one side of a duplicate pair.                                                                                |
-| `knowledge.ingest`           | writer | Extract an uploaded file and publish it as a document revision (a job).                                                |
-| `knowledge.ingest_status`    | viewer | A job's state, stage, coverage, warnings, failure and published revision.                                              |
-| `knowledge.ingest_cancel`    | writer | Stop a job before it publishes.                                                                                        |
-| `knowledge.formats`          | viewer | The formats an ingest reads, the names that select each, and the upload's limits.                                      |
-| `knowledge.gaps.list`        | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                        |
-| `knowledge.reports.submit`   | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)).         |
-| `knowledge.reports.get`      | viewer | One report, for its reporter or an admin.                                                                              |
-| `knowledge.reports.list`     | viewer | The report queue without anyone's words: every report for an admin, the caller's own for anyone else.                  |
-| `knowledge.reports.update`   | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                               |
-| `knowledge.reports.evidence` | writer | The reporter adds evidence references to their own report.                                                             |
+| Operation                        | Role   | Does                                                                                                                                               |
+| -------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.add`                  | writer | Store one document and its chunks.                                                                                                                 |
+| `knowledge.bulk_add`             | writer | Store up to 500 documents in one call, each as `add` does; with `replace`, each replaces its document.                                             |
+| `knowledge.upsert`               | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                                                      |
+| `knowledge.search`               | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                                                         |
+| `knowledge.get`                  | viewer | One document's full text and metadata by `source_uri`.                                                                                             |
+| `knowledge.list`                 | viewer | Documents of one or more namespaces in cursor pages, by write time or by date, filterable by tag, date and URI prefix.                             |
+| `knowledge.outline`              | viewer | A document's table of contents, and optionally one section's assembled text.                                                                       |
+| `knowledge.synthesize`           | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                                                    |
+| `knowledge.citations.check`      | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                                                              |
+| `knowledge.update_metadata`      | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context.                                                                |
+| `knowledge.delete`               | writer | Supersede a document and its chunks.                                                                                                               |
+| `knowledge.bulk_delete`          | writer | The same for up to 500 `source_uris`.                                                                                                              |
+| `knowledge.restore`              | writer | Undo a delete: the document's last version and its chunks are live again.                                                                          |
+| `knowledge.reads`                | viewer | How often agents opened each document over the last `days` (1–30).                                                                                 |
+| `knowledge.inspect`              | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).                                                               |
+| `knowledge.vector_search_status` | viewer | The namespace's vector search method, the state of its index and what an index costs ([document vector search method](document-vector-search.md)). |
+| `knowledge.vector_search_set`    | admin  | Choose `brute_force` or `hnsw` for the namespace's vector leg.                                                                                     |
+| `knowledge.dedup_list`           | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.                                                                |
+| `knowledge.dedup_resolve`        | admin  | Supersede one side of a duplicate pair.                                                                                                            |
+| `knowledge.ingest`               | writer | Extract an uploaded file and publish it as a document revision (a job).                                                                            |
+| `knowledge.ingest_status`        | viewer | A job's state, stage, coverage, warnings, failure and published revision.                                                                          |
+| `knowledge.ingest_cancel`        | writer | Stop a job before it publishes.                                                                                                                    |
+| `knowledge.formats`              | viewer | The formats an ingest reads, the names that select each, and the upload's limits.                                                                  |
+| `knowledge.gaps.list`            | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                                                    |
+| `knowledge.reports.submit`       | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)).                                     |
+| `knowledge.reports.get`          | viewer | One report, for its reporter or an admin.                                                                                                          |
+| `knowledge.reports.list`         | viewer | The report queue without anyone's words: every report for an admin, the caller's own for anyone else.                                              |
+| `knowledge.reports.update`       | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                                                           |
+| `knowledge.reports.evidence`     | writer | The reporter adds evidence references to their own report.                                                                                         |
 
 `knowledge.search` and `knowledge.reads` are hidden from MCP: neither is listed, and
 `loom_op` refuses them too. An agent reaches the knowledge plane through
@@ -739,6 +741,12 @@ The source stays in the namespace with its name and status, and `sync.copies_exp
 says when its copies went. The dashboard's row says "Copies removed" with how long the
 connection went unchecked, until a turn ends after it.
 
+Search and the list of documents stop serving the copies earlier, and delete nothing:
+after `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS`, 36 hours (129,600 seconds) at
+the default and never under one hour, or after the bound above when that is the smaller.
+They are served again when a turn ends without an error, and a document a member stored
+under the source's address prefix is withheld with them.
+
 The bound covers three cases:
 
 - A worker that stopped: nothing ends a turn, so nothing renews `verified_at`.
@@ -778,16 +786,28 @@ again. So a bound of one day suits a deployment whose workers never stop only wi
 full interval set under it, and a full interval raised to the bound needs the bound
 raised first.
 
-Change the value on the deployment's own counts, which the worker logs each pass:
+Change the value on the deployment's own counts, which the worker stores with each pass:
 `expired_silent` (the worker stopped), `expired_waiting` (a person must act) and
-`silent_over_day` (sources inside the bound that nobody verified for a day)
+`silent_over_day` (sources inside the bound that nobody verified for a day). A platform
+administrator reads the newest pass and the reading over 28 days with
+`loom workers status --worker knowledge_source_retire`, on the dashboard's Health page,
+or from `GET /v1/admin/workers.status`
 ([how the scan works](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)).
+
+A namespace's readers see their own sources. `sync.silent` on `knowledge.source.list`
+and `knowledge.source.inspect` is true while an assigned source is not paused, its last
+turn ended `ok` or `importing`, and nobody verified it for more than a day: its copies
+are still served. The list's `copy_counts` holds `silent_sources`, how many of the
+namespace's assigned sources are silent, and `expired_sources_week`, how many lost their
+copies to the bound within the last seven days.
 
 #### Removing an assigned source
 
 `knowledge.source.remove` (`loom knowledge source remove`) takes an assigned source and
-its copies out of the namespace. Only the subject that assigned it, or a platform
-administrator on its own token, removes it; anyone else, the namespace's administrator
+its copies out of the namespace. Only the subject that assigned it, or a token that
+wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)),
+removes it; anyone else, the namespace's administrator
 included, is answered `SOURCE_MANAGED_BY_REGISTRANT` (403).
 
 ```bash
@@ -1469,6 +1489,7 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `narrow_spans`      | `false`     | Also return the two-sentence `span` nearest the query, with its offsets and similarity.                                                                                                                                                          |
 | `top_k`             | `5`         | 1–100.                                                                                                                                                                                                                                           |
 | `rerank`            | `""`        | Reranker for the fused head; `""` = the deployment default, `"none"` = off.                                                                                                                                                                      |
+| `brute_force`       | `false`     | Rank this request by brute force even where a namespace's vector index is on: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                          |
 
 Each hit carries `source_uri`, `chunk_idx`, `content`, `section` (the breadcrumb as
 text) and `section_path`, `similarity`, `lexical_score`, `score` (the fused rank in
@@ -1477,6 +1498,50 @@ read: `revision` is the document revision the chunk was written as and `format` 
 document's format. A chunk of an [ingested file](#ingesting-files) also carries its
 `block_type` and its `locator` (its lines, a key path, a PDF's pages or a deck's slides,
 a sheet and its rows), so a caller opens the passage in the source.
+
+### How the vector leg was ranked
+
+The vector leg ranks a namespace's chunks by brute force: an exact scan of the
+namespace. A namespace whose document vector search method is `hnsw` has a vector
+index, and a search reads it when the index is verified and the request is one it can
+answer in full. An administrator of the namespace chooses the method with
+`knowledge.vector_search_set`, after reading what each costs
+([document vector search method](document-vector-search.md)). The index proposes the nearest chunks and Loom reads those chunks from
+the namespace's documents before it returns them, so a retired, deleted or moved
+document is never served from the index. The answer says what ranked the leg:
+
+| Field                  | Holds                                                                                                                                                                           |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vector_methods`       | The methods that ranked the vector leg: `brute_force`, `hnsw` or both, when the search read several namespaces. Empty when no vector leg ran (`lexical` mode, `order: recent`). |
+| `vector_index_skipped` | Each searched namespace whose method is `hnsw` that this search ranked by brute force, as `{namespace, reason}`.                                                                |
+
+`hnsw` in `vector_methods` says the vector ranking is approximate: a graph search can
+miss a near chunk that the scan finds. Send `brute_force: true` for the exact ranking;
+a request can only ask for the more exact method.
+
+| `reason`     | The search was ranked by brute force because                                                                   | In `degraded` |
+| ------------ | -------------------------------------------------------------------------------------------------------------- | ------------- |
+| `building`   | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model  | no            |
+| `merging`    | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both | no            |
+| `filtered`   | the request carries a filter, or a source of the namespace is withheld                                         | no            |
+| `page_size`  | the request asks for more rows than an index read returns (a vector leg over 125 rows)                         | no            |
+| `requested`  | the request sent `brute_force`                                                                                 | no            |
+| `unverified` | nothing vouched for the index in the last ten minutes, or its state could not be read                          | yes           |
+| `failed`     | a read of the index failed, passed its one-second limit or could not fill the page; the index is left for 30 s | yes           |
+
+A filtered search is always ranked by the scan, which filters before it ranks and is
+exact. The filters are `tags`, `since_seconds`, `since`, `until`, `uri_prefix`,
+`session_ids`, `source_classes`, `formats` and `block_types`: an index would apply
+them to the rows its graph returned and give short pages. The vector leg reads more
+rows than `top_k`: three times as many with `collapse_sections`, three times that
+again in hybrid mode, and at least a reranker's head. A hybrid search with the default
+`collapse_sections` therefore passes 125 rows from a `top_k` of 14.
+
+`unverified` and `failed` also add `knowledge: vector_index_fallback (<reason>)` to
+the answer's `degraded` list: the answer is whole and exact, and slower than the index
+would have made it. The other reasons are how the method works and add no note.
+[The search's read of the index](../architecture/clickhouse.md#a-search-through-the-index)
+has the statements and the rule for when an index is read.
 
 ### Searching named live sources
 

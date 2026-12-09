@@ -144,13 +144,14 @@ settings:
 
   # --- caller-shaped read ceilings ---
   # Ceilings for the reads a caller shapes (code.grep, code.search with a pattern or
-  # globs, memory.aggregate, memory.record.query, run.reliance). A ceiling only lowers
-  # the statement's own value, so no request can widen it; 0 = none. The shipped
-  # loom_reader profile (nlp_user_settings.xml) caps these three at their defaults, with
-  # a floor no statement can go under (time: 0.05 s, code.grep's statement floor), so
-  # none can be set to 0 even in the SQL. Raising a setting above its cap needs the
-  # profile raised too; a 0 sends no ceiling, so the profile's cap applies (code.grep's
-  # deadline is then clamped to ch_timeout_read_s, which the profile's cap matches).
+  # globs, memory.aggregate, memory.record.query, run.reliance, run.revision_runs). A
+  # ceiling only lowers the statement's own value, so no request can widen it; 0 = none.
+  # The shipped loom_reader profile (nlp_user_settings.xml) caps these three at their
+  # defaults, with a floor no statement can go under (time: 0.05 s, code.grep's
+  # statement floor), so none can be set to 0 even in the SQL. Raising a setting above
+  # its cap needs the profile raised too; a 0 sends no ceiling, so the profile's cap
+  # applies (code.grep's deadline is then clamped to ch_timeout_read_s, which the
+  # profile's cap matches).
 
   # Seconds one caller-shaped read may run (the read class default); 0 = no ceiling, so
   # the loom_reader profile's cap applies. [restart]
@@ -276,7 +277,9 @@ settings:
   # assistant_model: ""
 
   # Price-table model used for assistant route aliases (for example a Bedrock inference
-  # profile). Empty uses assistant_model. The operator verifies its rate. [restart]
+  # profile). Empty uses assistant_model, or for the `local` provider on a server off
+  # the inference gateway the $0 `local` price. The operator verifies its rate.
+  # [restart]
   # assistant_price_model: ""
 
   # Native streaming provider. Vertex uses Google Application Default Credentials. Empty
@@ -476,8 +479,9 @@ settings:
   # Seconds one token exchange with the inference gateway may take. [restart]
   # inference_token_exchange_timeout_s: 10.0
 
-  # Seconds a provider check (the dashboard's Models & keys validate and save) waits for
-  # its probe call before it reports `timeout`. [live]
+  # Seconds a hosted provider check (the dashboard's Models & keys validate and save)
+  # waits for its probe call before it reports `timeout`; a local embedding check has no
+  # deadline. [live]
   # provider_check_timeout_s: 30.0
 
   # True: model calls and memory content go only to inference_gateway_hosts; on whenever
@@ -690,14 +694,15 @@ settings:
   # platform_admins: ""
 
   # True: every operation requires a valid bearer JWT. False (laptop demos only):
-  # missing tokens are not rejected and the SPA synthesizes a local identity.
-  # identity_provider=single-user forces auth off regardless. [restart]
+  # missing tokens are not rejected, a call without one acts as the single user, and so
+  # does the dashboard. identity_provider=single-user forces auth off regardless.
+  # [restart]
   # auth_required: true
 
-  # The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK
-  # caller defaults). Ignored when auth is required; `personal-*` and a mirror's or code
-  # store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected.
-  # [restart]
+  # Where an auth-off call that names no namespace lands, and the namespace the
+  # dashboard opens by default (provisioned at boot). Ignored when auth is required;
+  # `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex
+  # digits) are reserved and rejected. [restart]
   # default_namespace: "local"
 
   # MCP one-click connect: dynamic client registration and /oauth/authorize on top of
@@ -736,9 +741,10 @@ settings:
   # [restart]
   # oidc_client_id: ""
 
-  # Origin used for server-side sign-in calls to the issuer, preserving its Host header.
-  # Empty uses the issuer directly; browser redirects and bot-trust key fetches are
-  # unchanged. [restart]
+  # Origin used for server-side sign-in calls to the issuer, sending the issuer's Host
+  # and its scheme and host (with its port, when the issuer URL has one) as
+  # X-Forwarded-Proto and X-Forwarded-Host. Empty uses the issuer directly; browser
+  # redirects and bot-trust key fetches are unchanged. [restart]
   # oidc_backchannel_base_url: ""
 
   # JIT provisioning: a first OIDC sign-in with no account creates a personal namespace
@@ -952,9 +958,9 @@ settings:
   # jwt_end_user_jwks_refresh_seconds: 300.0
 
   # Kill switch for restricted namespaces. True requires a token naming the namespace
-  # and a live direct grant, except registered-repository viewer reads by an unscoped,
-  # undelegated, non-impersonating platform administrator. False refuses every
-  # restricted read while ingest continues. [restart]
+  # and a live direct grant, except registered-repository viewer reads by a token that
+  # wields platform_admin (docs/architecture/security.md, who wields platform_admin).
+  # False refuses every restricted read while ingest continues. [restart]
   # restricted_serve: true
 
   # Wait for the `namespace.restricted_access` audit row of each admitted restricted
@@ -987,6 +993,11 @@ settings:
   # Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule change
   # within it. [restart]
   # policy_cache_ttl_seconds: 30
+
+  # Seconds before a process recounts a namespace's live rows (a breadth fraction's
+  # denominator); the old count is served up to twice this while the recount runs.
+  # [live]
+  # policy_namespace_rows_ttl_seconds: 300
 
   # --- timeouts, budgets and caches ---
 
@@ -1169,9 +1180,9 @@ settings:
   # the only source. [restart]
   # code_self_service_enabled: true
 
-  # True leaves code.repo.remote_branches, code.repo.add and code.repo.add_branch to
-  # platform admins: a token scoped to namespaces, or a trusted caller acting for
-  # another subject, is refused too. False: each op's own role decides. [restart]
+  # True leaves code.repo.remote_branches, code.repo.add and code.repo.add_branch to a
+  # token that wields platform_admin (docs/architecture/security.md, who wields
+  # platform_admin). False: each op's own role decides. [restart]
   # code_self_service_platform_admin_only: false
 
   # Where the code ingest worker clones a self-service entry's bare mirror (one per
@@ -1280,12 +1291,15 @@ settings:
 
   # Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed
   # repository job may use, in MiB. Not address space: node reserves far more of that
-  # than it uses. [restart]
+  # than it uses. Linux only: macOS refuses to lower the limit. [restart]
   # code_sandbox_memory_mb: 16384
 
   # Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's
   # user namespace, so other jobs and the server do not count; Linux 5.14+, older
-  # kernels count the uid's tasks host-wide). [restart]
+  # kernels count the uid's tasks host-wide). macOS: processes beyond those the uid runs
+  # when the job starts, at most half of what its limit (the server's soft RLIMIT_NPROC,
+  # no higher than kern.maxprocperuid) leaves; a job is refused when its share is under
+  # 64 (or under this value, when it is lower). [restart]
   # code_sandbox_max_pids: 2048
 
   # Set by deployments that ship the sandbox profiles: a repository job refuses to run
@@ -1566,6 +1580,15 @@ settings:
   # Where the C++ harness writes its index and delta (several GB for a full run of a
   # large tree); "" = the system temp dir. [restart]
   # code_scip_work_dir: ""
+
+  # GiB a code-index job leaves free on the filesystems it writes: the C/C++ full index
+  # stops at or below it. Positive; sampled, not reserved. [live]
+  # code_min_free_disk_gb: 5.0
+
+  # Seconds between free-space samples of the code_min_free_disk_gb reserve while a job
+  # runs, 0.05 to 60; a longer period lets a fast writer pass the reserve between two
+  # samples. [live]
+  # code_disk_check_interval_s: 0.5
 
   # Max translation units one delta indexes; past it only the changed `.cpp` files are
   # indexed and the header fan-out heals on the next full run. [restart]
@@ -2968,6 +2991,16 @@ settings:
   # [live]
   # knowledge_search_rerank_timeout_s: 8.0
 
+  # Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the
+  # HNSW index off for the deployment: no search uses an index and the index worker
+  # drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a
+  # rollback to a build without the index. [live]
+  # knowledge_vector_index_max_namespaces_per_org: 4
+
+  # Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`:
+  # below it brute force is as fast. [live]
+  # knowledge_vector_index_min_chunks: 200000
+
   # --- knowledge gaps ---
 
   # Record searches that found nothing and group them daily into knowledge.gaps.list
@@ -3350,6 +3383,14 @@ settings:
   # `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep.
   # Lowering it retires the copies of sources not verified within it. [live]
   # knowledge_source_worker_copy_max_age_seconds: 604800
+
+  # Seconds after which the copies of a source assigned to a worker subject stop being
+  # served when its last turn with no error (`sync.verified_at`) is older. They are
+  # served again when a turn ends with no error, and nothing is deleted. The smaller of
+  # this and `knowledge_source_worker_copy_max_age_seconds` applies. Keep it above
+  # `knowledge_source_sync_full_interval_seconds` plus a turn: at 36 hours a source that
+  # lists everything once a day and misses one turn is still served. [live]
+  # knowledge_source_worker_copy_withhold_seconds: 129600
 
   # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
   # turn tries no new file, notes how many as `too_many_documents`, and still updates
@@ -4102,6 +4143,14 @@ settings:
   # at write time (gender, religion, health, age, family, income, ethnicity, sexuality,
   # politics). A label, never a gate; the profile fold leaves such rows out. [restart]
   # memory_attribute_tagging: true
+
+  # --- copy rules ---
+
+  # Scheduled and requested runs of copy rules: a run made with nobody signed in, on the
+  # authority of the rule's owner. Off refuses a service account's
+  # `memory.copy_rule.run`; an owner's consent to a schedule is still stored, and the
+  # owner still runs the rule by hand. [live]
+  # copy_rule_runs_enabled: true
 
   # --- code-linked memories ---
 
@@ -5115,7 +5164,25 @@ settings:
   # link-local address; "" = none. [restart]
   # memory_webhook_private_hosts: ""
 
-  # ===== Namespace registration, write marks and bench-namespace GC =====
+  # ===== Namespace registration, write marks, bench-namespace GC and instance transfers =====
+
+  # --- instance transfers ---
+
+  # Hours a bundle stored for an instance transfer (an export, an upload) is kept before
+  # it expires, 1 to 8760 (a year); its ledger row stays 30 days longer. [restart]
+  # instance_bundle_retention_hours: 72
+
+  # Seconds between instance-transfer passes. A pass runs one queued transfer. [restart]
+  # instance_transfer_interval_seconds: 30
+
+  # Seconds one export, upload or import may run before its pass is cancelled; a
+  # transfer stopped three times is failed (a cancelled run counts, one a rollback held
+  # does not). [restart]
+  # instance_transfer_max_pass_seconds: 21600
+
+  # Where a transfer writes its bundle, which it holds twice (the files and their tar);
+  # "" = the system temp dir. [restart]
+  # instance_transfer_work_dir: ""
 
   # --- namespace write marks ---
 
@@ -5152,7 +5219,7 @@ settings:
   # Hours without a write before a bench namespace is purged. [restart]
   # namespace_gc_idle_hours: 24
 
-  # Namespaces one erasure saga purges, oldest write first (at least 1). [restart]
+  # Namespaces one erasure saga purges (at least 1). [restart]
   # namespace_gc_batch: 200
 
   # Erasure sagas one GC pass submits (at least 1). [restart]
@@ -5833,12 +5900,11 @@ settings:
   # their next pass. [restart]
   # pg_admission_rounds: 3
 
-  # Milliseconds a memory commit or a `memory.redact` waits for a lock (its namespace's
-  # generation, which an erasure of the scope holds while it runs) before answering a
-  # retryable 503, so a long erasure does not hold every pooled connection it blocks;
-  # also how long a read that judges a head once it settles (a write whose commit answer
-  # was lost, a sensitivity relabel's close of its owed facts, by the sweep or the
-  # projection repair) waits on each head's lock. [restart]
+  # Milliseconds a Postgres commit or a `memory.redact` waits for any one lock before
+  # answering a retryable 503, so a long erasure or forget does not hold every pooled
+  # connection it blocks. It is also how long a read that judges a head once it settles
+  # (a write whose commit answer was lost, a sensitivity relabel's close of its owed
+  # facts, by the sweep or the projection repair) waits on each head's lock. [restart]
   # pg_commit_lock_timeout_ms: 2000
 
   # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while

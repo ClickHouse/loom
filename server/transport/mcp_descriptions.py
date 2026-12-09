@@ -96,8 +96,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "returns in ~50 ms and extracts in the background (search/ask "
         "report `pending_extraction` until it lands). Poll its `queue_id` with "
         "memory.extraction_status_mine and replay a failed one with "
-        "memory.extraction_retry_mine. `recalled_keys`: keys "
-        "your reads served this session; restating one is an echo, skipped."
+        "memory.extraction_retry_mine."
     ),
     "memory.get": (
         "WHAT: Fetch one memory by exact `memory_key`.\n"
@@ -277,7 +276,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`collapse_sections`; `siblings_folded` says how many chunks it "
         "stands for). Hits carry `section` (heading breadcrumb), `score`, the "
         "`revision` the passage was written as and, for an ingested file, its "
-        "`locator`; `formats` and `block_types` narrow them."
+        "`locator`; `formats` and `block_types` narrow them. `brute_force: true` "
+        "ranks exactly where a namespace has a vector index."
     ),
     "knowledge.upsert": (
         "WHAT: Add-or-replace a document by `source_uri`. Same shape "
@@ -364,12 +364,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.join": (
         "Self-join a namespace or ask its admins for a role, writer unless "
         "role names another. Viewer on an "
-        "open namespace whose directory row is not restricted is granted at "
+        "open namespace that is not restricted is granted at "
         "once, and a join for more than the caller holds waits for an admin's "
-        "grants.approve. A closed namespace, one whose row is restricted where "
-        "the caller has no grant or request (unless a repository whose rule "
-        "resolves to approval), a collection and a repository writer join are "
-        "refused; to a closed or restricted namespace an admin adds a person "
+        "grants.approve. A closed namespace, one that is restricted where "
+        "the caller has no grant or request (unless a repository, a code "
+        "directory row, whose rule resolves to approval), a request on a "
+        "restricted namespace with no admin, a collection and a repository "
+        "writer join are refused; to a closed or restricted namespace an admin adds a person "
         "with grants.invite or a service account with grants.create."
     ),
     "namespace.leave": (
@@ -616,17 +617,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.apply": (
         "WHAT: One change over many EXISTING memories, previewed first; it "
-        "never creates one (save facts with memory.set, one per fact). target names "
-        "exactly one of keys | filter | search; limit is required for filter/search; "
-        "action is delete | expire | lock | label | demote with its matching block; "
-        "reason is required. dry_run defaults to TRUE and lists every row it "
-        "would touch (would_apply / refused); call again with dry_run=false "
-        "to write. A locked row comes back as status 'refused', never an "
-        "error.\n"
-        "WHEN: anything that names a set rather than one key — 'forget "
-        "everything about the Q3 migration', 'these are getting stale, lower "
-        "their confidence', 'tag every runbook as ops', 'lock everything I "
-        "saved about the incident', 'expire the meeting notes in 30 days'.\n"
+        "never creates one (save facts with memory.set, one per fact). A filter "
+        "or search target needs limit; every action but delete needs its block. "
+        "dry_run defaults to TRUE and lists every row it would touch; "
+        "dry_run=false writes. A locked row is 'refused', not an error. Rows "
+        "say if pinned, verified or has_files, `protected` totals them; "
+        "filter.pinned=false, filter.verified=false leave those out.\n"
+        "WHEN: a set rather than one key — 'forget everything about the Q3 "
+        "migration', 'these are stale, lower their confidence', 'tag every "
+        "runbook as ops', 'lock the incident notes', 'expire the "
+        "meeting notes in 30 days'.\n"
         "WHEN NOT: One key is memory.delete, memory.update or memory.lock; "
         "every memory of an agent or user is memory.clear. Never skip the dry "
         "run when the user has not seen the list."
@@ -993,7 +993,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "into it from another namespace of the org. Each carries its source "
         "(`from_namespace`), `conditions`, `owner`, `revision` and whether it "
         "is `enabled`; `readable: false` marks conditions this server cannot "
-        "evaluate. `rule_id` reads one. Only a person saves or deletes a rule."
+        "evaluate. `schedule` is the interval its owner consented to (null: "
+        "none; `live` false: not in force) and `executed_as` the `source_trace` "
+        "of its proposals. `last_run` is its newest unattended run (null: never "
+        "ran) with an `outcome`, counts and a `reason`, which is null unless "
+        "the caller owns the rule or reads its source; `next_due` is when it "
+        "is next due to run (null: no live schedule). `rule_id` reads one. "
+        "`unattended_runs_enabled: false` = this deployment refuses scheduled "
+        "and requested runs. Only a person saves or deletes a rule."
     ),
     "memory.copy_rule.run": (
         "Preview what a copy rule (`rule_id`, from memory.copy_rule.list) would "
@@ -1011,7 +1018,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Needs read access to the rule's source namespace. "
         "`dry_run: false` writes each new match as a proposal (`applied`) for "
         "another administrator to decide: it needs the rule owner's token, an "
-        "enabled rule and `revision`, the revision previewed."
+        "enabled rule and `revision`, the revision previewed. A service "
+        "account that writes this namespace runs a rule whose schedule is "
+        "live and due without `revision`: the run is recorded and answers "
+        "its `outcome` (`ran`, `waiting`, `refused`, `failed`) and `reason`. "
+        "`source_counts: withheld` = the account does not read the source: "
+        "the counts over it and `reason` are null and `rows` lists the "
+        "proposals written alone."
     ),
     "memory.proposal_decide": (
         "Accept (→ active, served by default) or reject one pending proposal "
@@ -1029,7 +1042,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "on, the memory_keys it wrote, how many memories it recalled and "
         "observed, and what its model turns cost. `over_budget` names a budget "
         "the run has gone past. Use it to resume or audit a previous execution "
-        "before repeating its work; run.reliance lists what the run read, by revision."
+        "before repeating its work; run.reliance lists what the run read, by revision; "
+        "run.revision_runs lists the revisions of an item that reads were served."
     ),
     "procedure.record_run": (
         "Report one execution of a procedure so loom can learn which path "
@@ -1393,7 +1407,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "an admin only: `allow` with a `peer_id` the memory does not list "
         "in `conflict_with` records that two definitions of one name both "
         "apply, on their content hashes (`approved_sha256`, "
-        "`peer_approved_sha256`) and a `reason`, and changes no memory."
+        "`peer_approved_sha256`) and a `reason`, and changes no memory; "
+        "`confirm` records the same way that the two disagree."
     ),
     "conflicts.allowlist_list": (
         "List (memory_key, memory_key) pairs marked as known-non-"
@@ -2086,14 +2101,26 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order: conflicts, rows whose verification went stale, then proposals. A kind gives "
-        "its total, why its rows wait, and the op and role that settle them (`settle_op`, "
-        "`settle_role`). `kinds` names the kinds to list (omitted: all; `[]`: totals only). "
-        "`items` are memory rows, each kind's most served key first, with who verified the "
-        "row and its served reads over `window_days`, never its value; `entries` are waiting "
-        "things that are not memory rows. `not_listed` names a kind that was not read, by "
-        "role or by a failed read, with no total. `served_recorded: false`: the namespace "
+        "order: conflicts, disputed definitions, rows whose verification went stale, reviews "
+        "that need a person, proposals, then skill drafts. A kind gives its total, why its "
+        "rows wait, and the op and role that settle them (`settle_op`, `settle_role`). "
+        "`kinds` names the kinds to list (omitted: "
+        "all; `[]`: totals only). `items` are memory rows, each kind's most served key "
+        "first, with who verified the row and its served reads over `window_days`, never its "
+        "value; `entries` are waiting things that are not memory rows: a review names the "
+        "item under stewardship and its state. `not_listed` names a kind that was not read, "
+        "by role or by a failed read, with no total. `served_recorded: false`: the namespace "
         "recorded no served read, so the order is by last write."
+    ),
+    "namespace.findings_history": (
+        "A namespace's stored finding counts by day, newest first, read-only: what the "
+        "curator's scheduled pass counted once a day for each rule of namespace.audit, "
+        "namespace.validate and namespace.worklist, each at its report's default inputs. "
+        "`codes` lists each `<source>.<code>` key once with its meaning. A day holds its "
+        "`counts` above zero, the keys that `rose` against the previous stored day, those "
+        "whose `rule_changed`, and those `not_run`. A day with no stored row is absent, "
+        "never zero. `not_shown` names worklist kinds above the caller's role. "
+        "`scheduled: false`: no count is stored from now on."
     ),
     "namespace.summary": (
         "One namespace at a glance: memory counts by type, top entities, "
@@ -2277,8 +2304,8 @@ TOOL_DESCRIPTIONS["tracker.links"] = (
 TOOL_DESCRIPTIONS["tracker.duplicate_check"] = (
     "Does this draft issue already exist? Give it as it would be "
     "filed — `title`, `body`, the crash's `frames`, `component`, `version`, "
-    "the numbers it `mentions`, the finding's `paths` and `symbols`. Omit `namespace`: "
-    "the checkout's repository reads EVERY tracker record you may read (items name their "
+    "the numbers it `mentions`, the finding's `paths` and `symbols`. `namespace`: the "
+    "checkout's code namespace reads EVERY tracker record you may read (items name their "
     "`namespace`; `namespaces: [...]` picks). Verdict: "
     "`duplicate_of` (the top candidate's calibrated confidence reaches the "
     "duplicate threshold — hold for a reviewer), `related` (a candidate "
@@ -2480,14 +2507,16 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # kind's count.
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order: conflicts, rows whose verification went stale, then proposals. A call lists "
-        "one kind at most: with no `kinds` it returns each kind's `total`, why it waits and "
-        "the role that settles it (`settle_role`), and no rows; `kinds` set to one kind's "
-        "name adds at most five of its rows. A kind is listed whole only when its "
-        "`truncated` is false. `items` are memory rows, the most served key first: the row, "
-        "who verified it and its key's served reads over `window_days`, never its value. "
-        "`entries` are waiting things that are not memory rows. `not_listed` names a kind "
-        "that was not read, by role or by a failed read; it has no total. "
+        "order: conflicts, disputed definitions, rows whose verification went stale, reviews "
+        "that need a person, proposals, then skill drafts. A call lists one kind at most: "
+        "with no `kinds` it returns each "
+        "kind's `total`, why it waits and the role that settles it (`settle_role`), and no "
+        "rows; `kinds` set to one kind's name adds at most five of its rows. A kind is "
+        "listed whole only when its `truncated` is false. `items` are memory rows, the most "
+        "served key first: the row, who verified it and its key's served reads over "
+        "`window_days`, never its value. `entries` are waiting things that are not memory "
+        "rows: a review names the item under stewardship and its state. `not_listed` names "
+        "a kind that was not read, by role or by a failed read; it has no total. "
         "`served_recorded: false`: the namespace recorded no served read, so the order is "
         "by last write; it does not say that nothing was read."
     ),

@@ -12,6 +12,10 @@ answers without writing again.
 A saved revision is a draft: its namespace's writers read it, and no session is served
 it.
 
+`save_files` is that write, for the files a caller sent (`handle_skill_save`) and for
+the files the server read from another namespace's skill (`skill.fork`, in
+`skill_fork.py`): one set of target rules and one row builder.
+
 The audit row records names, numbers and hashes (`save_audit_subject`): the audit log
 outlives an erasure, so no file text and no note reach it.
 """
@@ -20,6 +24,7 @@ from __future__ import annotations
 
 import functools
 import json
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from server.auth import machines
@@ -30,6 +35,7 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import OverloadedError, ValidationError
 from server.identity.api.models_skills import (
     SkillCurrent,
+    SkillFile,
     SkillNote,
     SkillOperation,
     SkillSaveInput,
@@ -99,22 +105,34 @@ async def _refuse_namespace(org: str, namespace: str) -> None:
         )
 
 
+def refuse_user_bound(auth: AuthInfo | None) -> None:
+    """A skill belongs to its namespace: a token bound to one end user writes none."""
+    if auth is not None and auth.read_user_id:
+        raise ValidationError(
+            "a token bound to one end user saves no skill: a skill belongs to its namespace"
+        )
+
+
 def _row(
-    input: SkillSaveInput,
+    org: str,
+    namespace: str,
+    files: Sequence[SkillFile],
     report: PackageReport,
     operations: list[SkillOperation],
     state: SkillState,
     author: dict[str, str],
     auth: AuthInfo | None,
+    *,
+    note: str,
+    origin: Mapping[str, Any],
 ) -> dict[str, Any]:
     """The `save` row: the next revision and `seq` of the name, the files, and who is
     behind them."""
-    content = next(f.text for f in input.files if f.path == SKILL_FILE)
+    content = next(f.text for f in files if f.path == SKILL_FILE)
     latest = state.revisions.get(state.latest_revision)
-    source = input.source.model_dump()
     return {
-        "org": input.org,
-        "namespace": input.namespace,
+        "org": org,
+        "namespace": namespace,
         "name": report.name,
         "seq": state.next_seq,
         "act": SAVE,
@@ -123,15 +141,15 @@ def _row(
         "description": report.description,
         "listed": int(asks_to_be_listed(content)),
         "content": content,
-        "files": {f.path: f.text for f in input.files if f.path != SKILL_FILE},
+        "files": {f.path: f.text for f in files if f.path != SKILL_FILE},
         "op_names": [op.name for op in operations],
         "contributors": contributors(
             (auth.subject, auth.creator) if auth is not None else (),
             state,
             latest.row["contributors"] if latest is not None else (),
         ),
-        "note": input.note,
-        "origin": json.dumps({"source": source} if any(source.values()) else {}),
+        "note": note,
+        "origin": json.dumps(origin),
         **author,
         # A token bound to one end user is refused, so no skill is filed under a user.
         "user_id": "-",
@@ -140,30 +158,43 @@ def _row(
     }
 
 
-async def handle_skill_save(input: SkillSaveInput) -> SkillSaveOutput:
+async def save_files(
+    org: str,
+    namespace: str,
+    files: Sequence[SkillFile],
+    *,
+    expected_revision: int,
+    note: str,
+    origin: Mapping[str, Any],
+    source_class: str | None,
+    unchanged: Callable[[SkillState], bool] | None = None,
+) -> SkillSaveOutput:
+    """Store `files` as the next draft revision of the namespace's skill their
+    frontmatter names: the one write path of a draft, whoever read the files.
+
+    `origin` is stored as the row's `origin`; `source_class` is the class its caller
+    declares, None for the op's. Files equal to the latest revision's store nothing;
+    with `unchanged`, only when it also says of the skill's state that the call would
+    change nothing. The caller has refused a token bound to one end user and checked
+    its labels."""
     # Lazy: server.auth.context pulls in authz, which imports the op modules, and the
     # knowledge write path imports its own plane.
     from server.auth.context import current_auth
     from server.knowledge.app.writes import authorship_of
 
     auth = current_auth()
-    if auth is not None and auth.read_user_id:
-        raise ValidationError(
-            "a token bound to one end user saves no skill: a skill belongs to its namespace"
-        )
-    _refuse_labels(input)
-    # `actor` from the token and the class from the op; the body may only downgrade it.
-    author = authorship_of(agent="", session_id="", source_class=input.source_class)
-    await _refuse_namespace(input.org, input.namespace)
+    # `actor` from the token and the class from the op; a caller may only downgrade it.
+    author = authorship_of(agent="", session_id="", source_class=source_class)
+    await _refuse_namespace(org, namespace)
     if not await machines.fleet_at(get_client(), SKILLS_MIGRATION):
         raise OverloadedError(
             "not every replica stores skills yet; retry once the rollout is done",
             retry_after_s=30,
         )
-    report, operations = await checked(input.files, input.namespace)
+    report, operations = await checked(files, namespace)
     answer = functools.partial(
         SkillSaveOutput,
-        namespace=input.namespace,
+        namespace=namespace,
         name=report.name,
         content_sha256=report.content_sha256,
         findings=notes(report.findings),
@@ -175,13 +206,13 @@ async def handle_skill_save(input: SkillSaveInput) -> SkillSaveOutput:
     # server has not answered can no longer land, so the next writer never reads a state
     # that insert is about to change.
     async with leases.holding(
-        lease_name(input.org, input.namespace), ttl_s=60, wait_s=5.0, settle_writes=True
+        lease_name(org, namespace), ttl_s=60, wait_s=5.0, settle_writes=True
     ) as held:
         if not held:
             raise OverloadedError("another skill of this namespace is being saved; retry shortly")
         with own_write_reads():
-            held_rows = await repo.namespace_acts(input.org, [input.namespace])
-            rows = await repo.skill_acts(input.org, input.namespace, report.name)
+            held_rows = await repo.namespace_acts(org, [namespace])
+            rows = await repo.skill_acts(org, namespace, report.name)
         state = fold(rows)
         latest = state.revisions.get(state.latest_revision)
         seen = functools.partial(
@@ -190,9 +221,10 @@ async def handle_skill_save(input: SkillSaveInput) -> SkillSaveOutput:
             revision=state.latest_revision,
             revision_state=latest.state if latest is not None else "",
         )
-        if latest is not None and latest.content_sha256 == report.content_sha256:
+        same_files = latest is not None and latest.content_sha256 == report.content_sha256
+        if same_files and (unchanged is None or unchanged(state)):
             return seen()
-        if input.expected_revision != state.latest_revision:
+        if expected_revision != state.latest_revision:
             current = SkillCurrent(
                 revision=state.latest_revision,
                 content_sha256=latest.content_sha256 if latest is not None else "",
@@ -206,8 +238,29 @@ async def handle_skill_save(input: SkillSaveInput) -> SkillSaveOutput:
         )
         if refusal is not None:
             return seen(refusals=[SkillNote(code=refusal.code, message=refusal.message)])
-        await repo.insert_rows([_row(input, report, operations, state, author, auth)])
+        row = _row(
+            org, namespace, files, report, operations, state, author, auth, note=note, origin=origin
+        )
+        await repo.insert_rows([row])
     return answer(written=True, revision=state.next_revision, revision_state=DRAFT)
+
+
+async def handle_skill_save(input: SkillSaveInput) -> SkillSaveOutput:
+    # Lazy: server.auth.context pulls in authz, which imports the op modules.
+    from server.auth.context import current_auth
+
+    refuse_user_bound(current_auth())
+    _refuse_labels(input)
+    source = input.source.model_dump()
+    return await save_files(
+        input.org,
+        input.namespace,
+        input.files,
+        expected_revision=input.expected_revision,
+        note=input.note,
+        origin={"source": source} if any(source.values()) else {},
+        source_class=input.source_class,
+    )
 
 
 def save_audit_subject(input: SkillSaveInput, response: dict[str, Any]) -> dict[str, Any]:

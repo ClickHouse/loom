@@ -287,12 +287,12 @@ values are tried in this order:
     parse), whose symbol rows are an older commit's or none;
   - `symbols:not_read:<n>` for touched definitions past the first 30;
   - `overlay:<reason>` for an open PR whose overlay was off (`no_repo_entry`,
-    `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and `overlay:partial`
-    for one that did not read every changed file (its parse time was spent, or a parse could
-    not run here), whose parse of a file raised or ran past its limits, that left unparsed a
-    changed source file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` whose added lines the brief
-    would place, or that parsed another head than the one the brief's diff is read at (a
-    push between the two reads, `head moved` in `overlay_note`);
+    `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `no_git_history`, `error`) and
+    `overlay:partial` for one that did not read every changed file (its parse time was
+    spent, or a parse could not run here), whose parse of a file raised or ran past its
+    limits, that left unparsed a changed source file over `LOOM_CODE_INGEST_MAX_FILE_BYTES`
+    whose added lines the brief would place, or that parsed another head than the one the
+    brief's diff is read at (a push between the two reads, `head moved` in `overlay_note`);
   - `brief:v<n>` for a brief stored at an older payload version, built by rules that
     have changed since, when the read cannot rebuild it (see below).
 - `no_source_change`: every changed path is a test, a document, configuration, a file
@@ -376,20 +376,28 @@ the reason. That happens when:
   the namespace has not converged and the brief lists none or may list only part of its
   paths; the read builds nothing and marks nothing, and a later read builds the brief once
   placement runs on them. A listed file the PR deletes waits for the heal too. A build that
-  finds another file held back is not stored and marks nothing either, and the replica
-  serves that brief without building it for five minutes;
+  finds another file held back is not stored and marks nothing either, and that server
+  process serves that brief without building it for five minutes;
 - an open PR's brief is found by its number on a merged read;
 - the build raised, found nothing (a merge commit whose subject names another PR
   included) or was not stored.
 
-In the last case `degraded` lists `stale_brief_served (rebuild failed)`, then the
-build's notes. The stored row records the version that tried and those notes, and a
-later read by a build that has this rule, of the same or a lower version, serves it with
-the same notes and without a build. That holds whatever the cause, a passing failure on
-one host (a timed-out read, a git call that failed) included: the cost stays at one
-build per stored row and version, and the old brief answers until a build of a higher
-version tries again. Only a row whose marker could not be written is built again by the
-next read.
+In the last case `degraded` lists `stale_brief_served (rebuild failed)`, then the build's
+notes. The stored row records the version that tried and those notes, and a later read by a
+build that has this rule, of the same or a lower version, serves it with the same notes and
+without a build. That holds for every cause but an `OVERLOADED` refusal (below), including
+any other passing failure on one host (a timed-out read, a git call that failed): the cost
+stays at one build per stored row and version, and the old brief answers until a build of a
+higher version tries again. A row whose marker could not be written, whose notes name
+`OVERLOADED`, or whose build was refused (below) is built again by a later read.
+
+A build refused with `OVERLOADED` (no pool or share slot, ClickHouse short of memory, or a
+note naming `OVERLOADED`) is the exception: it writes no marker. For 30 seconds that server
+process does not build it again: a read that still finds the old brief serves it with
+`stale_brief_served (rebuild failed)` and the refusal's notes, and a read after that builds
+again. A stored marker whose notes name `OVERLOADED` does not stop a rebuild either: the
+read builds the brief, and stores it or replaces the marker with one that names the cause
+the build met instead.
 
 A brief stored at a newer version than the serving build's, during a rolling upgrade,
 is served as it is.
@@ -422,6 +430,13 @@ changes no line) has no line to place, nor does a post-image sent with no diff. 
 hunks and no `index` line, as in a diff not made by git, is drifted, as is a file two
 sections of the diff change (a series of patches). A function the PR changes in a test file
 is not listed: it is no coverage obligation.
+
+A host without the repository's mirror starts no git for a brief it builds from the ledger
+or from a posted post-image, and no clone. `degraded` names each read it did not make with
+the reason (`git_mirror: diff_unread`, `git_mirror: drift_unread`), the symbols section
+names it as a cause (`git_diff:no_git_mirror`, `git_ls_tree:no_git_mirror` for a posted
+diff; `no_git_history` on a host with `LOOM_GIT_HISTORY=none`), and the brief is served
+unstored.
 
 A source file is one a lane parser reads for its symbols, by the language its file row
 records; the ingest reads that language off the text, so a Kubernetes manifest, a Helm

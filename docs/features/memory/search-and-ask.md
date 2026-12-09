@@ -126,7 +126,7 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 | `exclude_keys`                                                 | Up to 200 keys the caller already holds, removed before the window is cut.                                                                        |
 | `kinds_first`                                                  | Up to 16 kinds (a row's `kind:<name>` tag) whose rows are served ahead of the rest on the first page, each group in rank order ([kinds](#kinds)). |
 | `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides.                                                                                                                     |
-| `as_of`, `as_of_basis`                                         | Point-in-time replay: `valid_time` (default) or `knowledge_time`. See [validity time](./writing.md#validity-time-valid_at-and-valid_to).          |
+| `known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`     | Search what was recorded at another time, in this namespace alone, with `coverage` ([past-time reads](./past-time-reads.md#search-and-ask)).      |
 | `observation_date`                                             | `YYYY-MM-DD` anchor for relative dates in the query ("last week").                                                                                |
 | `top_k`                                                        | Window size, default 5, at most 500.                                                                                                              |
 | `bodies`, `body_budget_tokens`                                 | How much of each value rides the hit (`full`, `excerpt`, `none`, `unit`, `source`).                                                               |
@@ -337,7 +337,8 @@ as attributes. Over HTTP it is `POST /v1/memory.search`; from a terminal,
 `memory.search_trace` takes the same fields as `memory.search` and returns, per hit, the
 cosine `distance` and `similarity`, `entity_boost`, `rank_score` and `rank`. It scores the
 vector leg alone: no fusion, assembly or reranker, so use it to inspect what the vector
-leg found. When a hit you expected ranks below one you did not, run the search with
+leg found. It scores today's vectors and refuses a time field (`PAST_TIME_UNSUPPORTED`).
+When a hit you expected ranks below one you did not, run the search with
 `explain=true`: its `score_components` carry the ranking signals and, after a reranker,
 each row's move (`rerank_from`, `rerank_pos`, `rerank_delta`) and, when it changed the
 order, the row's own fused score (`rank_score_pre_rerank`). A row moved down because its
@@ -382,6 +383,11 @@ Behaviour, each a setting in the
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).
+
+With `known_as_of` or `as_of` the answer is written from what was recorded at that time
+in this namespace alone: the hits of the search at that time, with no knowledge
+document, record, precedent or cached answer, and a `coverage` block
+([past-time reads](./past-time-reads.md#search-and-ask)).
 
 `recent_messages` (up to 40 turns, never stored) lets a follow-up resolve its referents.
 `max_answer_chars` bounds the answer. Synthesis needs a real LLM provider; the stock fake

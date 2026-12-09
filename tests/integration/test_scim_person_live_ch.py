@@ -266,7 +266,7 @@ async def test_native_fresh_reader_does_not_reuse_the_inheritance_cache(people: 
     creator = people.email("creator")
     await people.provision(creator)
     await people.personal("sa:personal:one", creator)
-    cached = await service_accounts.sa_creator(people.org, "sa:personal:one")
+    cached = await service_accounts.read_sa_creator(people.org, "sa:personal:one")
     assert cached is not None and cached.subject == creator
     await people.personal("sa:personal:one", creator, revoked_at=datetime.now(UTC))
     assert await people.refused("sa:personal:one")
@@ -283,7 +283,7 @@ async def test_native_fresh_reader_projects_an_oversized_creator_to_metadata(
     assert current is not None and current["created_by"] == ""
     assert current["subject_bytes"] == 65537
     assert current["lineage"] == []
-    assert await service_accounts.sa_creator(people.org, "sa:personal:one") is None
+    assert await service_accounts.read_sa_creator(people.org, "sa:personal:one") is None
 
 
 @pytest.mark.parametrize("expired", [False, True])

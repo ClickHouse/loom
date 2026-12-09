@@ -37,8 +37,12 @@ RESUMED_PLAN_STATES: frozenset[str] = frozenset({"awaiting_review", "partly_appl
 # The review calls a caller may make on a correction, by state: op's last word -> the
 # states it is offered in. Whoever reads a correction, its opener or an admin of the
 # namespace, may make each one. `cancel` is also offered on a closed correction whose
-# plan is in one of `RESUMED_PLAN_STATES`: there it rejects the plan.
-_REVIEW_ACTIONS: dict[str, frozenset[str]] = {"cancel": frozenset({"open"})}
+# plan is in one of `RESUMED_PLAN_STATES`: there it rejects the plan. `apply` accepts
+# such a plan and is offered in no other state, and only to a caller who may accept it.
+_REVIEW_ACTIONS: dict[str, frozenset[str]] = {
+    "cancel": frozenset({"open"}),
+    "apply": frozenset(),
+}
 # The host's own steps, in the same form. The opener alone makes them, and a result is
 # final: a closed or cancelled correction takes neither.
 _HOST_STEPS: dict[str, frozenset[str]] = {
@@ -237,17 +241,29 @@ def interrupted(state: str, updated_at: datetime, max_idle_s: int, now: datetime
     return state == "open" and (now - updated_at).total_seconds() > max_idle_s
 
 
-def actions(row: dict[str, Any]) -> tuple[list[str], dict[str, str]]:
+def decidable(row: dict[str, Any]) -> bool:
+    """Whether the correction's plan still takes a reviewer's decision."""
+    return row.get("plan_state", "") in RESUMED_PLAN_STATES
+
+
+def actions(row: dict[str, Any], accept_refusal: str = "") -> tuple[list[str], dict[str, str]]:
     """(the review calls offered on the correction now, the reason code of each one that
     is not), each named by its op's last word. A host's own steps are never listed: they
-    are the opener's while the correction is open."""
-    rejects = row.get("plan_state", "") in RESUMED_PLAN_STATES
+    are the opener's while the correction is open. `apply` is offered while the plan
+    takes a decision and `accept_refusal`, the reason this caller may not accept it, is
+    empty; that reason is served otherwise, and `state` for a plan that takes none."""
+    plan_open = decidable(row)
+    accepts = plan_open and not accept_refusal
     offered = [
         name
         for name, states in _REVIEW_ACTIONS.items()
-        if row["state"] in states or (name == "cancel" and rejects)
+        if row["state"] in states
+        or (name == "cancel" and plan_open)
+        or (name == "apply" and accepts)
     ]
     refused = {name: "state" for name in _REVIEW_ACTIONS if name not in offered}
+    if plan_open and accept_refusal:
+        refused["apply"] = accept_refusal
     return offered, refused
 
 

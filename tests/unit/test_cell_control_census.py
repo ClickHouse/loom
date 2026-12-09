@@ -193,12 +193,24 @@ GENERIC_SQL_EXCLUSIONS = {
         ("run_keeper_delete", "ALTER TABLE", "{table}"): 1,
     },
     "server/erasure/store/reclaim.py": {("apply_deleted_mask", "ALTER TABLE", "{table}"): 1},
+    # The pre-copy's staging tables, its scope's own rows replaced in its transaction, and
+    # an erasure's removal from the copy, each over a fixed list of the copy's tables.
+    "server/cli/authority_mover.py": {
+        ("_staging", "INSERT INTO", "{name}"): 1,
+        ("copy_scope", "DELETE FROM", "loom.{table}"): 1,
+    },
+    "server/core/authority_copy.py": {("_forget", "DELETE FROM", "loom.{table}"): 1},
     # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata tables.
     "server/erasure/store/steps_pg.py": {("_delete_worker_metadata", "DELETE FROM", "{table}"): 1},
     "server/erasure/store/steps_memory.py": {
         ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1
     },
     "server/erasure/store/steps_principals.py": {("_rewrite", "INSERT INTO", "{table}"): 1},
+    # A transfer's stored bundle bytes, and a deleted transfer's older versions, by its id.
+    "server/identity/store/instance_transfers.py": {
+        ("drop_parts", "DELETE FROM", "{PARTS}"): 1,
+        ("drop_older_versions", "DELETE FROM", "{LEDGER}"): 1,
+    },
     "server/insights/domain/analysis.py": {("entity_sql", "INSERT INTO", "{db}"): 1},
     "server/insights/domain/provider_prepared_ddl.py": {
         ("prepared_ddl", "CREATE TABLE", "loom.{prepared}"): 1

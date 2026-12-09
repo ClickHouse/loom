@@ -383,7 +383,11 @@ async def test_admin_listing_returns_actual_heads_and_counts(
     monkeypatch.setattr(
         listing,
         "_repo_directory_state",
-        AsyncMock(return_value=({(ORG, NS): join_policy}, {}, {}, set())),
+        AsyncMock(
+            return_value=listing._DirectoryState(
+                {(ORG, NS): join_policy}, {(ORG, NS): "code"}, {}, {}, set()
+            )
+        ),
     )
     monkeypatch.setattr(listing, "_bound_trackers", AsyncMock(return_value=lambda *a: []))
     status = SimpleNamespace(

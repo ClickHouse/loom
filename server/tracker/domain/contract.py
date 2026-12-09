@@ -231,7 +231,8 @@ ALIASES: dict[str, dict[str, tuple[Alias, ...]]] = {
 _WRAPPERS = ("LowCardinality(", "Nullable(")
 
 
-def _unwrap(actual: str) -> str:
+def unwrap(actual: str) -> str:
+    """A type stripped of space and of its `LowCardinality` and `Nullable` wrappers."""
     t = (actual or "").strip()
     changed = True
     while changed:
@@ -244,9 +245,11 @@ def _unwrap(actual: str) -> str:
 
 
 def family_ok(expected: str, actual: str) -> bool:
-    """Whether a live column type satisfies a contract family."""
-    a = _unwrap(actual)
-    e = expected.strip()
+    """Whether a live column type satisfies a contract family. A `LowCardinality` or
+    `Nullable` wrapper counts on neither side, at the top or around an array's element:
+    an expected `Array(Nullable(String))` is the family `Array(String)`."""
+    a = unwrap(actual)
+    e = unwrap(expected)
     if e.startswith("Array(") and e.endswith(")"):
         return a.startswith("Array(") and a.endswith(")") and family_ok(e[6:-1], a[6:-1])
     if e == "String":

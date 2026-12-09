@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 209 tables + 5 views + 19 materialized views.
+-- Counts: 216 tables + 5 views + 19 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (209)
+-- Tables (216)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -326,6 +326,17 @@ CREATE TABLE IF NOT EXISTS loom.auth_attempts
 ENGINE = MergeTree
 ORDER BY (kind, key_sha256, at)
 TTL toDateTime(at) + toIntervalDay(1)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.authority_copy
+CREATE TABLE IF NOT EXISTS loom.authority_copy
+(
+    `deployment_id` String,
+    `copy_id` String,
+    `marked_at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = MergeTree
+ORDER BY tuple()
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.blacklist
@@ -1347,7 +1358,9 @@ CREATE TABLE IF NOT EXISTS loom.conflict_allowlist
     `reason` String DEFAULT '',
     `tombstoned_at` Nullable(DateTime),
     `content_sha256_a` String DEFAULT '',
-    `content_sha256_b` String DEFAULT ''
+    `content_sha256_b` String DEFAULT '',
+    `confirmed_sha256_a` String DEFAULT '',
+    `confirmed_sha256_b` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(allowed_at)
 ORDER BY (org, namespace, memory_key_a, memory_key_b)
@@ -2208,6 +2221,60 @@ ORDER BY idempotency_key
 TTL expires_at
 SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
 
+-- loom.instance_transfer_orgs
+CREATE TABLE IF NOT EXISTS loom.instance_transfer_orgs
+(
+    `org` LowCardinality(String),
+    `transfer_id` String,
+    `expires_at` DateTime64(3, 'UTC')
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (org, transfer_id)
+TTL toDateTime(expires_at) + toIntervalDay(31)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.instance_transfer_parts
+CREATE TABLE IF NOT EXISTS loom.instance_transfer_parts
+(
+    `transfer_id` String,
+    `seq` UInt32,
+    `data` String,
+    `expires_at` DateTime64(3, 'UTC')
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (transfer_id, seq)
+TTL toDateTime(expires_at)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.instance_transfers
+CREATE TABLE IF NOT EXISTS loom.instance_transfers
+(
+    `id` String,
+    `version` UInt64,
+    `kind` LowCardinality(String),
+    `status` LowCardinality(String),
+    `requested_by` String,
+    `orgs` Array(String) DEFAULT [],
+    `namespaces` Array(String) DEFAULT [],
+    `bundle_id` String DEFAULT '',
+    `map_yaml` String DEFAULT '',
+    `apply` Bool DEFAULT false,
+    `expect_plan` String DEFAULT '',
+    `parts` UInt32 DEFAULT 0,
+    `size` UInt64 DEFAULT 0,
+    `sha256` String DEFAULT '',
+    `result` String DEFAULT '',
+    `error` String DEFAULT '',
+    `attempts` UInt8 DEFAULT 0,
+    `created_at` DateTime64(3, 'UTC'),
+    `updated_at` DateTime64(3, 'UTC'),
+    `expires_at` DateTime64(3, 'UTC')
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY id
+TTL toDateTime(expires_at) + toIntervalDay(30)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.instances
 CREATE TABLE IF NOT EXISTS loom.instances
 (
@@ -2401,6 +2468,36 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_reports
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, report_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.knowledge_schema_checks
+CREATE TABLE IF NOT EXISTS loom.knowledge_schema_checks
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `target_kind` LowCardinality(String),
+    `target_key` String,
+    `at` DateTime64(3, 'UTC'),
+    `event` LowCardinality(String),
+    `event_id` UUID,
+    `definition_id` UUID,
+    `target_sha256` String DEFAULT '',
+    `target_version` UInt64 DEFAULT 0,
+    `source_name` String DEFAULT '',
+    `source_id` UUID,
+    `objects` String DEFAULT '[]' CODEC(ZSTD(3)),
+    `outcome` LowCardinality(String) DEFAULT '',
+    `reason` LowCardinality(String) DEFAULT '',
+    `ok_count` UInt16 DEFAULT 0,
+    `evidence` String DEFAULT '[]' CODEC(ZSTD(3)),
+    `actor` String,
+    `source_class` LowCardinality(String)
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, target_kind, target_key, agent, at)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.knowledge_source_listings
@@ -2918,6 +3015,28 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, code_namespace, path, qualified_name, namespace, memory_id)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
+-- loom.memory_copy_rule_runs
+CREATE TABLE IF NOT EXISTS loom.memory_copy_rule_runs
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `rule_id` String,
+    `from_namespace` LowCardinality(String),
+    `revision` UInt32,
+    `trigger` LowCardinality(String),
+    `started_at` DateTime64(3),
+    `finished_at` DateTime64(3),
+    `outcome` LowCardinality(String),
+    `reason` LowCardinality(String) DEFAULT '',
+    `applied` UInt32 DEFAULT 0,
+    `failed` UInt32 DEFAULT 0,
+    `pending` UInt32 DEFAULT 0,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, rule_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.memory_copy_rules
 CREATE TABLE IF NOT EXISTS loom.memory_copy_rules
 (
@@ -2932,7 +3051,10 @@ CREATE TABLE IF NOT EXISTS loom.memory_copy_rules
     `created_at` DateTime64(3),
     `updated_at` DateTime64(3),
     `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
-    `version` UInt64
+    `version` UInt64,
+    `schedule_hours` UInt16 DEFAULT 0,
+    `schedule_revision` UInt32 DEFAULT 0,
+    `schedule_consented_at` Nullable(DateTime64(3)) DEFAULT NULL
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, rule_id)
@@ -3579,6 +3701,27 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.namespace_finding_counts
+CREATE TABLE IF NOT EXISTS loom.namespace_finding_counts
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `day` Date,
+    `computed_at` DateTime64(3, 'UTC'),
+    `counts` Map(LowCardinality(String), UInt64),
+    `severity` Map(LowCardinality(String), LowCardinality(String)),
+    `rule_versions` Map(LowCardinality(String), UInt32),
+    `rules_run` Array(LowCardinality(String)),
+    `rules_skipped` Array(LowCardinality(String)),
+    `complete` UInt8,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+PARTITION BY toYYYYMM(day)
+ORDER BY (org, namespace, day)
+TTL day + toIntervalDay(400)
+SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
+
 -- loom.namespace_grants
 CREATE TABLE IF NOT EXISTS loom.namespace_grants
 (
@@ -4161,7 +4304,8 @@ CREATE TABLE IF NOT EXISTS loom.query_history_sources
     `source_class` LowCardinality(String),
     `created_at` DateTime,
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `query_log` UInt8 DEFAULT 1
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, name)

@@ -66,9 +66,6 @@ import {
   codeIndexErrors,
   codeRecentCommits,
   listCostRollup,
-  joinNamespace,
-  cancelNamespaceRequest,
-  leaveNamespace,
   approveGrant,
   reregisterNamespace,
   addCodeRepo,
@@ -95,13 +92,14 @@ import {
   type CodeWorkerStatus,
   isAuthDisabled,
 } from "../api";
+import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waitingRequests";
 import { invalidateShared, sharedHealth, sharedIndexStatus } from "../lib/sharedReads";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
 import { joinTarget, withdrawTarget, leaveTarget, type JoinTarget } from "../lib/joinActions";
 import { freshness, type Fresh, lagLabel } from "../lib/codeFreshness";
 import { tierCards, type TierIcon } from "../lib/compilerTiers";
-import { branchState, branchOrder, buildCards, type CodeFacet } from "../lib/repositoryCard";
+import { branchState, branchOrder, buildCards, leavable, type CodeFacet } from "../lib/repositoryCard";
 import { RepositoryCard, BranchChip, FRESH_STATE, type CodeActions, type RecordActionProps } from "./RepositoryCard";
 import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./TrackerSources";
 import { TrackersPanel } from "./TrackersPanel";
@@ -286,7 +284,7 @@ function useJoinActions(onChanged: () => void) {
       failed = 0;
     for (const b of plan.join) {
       try {
-        const res = await joinNamespace(b.org, b.namespace, { role: "viewer" });
+        const res = await joinMembership(b.org, b.namespace, { role: "viewer" });
         if (res.status === "pending") requested++;
         else joined++;
       } catch {
@@ -295,7 +293,7 @@ function useJoinActions(onChanged: () => void) {
     }
     for (const b of plan.leave) {
       try {
-        await leaveNamespace(b.org, b.namespace);
+        await leaveMembership(b.org, b.namespace);
         left++;
       } catch {
         failed++;
@@ -303,7 +301,7 @@ function useJoinActions(onChanged: () => void) {
     }
     for (const b of plan.withdraw) {
       try {
-        await cancelNamespaceRequest(b.org, b.namespace);
+        await withdrawRequest(b.org, b.namespace);
         withdrawn++;
       } catch {
         failed++;
@@ -340,7 +338,7 @@ function useJoinActions(onChanged: () => void) {
     await applyPlan({ join: targets, leave: [], withdraw: [] });
   };
   const leaveAll = async (branches: CodeRepoSummary[]) => {
-    const targets = branches.filter((b) => branchState(b) === "member");
+    const targets = branches.filter(leavable);
     if (targets.length === 0) return;
     if (
       !(await confirmAction({
@@ -371,12 +369,16 @@ export function linkedToast(
 /** How `/v1/health` reports a deployment without the repository-job sandbox, where adding
  *  a repository or branch from the page is refused (`SANDBOX_UNAVAILABLE`): "warn" while
  *  LOOM_CODE_REPOS_JSON entries still index, "error" when LOOM_CODE_SANDBOX_REQUIRED
- *  refuses them too, null when the sandbox runs or health has not said. */
+ *  refuses them too, null when the sandbox runs or health has not said. Health lists it
+ *  as `info` where git goes through the operator's proxy and no background job runs
+ *  anything else; the page offers no add there either, so that reads as "warn". */
 export function sandboxProblem(health: Record<string, unknown> | null): "warn" | "error" | null {
   const problems = health?.problems;
   if (!Array.isArray(problems)) return null;
   const found = problems.find((p) => isRecord(p) && p.code === "repo_jobs_unsandboxed");
-  return isRecord(found) && (found.severity === "warn" || found.severity === "error") ? found.severity : null;
+  if (!isRecord(found)) return null;
+  if (found.severity === "error") return "error";
+  return found.severity === "warn" || found.severity === "info" ? "warn" : null;
 }
 
 const sandboxRefused = (err: unknown): boolean => err instanceof ApiError && err.code === "SANDBOX_UNAVAILABLE";
@@ -974,15 +976,18 @@ function BranchesDialog({
   }, [group]);
   if (!group) return null;
   const rows = group.branches;
+  // Read through a role held with no grant of one's own (an inheriting service account's
+  // creator's): ticked, and not one a leave could end.
+  const inherited = rows.filter((b) => branchState(b) === "member" && !leavable(b));
   const plan = {
     join: rows.filter((b) => want.has(b.namespace) && (branchState(b) === "open" || branchState(b) === "approval")),
-    leave: rows.filter((b) => !want.has(b.namespace) && branchState(b) === "member"),
+    leave: rows.filter((b) => !want.has(b.namespace) && leavable(b)),
     withdraw: rows.filter((b) => !want.has(b.namespace) && branchState(b) === "pending"),
   };
   const requests = plan.join.filter((b) => branchState(b) === "approval").length;
   const changes = plan.join.length + plan.leave.length + plan.withdraw.length;
-  const selectable = rows.filter((b) => branchState(b) !== "closed");
-  const setAll = (on: boolean) => setWant(on ? new Set(selectable.map((b) => b.namespace)) : new Set());
+  const selectable = rows.filter((b) => branchState(b) !== "closed" && !inherited.includes(b));
+  const setAll = (on: boolean) => setWant(new Set([...inherited, ...(on ? selectable : [])].map((b) => b.namespace)));
   const rowWord = (b: CodeRepoSummary) => {
     const st = branchState(b);
     const on = want.has(b.namespace);
@@ -1014,7 +1019,7 @@ function BranchesDialog({
         </Button>
         <span className="text-text-muted">·</span>
         <span className="text-text-muted tabular">
-          {want.size} of {selectable.length} selected
+          {selectable.filter((b) => want.has(b.namespace)).length} of {selectable.length} selected
         </span>
       </div>
       {/* biome-ignore lint/a11y/useSemanticElements: the list of branch rows, named for assistive technology; its checkboxes carry their own labels */}
@@ -1030,7 +1035,7 @@ function BranchesDialog({
                 <div className="min-w-0 flex-1">
                   <Checkbox
                     checked={on}
-                    disabled={st === "closed"}
+                    disabled={st === "closed" || inherited.includes(b)}
                     onCheckedChange={(x) =>
                       setWant((prev) => {
                         const n = new Set(prev);

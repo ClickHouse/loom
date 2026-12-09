@@ -10,6 +10,26 @@ Then it writes from each build and reads from the other, and checks:
   other, and survive the other build's version writes;
 - a read at another time answers with a coverage block on N, and on a base build
   that has no such field serves today's row and names the field in `ignored_args`;
+- a search or an ask at another time answers with a coverage block on N; a base
+  build with no such search refuses a time field it has no argument for or names it
+  in `ignored_args`, answers `as_of` on `memory.search` and `memory.ask` with a date
+  filter on today's rows, and returns no coverage block for any of them;
+- `memory.changes` on N lists, with a coverage block, the keys both builds wrote,
+  and a base build that has no such op answers 404; `memory.history` with `since`
+  and `until` lists the period's revisions on N, and a base build that does not
+  read the two fields names them in `ignored_args`;
+- while N-1 serves, N refuses `knowledge.schema_checks.set`,
+  `knowledge.schema_checks.run`, and `knowledge.query_history.add` with `query_log`
+  false, with a 503 and a 30-second retry, and N-1 answers
+  `knowledge.schema_checks.set` as 404 (each skipped where N-1 carries the migration
+  N waits for, and such an N-1 serves `knowledge.schema_checks.list`); N serves
+  `knowledge.schema_checks.list` and `knowledge.schema_checks.get` beside either base;
+- a report filed through N that cites a schema check's result as evidence
+  (`schema_check:<result id>`) is served by N with the reference, and N takes more
+  evidence on it; a base build that does not know the reference kind serves the report
+  without the reference and refuses more evidence on it with a 422, and a base build
+  that knows the kind serves the reference (skipped where the base build has no report
+  table);
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -122,10 +142,9 @@ def _skip(why: str, *, required: bool) -> int:
     return 0
 
 
-@contextlib.contextmanager
-def clickhouse(keep: bool) -> Iterator[int]:
-    port = _free_port()
-    name = os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
+def clickhouse_run_args(name: str, port: int) -> list[str]:
+    """`docker run` for a throwaway ClickHouse named `name` on host port `port`, up to
+    the image: the caller appends its own options, then the image."""
     cfg = ROOT / "deploy" / "clickhouse-config"
     mounts = [
         (ROOT / "deploy" / "lemmagen3", "/var/lib/clickhouse/lemmagen3"),
@@ -144,6 +163,14 @@ def clickhouse(keep: bool) -> Iterator[int]:
     cmd += ["--ulimit", "nofile=262144:262144"]
     for src, dst in mounts:
         cmd += ["-v", f"{src}:{dst}:ro"]
+    return cmd
+
+
+@contextlib.contextmanager
+def clickhouse(keep: bool) -> Iterator[int]:
+    port = _free_port()
+    name = os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
+    cmd = clickhouse_run_args(name, port)
     subprocess.run([*cmd, CH_IMAGE], check=True, capture_output=True)
     try:
         deadline = time.monotonic() + 90
@@ -392,6 +419,12 @@ def mint(org: str, ns: str) -> str:
     return jwt.encode(claims, JWT_SECRET, algorithm="HS256", headers={"kid": "default"})
 
 
+def _no_such_op(refusal: AssertionError, op: str) -> bool:
+    """Whether a build refused `op` with 404, as a build with no such op does. Read from
+    the status `Server.call` writes first, not from the body or the log lines after it."""
+    return f"{op}: 404 " in str(refusal).partition("\n")[0].partition("{")[0]
+
+
 class Scenario:
     """The checks, each run in both directions between the two builds."""
 
@@ -425,6 +458,11 @@ class Scenario:
         self.absence_precondition_across()
         self.past_time_get_across()
         self.past_time_list_across()
+        self.past_time_search_across()
+        self.past_time_skills_across()
+        self.memory_changes_across()
+        self.schema_checks_wait_for_the_fleet()
+        self.check_evidence_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
@@ -485,6 +523,41 @@ class Scenario:
             "N-1 serves today's row for a read at another time, with no coverage",
         )
 
+    def past_time_skills_across(self) -> None:
+        """A skill and a guide read at another time on each build. N answers with a
+        `coverage` block, for a skill and a guide that do not exist too. A base build
+        that reads neither at a time refuses `known_as_of` or names it in `ignored_args`,
+        and returns no `coverage`, which is how a caller tells that the time asked was
+        not answered. A base build with no such op answers 404, which a caller reads as
+        no answer."""
+        asked = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        reads = (("skill.get", {"name": "mixed-version-notes"}), ("namespace.guide_get", {}))
+        for op, named in reads:
+            body = {**scope, **named, "known_as_of": asked}
+            new = self.call("N", op, body)
+            self.check(
+                isinstance(new.get("coverage"), dict),
+                f"N answers {op} with known_as_of with a coverage block",
+            )
+            try:
+                old = self.call("N-1", op, body)
+            except AssertionError as refusal:
+                absent = _no_such_op(refusal, op)
+                self.check(
+                    absent or "PAST_TIME_UNSUPPORTED" in str(refusal),
+                    f"N-1 answers a {op} it does not have as 404"
+                    if absent
+                    else f"N-1 refuses {op} with known_as_of only as a time field it cannot read",
+                )
+                continue
+            if isinstance(old.get("coverage"), dict):
+                continue
+            self.check(
+                "known_as_of" in (old.get("ignored_args") or []),
+                f"N-1 answers {op} with known_as_of with no coverage and names the field",
+            )
+
     def past_time_list_across(self) -> None:
         """A list at another time on each build. N answers from the version history with
         a `coverage` block. A base build that lists only today's rows refuses
@@ -512,6 +585,203 @@ class Scenario:
                 field == "as_of" or field in (old.get("ignored_args") or []),
                 f"N-1 answers a list with {field} with no coverage, or names the field",
             )
+
+    def past_time_search_across(self) -> None:
+        """A search and an ask at another time on each build. N answers from the version
+        history with a `coverage` block. A base build that searches only today's rows
+        answers a time field it has no argument for (`known_as_of` on the three ops,
+        `as_of` on `search.query`) in one of two ways: it refuses the field, or it
+        serves today's rows and names the field in `ignored_args`. It answers `as_of`
+        on `memory.search` and `memory.ask` with a date filter on today's rows. None of
+        the three carries `coverage`, which is how a caller tells that the time asked
+        was not answered."""
+        asked = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        for op in ("memory.search", "memory.ask", "search.query"):
+            for field in ("known_as_of", "as_of"):
+                body = {**scope, "query": "by N", field: asked}
+                if op == "memory.ask":
+                    body["allow_synthesis"] = False
+                new = self.call("N", op, body)
+                self.check(
+                    isinstance(new.get("coverage"), dict),
+                    f"N answers {op} with {field} with a coverage block",
+                )
+                try:
+                    old = self.call("N-1", op, body)
+                except AssertionError as refusal:
+                    self.check(
+                        "PAST_TIME_UNSUPPORTED" in str(refusal),
+                        f"N-1 refuses {op} with {field} only as a time field it cannot read",
+                    )
+                    continue
+                if "coverage" in old:
+                    continue
+                date_filter = field == "as_of" and op != "search.query"
+                self.check(
+                    date_filter or field in (old.get("ignored_args") or []),
+                    f"N-1 answers {op} with {field} with no coverage only for a date "
+                    "filter, or names the field",
+                )
+
+    def memory_changes_across(self) -> None:
+        """The change list and a period of one key's history on each build. N lists the
+        keys both builds wrote, with a `coverage` block and no text. A base build with
+        no `memory.changes` answers 404, which a caller reads as no answer; one that
+        does not read `since` and `until` on `memory.history` names them in
+        `ignored_args`, which is how a caller tells the period was not applied."""
+        since = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        new = self.call("N", "memory.changes", {**scope, "since": since})
+        listed = {c.get("memory_key") for c in new.get("changes") or []}
+        self.check(
+            isinstance(new.get("coverage"), dict) and {"facts/N", "facts/N-1"} <= listed,
+            "N lists the keys both builds wrote as changes, with a coverage block",
+        )
+        self.check(
+            all("value" not in c for c in new.get("changes") or []),
+            "N's change list carries no text",
+        )
+        try:
+            old = self.call("N-1", "memory.changes", {**scope, "since": since})
+        except AssertionError as refusal:
+            self.check(
+                _no_such_op(refusal, "memory.changes"),
+                "N-1 answers a change list it does not have as 404",
+            )
+        else:
+            self.check(isinstance(old.get("coverage"), dict), "N-1 answers a change list as N does")
+        period = {**self.ident, "memory_key": "facts/N-1", "since": since}
+        period["until"] = datetime.now(UTC).isoformat()
+        rows = self.call("N", "memory.history", period).get("rows") or []
+        self.check(
+            bool(rows) and all(isinstance(r.get("held_for"), dict) for r in rows),
+            "N lists a period of the history of a key N-1 wrote, each revision with its period",
+        )
+        old = self.call("N-1", "memory.history", period)
+        ignored = set(old.get("ignored_args") or [])
+        self.check(
+            bool(old.get("rows")) and ({"since", "until"} <= ignored or not ignored),
+            "N-1 lists the key's history, and names since and until when it does not read them",
+        )
+
+    def refusal(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, Any]:
+        """The status `build` answers `op` with, and the `retry_after_s` of its refusal."""
+        r = httpx.post(
+            f"{self.builds[build].url}/v1/{op}",
+            json=body,
+            headers={"Authorization": f"Bearer {self.token}"},
+            timeout=CALL_TIMEOUT_S,
+        )
+        with contextlib.suppress(ValueError, AttributeError, KeyError):
+            return r.status_code, r.json()["detail"].get("retry_after_s")
+        return r.status_code, None
+
+    def schema_checks_wait_for_the_fleet(self) -> None:
+        """What N refuses while a replica of N-1 serves. N-1's erasure has no step for
+        a schema check, and its worker drafts from a source registered for schema
+        checks only, so N answers a set, a run and such an add 503 with a 30-second
+        retry, before it writes a row or contacts the source. N-1 answers the op it
+        does not have as 404. A base build that carries the migration N waits for is no
+        such replica, and serves the list as N does. N serves the list and one check
+        beside either base: a read has no fleet gate."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        target = {**scope, "target_kind": "memory", "target_key": "facts/N"}
+        detach = {**target, "objects": []}
+        self.check(
+            self.refusal("N", "knowledge.schema_checks.list", scope)[0] == 200,
+            "N lists schema checks while N-1 serves",
+        )
+        self.check(
+            self.refusal("N", "knowledge.schema_checks.get", target)[0] == 200,
+            "N reads a schema check while N-1 serves",
+        )
+        if any(migrations.glob("*_knowledge_schema_checks.sql")):
+            print("  skip  knowledge.schema_checks.set: N-1 has the schema-check table")
+            self.check(
+                self.refusal("N-1", "knowledge.schema_checks.list", scope)[0] == 200,
+                "N-1 lists schema checks beside N",
+            )
+        else:
+            self.check(
+                self.refusal("N", "knowledge.schema_checks.set", detach) == (503, 30),
+                "N refuses a schema check with a 503 and a 30-second retry while N-1 serves",
+            )
+            self.check(
+                self.refusal("N", "knowledge.schema_checks.run", target) == (503, 30),
+                "N refuses to run a schema check with a 503 and a 30-second retry while N-1 serves",
+            )
+            self.check(
+                self.refusal("N-1", "knowledge.schema_checks.set", detach)[0] == 404,
+                "N-1 answers a schema check it does not have as 404",
+            )
+        if any(migrations.glob("*_query_history_sources_query_log.sql")):
+            print("  skip  knowledge.query_history.add: N-1 knows a source for checks only")
+            return
+        source = {"name": "gate", "host": "source.invalid", "user": "reader", "password": "-"}
+        add = {**scope, **source, "databases": ["sales"], "query_log": False}
+        self.check(
+            self.refusal("N", "knowledge.query_history.add", add) == (503, 30),
+            "N refuses a source for schema checks only with a 503 and a 30-second retry "
+            "while N-1 serves",
+        )
+
+    def check_evidence_across(self) -> None:
+        """A report that cites a schema check's result as evidence, filed through N
+        about a shared memory. The result row is written here: the gate's servers reach
+        no source. A base build that does not know the reference kind serves the report
+        without the reference and refuses more evidence on it, since it validates the
+        stored list with the new one; N serves the reference and takes more evidence. A
+        base build that knows the kind serves the reference as N does. Skipped where
+        N-1 has no report table: N files no report while such a replica serves."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if not any(migrations.glob("*_knowledge_reports.sql")):
+            print("  skip  knowledge.reports.submit: N-1 has no report table")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        key, result_id = "recipes/checked", str(uuid.uuid4())
+        self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": "orders by day"})
+        target = {"org": self.org, "ns": scope["namespace"], "agent": self.ident["agent"]}
+        sql(
+            self.ch_port,
+            "INSERT INTO loom.knowledge_schema_checks (org, namespace, agent, target_kind,"
+            " target_key, at, event, event_id, definition_id, outcome, actor, source_class)"
+            " SELECT {org:String}, {ns:String}, {agent:String}, 'memory', {key:String},"
+            " now64(3), 'result', {id:UUID}, generateUUIDv4(), 'drift', 'process:gate',"
+            " 'derived'",
+            {**target, "key": key, "id": result_id},
+        )
+        cited = f"schema_check:{result_id}"
+        about = {"kind": "outdated", "target_kind": "memory", "target_key": key}
+        words = {"problem": "The recipe names a column its table lost.", "evidence": [cited]}
+        filed = self.call("N", "knowledge.reports.submit", {**self.ident, **about, **words})
+        report = {**scope, "report_id": filed["report_id"]}
+
+        def served(build: str) -> list[str] | None:
+            got = self.call(build, "knowledge.reports.get", report)
+            return list(got["report"]["evidence"]) if got.get("found") else None
+
+        self.check(served("N") == [cited], "N serves a report's reference to a check result")
+        rules = self.builds["N-1"].tree / "server" / "knowledge" / "domain" / "reports.py"
+        if '"schema_check"' in rules.read_text():
+            print("  skip  knowledge.reports.evidence: N-1 knows a check result as evidence")
+            self.check(served("N-1") == [cited], "N-1 serves the reference beside N")
+            return
+        self.check(
+            served("N-1") == [], "N-1 serves the report without the reference it does not know"
+        )
+        begun = self.call("N", "run.begin", {**self.ident, "goal": "count orders by day"})
+        more = {**report, "evidence": [f"run:{begun['run_id']}"]}
+        self.check(
+            self.refusal("N-1", "knowledge.reports.evidence", more)[0] == 422,
+            "N-1 refuses more evidence on a report that cites a check result",
+        )
+        self.check(
+            self.refusal("N", "knowledge.reports.evidence", more)[0] == 200,
+            "N takes more evidence on a report that cites a check result",
+        )
+        self.check(served("N") == [cited, *more["evidence"]], "N serves the reference and the run")
 
     def live_selection_across(self) -> None:
         """A `knowledge.search` naming one absent source: a build that knows the field

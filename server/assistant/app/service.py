@@ -9,7 +9,9 @@ from server.assistant.domain.instructions import INSTRUCTIONS
 from server.core import readiness
 from server.core.provider_keys import provider_key
 from server.llm import gateway
+from server.llm.local import is_free_local_server
 from server.observability import cost_accumulator
+from server.observability.cost_accumulator import LOCAL_MODEL_PRICE
 from server.settings import settings
 
 
@@ -21,7 +23,17 @@ class Definition:
 
     @property
     def price_model(self) -> str:
-        return str(settings.assistant_price_model) or self.model
+        if settings.assistant_price_model:
+            return str(settings.assistant_price_model)
+        if self.free:
+            return LOCAL_MODEL_PRICE
+        return cost_accumulator.named_price(self.provider, self.model)
+
+    @property
+    def free(self) -> bool:
+        # A model on the operator's own server costs nothing, whatever its name; one
+        # behind the inference gateway is billed and needs its price reference.
+        return self.provider == "local" and is_free_local_server()
 
 
 def current_definition() -> Definition:
@@ -33,8 +45,6 @@ def current_definition() -> Definition:
 def configuration_error() -> str:
     if not settings.assistant_enabled:
         return "not_configured"
-    if not settings.auth_actually_required():
-        return "auth_off"
     definition = current_definition()
     if not definition.provider:
         return "provider_required"
@@ -44,9 +54,12 @@ def configuration_error() -> str:
         return "budget_required"
     if not cost_accumulator.is_priced_for(definition.price_model, embedding=False):
         return "model_price_unknown"
-    if definition.provider != "fake" and not any(
-        cost_accumulator.PRICE_PER_1K_TOKENS[definition.price_model]
-    ):
+    # Exempt: the fake route, and the `local` entry itself on a free local server; a zero
+    # reference the operator names (LOOM_ASSISTANT_PRICE_MODEL) is refused as anywhere.
+    exempt = definition.provider == "fake" or (
+        definition.free and definition.price_model == LOCAL_MODEL_PRICE
+    )
+    if not exempt and not any(cost_accumulator.PRICE_PER_1K_TOKENS[definition.price_model]):
         return "model_price_unknown"
     if definition.provider in ("anthropic", "openai"):
         if not provider_key(definition.provider) and not gateway.keyless():

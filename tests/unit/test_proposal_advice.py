@@ -242,7 +242,15 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
             RecordingCH()
             .on("count()", [{"n": len(rows)}])
             .on("FROM loom.memory_usage_totals", _usage)
-            .on("{pairs:Array(Tuple(UUID, UInt64))}", [])
+            # Every located pair is read, with no text: a pair the fetch does not
+            # answer is a row the listing reports as not read.
+            .on(
+                "{pairs:Array(Tuple(UUID, UInt64))}",
+                lambda _sql, params: [
+                    {"mid": mid, "version": version, "preview": ""}
+                    for mid, version in params["pairs"]
+                ],
+            )
             .on("{ids:Array(UUID)}", [{"mid": i} for i in visible])
             # No regression suite covers a key.
             .on("FROM loom.knowledge_suites ", [])

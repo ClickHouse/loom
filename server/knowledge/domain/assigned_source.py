@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
+from collections.abc import Callable, Collection, Iterable
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -64,6 +65,59 @@ def is_copy_address(source_uri: str) -> bool:
     at any other address is no worker's copy; one a member wrote may be at such an
     address, so the row's actor still decides."""
     return source_uri.startswith(_COPY_ADDRESSES)
+
+
+# A source id as a copy address holds it: a UUID in its canonical text.
+_SOURCE_ID_LENGTH = 36
+
+
+def copy_source_id(source_uri: str) -> str:
+    """The source id a copy address names: the 36 characters after the start every
+    assigned source's addresses share; '' for any other address and for one too short
+    to hold an id."""
+    start = len(_COPY_ADDRESSES)
+    if not is_copy_address(source_uri) or len(source_uri) < start + _SOURCE_ID_LENGTH:
+        return ""
+    return source_uri[start : start + _SOURCE_ID_LENGTH]
+
+
+_Pairs = list[tuple[str, str]]
+
+
+def withheld_sql(
+    pairs: Collection[tuple[str, str]],
+    unread: Collection[str],
+    params: dict[str, Any],
+    *,
+    fields: Callable[[_Pairs], Iterable[_Pairs]],
+) -> str:
+    """A WHERE term over the columns `namespace` and `source_uri` that leaves out every
+    copy address of the `(namespace, source id)` `pairs` and every copy address of the
+    `unread` namespaces, with its values set in `params`; '' when both are empty. The
+    address decides: a document any writer stored at a withheld source's addresses in
+    that source's namespace is left out with the source's copies. One string comparison
+    a row, and no key range.
+
+    `fields` cuts the sorted pairs into the lists one parameter each carries. A
+    parameter travels as one form field, which ClickHouse bounds, so a caller that
+    binds the term for ClickHouse passes `ch_params.chunks`, and the pairs past one
+    field's size take further parameters (`wh_pairs1`, ...). The unread namespaces are
+    among those the statement already binds in one parameter."""
+    held: list[str] = []
+    if pairs:
+        params["wh_start"] = len(_COPY_ADDRESSES) + 1
+        address = f"(namespace, substring(source_uri, {{wh_start:UInt8}}, {_SOURCE_ID_LENGTH}))"
+        for n, some in enumerate(fields(sorted(pairs))):
+            name = f"wh_pairs{n or ''}"
+            params[name] = some
+            held.append(f"{address} IN {{{name}:Array(Tuple(String, String))}}")
+    if unread:
+        params["wh_unread"] = sorted(unread)
+        held.append("namespace IN {wh_unread:Array(String)}")
+    if not held:
+        return ""
+    params["wh_prefix"] = _COPY_ADDRESSES
+    return f"NOT (startsWith(source_uri, {{wh_prefix:String}}) AND ({' OR '.join(held)}))"
 
 
 def assigned_uri(source_id: str, document_id: str) -> str:
@@ -243,7 +297,9 @@ __all__ = [
     "assigned_config",
     "assigned_prefix",
     "assigned_uri",
+    "copy_source_id",
     "decode_assigned_source",
     "encode_assigned_source",
     "is_copy_address",
+    "withheld_sql",
 ]

@@ -1,11 +1,12 @@
-"""`loom corrections`: list a namespace's corrections, read one, cancel an open one and
-reject a change plan.
+"""`loom corrections`: list a namespace's corrections, read one, cancel an open one,
+and accept or reject a change plan.
 
   loom corrections list --namespace team
   loom corrections list --namespace team --state open --interrupted
   loom corrections list --namespace team --report <report_id> --json
   loom corrections show <correction_id> --namespace team
   loom corrections cancel <correction_id> --namespace team --reason "The host stopped." --apply
+  loom corrections accept <correction_id> --namespace team --sha256 <plan hash> --apply
 
 A correction is the record of one investigation of doubtful shared knowledge. An admin
 of the namespace lists and reads every correction of the namespace; anyone else their
@@ -34,9 +35,15 @@ row's content now and the proposed content (a string as it is, any other value a
 with sorted keys); one line a citation, `<key>@<revision>  <verdict>` with the reason in
 brackets, as your token checks it now ("a document not named to you" where the
 document is withheld); the citations by verdict; the supporting and conflicting
-references and the reports the change resolves. The plan's state and `Plan hash:`
-follow: the hash is what a reviewer approves. The text around a quote is printed only
-with `--json`.
+references and the reports the change resolves. After the changes, one line a report
+an accept reached: `report <id>: resolved on revision <n>`, `report <id>: dismissed` or
+`report <id>: open (<reason>)`, with the item the reason names (`open (item_refused,
+item <name>)`). A change to a definition also prints
+"served to every reader of the namespace after promotion". A change to a procedure
+prints its key, the digest of the graph it was written against and a unified diff of
+the steps the procedure serves now and the steps of the proposed graph. The plan's state
+and `Plan hash:` follow: the hash is what a reviewer approves. The text around a quote
+is printed only with `--json`.
 
 `cancel` ends an open correction with `--reason`, which is stored with it; on a
 correction whose plan awaits review or is applied in part it rejects the plan and prints
@@ -47,11 +54,29 @@ own steps take a JSON body: `loom call knowledge.corrections.open`, `loom call
 knowledge.corrections.checkpoint` and `loom call knowledge.corrections.close` (a plan is
 the body's `plan`), each with `--namespace` and `--data @file.json`.
 
+`accept` publishes a change plan: each change becomes a memory write of your own, under
+the row's identity, with the correction as its trace and the cited documents as its
+evidence; a definition is then promoted, and a procedure is revised and serves the
+new graph under test. `--sha256` is the `Plan hash:` that `show` printed: you approve the text you
+read. You administer the namespace, did not prepare the plan and filed no report a
+change rests on alone. Without `--apply` nothing is sent: the command reads the
+correction and prints each change it would publish, whether `--sha256` is the plan's
+hash, and the reason when you may not accept. With `--apply` it prints one line a change,
+`applied` with the key and the version (`v<version> (promoted)` for a definition,
+`revision <n> (under test)` for a procedure) or `refused` with the write's code, one
+line a report the plan resolves as `show` prints it, and the plan's state. A report is
+resolved on the revision its change published; one that stays open holds the plan
+`partly_applied` and is tried again by the same command, or is closed by resolving or
+dismissing the report itself. A plan whose target or cited document changed since it was
+written is refused as stale; a refused change is tried again by the same command.
+
 `--json` prints the operation's answer.
 
 Exit 0 when a listing ends, also an empty one, when `show` printed a correction, when a
-run without `--apply` printed what it would send and when a correction was cancelled.
-Exit 1 when no correction you can read has the id and when the server refuses the call.
+run without `--apply` printed what it would send, when a correction was cancelled and
+when `accept --apply` left the plan `applied`. Exit 1 when no correction you can read
+has the id, when the server refuses the call and when `accept --apply` left a change
+unpublished or a report open.
 """
 
 from __future__ import annotations
@@ -71,6 +96,7 @@ from loom.cli_proposals import _age
 LIST_OP = "knowledge.corrections.list"
 GET_OP = "knowledge.corrections.get"
 CANCEL_OP = "knowledge.corrections.cancel"
+APPLY_OP = "knowledge.corrections.apply"
 
 STATES = ("open", "closed", "cancelled")
 PLAN_STATES = ("awaiting_review", "partly_applied", "applied", "rejected", "stale")
@@ -79,7 +105,7 @@ PLAN_STATES = ("awaiting_review", "partly_applied", "applied", "rejected", "stal
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "corrections",
-        help="list a namespace's corrections, read one, cancel one and reject a change plan",
+        help="list a namespace's corrections, read one, cancel one, accept or reject a plan",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -145,6 +171,24 @@ def add_parser(sub: Any) -> None:
         help="print the operation's answer, or without --apply its arguments",
     )
     _session_options(cancel)
+    accept = action(
+        "accept",
+        "publish a change plan's items as your own memory writes; a dry run without --apply",
+    )
+    accept.add_argument("correction_id", metavar="CORRECTION_ID", help="the correction's id")
+    accept.add_argument(
+        "--sha256",
+        required=True,
+        metavar="PLAN_SHA256",
+        help="the plan hash `show` printed: the plan you read and approve",
+    )
+    add_apply_flags(accept, sends="accept the plan and publish its items")
+    accept.add_argument(
+        "--json",
+        action="store_true",
+        help="print the operation's answer, or without --apply the correction as read",
+    )
+    _session_options(accept)
 
 
 def _state(row: Mapping[str, Any]) -> str:
@@ -246,12 +290,30 @@ def _references(entries: Any) -> str:
     return ", ".join(named) or "-"
 
 
-def _item_lines(item: Mapping[str, Any]) -> list[str]:
-    """One change of a plan: its name, action, target and readers, the diff of the row's
-    content now and the proposed content, its citations and their counts, its
-    references and the reports it resolves."""
-    stated = item.get("target")
-    target: Mapping[str, Any] = stated if isinstance(stated, Mapping) else {}
+def _procedure_lines(item: Mapping[str, Any], target: Mapping[str, Any]) -> list[str]:
+    """The head of a change to a procedure: its name, key, the digest of the graph it
+    was written against and its readers, then the diff of the steps the procedure
+    serves now and the steps of the proposed graph."""
+    lines = [
+        f"    {_line(item.get('item') or '-')}  procedure"
+        f"  {_line(target.get('memory_key') or '-')}"
+        f"  digest {_line(target.get('graph_digest') or '-')}"
+        f"  readers: {_line(item.get('readers') or '-')}"
+    ]
+    existing = item.get("existing")
+    if not isinstance(existing, Mapping):
+        lines.append("      the procedure is not readable by you")
+    elif item.get("target_changed"):
+        lines.append("      the procedure has changed since the plan was written")
+    before = [str(step) for step in _mapping(existing).get("steps") or []]
+    after = [str(step) for step in item.get("proposed_steps") or []]
+    diff = difflib.unified_diff(before, after, "serving steps", "proposed steps", lineterm="")
+    return lines + [f"      {_line(row)}" for row in diff]
+
+
+def _row_lines(item: Mapping[str, Any], target: Mapping[str, Any]) -> list[str]:
+    """The head of a change to a memory row: its name, action, target and readers, then
+    the diff of the row's content now and the proposed content."""
     revises = item.get("action") == "revise"
     at = f"version {_line(target.get('version_text') or '-')}" if revises else "a new key"
     lines = [
@@ -259,6 +321,8 @@ def _item_lines(item: Mapping[str, Any]) -> list[str]:
         f"  {_line(target.get('memory_key') or '-')}  {at}"
         f"  readers: {_line(item.get('readers') or '-')}"
     ]
+    if target.get("memory_type") == "definition":
+        lines.append("      served to every reader of the namespace after promotion")
     existing = item.get("existing")
     if revises and not isinstance(existing, Mapping):
         lines.append("      the row is not readable by you")
@@ -268,7 +332,15 @@ def _item_lines(item: Mapping[str, Any]) -> list[str]:
     diff = difflib.unified_diff(
         before, _content(item.get("proposed")), "existing", "proposed", lineterm=""
     )
-    lines += [f"      {_line(row)}" for row in diff]
+    return lines + [f"      {_line(row)}" for row in diff]
+
+
+def _item_lines(item: Mapping[str, Any]) -> list[str]:
+    """One change of a plan: its head and diff, as a memory row or as a procedure, its
+    citations and their counts, its references and the reports it resolves."""
+    target = _mapping(item.get("target"))
+    procedure = item.get("action") == "procedure"
+    lines = _procedure_lines(item, target) if procedure else _row_lines(item, target)
     cited = [c for c in item.get("citations") or [] if isinstance(c, Mapping)]
     if cited:
         counts = item.get("verdict_counts") or {}
@@ -284,10 +356,31 @@ def _item_lines(item: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _report_lines(lines: Any) -> list[str]:
+    """One line a report a plan resolves, as the last accept left it: resolved with its
+    revision, dismissed, or open with the code that holds it and the item that names."""
+    out = []
+    for line in lines or []:
+        if not isinstance(line, Mapping):
+            continue
+        state = line.get("state")
+        if state == "resolved":
+            detail = f"resolved on revision {_line(line.get('resolution_revision') or '-')}"
+        elif state == "open":
+            item = f", item {_line(line['item'])}" if line.get("item") else ""
+            detail = f"open ({_line(line.get('reason') or '-')}{item})"
+        else:
+            detail = _line(state)
+        out.append(f"report {_line(line.get('report_id'))}: {detail}")
+    return out
+
+
 def render_show(correction: Mapping[str, Any]) -> str:
     """One correction: its state, result and reason, its opener and attempt, its limits,
-    each input, each stage, each change of its plan with the plan's state and hash, who
-    cancelled it or rejected its plan, and each review call with whether it is offered."""
+    each input, each stage, each change of its plan and each report an accept reached,
+    with the plan's state and hash, who
+    cancelled it, accepted or rejected its plan, and each review call with whether it is
+    offered."""
     limits = correction.get("limits") or {}
     lines = [
         _line(correction.get("correction_id")),
@@ -314,12 +407,15 @@ def render_show(correction: Mapping[str, Any]) -> str:
         lines.append("  plan")
         for item in changes:
             lines += _item_lines(item)
+        lines += [f"    {line}" for line in _report_lines(correction.get("reports"))]
         lines.append(f"  plan state      {_plan(correction)}")
         lines.append(f"  Plan hash: {_line(correction.get('plan_sha256') or '-')}")
     if correction.get("state") == "cancelled":
         lines.append(f"  cancelled by    {_line(correction.get('decided_by') or '-')}")
     if correction.get("plan_state") == "rejected":
         lines.append(f"  rejected by     {_line(correction.get('decided_by') or '-')}")
+    if correction.get("plan_state") in ("applied", "partly_applied"):
+        lines.append(f"  accepted by     {_line(correction.get('decided_by') or '-')}")
     lines.append("  review calls")
     lines += [f"    {_line(name):<10}  offered" for name in correction.get("actions") or []]
     lines += [
@@ -389,10 +485,105 @@ def _cancel(args: argparse.Namespace, base_url: str | None) -> int:
     return 0
 
 
+def _mapping(value: Any) -> Mapping[str, Any]:
+    """`value` when it is an object of the answer, else an empty one."""
+    return value if isinstance(value, Mapping) else {}
+
+
+def render_would_accept(correction: Mapping[str, Any], sha256: str) -> str:
+    """What `accept --apply` would publish: one line a change with its name, action and
+    target key, then whether `sha256` is the plan's hash and why the caller may not
+    accept when `apply` is not offered."""
+    lines = [f"would accept {_line(correction.get('correction_id'))}"]
+    for item in correction.get("plan") or []:
+        if not isinstance(item, Mapping):
+            continue
+        target = _mapping(item.get("target"))
+        lines.append(
+            f"  {_line(item.get('item'))}  {_line(item.get('action'))}"
+            f"  {_line(target.get('memory_key') or '-')}"
+        )
+    if sha256 != correction.get("plan_sha256"):
+        lines.append(
+            f"--sha256 is not the plan's hash ({_line(correction.get('plan_sha256') or '-')});"
+            " read the plan again"
+        )
+    if "apply" not in (correction.get("actions") or []):
+        why = (correction.get("action_reasons") or {}).get("apply") or "-"
+        lines.append(f"you may not accept this plan: {_line(why)}")
+    return "\n".join([*lines, APPLY_HINT])
+
+
+def _applied(key: Any, outcome: Mapping[str, Any]) -> str:
+    """What an applied item published: a procedure's key with its revision and whether
+    it is under test, a definition's with its version and `(promoted)`, any other row's
+    with its version."""
+    if outcome.get("memory_key"):
+        under_test = " (under test)" if outcome.get("under_test") else ""
+        return (
+            f"{_line(outcome['memory_key'])} revision {_line(outcome.get('revision'))}{under_test}"
+        )
+    if outcome.get("promoted"):
+        return f"{_line(key or '-')} v{_line(outcome.get('version_text'))} (promoted)"
+    return f"{_line(key or '-')} at version {_line(outcome.get('version_text'))}"
+
+
+def render_accepted(answer: Mapping[str, Any]) -> str:
+    """One line an item the accept reached, `applied` with what it published or
+    `refused` with the write's code, one line a report the plan resolves, then the
+    plan's state with its counts."""
+    correction = _mapping(answer.get("correction"))
+    keys = {
+        item.get("item"): _mapping(item.get("target")).get("memory_key")
+        for item in correction.get("plan") or []
+        if isinstance(item, Mapping)
+    }
+    lines = []
+    for outcome in answer.get("outcomes") or []:
+        if not isinstance(outcome, Mapping):
+            continue
+        name = outcome.get("item")
+        if outcome.get("state") == "applied":
+            detail = _applied(keys.get(name), outcome)
+        else:
+            reason = f" ({_line(outcome.get('reason'))})" if outcome.get("reason") else ""
+            detail = f"{_line(outcome.get('code') or '-')}{reason}"
+        lines.append(f"{_line(name)}  {_line(outcome.get('state'))}  {detail}")
+    lines += _report_lines(answer.get("reports"))
+    lines.append(f"plan state: {_plan(correction)}")
+    return "\n".join(lines)
+
+
+def _accept(args: argparse.Namespace, base_url: str | None) -> int:
+    """What would be published, read from the correction, or with `--apply` the accept."""
+    if args.dry_run:
+        answer = asyncio.run(_call(args, base_url, GET_OP, {"correction_id": args.correction_id}))
+        correction = answer.get("correction")
+        if not answer.get("found") or not isinstance(correction, Mapping):
+            print(
+                "loom corrections accept: no correction you can read has this id", file=sys.stderr
+            )
+            return 1
+        if args.json:
+            # The hint goes to stderr, so stdout holds the JSON alone.
+            print(json.dumps(answer, indent=2, default=str))
+            print(APPLY_HINT, file=sys.stderr)
+        else:
+            print(render_would_accept(correction, args.sha256))
+        return 0
+    body = {"correction_id": args.correction_id, "approved_sha256": args.sha256}
+    answer = asyncio.run(_call(args, base_url, APPLY_OP, body))
+    print(json.dumps(answer, indent=2, default=str) if args.json else render_accepted(answer))
+    correction = answer.get("correction") or {}
+    return 0 if correction.get("plan_state") == "applied" else 1
+
+
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom corrections <action>`; a request that fails raises, as every command's does."""
     if args.action == "list":
         return _list(args, base_url)
     if args.action == "show":
         return _show(args, base_url)
+    if args.action == "accept":
+        return _accept(args, base_url)
     return _cancel(args, base_url)

@@ -39,6 +39,62 @@ or code the claim describes. A fresh link alone leaves an unreviewed claim a lea
 A reported conflict calls for investigation. When dispute evidence is unavailable,
 `dispute` is `unknown`. Optional unknown dispute coverage appears in the reasons.
 
+A `memory.search` hit that is a definition says whether another live definition of its
+namespace holds one of its names with different text. The hit must be a whole
+`definition` row under a `definition/` key in the namespace the search addresses, and
+governed, shared or saved for the whole namespace. Its `dispute` reads:
+
+- `unresolved`: another definition of the name says something else and nothing
+  separates the two. `next_step` is `clarify_dispute`.
+- `none`: no other definition holds its names with different text, or each one that
+  does applies to another team or product or was recorded as applying too.
+- `unknown`: the comparison was not made or could not prove the answer.
+
+When another definition holds one of its names with different text, the hit also
+carries `use_guidance.definition_dispute`:
+
+| Field        | Holds                                                                                                                                                                                                                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `state`      | `suspected`, `alternatives`, `allowed` or `confirmed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                               |
+| `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                    |
+| `applies_to` | The team or product the served definition declares.                                                                                                                                                                                                                                        |
+| `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text. |
+| `incomplete` | True when more than three other definitions hold the names, a body was cut or left out (a response carries at most twenty), the namespace holds more definitions than were compared, or a definition changed while it was read.                                                            |
+
+The object prefers no definition: a later date does not make one replace another. Each
+definition listed in `others` is recorded as a row the read served. A hit reads
+`unknown`, with no object, when it is not such a definition (a definition saved for
+one agent, user or session, a hit of another namespace, a chunk), on a search with
+`as_of` or a replayed page, for a token bounded to one user or session, when the
+revision served is no longer the one that was compared, when the namespace holds more
+definitions than one read compares and the hit is in no dispute found, and when the
+comparison failed or took longer than 0.2 seconds. The response's `degraded` then names
+`dispute_mark_unread`. A hit served with another body than its guidance was built on
+carries no `use_guidance`.
+
+The comparison locates the definitions saved for the whole namespace, up to
+`memory_shared_definitions_max` of them, by key, id and version, with whether each is
+redacted, at every search: about 38 KiB at 500 definitions of 4 KB. A server process
+keeps the names it read for them, and reads them again only for a namespace one of whose
+definitions was written or redacted since: about 2.1 MiB at that size. Where ClickHouse
+is the memory authority it keeps the definitions it compared the same way; under the
+[Postgres authority](../../architecture/storage-authority.md) it reads them from Postgres
+at every search. A process keeps these for 256 namespaces, in memory only, so a restart
+or another process reads them once. The pairs recorded as applying together are read at
+every search. Searches of one namespace that run at once in one server process share
+the first read. On a server too busy to finish the comparison in its 0.2 seconds the hit
+reads `unknown`, never `none`.
+`pytest tests/integration/test_dispute_mark_search.py -m slow -s` prints, at that size
+and at one, two, five and fifty searches at once, how many hits read `unknown` and the
+time of each statement.
+
+The object travels with the search's hit. `memory.ask` returns the hits in `results`,
+`search.query` returns them in its memory section, and `context.pack` lists the guidance
+of each hit it printed in `use_guidance`, so all three carry the object. A read that
+builds its guidance from the rows it read and not from a search (`memory.stack`,
+`memory.for_file`, `procedure.match`, `knowledge.search`) carries none, and a definition
+reads `unknown` there.
+
 Hosts can validate leads against other sources and follow applicable instructions
 under their own policy. They choose the answer's audience before retrieval and enforce
 the permitted actions. Guidance adds no model call and changes neither publication nor
@@ -48,6 +104,7 @@ the field.
 | Operation            | Role   | Answers                                                                                                   |
 | -------------------- | ------ | --------------------------------------------------------------------------------------------------------- |
 | `memory.history`     | viewer | Every version of a key, newest first, including tombstoned and redacted versions.                         |
+| `memory.changes`     | viewer | The keys that changed between two record times, with the kind of each change and no text.                 |
 | `memory.provenance`  | viewer | Where the live row came from: source trace, writer, source class, the conversation it was extracted from. |
 | `memory.evidence`    | viewer | The source turns a fact was extracted from, with the supporting span and how each link was made.          |
 | `memory.backlinks`   | viewer | What points at a row: versions, digests, typed links in and out, evidence count, entity neighbours.       |
@@ -83,6 +140,35 @@ async with Agent(org="acme", namespace="support", agent="auditor") as agent:
         print(v["written_at"], v["actor"], v["source_class"], v["value"])
 ```
 
+Each row also says what the revision meant in time. `valid_from` is when its content
+starts to hold, and `valid_basis` says where that time came from: the stated start, the
+time the text anchors to, or the key's first write. `valid_to` is the stated end.
+`retired_at` is when the retirement a revision records took effect, null on a delete
+and on a later write of a retired key, and `amend` marks a correction bounded to its own span. `held_for` is the record-time period the revision stood for:
+`start` is when it was recorded and `end` is when the next listed revision was, null
+for the newest.
+
+`since` and `until` keep the revisions recorded after `since` and at or before `until`.
+`next_cursor` is present while older revisions remain: send it back as `cursor` with the
+same identity, key, `since` and `until`. A page may hold fewer rows than `limit`. A
+server that does not read these three fields names them in `ignored_args` and answers
+the newest revisions; the Python client raises on that answer.
+
+```python
+    page = await agent.memory.history("customer/4812/plan", agent_id="*", since=last_week)
+    while page.next_cursor:
+        page = await agent.memory.history(
+            "customer/4812/plan", agent_id="*", since=last_week, cursor=page.next_cursor
+        )
+```
+
+`loom history versions <key> --namespace <ns>` prints one line a revision with the
+period it stood for. `--diff A B` reads the two versions and prints who wrote each and
+a unified diff of their texts, or says which side is redacted or withheld. In the
+dashboard, tick **Compare** on two versions under a memory's **History**: each is read
+by its version, and the drawer shows who wrote each, when, its source and the period it
+stood for, then the difference of the two texts, or why a side has none.
+
 A tombstone is a version too, so a delete shows in history. `memory.restore` can
 reverse an automatic tombstone within 14 days when no permanent refusal exists.
 
@@ -99,8 +185,8 @@ deletion is listed with `withheld: "refused"` and no text.
 
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
 `memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
-For search over another time, use `as_of` on `memory.search` and `memory.ask`
-([validity time](./writing.md#validity-time-valid_at-and-valid_to)).
+To search what was recorded at another time, send the same fields on `memory.search`,
+`search.query` or `memory.ask` ([search and ask](./past-time-reads.md#search-and-ask)).
 
 ### Bringing an earlier version back
 
@@ -144,6 +230,88 @@ its `content` with `namespace.guide_set` and the current revision as `expected_r
 makes both pairs of calls from a memory's and a guide's **History**
 ([the pages](../dashboard.md#the-pages)).
 
+## What changed between two times: `memory.changes`
+
+`memory.changes` lists the keys of a namespace whose newest version at `until` differs
+from the one at `since`. Both are record times: `since` is exclusive, `until` is
+inclusive and is the time of the read when it is not sent. `agent`, `user_id` and
+`session_id` keep the list to one agent, user or session; without them, or with `*`,
+it holds every key the token may read. A generated client sends its own agent unless
+the call names one, so it passes `agent: "*"` for the whole namespace. A key whose only event in the window is its expiry has no
+version there and is not listed.
+
+Each entry names the key and its identity, the `kind` of the change, the versions
+before and after with the time each was recorded, `changed_at`, the `actor`,
+`source_class` and `source_trace` of the after version, `text_changed` and
+`versions_in_window`. No entry carries a text: read the two versions with `memory.get`
+and `version`, which applies that read's guards. The kind is the first of these that
+holds, where in force means the status is `active` or `conflicted`:
+
+| Kind       | When                                                                           |
+| ---------- | ------------------------------------------------------------------------------ |
+| `deleted`  | The newest version at `until` is a delete.                                     |
+| `added`    | The key had no version at `since`.                                             |
+| `restored` | In force at `until`, and deleted at `since` or at some time inside the window. |
+| `added`    | In force at `until` and not at `since`.                                        |
+| `retired`  | In force at `since` and not at `until`.                                        |
+| `revised`  | Any other change.                                                              |
+
+`counts` holds the number of changed keys of each of the five kinds over the whole
+window. It is the same on every page, and neither `kinds` nor `limit` narrows it.
+Under a retention window each page counts again, without the keys that have passed
+their deadline since the page before: no later page lists them.
+`kinds` keeps the entries to those kinds. Entries are in key order, 500 a page by
+default and at most 5,000. While `truncated` is true, send `next_cursor` back as
+`cursor` with the same `since`, `until`, identity fields and `kinds`; a read that sent
+no `until` keeps the first page's time on every page.
+
+`coverage` is on every answer and names each reason the list may be incomplete: `since`
+is before the history the namespace keeps, keys past the retention window may have
+left, writes near `until` may not have settled, and `cut` with the number of keys left
+when more pages follow. Under a retention window or an erasure that number is a lower
+bound, at least one: a later page's counts leave out a key that has left since an
+earlier page listed it. A key an unfinished erasure may reach is in no page and no
+count, and a namespace under erasure answers as an empty one.
+
+```python
+    page = await agent.memory.changes(last_week, kinds=["deleted", "retired"])
+    print(page["counts"], page["coverage"]["summary"])
+    for change in page["changes"]:
+        print(change["kind"], change["memory_key"], change["changed_at"], change["actor"])
+```
+
+`loom history changes --namespace <ns> --since <time>` prints the counts, one line a
+change and the coverage sentence; `--all` follows the cursor, and `--fail-incomplete`
+exits 3 when the last page is not complete or a page names a gap other than `cut`. On
+the Memories page, **Changed since** under a record time lists the same changes, and
+the address keeps the time as `?changed_since=`. The counts are chips: pressing one
+keeps the rows to that kind and leaves the counts as they are. A row opens its memory
+with the change's two versions ticked for a comparison.
+
+For one instant, `memory.changes` with that `since` and a `namespace.rollback` dry run
+to it name the same keys, with one difference: a judged retirement that took effect
+after the instant is listed here as `retired`, and the dry run, which compares version
+stamps, does not name it. `memory.changes` also reads any closed window, writes nothing
+and adds the kind, the two versions and the writer of each change.
+
+The op is experimental and is not in an MCP tool listing; an agent calls it through
+`loom_op`. It adds no work to a write or to another read. A page reads the versions of
+the keys up to the one that ends it, so its time follows the page size and not the keys
+that come after. It reads further where the window changed few keys of a large scope,
+or where few changes are of the `kinds` asked. The first page of a read also counts
+the whole window, so its time grows with the keys the window changed; under a
+retention window every page does.
+
+Measured on one ClickHouse node, on 250,000 keys with ten versions each, of which
+100,000 changed, in pages of 500: a page answers in 0.57 s at the median and 0.91 s at
+the 95th percentile, inside the op's 1.5 s budget, and the first page in 1.9 s, past
+it. For a window that changed about that many keys or more, narrow the read to an
+agent, a user, a session or a shorter window.
+
+```bash
+LOOM_PAST_TIME_KEYS=100000 pytest tests/integration/test_memory_changes.py -k many_keys -s
+```
+
 ## Who wrote it: actor and source class
 
 The server stamps `actor` (`human:<subject>` or `process:<subject>`) and `source_class`
@@ -162,6 +330,15 @@ on every row from the token and the operation. The `source_class` values are in
 
 Search hits carry `source_class` and `verified`, which the optional trust term
 (`LOOM_MEMORY_SEARCH_TRUST_WEIGHT`) reads.
+
+A row that an accepted [correction plan](../../architecture/corrections.md#the-published-row)
+published carries the trace `correction:<correction_id>:<item>`, the reviewer as
+`actor`, the class `derived`, the first cited document as `source_resource_id`, and the
+grade `cited` with the references to the cited revisions. A `memory.update` that keeps
+the text keeps the trace; a `memory.set` or `memory.pin` of the row, a revision that
+holds another text, a copy of the row and a restored row drop it. The server alone writes a `source_trace` that
+starts with `memory.delete_version:`, `copy_rule:` or `correction:`: a caller's write
+that carries one is refused with 422.
 
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)
 shows how to revise a saved lesson after its source changes and check the new
@@ -333,12 +510,32 @@ versions, so it can be undone the same way.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.
 - An `as_of` older than the namespace's history, or in the future, is refused.
+- Where a [regression suite is required](../regression-suites.md#require-passing-results),
+  the dry run lists in `held` the reinstated keys the suite holds, up to 50 in the plan's
+  order, each with its suite, revision, state and the `content_sha256` to record results
+  under, and counts them all in `held_total`. A key is held when the version it goes
+  back to would serve text the key does not serve now and the suite has no passing
+  results for that text at its current revision. A version that comes back as a
+  deletion, a redacted version, a version whose text the key already serves and every
+  removal are never held.
+- `dry_run=false` with any held key answers 409 `CHECKS_REQUIRED` with the same `held`
+  and `held_total`, and writes nothing: no memory, no audit row. Three ways on: record
+  passing results for each listed hash with `knowledge.suites.submit_results`, turn the
+  suite's requirement off, or roll back the keys that are not held by naming them in
+  `memory_keys`. The hash of a memory graded `high` is not listed (`""`): read it from
+  the key's newest version at or before the instant, with `memory.history` and its
+  `until`. The key's live row holds another text and another hash.
+- A requirement published while a rollback is being applied stops it at the batch of
+  500 keys that holds a covered key, with the same 409. The batches before it stay, the
+  audit row records what was written with `completed: false`, and the same rollback can
+  be sent again: its dry run lists the held key.
+- When the suites cannot be read, the dry run and the apply answer 503.
 
 ```bash
 curl -sX POST http://localhost:7777/v1/namespace.rollback \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org":"dev","namespace":"local","as_of":"<YYYY-MM-DD>T09:00:00Z"}' \
-  | jq '{reinstate, remove, truncated, sample}'
+  | jq '{reinstate, remove, truncated, sample, held, held_total}'
 ```
 
 ## Snapshots: `namespace.snapshot` and `namespace.restore`
@@ -354,6 +551,16 @@ It is idempotent on `snapshot_id` (a rerun answers `restored=false`). It restore
 fresh namespace (the caller becomes admin; refused for a name with no row that already
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
+
+A restore into a namespace with a
+[required regression suite](../regression-suites.md#require-passing-results) is refused
+whole, with 409 `CHECKS_REQUIRED`, while the suite has no passing results for a text the
+payload would newly serve under a covered key. The refusal lists up to 50 held keys in
+`held`, each with the hash to record results under, a memory graded `high` included,
+counts them all in `held_total`, and changes nothing: no memory is written, a
+soft-deleted target stays inactive, no grant is written and the `snapshot_id` is not
+recorded. Record the results and send the same payload again. Text a key already serves
+is not held, and a namespace the restore creates has no suite.
 
 A snapshot is not a deployment backup; see
 [backup and recovery](../../operations/backup-and-recovery.md).
@@ -553,9 +760,8 @@ checkpoints chain the log. See [audit](../observability/audit.md).
   scrubbed either way.
 - **History is only as complete as the mirror.** A column added to `loom.memory` must be
   added to `loom.memory_versions` and its view in the same migration.
-- **Validity is valid-time only.** `knowledge_time` replays `created_at` against the
-  retirement (`invalid_at`) and deletion (`tombstoned_at`) stamps; there is no separate
-  transaction-time table.
+- **The record clock is the version history.** A read or a search at a record time
+  reads `loom.memory_versions`; there is no separate transaction-time table.
 - **`thread_exists=false` is not an error.**
 - **A rollback does not restore hard-deleted keys** (`skipped_no_head`).
 

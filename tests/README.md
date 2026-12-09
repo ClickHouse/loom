@@ -1,13 +1,14 @@
 # Loom test suite
 
-| Directory                                                                 | Layer                                                                                        | Needs                                                | CI job                |
-| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------------- |
-| `tests/unit/`                                                             | unit and contract tests: pure logic, handlers against fakes, registry and snapshot contracts | nothing: no network, no ClickHouse, no credential    | `unit` (random order) |
-| `tests/unit/snapshots/`, `tests/unit/sdk_typing/`, `tests/unit/fixtures/` | pinned surfaces, type-contract cases, recorded inputs                                        |                                                      | `unit`                |
-| `tests/integration/`                                                      | real serialization, auth, ClickHouse semantics, transports, workers                          | a control plane (`LOOM_BASE_URL`) and its ClickHouse | `integration`         |
-| `tests/analyzer/`                                                         | every statement builder's shapes through the ClickHouse analyzer                             | a migrated ClickHouse                                | `integration`         |
-| `tests/code_lanes/`, `tests/fixtures/code_lanes/`                         | the multilingual extraction corpus and its expected rows                                     | nothing                                              | `unit`                |
-| `tests/inventory/`                                                        | the inventory and feature ledger ([README](inventory/README.md))                             | git                                                  | `unit`                |
+| Directory                                                                 | Layer                                                                                        | Needs                                                                                        | CI job                |
+| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | --------------------- |
+| `tests/unit/`                                                             | unit and contract tests: pure logic, handlers against fakes, registry and snapshot contracts | nothing: no network, no ClickHouse, no credential                                            | `unit` (random order) |
+| `tests/unit/snapshots/`, `tests/unit/sdk_typing/`, `tests/unit/fixtures/` | pinned surfaces, type-contract cases, recorded inputs                                        |                                                                                              | `unit`                |
+| `tests/integration/`                                                      | real serialization, auth, ClickHouse semantics, transports, workers                          | a control plane (`LOOM_BASE_URL`) and its ClickHouse                                         | `integration`         |
+| `tests/analyzer/`                                                         | every statement builder's shapes through the ClickHouse analyzer                             | a migrated ClickHouse                                                                        | `integration`         |
+| `tests/snapshots/`                                                        | the ClickHouse statements of each write and present-time read, a file an op and authority    | a control plane (`LOOM_BASE_URL`) and its ClickHouse; `make write-shapes` rewrites the files | `integration`         |
+| `tests/code_lanes/`, `tests/fixtures/code_lanes/`                         | the multilingual extraction corpus and its expected rows                                     | nothing                                                                                      | `unit`                |
+| `tests/inventory/`                                                        | the inventory and feature ledger ([README](inventory/README.md))                             | git                                                                                          | `unit`                |
 
 ## Tiers and markers
 
@@ -62,6 +63,7 @@ Each helper is narrow, typed and has its own test. A helper builds the input or 
 | `tests/unit/git_repo.py`             | `git(repo, ...)`: git in a repository the test made, no signing, no hooks                                                                          |
 | `tests/unit/markdown_links.py`       | the links and GitHub heading anchors of a Markdown page                                                                                            |
 | `tests/unit/code_edit_fakes.py`      | `EditRepo` and `run_edit_context(...)`: `code.edit_context` over made-up index rows                                                                |
+| `tests/unit/join_fake.py`            | `wire_join(...)` and `directory_row(...)`: `namespace.join` over a fake directory row, admin list and grant lookup, with the rows it writes        |
 | `tests/knowledge_factory_example.py` | `comparable(...)`: an example result without the values that differ between runs                                                                   |
 
 A new shared helper earns its place when several independent files need the same stable boundary. Don't create a catch-all utils module.

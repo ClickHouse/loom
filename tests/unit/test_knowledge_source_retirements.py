@@ -869,6 +869,10 @@ def parked(world: Any, library: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
                     row.source_id,
                     seen.created.get(row.name, ops.START),
                     _org_hash(row.org),
+                    # As the statement reads it: the one flag of the stored config.
+                    json.loads(json.loads(row.worker_history.config_json)["worker_assignment"])[
+                        "paused"
+                    ],
                 )
                 for row in world.rows.values()
                 if row.active
@@ -1199,6 +1203,56 @@ def test_the_pass_reports_what_it_expired_and_why(
         assert reported() == [line.replace("=2 expired_waiting=3", "=0 expired_waiting=0")]
         assert {e.source_id: e.queued_at for e in parked.entries.values()} == queued
         assert library.copies(held["aa"].source_id) == []
+
+
+def test_a_paused_source_is_not_counted_silent(world: Any, library: Any, parked: Any) -> None:
+    """Fails when the pass counts a paused source inside the bound as silent: nobody
+    expects its worker to verify it, and the source list does not mark it either."""
+    world.assign("aa", paused=True)
+    world.assign("bbb")
+    for name in ("aa", "bbb"):
+        _verified(world, name, 2 * 86_400)
+    with cleanup.pass_context.ensure_pass(cleanup.WORKER) as ctx:
+        _pass_in(ctx)
+    assert ctx.public_counts == {"expired_silent": 0, "expired_waiting": 0, "silent_over_day": 1}
+    shown = {
+        name: sources._assigned_sync(world.rows[name], world.states[name]).silent
+        for name in ("aa", "bbb")
+    }
+    assert shown == {"aa": False, "bbb": True}
+
+
+def test_a_failed_pass_declares_what_it_counted(
+    world: Any, library: Any, parked: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass that raises after its scan declares no counts, or a pass that
+    counted nothing declares none: a missing row would read as a pass that never ran."""
+    held = world.assign("aa")
+    library.seed(held.source_id, "page-1")
+    _verified(world, "aa", MAX_AGE + 60)
+    world.assign("bbb")
+    _verified(world, "bbb", 2 * 86_400)
+
+    async def unreadable(after: Any) -> Any:
+        raise OSError("the queue did not answer")
+
+    monkeypatch.setattr(queue, "page", unreadable)
+    with cleanup.pass_context.ensure_pass(cleanup.WORKER) as ctx:
+        with pytest.raises(OSError):
+            _pass_in(ctx)
+    assert ctx.public_counts == {"expired_silent": 1, "expired_waiting": 0, "silent_over_day": 1}
+    # A pass over no source declares its zeros.
+    world.rows.clear()
+    with cleanup.pass_context.ensure_pass(cleanup.WORKER) as ctx:
+        with pytest.raises(OSError):
+            _pass_in(ctx)
+    assert ctx.public_counts == {"expired_silent": 0, "expired_waiting": 0, "silent_over_day": 0}
+
+
+def _pass_in(ctx: Any) -> None:
+    """One pass inside the pass context `ctx`, which `asyncio.run` copies into its task."""
+    assert cleanup.pass_context.current() is ctx
+    asyncio.run(cleanup.run_once())
 
 
 def test_a_source_at_its_cap_keeps_its_copies_past_the_age_bound(

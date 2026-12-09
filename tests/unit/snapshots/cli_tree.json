@@ -6612,6 +6612,350 @@
           }
          ]
         },
+        "vector-search": {
+         "prog": "loom knowledge vector-search",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "vector_search_command"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "vector_search_command",
+           "action": "_SubParsersAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "A...",
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": null,
+           "subcommands": {
+            "status": {
+             "prog": "loom knowledge vector-search status",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_vector_search:_cmd_status"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "json"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace whose documents are searched",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the op's answer as JSON",
+               "metavar": null
+              }
+             ]
+            },
+            "set": {
+             "prog": "loom knowledge vector-search set",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_vector_search:_cmd_set"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": [
+                "method"
+               ]
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "apply"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace whose documents are searched",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [],
+               "dest": "method",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "brute_force",
+                "hnsw"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "brute_force: compares the query with every chunk; highest recall. hnsw: candidates from a graph index, ranked exactly; approximate, faster on a large namespace, stores the vectors a second time",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--apply"
+               ],
+               "dest": "apply",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Set the method",
+               "metavar": null
+              }
+             ]
+            }
+           },
+           "aliases_of": {
+            "status": "loom knowledge vector-search status",
+            "set": "loom knowledge vector-search set"
+           },
+           "choices_help": [
+            {
+             "dest": "status",
+             "help": "Print the namespace's method, the state of its index and the measured trade between the two methods (knowledge.vector_search_status).",
+             "metavar": "status"
+            },
+            {
+             "dest": "set",
+             "help": "Set the namespace's method. Without --apply it is a dry run: it prints the trade and any refusal and changes nothing (knowledge.vector_search_set).",
+             "metavar": "set"
+            }
+           ]
+          }
+         ]
+        },
         "migrate-originals": {
          "prog": "loom knowledge migrate-originals",
          "usage": null,
@@ -6709,6 +7053,7 @@
        "aliases_of": {
         "sync": "loom knowledge sync",
         "source": "loom knowledge source",
+        "vector-search": "loom knowledge vector-search",
         "migrate-originals": "loom knowledge migrate-originals"
        },
        "choices_help": [
@@ -6721,6 +7066,11 @@
          "dest": "source",
          "help": "A namespace's document sources, over a running server.",
          "metavar": "source"
+        },
+        {
+         "dest": "vector-search",
+         "help": "A namespace's document vector search method, over a running server.",
+         "metavar": "vector-search"
         },
         {
          "dest": "migrate-originals",
@@ -9877,6 +10227,185 @@
          "dest": "import",
          "help": "Plan a bundle's import against this deployment and print it; with --apply and the plan's digest, write it.",
          "metavar": "import"
+        }
+       ]
+      }
+     ]
+    },
+    "workers": {
+     "prog": "loom workers",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "workers_command"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "workers_command",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "status": {
+         "prog": "loom workers status",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.workers_cmd:_cmd_status"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "worker",
+            "json",
+            "server_url",
+            "token"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--worker"
+           ],
+           "dest": "worker",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Print this worker alone",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Print the route's answer as JSON",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server-url"
+           ],
+           "dest": "server_url",
+           "action": "_StoreAction",
+           "default": "http://localhost:7777",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--token"
+           ],
+           "dest": "token",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "status": "loom workers status"
+       },
+       "choices_help": [
+        {
+         "dest": "status",
+         "help": "Print each worker's last pass, and what the retirement of source copies counted in its newest pass and over 28 days (GET /v1/admin/workers.status; platform administrator).",
+         "metavar": "status"
         }
        ]
       }
@@ -13680,7 +14209,7 @@
        "choices_help": [
         {
          "dest": "create",
-         "help": "Register a bot: its namespaces, and a key (--generate-key or --public-key) and/or a CI trust (--issuer, --audience, --claim). Its tokens are for sa:<name>; with --agent-claim, each agent the trust's tokens name gets sa:<name>:<agent> and its own namespace <name>-<agent>.",
+         "help": "Register a bot: its namespaces, and a key (--generate-key or --public-key) and/or a CI trust (--issuer, --audience, --claim). Its tokens are for sa:<name>; with --agent-claim, each agent the trust's tokens name gets sa:<name>:<agent> and its own namespace <name>-<agent>. Exits 2 when it is refused, with nothing saved, and 3 when it failed once the save may have begun: the key file stays, and the message names the run that finishes it.",
          "metavar": "create"
         },
         {
@@ -14650,6 +15179,241 @@
        "required": false,
        "help": "report what --apply would write, write nothing (the default)",
        "metavar": null
+      }
+     ]
+    },
+    "authority": {
+     "prog": "loom authority",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "authority_cmd"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "authority_cmd",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "migrate": {
+         "prog": "loom authority migrate",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.authority_migrate:_cmd_migrate"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "precopy",
+            "status",
+            "threads",
+            "fingerprint_timeout",
+            "loom_user",
+            "next_user",
+            "pg_capacity_gb"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": true,
+           "dests": [
+            "precopy",
+            "status"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--precopy"
+           ],
+           "dest": "precopy",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "copy every scope changed since its last copy into Postgres and verify it; online and repeatable; it writes only its marker and pass event to ClickHouse",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--status"
+           ],
+           "dest": "status",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the scopes changed since their last copy and the window they predict",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--threads"
+           ],
+           "dest": "threads",
+           "action": "_StoreAction",
+           "default": 4,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": false,
+           "help": "ClickHouse max_threads for the pass's reads (default 4)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--fingerprint-timeout"
+           ],
+           "dest": "fingerprint_timeout",
+           "action": "_StoreAction",
+           "default": 3600.0,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:float",
+           "required": false,
+           "help": "the deadline in seconds of each fingerprint read, which covers one whole partition of a table (default 3600); the copy's reads keep LOOM_CH_TIMEOUT_READ_S",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--loom-user"
+           ],
+           "dest": "loom_user",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the ClickHouse user the deployment writes as, which --apply fences (required with --precopy)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--next-user"
+           ],
+           "dest": "next_user",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the ClickHouse user the deployment starts on after the switch, with its password in LOOM_MIGRATE_NEXT_CH_PASSWORD (required with --precopy)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--pg-capacity-gb"
+           ],
+           "dest": "pg_capacity_gb",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:float",
+           "required": false,
+           "help": "the free space of the Postgres primary, in GB (required with --precopy)",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "migrate": "loom authority migrate"
+       },
+       "choices_help": [
+        {
+         "dest": "migrate",
+         "help": "Move the memory authority from ClickHouse to Postgres. Run it under a ClickHouse user of its own, with the deployment's LOOM_PG_DSN; every replica runs this build with that LOOM_PG_DSN before the first --precopy.",
+         "metavar": "migrate"
+        }
+       ]
       }
      ]
     },
@@ -20315,6 +21079,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "memory": {
+     "prog": "loom memory",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -20336,6 +21124,7 @@
     "export-analytics": "loom export-analytics",
     "sql-access": "loom sql-access",
     "instance": "loom instance",
+    "workers": "loom workers",
     "reembed": "loom reembed",
     "reextract": "loom reextract",
     "deploy-delta": "loom deploy-delta",
@@ -20362,6 +21151,7 @@
     "namespaces-gc": "loom namespaces-gc",
     "erasure-re-verify": "loom erasure-re-verify",
     "reconcile": "loom reconcile",
+    "authority": "loom authority",
     "router": "loom router",
     "cell": "loom cell",
     "tracker-probe": "loom tracker-probe",
@@ -20395,7 +21185,8 @@
     "proposals": "loom proposals",
     "history": "loom history",
     "corrections": "loom corrections",
-    "worklist": "loom worklist"
+    "worklist": "loom worklist",
+    "memory": "loom memory"
    },
    "choices_help": [
     {
@@ -20487,6 +21278,11 @@
      "dest": "instance",
      "help": "Move orgs between deployments: export a bundle on the source, import it on the target by a reviewed plan.",
      "metavar": "instance"
+    },
+    {
+     "dest": "workers",
+     "help": "The background workers of a running server.",
+     "metavar": "workers"
     },
     {
      "dest": "reembed",
@@ -20617,6 +21413,11 @@
      "dest": "reconcile",
      "help": "After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) publish again every revision committed after it. Stop every server and worker first. Dry run by default.",
      "metavar": "reconcile"
+    },
+    {
+     "dest": "authority",
+     "help": "The deployment's memory authority.",
+     "metavar": "authority"
     },
     {
      "dest": "router",
@@ -20765,7 +21566,7 @@
     },
     {
      "dest": "copy-rule",
-     "help": "Preview a namespace's copy rule, or run it to propose each new match (`loom copy-rule --help`).",
+     "help": "Preview a namespace's copy rule or run it to propose each new match, consent to its schedule, and list a namespace's rules (`loom copy-rule --help`).",
      "metavar": "copy-rule"
     },
     {
@@ -20780,13 +21581,18 @@
     },
     {
      "dest": "corrections",
-     "help": "List a namespace's corrections, read one, and cancel an open one (`loom corrections --help`).",
+     "help": "List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`).",
      "metavar": "corrections"
     },
     {
      "dest": "worklist",
      "help": "Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`).",
      "metavar": "worklist"
+    },
+    {
+     "dest": "memory",
+     "help": "Preview one change over the memories a filter selects, with the pinned and verified rows counted, and write it with `--apply` (`loom memory --help`).",
+     "metavar": "memory"
     }
    ]
   }

@@ -17,7 +17,7 @@ from fastapi import HTTPException
 import server.memory.store as memory_repo
 from server.core import pg
 from server.core.error_summary import error_summary
-from server.core.errors import stored_caller_text
+from server.core.errors import ChecksRequiredError, ValidationError, stored_caller_text
 from server.core.hashing import hash_text, sha256_value
 from server.embedding.documents import document_vector
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -29,7 +29,7 @@ from server.memory.api.models_admin import (
     MemoryConsolidateOutput,
     MemoryConsolidateResult,
 )
-from server.memory.app import blacklist_guard
+from server.memory.app import blacklist_guard, suite_holds
 from server.memory.app.drops import record_drop
 from server.memory.app.provenance import writer_actor
 from server.memory.app.triple_projections import link_carried_facts
@@ -57,7 +57,17 @@ _NO_JSON = "no JSON object in merge response"
 _NOT_OBJECT = "merge response JSON is not an object"
 _NO_CANONICAL = "merge response lacked canonical_key/value"
 _LEFT_LIVE = "merged rows left live: "
-_OWN_REASONS = (_LOSSY_MERGE, _NO_JSON, _NOT_OBJECT, _NO_CANONICAL, _LEFT_LIVE)
+# A cluster left alone, or a summary refused, because a required regression suite covers
+# a key: an automatic writer does not revise such a key.
+_CHECKS_REQUIRED = "checks_required: a required regression suite covers "
+_OWN_REASONS = (
+    _LOSSY_MERGE,
+    _NO_JSON,
+    _NOT_OBJECT,
+    _NO_CANONICAL,
+    _LEFT_LIVE,
+    _CHECKS_REQUIRED,
+)
 # `error_summary`'s shape: a kind and a code, never a message.
 _SUMMARY = re.compile(r"[A-Za-z_]\w*(?: (?:code|status|sqlstate) \w+)*")
 _UNSHOWN_FAILURE = "the merge failed; the error is in the server log"
@@ -498,6 +508,13 @@ class _Blacklisted(_Unmerged):
     drop, reason = "blacklisted", "the summary matches a blacklist pattern"
 
 
+class _Forgotten(_Unmerged):
+    """The summary repeats a value a forget or an erasure refused, such as a merged row's
+    value when a memory.delete removed that row after the read."""
+
+    drop, reason = "forgotten", "the summary repeats a forgotten value"
+
+
 class _HeldSince(_Unmerged):
     """A row the merge reads or writes over is not its to take: a merged row changed,
     pinned, locked, redacted, deleted or erased since the read."""
@@ -510,6 +527,13 @@ class _KeyTaken(_Unmerged):
     cluster of the pass took it, or (for a 'high' summary) a merged row sits there."""
 
     drop, reason = "key_taken", "no key was free for the summary"
+
+
+class _ChecksRequired(_Unmerged):
+    """The commit refused the summary: the model named a key a required regression suite
+    covers, and the suite holds no passing results for the summary's text."""
+
+    drop, reason = "checks_required", f"{_CHECKS_REQUIRED}the summary's key"
 
 
 class _VectorOwed(Exception):
@@ -614,7 +638,9 @@ async def _write_canonical(
     key `_summary_target` picks; the vector under the commit's lease. A text that cannot be
     embedded raises `_EmbedFailed`, before anything is written. A merged row at the key
     changed since the read raises `_HeldSince`; under Postgres, a merged row deleted,
-    rewritten, redacted or erased before the commit raises it too."""
+    rewritten, redacted or erased before the commit raises it too. A summary that repeats
+    a value a forget or an erasure refused raises `_Forgotten`, though an erased merged row
+    at the summary's key still raises `_HeldSince`."""
     try:
         policy = await blacklist_guard.enforce_rows(
             [{"org": input.org, "namespace": input.namespace, "value": canonical_value}]
@@ -671,28 +697,7 @@ async def _write_canonical(
     async def _landed() -> None:
         if fence and not pg.enabled():  # under Postgres `fenced_once_committed` fences it
             await fence_committed(fence, op="consolidate.merge", ch=ch)
-        await _lineage()
-
-    async def _lineage() -> None:
-        # One belief-source link per merged row, so memory.provenance and erasure walk
-        # from the summary down.
-        from server.memory.app.evidence import link_belief_sources
-
-        try:
-            await link_belief_sources(
-                org=input.org,
-                namespace=input.namespace,
-                memory_links=[(canonical_key, str(canonical_row["memory_id"]))],
-                evidence_ids=[
-                    str(r["memory_id"])
-                    for r in cluster
-                    if str(r["memory_id"]) != str(canonical_row["memory_id"])
-                ],
-                support_type="derived_from",
-                ch=ch,
-            )
-        except Exception as e:  # noqa: BLE001 — lineage is additive
-            log.warning("consolidate: derived_from links failed (non-fatal): %s", error_summary(e))
+        await _link_lineage(ch, input, cluster, canonical_row)
 
     try:
         async with fenced_once_committed(lambda: fence, op="consolidate.merge", ch=ch) as answer:
@@ -710,11 +715,41 @@ async def _write_canonical(
             )
     except (AdmissionContendedError, MemoryErased) as e:
         raise _HeldSince(canonical_key) from e
+    except ChecksRequiredError as e:
+        raise _ChecksRequired(canonical_key) from e
+    except ValidationError as e:
+        if e.extra.get("reason") != "forgotten":
+            raise
+        raise _Forgotten() from e
     except _VectorOwed as owed:  # the delivery worker builds it
         log.warning("consolidate: the summary's vector is left owed: %s", owed)
     if _canonical_member(cluster, canonical_key) is not None:
         await _link_carried(ch, input, str(canonical_row["memory_id"]))
     return canonical_row
+
+
+async def _link_lineage(
+    ch: Any,
+    input: MemoryConsolidateInput,
+    cluster: list[dict[str, Any]],
+    canonical_row: dict[str, Any],
+) -> None:
+    """One belief-source link per merged row, so memory.provenance and erasure walk from
+    the summary down."""
+    from server.memory.app.evidence import link_belief_sources
+
+    memory_id = str(canonical_row["memory_id"])
+    try:
+        await link_belief_sources(
+            org=input.org,
+            namespace=input.namespace,
+            memory_links=[(canonical_row["memory_key"], memory_id)],
+            evidence_ids=[str(r["memory_id"]) for r in cluster if str(r["memory_id"]) != memory_id],
+            support_type="derived_from",
+            ch=ch,
+        )
+    except Exception as e:  # noqa: BLE001 — lineage is additive
+        log.warning("consolidate: derived_from links failed (non-fatal): %s", error_summary(e))
 
 
 async def _link_carried(ch: Any, input: MemoryConsolidateInput, memory_id: str) -> None:
@@ -882,6 +917,47 @@ async def _retire_merged(
     return not held
 
 
+async def _left_alone(
+    ch: Any,
+    input: MemoryConsolidateInput,
+    out: MemoryConsolidateOutput,
+    cluster: list[dict[str, Any]],
+    cover: suite_holds.Cover,
+) -> bool:
+    """Whether a required regression suite covers a key of `cluster`, which is then left
+    as it is before the model is asked, in a dry run too: counted, recorded in the drop
+    ledger and, outside a dry run, as a `skipped` run that names the covered key."""
+    keys = [str(r["memory_key"]) for r in cluster]
+    covered = next((k for k in keys if cover.covers(k)), None)
+    if covered is None:
+        return False
+    out.clusters_checks_required += 1
+    record_drop(
+        input.org,
+        input.namespace,
+        "consolidate.merge",
+        "checks_required",
+        item=",".join(keys),
+        n=len(cluster),
+    )
+    if not input.dry_run:
+        await _record_consolidation_run(
+            ch,
+            input,
+            merged_keys=keys,
+            cluster_size=len(cluster),
+            cluster_cohesion=_cluster_cohesion(cluster, _cos),
+            output_memory_key="",
+            memory_type=cluster[-1].get("memory_type", "semantic"),
+            llm=None,  # no model was asked
+            llm_result=None,
+            duration_ms=0,
+            status="skipped",
+            failure_reason=f"{_CHECKS_REQUIRED}{covered}",
+        )
+    return True
+
+
 @staged("consolidate_merge")
 async def handle_memory_consolidate(
     input: MemoryConsolidateInput,
@@ -935,6 +1011,8 @@ async def handle_memory_consolidate(
     out.clusters_found = len(merge_clusters)
     if not merge_clusters:
         return out
+    # Read once a call, and only with a cluster to merge. A failed read ends the call.
+    cover = await suite_holds.required_cover(input.org, input.namespace, ch=ch)
 
     consolidated: list[MemoryConsolidateResult] = []
     tokens_in = tokens_out = 0
@@ -956,6 +1034,8 @@ async def handle_memory_consolidate(
             # LAST entry, and the canonical row inherits cluster[-1]'s memory_type.
             # Candidates arrive DESC, so this re-sort is required.
             cluster.sort(key=lambda r: r["created_at"])
+            if cover and await _left_alone(ch, input, out, cluster, cover):
+                return
             merged_keys = [r["memory_key"] for r in cluster]
             cluster_cohesion = _cluster_cohesion(cluster, _cos)
             (
@@ -1035,6 +1115,8 @@ async def handle_memory_consolidate(
                 )
             except _Unmerged as e:  # the next pass merges what the rows hold then
                 log.warning("memory.consolidate: cluster %s not merged: %s", merged_keys, e.drop)
+                if isinstance(e, _ChecksRequired):
+                    out.clusters_checks_required += 1
                 await _failed(status="failed", reason=e.reason, drop=e.drop)
                 return
             canonical_key = str(canonical_row["memory_key"])  # the key written
@@ -1126,7 +1208,7 @@ def _shown_failure(reason: str) -> str:
         return reason
     # A parser reason may be stored after its kind (`ValueError: ...`): the same reason.
     own = reason.removeprefix("ValueError: ")
-    unmerged = {c.reason for c in (_HeldSince, _KeyTaken, _EmbedFailed)}
+    unmerged = {c.reason for c in _Unmerged.__subclasses__()}
     if own.startswith(_OWN_REASONS) or own in unmerged or _SUMMARY.fullmatch(reason):
         return own
     return stored_caller_text(reason) or _UNSHOWN_FAILURE

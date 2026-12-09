@@ -73,6 +73,7 @@ pub struct Client {
     pub(crate) http: HttpClient,
     pub(crate) base_url: Url,
     pub(crate) auth: Arc<crate::auth::Auth>,
+    pub(crate) timeout: Duration,
     identity: Value,
     consumer: String,
     retry: RetryPolicy,
@@ -669,6 +670,23 @@ impl Client {
         timeout: Option<Duration>,
         token: &str,
     ) -> RequestBuilder {
+        self.identified_untimed(request, request_id, token)
+            .timeout(timeout.unwrap_or(self.timeout))
+    }
+
+    pub(crate) fn namespace(&self) -> &str {
+        self.identity
+            .get("namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    }
+
+    pub(crate) fn identified_untimed(
+        &self,
+        request: RequestBuilder,
+        request_id: &str,
+        token: &str,
+    ) -> RequestBuilder {
         let request = request
             .header("x-request-id", request_id)
             .header(
@@ -683,10 +701,6 @@ impl Client {
                 "x-loom-runtime",
                 format!("rust {} {}", env::consts::OS, env::consts::ARCH),
             );
-        let request = match timeout {
-            Some(timeout) => request.timeout(timeout),
-            None => request,
-        };
         match crate::auth::Auth::header(token).expect("credential was validated") {
             Some(authorization) => request.header(AUTHORIZATION, authorization),
             None => request,
@@ -885,13 +899,13 @@ impl ClientBuilder {
         let http = HttpClient::builder()
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(self.timeout)
             .build()
             .map_err(|e| Error::Transport(e.without_url()))?;
         Ok(Client {
             http,
             base_url,
             auth,
+            timeout: self.timeout,
             identity,
             consumer: self.consumer,
             retry: self.retry,

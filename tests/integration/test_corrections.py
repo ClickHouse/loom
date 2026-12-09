@@ -182,12 +182,14 @@ async def test_open_stores_every_column_and_get_reads_it_back(team: _Team) -> No
         "stages": [],
         "interrupted": False,
         "actions": ["cancel"],
-        "action_reasons": {},
+        "action_reasons": {"apply": "state"},
         "plan": [],
         "plan_sha256": "",
         "plan_state": "",
         "plan_items": 0,
         "applied_items": 0,
+        "outcomes": [],
+        "reports": [],
         "opened_at": correction["opened_at"],
         "updated_at": correction["updated_at"],
     }
@@ -760,7 +762,7 @@ async def test_a_cancelled_correction_takes_no_further_write_and_the_next_open_i
     ref = await _run_ref(team, ann)
     cid = await _opened(team, ann, [ref])
     before = (await team.call(ann, "knowledge.corrections.get", correction_id=cid))["correction"]
-    assert (before["actions"], before["action_reasons"]) == (["cancel"], {})
+    assert (before["actions"], before["action_reasons"]) == (["cancel"], {"apply": "state"})
     first = (await _heads(team.org, team.ns))[cid]
     got = await _cancel(team, ann, cid, f"  {WORDS}\n")
     assert got.status_code == 200, got.text
@@ -772,7 +774,7 @@ async def test_a_cancelled_correction_takes_no_further_write_and_the_next_open_i
         "reason": WORDS,
         "decided_by": team.name("ann"),
         "actions": [],
-        "action_reasons": {"cancel": "state"},
+        "action_reasons": {"cancel": "state", "apply": "state"},
         "updated_at": cancelled["updated_at"],
     }
     read = await team.call(ann, "knowledge.corrections.get", correction_id=cid)
@@ -822,7 +824,10 @@ async def test_a_cancel_on_a_closed_correction_is_refused_with_its_state(team: _
     head = (await _heads(team.org, team.ns))[cid]
     assert (head["version"], head["state"], head["reason"]) == (2, "closed", "")
     closed = (await team.call(ann, "knowledge.corrections.get", correction_id=cid))["correction"]
-    assert (closed["actions"], closed["action_reasons"]) == ([], {"cancel": "state"})
+    assert (closed["actions"], closed["action_reasons"]) == (
+        [],
+        {"cancel": "state", "apply": "state"},
+    )
 
 
 async def test_a_stranger_cancels_into_not_found(team: _Team) -> None:
@@ -1286,7 +1291,10 @@ async def test_spend_past_the_limit_closes_the_correction_as_budget_exhausted(
     assert closed["reason"] == (
         "Reported spend is above the limit of this correction; open the next attempt with a limit."
     )
-    assert (closed["actions"], closed["action_reasons"]) == ([], {"cancel": "state"})
+    assert (closed["actions"], closed["action_reasons"]) == (
+        [],
+        {"cancel": "state", "apply": "state"},
+    )
     row = (await _heads(team.org, team.ns))[cid]
     assert (row["version"], row["state"], row["result"], row["cost_usd"]) == (
         3,
@@ -1820,12 +1828,18 @@ async def test_a_plan_with_one_true_and_one_altered_citation_counts_one_not_in_t
         "quote_spans": [],
     }
     assert (item["item"], item["action"], item["proposed"]) == ("price", "revise", kept["value"])
-    assert item["target"] == {**target, "version_text": fact["version_text"]}
+    # A memory item serves the procedure fields empty.
+    served_target = {**target, "version_text": fact["version_text"], "graph_digest": ""}
+    assert item["target"] == served_target and item["proposed_steps"] == []
     assert item["existing"] == {
         "value": "The plan is $10 a month.",
         "version": int(fact["version_text"]),
         "version_text": fact["version_text"],
         "content_sha256": fact["content_sha256"],
+        "graph": None,
+        "revision": 0,
+        "digest": "",
+        "steps": [],
     }
     assert (item["target_changed"], item["readers"], item["resolves"]) == (False, "namespace", [])
     assert item["affects"] == [
@@ -1834,6 +1848,7 @@ async def test_a_plan_with_one_true_and_one_altered_citation_counts_one_not_in_t
             "memory_id": fact["memory_id"],
             "memory_key": "pricing/plan",
             "version_text": fact["version_text"],
+            "revision": 0,
         }
     ]
     assert not any(part in json.dumps(served) for part in ("recheck", "doc_sha256", token))
@@ -2223,18 +2238,23 @@ async def test_a_value_over_the_rows_char_limit_refuses_the_plan(team: _Team) ->
     assert within.status_code == 200, within.text
 
 
-async def test_an_add_of_a_definition_is_refused_with_the_items_name(team: _Team) -> None:
+async def test_an_add_of_an_agents_definition_or_a_procedure_is_refused_with_the_items_name(
+    team: _Team,
+) -> None:
+    """Fails when an `add` of a definition outside the namespace-wide `definition/` row,
+    or of a row of type `procedural`, is stored in a plan or refused without its name."""
     ann = team.token("ann", "writer")
     cid, _, document = await _on_a_fact(team, ann)
-    for target in (
-        {"memory_key": "terms/seat", "memory_type": "definition"},
-        {"memory_key": "definition/seat"},
+    for target, reason in (
+        ({"memory_key": "terms/seat", "memory_type": "definition"}, "definition_scope"),
+        ({"memory_key": "definition/seat"}, "definition_scope"),
+        ({"memory_key": "procedure_seat", "memory_type": "procedural"}, "type_not_supported"),
     ):
         add = {"item": "term", "action": "add", "target": {"agent": "cli", **target}}
         refused = await _submit(
             team, ann, cid, [{**add, "value": "A seat is a user.", "citations": [_cite(document)]}]
         )
-        assert _refused(refused) == (422, "VALIDATION_FAILED", "type_not_supported"), refused.text
+        assert _refused(refused) == (422, "VALIDATION_FAILED", reason), refused.text
         assert refused.json()["detail"]["item"] == "term"
     await _still_open(team, cid)
 

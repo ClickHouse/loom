@@ -37,6 +37,7 @@ import time
 import typing
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -65,7 +66,8 @@ _UNBUILDABLE = {
 # required field has one of these types (a schema's fields, a policy's rule, a skill
 # folder's files, a worker source's resources, an assigned source's selection word and
 # its host ids, a copy rule's conditions, a review's content hash, a worker upload's
-# text hash and type, a report's evidence references).
+# text hash and type, a report's evidence references, a change list's earlier bound,
+# a schema check's declared columns).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "fields": {list: [{"name": "canary"}]},
     "actions": {list: ["memory.set"]},
@@ -82,6 +84,9 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # stewardship.review: the hash of the content that was read, in the same shape. The
     # gate refuses the review before the hash is compared with any memory.
     "if_match_sha256": {str: "a" * 64},
+    # knowledge.corrections.apply: a plan's hash in the same shape. The gate refuses the
+    # apply before the hash is compared with any plan.
+    "approved_sha256": {str: "a" * 64},
     "outcomes": {list: [{"case_id": "canary", "candidate": "pass"}]},
     "config": {dict: {"model": "canary"}},
     # knowledge.reports.evidence takes references; knowledge.source.worker_register takes
@@ -98,6 +103,12 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # of two types, so its model accepts the body and the answer is the gate's.
     "text_sha256": {str: "a" * 64},
     "mime_type": {str: "text/plain"},
+    # memory.changes: a record time before every row the seed wrote, so the window
+    # holds V's keys and the answer is the scope's.
+    "since": {datetime: "2020-01-01T00:00:00+00:00"},
+    # knowledge.schema_checks.set: one declared column, so its model accepts the body and
+    # the answer is the gate's.
+    "objects": {list: [{"database": "canary", "table": "canary", "column": "canary"}]},
 }
 
 
@@ -343,6 +354,8 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         # need be assigned.
         "readers": ["pages"],
         "profile_digests": ["a" * 64],
+        # instance.export: the gate refuses it before the platform-admin check.
+        "orgs": [seed.org],
         # The corrections ops: a reference to V's fact, and an id of the shape the server
         # issues, so each model accepts the body and the answer is the gate's.
         "inputs": [f"memory:{seed.memory_ids_v[0]}"],

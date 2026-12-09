@@ -27,12 +27,17 @@ import json
 import time
 import uuid
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import AsyncIterable, AsyncIterator, Iterable, Mapping
 from datetime import datetime, timedelta
 from itertools import batched
-from typing import Any
+from typing import Any, NamedTuple
 
-from server.cli.instance_bundle import Bundle, BundleError
+from server.cli.instance_bundle import (
+    SECTIONS,
+    Bundle,
+    BundleError,
+    TransferRefused,
+)
 from server.cli.instance_export import (
     PG_PAGE,
     REFUSAL_COLUMNS,
@@ -41,7 +46,6 @@ from server.cli.instance_export import (
     stream_rows,
 )
 from server.cli.instance_plan import (
-    MapFile,
     NsDecision,
     Plan,
     TargetOrg,
@@ -51,6 +55,7 @@ from server.cli.instance_plan import (
     landed_row,
     legacy_name,
     plan,
+    proposal_yaml,
     revoked_subject,
     takes_approval,
 )
@@ -64,8 +69,11 @@ from server.core.datetimes import (
 from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import is_anonymous_user
 from server.core.principals import USER
+from server.core.shielded import in_thread
+from server.identity.domain.instance_map import MapFile
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_namespace_definition
+from server.memory.domain.provenance import cli_actor
 from server.memory.domain.trust import subject_of
 from server.memory.store.rows import KeyInNamespace, key_in_namespace, parse_memory_value
 
@@ -112,9 +120,9 @@ SIGNS_IN = (
 
 async def load_target(
     ch: Any, target_orgs: Iterable[str]
-) -> tuple[dict[str, TargetOrg], dict[str, list[str]]]:
+) -> tuple[dict[str, TargetOrg], dict[str, list[tuple[str, str]]]]:
     """Each target org's state the plan reads, and by lower-cased email the
-    `<org>/<subject>` each signs in as on the deployment (`SIGNS_IN`)."""
+    `(org, subject)` each signs in as on the deployment (`SIGNS_IN`)."""
     orgs = sorted(set(target_orgs))
     p = {"orgs": orgs, "events": [LANDED, MERGED, DONE]}
     rows = await ch.query_all(
@@ -187,9 +195,9 @@ async def load_target(
             done=pairs(DONE),
             revoked=gone,
         )
-    signs_in: dict[str, list[str]] = {}
+    signs_in: dict[str, list[tuple[str, str]]] = {}
     async for r in stream_rows(ch, SIGNS_IN, {}):
-        signs_in.setdefault(str(r["email"]), []).append(f"{r['org']}/{r['holder']}")
+        signs_in.setdefault(str(r["email"]), []).append((str(r["org"]), str(r["holder"])))
     return out, signs_in
 
 
@@ -197,7 +205,7 @@ def build_plan(
     bundle: Bundle,
     rules: MapFile,
     targets: Mapping[str, TargetOrg],
-    signs_in: Mapping[str, list[str]],
+    signs_in: Mapping[str, list[tuple[str, str]]],
 ) -> Plan:
     rows = list(bundle.records("namespaces"))
     named: dict[str, dict[str, dict[str, set[str]]]] = {}
@@ -356,7 +364,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
             )
     # The apply stops at a row the target refuses, at every run: named here instead.
     run = _Run(ch, bundle, p, targets)
-    for m in bundle.records("memories"):
+    async for m in bundle.arecords("memories"):
         if (into := todo.get((m["org"], m["namespace"]))) is None:
             continue
         try:
@@ -372,7 +380,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 f"{into.source_org}/{into.source} memory {m.get('memory_key')!r}: the target "
                 f"refuses it ({why}): change it on the source and export again"
             )
-    for doc in bundle.records("documents"):
+    async for doc in bundle.arecords("documents"):
         if (into := todo.get((doc["org"], doc["namespace"]))) is None:
             continue
         try:  # under the Postgres authority, an address it cannot store
@@ -385,7 +393,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
         sha = doc.get("blob_path")
         if sha and not doc.get("blob_erased_at"):
             try:
-                bundle.original(str(sha))
+                await in_thread(bundle.original, str(sha))  # a read and a hash
             except BundleError as e:
                 p.problems.append(
                     f"{doc['org']}/{doc['namespace']} document {doc['source_uri']!r}: {e}: "
@@ -515,6 +523,12 @@ async def _typed(run: _Run, table: str, rows: list[dict[str, Any]]) -> list[dict
     return out
 
 
+# The owner a landed namespace takes when no one of the bundle lands to own it, whoever
+# runs the import (an operator's CLI, the transfer worker): `_replanned` and the plan tell
+# such a row by it.
+IMPORT_OWNER = cli_actor("instance")
+
+
 class _Run:
     """One run of the import: the plan, the bundle and, for the apply's receipt, what was
     written. The dry run's row checks build one too (`check`)."""
@@ -611,7 +625,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
             await run.audit(MERGED, d.target_org, d.target, key)
         return
     recorded = target.landed.get((d.target, key))
-    in_use = SystemExit(f"{d.target_org}/{d.target} is in use on the target: plan again")
+    in_use = TransferRefused(f"{d.target_org}/{d.target} is in use on the target: plan again")
     async with account_change(d.target_org, d.target):
         existing = await namespaces_repo.fetch_row(d.target_org, d.target, ch=run.ch)
         if existing is not None:
@@ -635,7 +649,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
             try:
                 await refuse_empowered(run.ch, d.target_org, d.target.lower())
             except HTTPException:
-                raise SystemExit(
+                raise TransferRefused(
                     f"{d.target_org}/{d.target} holds access on the target: plan again"
                 ) from None
         if recorded is None:
@@ -645,7 +659,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
             await run.audit(LANDED, d.target_org, d.target, key, created_at=recorded)
         owner = d.target if d.account else (run.subject(d.source_org, row["owner_email"]) or "")
         new = {**row, **_CLEARED, "org": d.target_org, "namespace": d.target}
-        new.update(owner_email=owner or run.actor, updated_at=run.now, created_at=recorded)
+        new.update(owner_email=owner or IMPORT_OWNER, updated_at=run.now, created_at=recorded)
         # Single sign-on here never finishes the source's provisioning of it: that would
         # give back an owner grant the source revoked, since revoked grants do not move.
         new["tags"] = [t for t in new.get("tags") or [] if t != JIT_TAG]
@@ -673,7 +687,7 @@ def _replanned(
         change["join_policy"] = "approval"
     if (
         not d.account
-        and existing.get("owner_email") == run.actor
+        and existing.get("owner_email") == IMPORT_OWNER
         and (owner := run.subject(d.source_org, row["owner_email"]))
     ):
         change["owner_email"] = owner
@@ -785,7 +799,7 @@ async def _grants(run: _Run) -> None:
             have[k] = str(r["role"])
     spelled: dict[tuple[str, str], tuple[str, set[str], set[str]]] = {}
     rows = []
-    for g in run.bundle.records("grants"):
+    async for g in run.bundle.arecords("grants"):
         d = run.by_source.get((g["org"], g["namespace"]))
         subject = run.subject(g["org"], g["subject"])
         if d is None or subject is None or (d.action == "merge" and not d.grants):
@@ -911,7 +925,9 @@ async def _memories(run: _Run) -> None:
     exact: dict[tuple[Any, ...], tuple[tuple[datetime, int], _Ref, bool]] = {}
     scoped: dict[tuple[Any, ...], tuple[tuple[datetime, int], _Ref]] = {}
     merged: Counter[tuple[str, str]] = Counter()  # merged rows kept, per source namespace
-    for i, m in enumerate(run.bundle.records("memories")):
+    i = 0
+    async for m in run.bundle.arecords("memories"):
+        i += 1
         if (got := await _kept(run, m)) is None:
             continue
         d, row = got
@@ -942,7 +958,7 @@ async def _memories(run: _Run) -> None:
             run.count(run.by_source[k], "memories_superseded", n - won[k])
     for wave in (alone, first, then):  # a read each: a merge's rows are known once all is read
         if wave:
-            for m in run.bundle.records("memories"):
+            async for m in run.bundle.arecords("memories"):
                 if (m["org"], m["namespace"], str(m["memory_id"])) in wave:
                     d = run.by_source[(m["org"], m["namespace"])]
                     await _batched(run, batch, d, _row(run, d, m))
@@ -1019,7 +1035,7 @@ async def _load_held(run: _Run) -> None:
     from server.memory.app.conflicts import namespace_conflict_policy
 
     keys: dict[tuple[str, str], set[str]] = {}
-    for m in run.bundle.records("memories"):
+    async for m in run.bundle.arecords("memories"):
         if (d := run.by_source.get((m["org"], m["namespace"]))) is not None:
             keys.setdefault((d.target_org, d.target), set()).add(str(m["memory_key"]))
     for t, of_t in keys.items():
@@ -1232,7 +1248,11 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
             continue
         written = sum(1 for w in out.written if w.version)
         run.count(d, "memories", written)
-        if declined := len(entries) - written:  # a pinned peer, or a restatement it merged
+        # Held by a required regression suite of the target until it has passing results.
+        if refused := len(out.skipped_checks_required):
+            run.count(d, "memories_checks_required", refused)
+        # A pinned peer, or a restatement it merged.
+        if declined := len(entries) - written - refused:
             run.count(d, "memories_not_admitted", declined)
 
 
@@ -1276,8 +1296,9 @@ async def _deletion_refusals(run: _Run) -> None:
     # Hashes of the refusals this run wrote, for the counts only: a collision miscounts one.
     # Grows with the refusals a run lands, about 70 bytes each.
     written: set[int] = set()
-    taken = (_deletion_refusal(run, firsts, r) for r in run.bundle.records("memory_refusals"))
-    for part in batched((t for t in taken if t is not None), _BATCH):
+    refusals = run.bundle.arecords("memory_refusals")
+    taken = (t async for r in refusals if (t := _deletion_refusal(run, firsts, r)) is not None)
+    async for part in _parts(taken, _BATCH):
         fresh: dict[str, dict[tuple[str, ...], dict[str, Any]]] = {}
         landed: list[tuple[NsDecision, tuple[str, ...]]] = []
         for d, row in part:
@@ -1296,6 +1317,18 @@ async def _deletion_refusals(run: _Run) -> None:
             ours = key not in held or hash(key) in written
             run.count(d, "deletion_refusals" if ours else "deletion_refusals_the_target_holds")
         written |= {hash(key) for _, key in landed if key not in held}
+
+
+async def _parts[T](rows: AsyncIterable[T], n: int) -> AsyncIterator[list[T]]:
+    """`itertools.batched` of an async iterable, as lists."""
+    part: list[T] = []
+    async for row in rows:
+        part.append(row)
+        if len(part) == n:
+            yield part
+            part = []
+    if part:
+        yield part
 
 
 def _refusal_key(row: Mapping[str, Any]) -> tuple[str, ...]:
@@ -1365,7 +1398,7 @@ async def _documents(run: _Run) -> None:
     from server.knowledge.app.writes import handle_knowledge_upsert
 
     written: dict[tuple[str, str], set[str]] = {}
-    for doc in run.bundle.records("documents"):
+    async for doc in run.bundle.arecords("documents"):
         d = run.by_source.get((doc["org"], doc["namespace"]))
         if d is None:
             continue
@@ -1377,7 +1410,8 @@ async def _documents(run: _Run) -> None:
         written[t].add(uri)
         original = None
         if doc.get("blob_path") and not doc.get("blob_erased_at"):
-            original = base64.b64encode(run.bundle.original(doc["blob_path"])).decode()
+            data = await in_thread(run.bundle.original, doc["blob_path"])  # a read and a hash
+            original = base64.b64encode(data).decode()
         # PublicationPending: committed, and the delivery worker publishes it.
         with _for(d), contextlib.suppress(PublicationPending):
             await handle_knowledge_upsert(
@@ -1401,12 +1435,107 @@ async def _documents(run: _Run) -> None:
         run.count(d, "documents")
 
 
+def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> list[str]:
+    """The plan as the dry run prints it, and the transfer worker stores it."""
+    lines: list[str] = []
+    content = carried(bundle)
+    owners = {
+        (r["org"], r["namespace"]): str(r.get("owner_email") or "")
+        for r in bundle.records("namespaces")
+    }
+    subjects = p.subject_map()
+    for d in p.namespaces:
+        land = "skip" if d.action == "skip" else f"{d.action} {d.target_org}/{d.target}"
+        account = f" (account, {d.account})" if d.account else ""
+        done = (d.target, source_key(bundle, d.source_org, d.source)) in targets[d.target_org].done
+        # A row an earlier run wrote (the plan refused any other) keeps an owner it landed,
+        # and takes approval only where it is still open.
+        landed = targets[d.target_org].namespaces.get(d.target) if d.action == "create" else None
+        joins = ""
+        if not done and takes_approval(d, landed):
+            joins = " (lands with self-join by approval: the target org serves others)"
+        note = ""
+        if done:
+            note = " (an earlier run finished it: skipped)"
+        elif d.action != "skip" and (d.source_org, d.source) not in content:
+            note = " (its row only: a bundle that selects it brings its content)"
+        owner = owners.get((d.source_org, d.source), "")
+        kept = landed is not None and landed.get("owner_email") != IMPORT_OWNER
+        if d.action == "create" and not (
+            d.account or done or kept or subjects.get((d.source_org, owner))
+        ):
+            note += " (owned by the import: no owner lands)"
+        lines.append(f"  namespace {d.source_org}/{d.source} → {land}{account}{joins}{note}")
+    for s in p.subjects:
+        to = f" → {s.target}" if s.action in ("map", "claim") else ""
+        note = f"  [{s.note}]" if s.note else ""
+        lines.append(f"  subject {s.source_org}/{s.subject}: {s.action}{to}{note}")
+    if n := bundle.rows("blacklist"):
+        lines.append(
+            f"  refusals: {n} source pattern(s), each on the created namespaces above that it "
+            "reaches; a merge refuses the rows it brings by them"
+        )
+    if n := bundle.rows("memory_refusals"):
+        lines.append(
+            f"  deletion refusals: {n} source row(s), each with the namespace it reaches once "
+            "its content lands; a merge stores only a named user's, and the receipt counts the "
+            "rest as deletion_refusals_left_out"
+        )
+    for section in ("service_accounts", "bots", "connected_accounts"):
+        if n := bundle.rows(section):
+            lines.append(f"  {section}: {n} to set up again on the target (listed by --apply)")
+    left = bundle.manifest["left_behind"]
+    counted: dict[str, int] = {}
+    for r in left["rows"]:
+        counted[r["kind"]] = counted.get(r["kind"], 0) + r["n"]
+    for kind in ("code_repos", "knowledge_sources"):
+        if n := len(left[kind]):
+            lines.append(f"  left behind: {kind}: {n} to register again")
+    for kind, n in sorted(counted.items()):
+        lines.append(f"  left behind: {kind}: {n} row(s)")
+    if p.problems:
+        lines.append(f"{len(p.problems)} problem(s): the plan is refused")
+        for problem in p.problems:
+            lines.append(f"  ✗ {problem}")
+        if p.proposals:
+            lines.append("map entries that settle them (edit, add to --map, plan again):")
+            lines.append(proposal_yaml(p))
+        return lines
+    lines.append(f"plan {p.digest}")
+    return lines
+
+
+class Planned(NamedTuple):
+    plan: Plan
+    targets: dict[str, TargetOrg]
+    orgs: list[str]  # the target orgs, which an apply writes
+    lines: list[str]  # the plan as the dry run prints it
+
+
+async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
+    """The plan of importing `bundle` by `rules`, checked against the target: the CLI's
+    and the transfer worker's, which write it with `apply`."""
+    # The orgs the plan reads: the manifest's namespaces name them.
+    orgs = sorted({rules.orgs.get(o, o) for o in bundle.manifest["namespaces"]})
+    targets, signs_in = await load_target(ch, orgs)
+    # A scan of the bundle's sections, which holds no await: off the event loop.
+    p = await in_thread(build_plan, bundle, rules, targets, signs_in)
+    await check(ch, bundle, p, targets)
+    # Every other section is read whole before any write, some of them a second time, so a
+    # record the reader refuses stops the plan rather than an apply part way. The check
+    # above read memories and documents whole.
+    for name in sorted(SECTIONS - {"memories", "documents"}):
+        async for _ in bundle.arecords(name):
+            pass
+    return Planned(p, targets, orgs, await in_thread(plan_lines, bundle, p, targets))
+
+
 async def apply(
     ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]
 ) -> dict[str, Any]:
     """Write the plan; return the receipt."""
     run = _Run(ch, bundle, p, targets)
-    rows = {(str(r["org"]), str(r["namespace"])): r for r in bundle.records("namespaces")}
+    rows = {(str(r["org"]), str(r["namespace"])): r async for r in bundle.arecords("namespaces")}
     patterns = list(bundle.records("blacklist"))
     todo = []
     for d in p.namespaces:

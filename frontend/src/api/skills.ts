@@ -1,8 +1,8 @@
 // The skills client, behind the `api.ts` barrel: the catalog of the skills a server holds,
-// the check of a folder against its package rules, and the three writes of a namespace's
-// skill: a save of a draft, a delete and a decision.
+// the check of a folder against its package rules, and the four writes of a namespace's
+// skill: a save of a draft, a fork of another namespace's skill, a delete and a decision.
 import { post } from "../api";
-import type { Identity, RequestOpts } from "../api";
+import type { Coverage, Identity, RequestOpts } from "../api";
 import { WAITING_DRAFTS } from "./skillDrafts";
 
 // The badge's count of the drafts that wait, which the boot chunk holds.
@@ -150,6 +150,14 @@ export interface SkillSource {
   commit: string;
 }
 
+/** The skill a fork copied: the original's namespace, name, revision and hash. */
+export interface SkillForkedFrom {
+  namespace: string;
+  name: string;
+  revision: number;
+  content_sha256: string;
+}
+
 export interface SkillDetail {
   /** False when there is no such skill, or the caller may not read it: every other field
    *  is then empty. */
@@ -190,11 +198,30 @@ export interface SkillDetail {
   /** The operations and tools the answered revision named when it was saved, against the
    *  serving build. A stored name has no place in the text. */
   operations?: SkillOperation[];
+  /** Whether the answered revision's text was copied from another namespace's skill, or
+   *  saved over such a copy. */
+  forked?: boolean;
+  /** The original of a forked revision; null for a caller who may not read the original's
+   *  namespace, and for a revision that is no fork. */
+  forked_from?: SkillForkedFrom | null;
   /** With `history`, every act recorded on the skill, oldest first. */
   history?: SkillHistoryEntry[];
+  /** Of a read at a record time: when the answered revision became the published one. */
+  recorded_at?: string | null;
+  /** Of a read at a record time: `current` when the revision published then is the
+   *  published one now, `changed` when it is not, `deleted` (with `found` false) when it
+   *  was deleted since. */
+  since?: string;
+  /** Of a read at a record time: when the revision stopped being served. */
+  superseded_at?: string | null;
+  /** Of a read at a record time: what the answer covers. A read with a time whose answer
+   *  has none is today's skill from a server that did not read the time. */
+  coverage?: Coverage | null;
 }
 
 export interface SkillGetOpts {
+  /** The record time to read at: the revision that was published then. */
+  knownAsOf?: string;
   /** Answer this file alone, with its text. */
   path?: string;
   /** The revision of a namespace's skill to read; without one, the published revision. */
@@ -223,6 +250,7 @@ export async function getSkill(
       ...(opts.revision ? { revision: opts.revision } : {}),
       ...(opts.history ? { history: true } : {}),
       ...(opts.includeFiles ? { include_files: true } : {}),
+      ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
     },
     opts.signal,
   );
@@ -350,6 +378,36 @@ export async function saveSkill(
   return post<SkillSaveResponse>(
     "/v1/skill.save",
     { org: id.org, namespace: id.namespace, files, expected_revision: expectedRevision },
+    opts.signal,
+  );
+}
+
+export interface SkillForkResponse extends SkillSaveResponse {
+  /** The original's revision the call read, whether or not it stored a revision. */
+  forked_from: SkillForkedFrom | null;
+}
+
+/** POST /v1/skill.fork: the published revision of the skill `name` of `fromNamespace` as
+ *  the next draft revision of the skill of that name in `id.namespace`. The server reads
+ *  the files: the body sends none. `expectedRevision` is the latest revision of the target's
+ *  skill the caller saw, 0 when the namespace holds none. An original the caller cannot
+ *  fork answers one 404, whatever the reason. */
+export async function forkSkill(
+  id: Pick<Identity, "org" | "namespace">,
+  fromNamespace: string,
+  name: string,
+  expectedRevision: number,
+  opts: RequestOpts = {},
+): Promise<SkillForkResponse> {
+  return post<SkillForkResponse>(
+    "/v1/skill.fork",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      from_namespace: fromNamespace,
+      name,
+      expected_revision: expectedRevision,
+    },
     opts.signal,
   );
 }

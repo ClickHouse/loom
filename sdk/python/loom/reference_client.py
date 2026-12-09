@@ -229,14 +229,14 @@ class ReferenceClient:
         self.agent = agent
         self.user_id = user_id
         self.session_id = session_id
-        self.consumer = normalize_consumer(consumer)
+        self.consumer: str = normalize_consumer(consumer)
         self.timeout_s = timeout_s
-        self.fail_soft = fail_soft
-        self.max_retry_wait_s = max(0.0, float(max_retry_wait_s))
+        self.fail_soft: bool = fail_soft
+        self.max_retry_wait_s: float = max(0.0, float(max_retry_wait_s))
         self.run_id: str | None = None
         # Counters a bench or a dashboard reads: HTTP attempts (retries
         # included), calls per op, failures per code.
-        self.attempts = 0
+        self.attempts: int = 0
         self.calls_by_op: dict[str, int] = {}
         self.failures_by_code: dict[str, int] = {}
         self.catalogue: ProbeReport | None = None
@@ -244,10 +244,9 @@ class ReferenceClient:
         # an open run are labelled only through a transport that takes `extra_headers`.
         self._owns_transport = transport is None
         self._labels_calls = transport is None or _takes_extra_headers(transport)
-        self._transport: Any = transport or Transport(
+        self._transport: Any = transport or Transport(  # no timeout of its own: `_timeout_for`
             base_url or os.environ.get("LOOM_BASE_URL", "http://localhost:7777"),
             api_key or os.environ.get("LOOM_API_KEY"),
-            timeout_s,
             ratelimit_max_wait_s=self.max_retry_wait_s,
             consumer=self.consumer,
         )
@@ -278,6 +277,17 @@ class ReferenceClient:
         then go unlabelled)."""
         header = run_header(self.run_id) if self._labels_calls else {}
         return {"extra_headers": header} if header else {}
+
+    def _timeout_for(self, op: str) -> float | None:
+        """The `timeout_s` a call passes: the client's own, unless the op declares a longer
+        one; then None to the transport this client built (it reads that long and connects
+        within its default), or the declared timeout to a transport the caller passed."""
+        from loom.ops import spec  # generated; imported lazily to keep import time low
+
+        s = spec(op)
+        if s is None or s.client_timeout_s <= self.timeout_s:
+            return self.timeout_s
+        return None if self._owns_transport else float(s.client_timeout_s)
 
     def identity(self, op: str) -> dict[str, Any]:
         """The identity fields every request carries for this op."""
@@ -323,8 +333,10 @@ class ReferenceClient:
         with_identity: bool = True,
     ) -> CallResult:
         """POST /v1/<op> with the identity merged in (the transport adds the
-        consumer tag). The transport retries per its policy and waits out a
-        429 for at most `max_retry_wait_s`; a failure is a
+        consumer tag). Unset, `timeout_s` is the client's, or the op's declared
+        `client_timeout_s` where that is longer, which the transport this client built
+        applies to the read alone (`_timeout_for`). The transport retries per its policy
+        and waits out a 429 for at most `max_retry_wait_s`; a failure is a
         `CallResult(ok=False)` unless `fail_soft=False`."""
         body: dict[str, Any] = dict(payload or {})
         if with_identity:
@@ -336,7 +348,7 @@ class ReferenceClient:
             r = await self._transport.post_with_meta(
                 f"/v1/{op}",
                 body,
-                timeout_s=timeout_s if timeout_s is not None else self.timeout_s,
+                timeout_s=timeout_s if timeout_s is not None else self._timeout_for(op),
                 **self._run_label(),
             )
         except Exception as e:  # noqa: BLE001 — fail-soft: never crash the host session

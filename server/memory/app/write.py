@@ -556,10 +556,12 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     # Server-decided provenance: the writer from the token, the class from the op +
     # source_trace convention; the body may only downgrade to external / imported.
     writer_actor = app_provenance.writer_actor()
+    # The server's own trace (`MemorySetInput._trace`) stands in for the caller's.
+    source_trace = getattr(input, "_trace", "") or input.source_trace
     source_class = _prov.source_class_for(
         default="asserted",
         requested=getattr(input, "source_class", None),
-        source_trace=input.source_trace,
+        source_trace=source_trace,
     )
 
     memory_row = {
@@ -576,7 +578,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # dict-shaped values, primitives stay in `value`.
         "value_json": (serialized_value if isinstance(input.value, dict) else "{}"),
         "confidence": input.confidence,
-        "source_trace": input.source_trace,
+        "source_trace": source_trace,
         "actor": writer_actor,
         "source_class": source_class,
         # The embedding row below carries it too; the row every mirror copies from must.

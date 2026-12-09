@@ -1,22 +1,23 @@
-"""Per-request work bag: what one request cost in ClickHouse, where its wall
-went, and which legs it could not run.
+"""Per-request work bag: what one request cost in ClickHouse and Postgres, where its
+wall went, and which legs it could not run.
 
 `agent_events` says how long a request took and what its LLM calls cost.
-This bag adds what the request read from ClickHouse, the stages measured by code
-spans and `memory.ask`, and which legs were skipped
-because the service lacks a table this build reads — facts that otherwise
-sit in `system.query_log` on whichever replica ran the statement and in log
-lines, one of them not readable by the loom login.
+This bag adds what the request read from ClickHouse, the statements it ran on pooled
+Postgres connections and its wait for them, the stages measured by code spans and
+`memory.ask`, and which legs were skipped because the service lacks a table this build
+reads — facts that otherwise sit in `system.query_log` on whichever replica ran the
+statement and in log lines, one of them not readable by the loom login.
 
 This module is the request-scoped place those facts accumulate. The
 transport binds a fresh bag at op start (next to the cost accumulator and the
-degradation notes); the ClickHouse client, code spans, the ask service and the
-schema guard write into it. `event_args` flattens it onto the
-ledger row. It also carries one authorization outcome the row's
-`status_class` reads: `answered_unverified`, which `server.auth.fail_closed`
-sets when the request hid a row because a read the check needed failed.
-Like the cost accumulator, nothing is recorded when no bag is bound (a
-worker pass, a test) — a long-lived task never accumulates across requests.
+degradation notes); the ClickHouse client, the Postgres pool, code spans, the ask
+service and the schema guard write into it. `event_args` flattens it onto the
+ledger row. It also carries one authorization outcome the row's `status_class` reads:
+`answered_unverified`, which `server.auth.fail_closed` sets when the request hid a
+row because a read the check needed failed.
+Like the cost accumulator, nothing is recorded when no bag is bound (the
+publication flush, a test) — a long-lived task never accumulates across requests. A
+worker pass binds a fresh bag of its own (`server.workers.supervisor`).
 Accounting helpers are best effort. A new marked-event claim refuses without
 a marked logical call and a live required request tail.
 """
@@ -52,10 +53,25 @@ class RequestWork:
     ch_read_rows: int = 0
     ch_read_bytes: int = 0
     ch_elapsed_ms: float = 0.0
+    # Statements refused OVERLOADED before they were sent (no pool or share slot, a
+    # best-effort lane full, which the request may still answer 200) or by ClickHouse short
+    # of memory. A lower bound: the stream and heartbeat gates are not counted.
+    ch_refused: int = 0
+    # The pool's share (`ch.bulk_share()`): the longest one statement waited for a share
+    # slot, a refused wait included (a maximum: a sum over a fan-out says nothing of the
+    # queue), and the most share slots the request held at once.
+    ch_share_wait_ms: float = 0.0
+    ch_share_in_use: int = 0
+    ch_share_peak: int = 0
     # For `query_id = <request_id>:<n>:<nonce>`: the nonce keeps two requests
     # with one caller id from sending a query_id ClickHouse is still running.
     ch_seq: int = 0
     ch_nonce: str = field(default_factory=lambda: secrets.token_hex(4))
+    # Statements on pooled Postgres connections, their time, and the time spent getting
+    # a connection (docs/architecture/storage-authority.md#pooled-connections).
+    pg_statements: int = 0
+    pg_elapsed_ms: float = 0.0
+    pg_wait_ms: float = 0.0
     # Identifier injection: rows the exact reads put in the
     # synthesis pool, facts and verbatim chunks.
     injected_facts: int = 0
@@ -258,9 +274,52 @@ def note_ch_summary(summary: Any) -> dict[str, Any]:
         return {}
 
 
+def note_ch_refused() -> None:
+    """Count one of the request's statements refused OVERLOADED."""
+    bag = current()
+    if bag is not None:
+        bag.ch_refused += 1
+
+
+def ch_refused() -> int:
+    """The request's statements refused OVERLOADED so far; 0 when no bag is bound."""
+    bag = current()
+    return bag.ch_refused if bag is not None else 0
+
+
+def note_share_wait(ms: float) -> None:
+    """Keep the longest wait of one of the request's statements for a share slot."""
+    bag = current()
+    if bag is not None:
+        bag.ch_share_wait_ms = max(bag.ch_share_wait_ms, round(ms, 1))
+
+
+def note_share_held(delta: int) -> None:
+    """A share slot taken (+1) or released (-1) by one of the request's statements."""
+    bag = current()
+    if bag is not None:
+        bag.ch_share_in_use += delta
+        bag.ch_share_peak = max(bag.ch_share_peak, bag.ch_share_in_use)
+
+
+def note_pg_statement(ms: float) -> None:
+    """Count one pooled Postgres statement that took `ms`."""
+    bag = current()
+    if bag is not None:
+        bag.pg_statements += 1
+        bag.pg_elapsed_ms += ms
+
+
+def note_pg_wait(ms: float) -> None:
+    """Add one wait for a pooled Postgres connection, whether or not it got one."""
+    bag = current()
+    if bag is not None:
+        bag.pg_wait_ms += ms
+
+
 def next_query_seq() -> tuple[int, str] | None:
     """The request's next statement number and its nonce, or None when no bag is
-    bound (a worker pass keeps the driver's own query ids)."""
+    bound (the publication flush, a test)."""
     bag = current()
     if bag is None:
         return None
@@ -298,10 +357,16 @@ __all__ = [
     "RequestWork",
     "admitted_scope",
     "begin",
+    "ch_refused",
     "current",
     "mark_stage",
     "next_query_seq",
+    "note_ch_refused",
     "note_ch_summary",
     "note_injected",
+    "note_pg_statement",
+    "note_pg_wait",
     "note_schema_skipped",
+    "note_share_held",
+    "note_share_wait",
 ]

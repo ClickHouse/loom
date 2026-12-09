@@ -76,6 +76,10 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A correction's id is `cor-`, 20 hex characters, a dash and the attempt in two digits.
     "knowledge.corrections.get": {"correction_id": "cor-0123456789abcdef0123-01"},
     "knowledge.corrections.cancel": {"correction_id": "cor-0123456789abcdef0123-01"},
+    "knowledge.corrections.apply": {
+        "correction_id": "cor-0123456789abcdef0123-01",
+        "approved_sha256": "a" * 64,
+    },
     "knowledge.corrections.checkpoint": {
         "correction_id": "cor-0123456789abcdef0123-01",
         "stage": "read-the-report",

@@ -4,11 +4,12 @@ response TypedDicts of the Python SDK — from the server's registry
 
 The Python SDK stays dict-in / dict-out. What this adds is
 the *names*: `OpName` (a Literal of every served op), `OPS` (idempotency,
-role, maturity, latency budget per op) and one TypedDict per input and
-output model, so an editor completes `agent.call("memory.search", …)` and a
-type checker sees the field names without the SDK growing a typed model
-layer it would have to keep in step by hand. The dicts are `total=False`
-with `Required[...]` on the fields the server requires.
+role, maturity, latency budget, audit, read-only and client timeout per op)
+and one TypedDict per input and output model, so an editor completes
+`agent.call("memory.search", …)` and a type checker sees the field names
+without the SDK growing a typed model layer it would have to keep in step by
+hand. The dicts are `total=False` with `Required[...]` on the fields the server
+requires.
 
     python scripts/codegen/sdk_py_gen.py           # write the file
     python scripts/codegen/sdk_py_gen.py --check   # exit 1 when the file is stale (CI)
@@ -264,6 +265,9 @@ def build() -> str:
         "    budget_p99_ms: int",
         "    audit: bool",
         "    read_only: bool",
+        "    # How long, in seconds, a client waits for the op's answer while the caller",
+        "    # set no timeout (`Operation.client_timeout_s`); 0 keeps the transport's default.",
+        "    client_timeout_s: int = 0",
         "",
         "",
         "OpName = Literal[",
@@ -284,7 +288,9 @@ def build() -> str:
             f"    {json.dumps(f.name)}: OpSpec({json.dumps(f.name)}, "
             f"{json.dumps(in_name)}, {json.dumps(body_name)}, "
             f"{json.dumps(out_name)}, {f.idempotent}, {json.dumps(f.role)}, "
-            f"{json.dumps(f.maturity)}, {f.budget_p99_ms}, {f.audit}, {f.read_only}),"
+            f"{json.dumps(f.maturity)}, {f.budget_p99_ms}, {f.audit}, {f.read_only}"
+            + (f", client_timeout_s={f.client_timeout_s}" if f.client_timeout_s else "")
+            + "),"
         )
     out += [
         "}",

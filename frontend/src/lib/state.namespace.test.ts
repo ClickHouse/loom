@@ -91,13 +91,13 @@ describe("writing the address", () => {
     expect(history.length).toBe(before + 1);
   });
 
-  it("names none without a namespace, or in auth-off mode", () => {
+  it("names none without a namespace, and the page's namespace with auth off too", () => {
     useStore.setState({ identity: { ...team, namespace: "" } });
     expect(navigationHref("recall")).toBe("/recall");
     useStore.setState({ identity: team });
     authOff.value = true;
     at("/memories?namespace=other");
-    expect(navigationHref("recall")).toBe("/recall");
+    expect(navigationHref("recall")).toBe("/recall?namespace=team");
   });
 
   it("boot rewrites the address it arrived at in place, keeping the entry's state", () => {
@@ -143,6 +143,13 @@ describe("writing the address", () => {
     at("/admin/review_queue?namespace=team&tab=proposals&key=deploy_window");
     useStore.getState().setIdentity({ ...team, namespace: "other" });
     expect(address()).toBe("/admin/review_queue?namespace=other&tab=proposals");
+  });
+
+  // Fails if a correction opened in one namespace is read by id in the next one.
+  it("a switch drops the open correction", () => {
+    at("/admin/review_queue?namespace=team&tab=corrections&correction=cor-1");
+    useStore.getState().setIdentity({ ...team, namespace: "other" });
+    expect(address()).toBe("/admin/review_queue?namespace=other&tab=corrections");
   });
 
   // Fails if a suite opened in one namespace is read by name in the next one.

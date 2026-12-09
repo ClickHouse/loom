@@ -66,6 +66,45 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  // Fails when a reload of an open correction lands on the list, the link another view
+  // makes to a correction drops it, or the correction rides into another page's address.
+  it("keeps the correction key on the review queue's address", () => {
+    setLocation("/admin/review_queue?tab=corrections&correction=cor-1&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=corrections&correction=cor-1");
+    expect(navigationHref("admin:review_queue", { tab: "corrections", correction: "cor-2" })).toBe(
+      "/admin/review_queue?tab=corrections&correction=cor-2",
+    );
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
+  // Fails when a reload of a link to one item under stewardship loses the item (boot
+  // rebuilds the address from the view's own keys), or the item rides into another page.
+  it("keeps the stewardship item's keys on the review queue's address", () => {
+    setLocation(
+      "/admin/review_queue?tab=stewardship&target_kind=memory&target_key=refund-window&target_agent=billing&seed=alpha",
+    );
+    const kept = new URLSearchParams(navigationHref("admin:review_queue").split("?")[1]);
+    expect(Object.fromEntries(kept)).toEqual({
+      tab: "stewardship",
+      target_kind: "memory",
+      target_key: "refund-window",
+      target_agent: "billing",
+    });
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
+  // Fails when a reload of a link to one disputed name loses the name (boot rebuilds the
+  // address from the view's own keys), the link another view makes to it drops it, or the
+  // name rides into another page's address.
+  it("the review queue keeps term in its address", () => {
+    setLocation("/admin/review_queue?tab=definitions&term=active+user&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=definitions&term=active+user");
+    expect(navigationHref("admin:review_queue", { tab: "definitions", term: "churn" })).toBe(
+      "/admin/review_queue?tab=definitions&term=churn",
+    );
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
   // Fails if a reload of an open suite lands on the list, or the suite's name rides into
   // another page's address.
   it("Regression suites lives at /admin/suites and keeps its open suite", () => {
@@ -534,6 +573,39 @@ describe("a navigation leaves a place for Back to restore", () => {
     expect(new URLSearchParams(window.location.search).get("namespace")).toBe("other");
   });
 
+  // Fails when another namespace's page keeps the item of the namespace left: the tab
+  // would say of the other namespace's item that it is not under stewardship any more.
+  it("a switch takes a stewardship item out of the URL", () => {
+    useStore.setState({
+      view: "admin:review_queue",
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+    });
+    history.replaceState(
+      null,
+      "",
+      "/admin/review_queue?tab=stewardship&target_kind=memory&target_key=refund-window&target_agent=billing",
+    );
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    const left = new URLSearchParams(window.location.search);
+    for (const key of ["target_kind", "target_key", "target_agent"]) expect(left.get(key)).toBeNull();
+    expect(left.get("namespace")).toBe("other");
+  });
+
+  // Fails when another namespace's Definitions tab stays filtered to a name of the
+  // namespace left: it would say of the other namespace that no definitions of it differ.
+  it("a switch takes a disputed name out of the URL", () => {
+    useStore.setState({
+      view: "admin:review_queue",
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+    });
+    history.replaceState(null, "", "/admin/review_queue?tab=definitions&term=active+user");
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    const left = new URLSearchParams(window.location.search);
+    expect(left.get("term")).toBeNull();
+    expect(left.get("tab")).toBe("definitions");
+    expect(left.get("namespace")).toBe("other");
+  });
+
   it("a switch takes a run out of the URL, and Back to another namespace's entry does too", () => {
     useStore.setState({ view: "runs", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
     history.replaceState(null, "", "/runs?run=run-7");
@@ -642,7 +714,7 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     expect(seen.posted).toEqual(["own", "joined"]);
   });
 
-  it("saves and asks nothing in auth-off mode, whose whoami holds the role", async () => {
+  it("keeps the pick in this browser alone and asks nothing in auth-off mode, whose whoami holds the role", async () => {
     const seen = serve([row("own", "active", "jwt")]);
     window.__LOOM_AUTH_DISABLED = true;
     vi.resetModules(); // api.ts reads the flag as it loads
@@ -651,7 +723,7 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
       fresh.useStore.setState({ whoami: as(["PLATFORM_ADMIN"]) as never, identity: here });
       fresh.savePick("own");
       await settle();
-      expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual([null, [], 0]);
+      expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual(["own", [], 0]);
     } finally {
       delete window.__LOOM_AUTH_DISABLED;
       vi.resetModules();

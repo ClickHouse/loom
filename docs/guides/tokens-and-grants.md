@@ -115,7 +115,11 @@ loom mint-token --service-account --subject sa:ci --org acme \
 | `iss`, `aud`, `iat`                                    | `LOOM_JWT_ISSUER` (`loom`), `LOOM_JWT_AUDIENCE` (`loom-platform`), issued-at.                                                                                                                                                                 |
 
 The JWT header's `kid` names the signing key. `GET /v1/whoami` shows what the server
-verified for a token: the first thing to check when a call is refused.
+verified for a token: the first thing to check when a call is refused. Its `roles` are
+the claim as minted, and its `wielded_roles` the flat roles the checks count: a
+`platform_admin` the token does not
+[wield](../architecture/security.md#who-wields-platform_admin) counts as `writer` there,
+and a token with `ns_roles` acts by those.
 
 > **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
 > it. Mint them only for operator tooling. They never count for a
@@ -178,14 +182,15 @@ A call on `(org, namespace)` is allowed when:
    ([resolving conflicts](../features/memory/conflicts-and-refusal.md#resolving-conflicts));
 3. for a **flat** token: the token covers the namespace (`namespaces` for reads, `ns_write`
    for writes) and a role in `roles` reaches the op's role, or a live grant on the
-   namespace does. A platform admin's own authority (a flat token that is not delegated
-   and acts for no other subject) covers every namespace of every org but a repository
-   (a namespace with a repository entry), whatever `namespaces` names and whatever grant
-   its subject holds there, as a `*` claim covers its own org's; `ns_write` still bounds
-   its checks at writer or above. A third-party MCP client's OAuth session gets none of
-   this authority: it keeps its claim and grants, and, holding the role, still passes
-   every other check that admits the role, though it changes no person's sign-in and
-   registers no platform-admin bot ([the gate](../architecture/security.md#the-gate)).
+   namespace does. A token that wields `platform_admin` covers every namespace of every
+   org but a repository (a namespace with a repository entry), whatever `namespaces`
+   names and whatever grant its subject holds there, as a `*` claim covers its own org's;
+   `ns_write` still bounds its checks at writer or above. A token wields the role when it
+   is flat, not delegated, acts for no other subject and comes from no sign-in session or
+   from Loom's own (the dashboard, `loom login`). On any other token, a third-party MCP
+   client's OAuth session included, the role counts as `writer` at every check: the token
+   keeps its claim and grants and nothing more
+   ([who wields the role](../architecture/security.md#who-wields-platform_admin)).
 
 A repository's members also write its team rows with a viewer grant: `memory.set`, and
 `memory.update` and `memory.delete` of their own rows. The token's own claim must reach
@@ -251,7 +256,7 @@ token's claim goes no further than it.
 | `grants.revoke`         | admin              | Remove a grant; on a restricted namespace the grants of tokens the subject minted there go too.                                                                                                                                                                                                                                                                                                |
 | `grants.list`           | viewer             | The namespace's grants.                                                                                                                                                                                                                                                                                                                                                                        |
 | `grants.approve`        | admin              | Activate a pending join request. Below the subject's current grant it answers 409: an approval never asks to lower one.                                                                                                                                                                                                                                                                        |
-| `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval.                                                                                                                                                                                                                                                                                                                                                     |
+| `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval: those in the namespaces they administer and, for an org admin, those on a namespace with no admin (`has_admin: false`).                                                                                                                                                                                                                             |
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -293,7 +298,9 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   uses its creator's grant there, so a token minted from the dashboard follows the person
   who made it, including into namespaces they join later. Restricted namespaces are the
   exception. Tokens minted since delegation landed do this through their `creator` claim
-  ([delegated tokens](#delegated-tokens)).
+  ([delegated tokens](#delegated-tokens)). Such an account's `namespace.join` for its
+  creator's role or less, off a restricted namespace, changes nothing: a grant of its own
+  would replace the creator's.
 - **Pending grants do nothing** until approved.
 
 ### List every grant
@@ -474,13 +481,40 @@ be admitted at once on an open namespace) and decides as below:
 | `approval` | pending        | pending                 |
 | `closed`   | refused        | refused                 |
 
-A namespace whose directory row is restricted admits nobody at once: unless its rule is
-`closed`, a join for more than a caller holds there waits for an admin, as on `approval`,
-and to a caller with no grant or request there it answers as for an absent name, except a
-repository whose rule resolves to `approval`, which takes their request.
+A restricted namespace (by its directory row or, for a repository, its config) admits
+nobody at once: unless its rule is `closed`, a join for more than a caller holds there
+waits for an admin, as on `approval`, and to a caller with no grant or request there it
+answers as for an absent name, except a repository (a `code` directory row) whose rule
+resolves to `approval`, which takes their request.
+
+A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
+them, the dashboard's pending-approvals bell shows it, and, when the server sends mail, the
+first four are emailed. A namespace can have no admin: one registered by its first write (a
+harness or bot writing to a new name), or one whose last admin's grants were revoked when
+their account was erased. A request there waits on the org's admins instead, who can adopt the
+namespace (`POST /v1/admin/namespace.adopt`): `grants.pending_for_me` lists it, marked
+`has_admin: false`, to a caller holding `org_admin` in the org (or `platform_admin`), on a
+token with no per-namespace roles, whom the gate admits as an admin of that namespace, and
+their `grants.approve` decides it. An org admin's token admits them where its claim covers
+the namespace (`*` covers every one); a platform admin's own authority covers every
+namespace but a repository. Nobody is emailed: `org_admin` is a token's role, not an
+account with an address. No org authority reaches a restricted namespace, so a request
+there with no admin of its own is refused with 409 `PRECONDITION_FAILED` and
+`reason: "no_admin"`, rather than filed where no one can see it.
 
 `namespace.leave`, `namespace.cancel_request`, `namespace.browse` and `namespace.list_mine`
 complete the self-service surface.
+
+`namespace.join`, `namespace.leave` and `namespace.cancel_request` act on the caller's rows
+under any of their spellings: the login handle and the verified emails tied to it, matched
+in any case, as the gate matches them. A join decides over all of them, so asking for a
+role held, or for one already requested under another spelling while that join still
+waits, changes nothing. Otherwise it writes over one of those rows instead of filing a
+second one: a row that already holds a request, which the new request replaces, then the
+highest active grant, then a row spelled as the caller. A leave revokes each active grant,
+leaving a request with no grant beside it, and is refused before any write when those
+grants are every admin grant on the namespace; a cancel clears the request on each row
+that holds one.
 
 **Code namespaces** (`kind=code`, one per indexed repository and branch) have readers
 (`viewer`) and maintainers (`admin`). `visibility=public` makes one joinable, not readable:
@@ -509,22 +543,27 @@ read or write passes only when **all** hold:
 4. a live **direct** grant for the token's own subject reaches it (a service account does
    not inherit its creator's grant).
 
-An authenticated platform administrator using its own unscoped authority can read every
-registered repository, including restricted entries. This authority remains subject to
-deployment tenancy, token validity, classification availability and `LOOM_RESTRICTED_SERVE`.
-It does not extend to scoped or delegated tokens, impersonated subjects, writes or
-restricted namespaces that are not repositories
+A token that wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)) can
+read every registered repository, including restricted entries. This authority remains
+subject to deployment tenancy, token validity, classification availability and
+`LOOM_RESTRICTED_SERVE`. It does not extend to writes or restricted namespaces that are
+not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)).
-No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A refusal is
-the generic "cannot access" message, so it does not reveal whether the namespace exists.
-If the classification cannot be read, access is denied.
+No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A token
+whose claim does not cover the namespace is refused in the words a name that does not
+exist gets, so the refusal does not reveal whether the namespace exists; one whose claim
+covers it gets the generic "cannot access" message
+([restricted namespaces](../architecture/security.md#restricted-namespaces)). If the
+classification cannot be read, access is denied.
 
 - Search fan-out, context packs and org-wide rollups skip the restricted namespaces the
   caller cannot read. `code.repos` returns readable metadata only when its authorization
   gate admits the repository. It can also return permitted join, access-request or adoption
-  metadata with `readable: false`; those rows omit populated index counts and watermarks
-  and do not authorize code reads. Other inaccessible entries are omitted. See
-  [repository listing and access](../features/code-index/repositories.md#who-can-read).
+  metadata with `readable: false`, and one for each repository with an active directory
+  row where the caller holds a grant or request; those rows omit populated index counts
+  and watermarks and do not authorize code reads. Other inaccessible entries are omitted.
+  See [repository listing and access](../features/code-index/repositories.md#who-can-read).
 - Each request admitted to the restricted namespace it names writes a
   `namespace.restricted_access` audit row before the answer
   (`LOOM_RESTRICTED_AUDIT_INLINE=false` writes it beside the request instead,
@@ -546,13 +585,17 @@ If the classification cannot be read, access is denied.
   admin (a token naming it and a direct admin grant), so an org admin cannot adopt a
   restricted namespace that has no admin. Adopting a name with no directory row, or one
   whose classification cannot be read, gets the same answer.
+- `grants.pending_for_me` never lists a request on a restricted namespace with no admin to
+  an org admin, and `namespace.join` refuses a request on a restricted namespace with no admin
+  ([let people join](#let-people-join-a-namespace)).
 - `LOOM_RESTRICTED_SERVE=false` refuses every restricted read while ingest continues.
 
 > **Warning:** `loom mint-token` signs locally and is not checked against grants. Whoever
 > holds the signing key can mint any token. Restricted access normally also requires a
-> live direct grant. An unscoped, undelegated, non-impersonating platform administrator
-> may view registered repositories without namespace claims or grants; direct grants do
-> not limit that repository-viewer authority. Protect the signing key.
+> live direct grant. A token that wields `platform_admin`
+> ([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)) may
+> view registered repositories without namespace claims or grants; direct grants do not
+> limit that repository-viewer authority. Protect the signing key.
 
 **To give an ordinary namespace reader access, do both:** a direct grant on the subject,
 and a token that names the namespace.

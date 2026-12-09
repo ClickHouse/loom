@@ -3,7 +3,9 @@
 `loom instance export` writes one deployment's orgs into a bundle, and `loom instance
 import` lands the bundle in another deployment that may already serve other teams, by a
 plan the operator reviews first. Run both with the CLI where each deployment's servers
-run, with their settings. To move a whole deployment onto new hosts, see
+run, with their settings, or ask the servers to run them
+([from the dashboard, the API or the SDK](#from-the-dashboard-the-api-or-the-sdk)). To
+move a whole deployment onto new hosts, see
 [moving a deployment](backup-and-recovery.md#moving-a-deployment) instead.
 
 ## What moves
@@ -23,13 +25,16 @@ run, with their settings. To move a whole deployment onto new hosts, see
 A namespace's settings move except those naming the source's services or rows:
 `rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox`, `reminder_inbox` and
 `released_aliases` are cleared for the target's owners to set again. Imported memories
-and documents carry
-`source_class=imported` and the importing command (`process:cli:instance`) as `actor`. A
+and documents carry `source_class=imported` and the importing command
+(`process:cli:instance`), or the platform admin who asked the server for the import, as
+`actor`. A
 document lands with its text and original, and its `ingested_at` is the import's time;
 the source's record of how it extracted them (`format`, `parser`, `coverage`,
 `artifact_sha256` and its ingestion) stays behind. `memory.bulk_set` embeds a merged
-namespace's memories as it writes them; a created namespace's memories reach vector
-search once the embedding worker's next full pass embeds them
+namespace's memories as it writes them; a created namespace's are queued for the
+embedding worker as each batch reaches ClickHouse. Under the Postgres memory authority, a
+batch whose publication was owed keeps the source's `created_at`, so its rows reach
+vector search once the worker's full orphan pass finds them
 (`LOOM_EMBEDDING_WORKER_ORPHAN_FULL_SCAN_SECONDS`).
 
 ## Procedure
@@ -92,6 +97,94 @@ search once the embedding worker's next full pass embeds them
    its last weeks of meetings, so its transcripts move with the bundle instead: they
    never change once written, and the source leaves each address it finds held as it is.
 
+## From the dashboard, the API or the SDK
+
+A token that wields `platform_admin`
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)) runs
+the same export and import on the servers, on a deployment with auth on: **Deployment →
+Instance transfers** in the dashboard, the `instance.*` operations, or the Python SDK's
+`agent.instance`. Each request is a transfer the `instance_transfers` worker runs, one at
+a time, as the admin who asked for it:
+
+1. **Export** (`instance.export` with `orgs` and, optionally, `namespaces`): the worker
+   writes the bundle and stores its tar in the deployment's ClickHouse, in 4 MiB parts,
+   for `LOOM_INSTANCE_BUNDLE_RETENTION_HOURS` (72 by default) from when it is stored. The
+   transfer is `ready` once it is stored, and `expired` once the retention runs out;
+   download it with `instance.bundle.get_part`, part by part. An org no cell may hold is
+   refused (422), as `loom instance export` refuses it: one longer than 2048 bytes, empty,
+   `-` or `*`, or holding a NUL or a lone surrogate. A namespace name holding a lone
+   surrogate is refused (422) too.
+2. **Upload** the tar on the target (`instance.bundle.put_part`, from part 0; the last
+   part may name the tar's SHA-256). The worker unpacks it, checks every file against the
+   manifest, and the upload is `ready`, kept for the retention from its first part. An
+   upload that takes no part for an hour, or one still taking parts when the retention
+   runs out, is failed and its parts dropped.
+3. **Plan** (`instance.import` with the stored bundle's id and the map file's YAML; a map
+   that does not parse is refused at once): the transfer ends `done` with the plan's
+   lines and digest in its `result`, and writes nothing; a plan with problems ends
+   `failed` with them.
+4. **Apply** with `apply: true` and `expect_plan` set to the digest reviewed. The
+   receipt lands in the transfer's `result`.
+
+```python
+admin = loom.Agent(org="ops", api_key=PLATFORM_ADMIN_TOKEN, base_url=SOURCE)
+t = await admin.client.instance.export({"orgs": ["acme"]})
+t = await admin.instance.wait(t["id"])
+await admin.instance.download(t["id"], "acme.tar")
+```
+
+The tar holds the bundle directory's files: `tar -cf acme.tar -C ./acme-bundle .` makes
+one from a bundle the CLI wrote (the AppleDouble `._*` members macOS `tar` adds are
+skipped), and `mkdir acme-bundle && tar -xf acme.tar -C acme-bundle` gives the CLI a
+bundle downloaded from a server. A section record past 256 MiB, one that is not UTF-8 or
+not a JSON object, or a record or manifest holding a lone surrogate (a `\ud800` to
+`\udfff` escape) refuses the bundle, in the CLI as on a server: an export writes none,
+and an import reads none. A part may be sent again after a server error or a cut
+connection: it replaces its copy, and the last part of an upload that already ended
+answers with the upload, or, once the upload failed, with its error (409). A first part
+sent again starts another upload: the one it left stops taking parts and is dropped an
+hour later, or, when that part was its last (a tar of up to 4 MiB), is stored too until
+its retention ends. The SDK and the dashboard resend a part on their own.
+
+A run needs room for the bundle twice, as files and as its tar, in
+`LOOM_INSTANCE_TRANSFER_WORK_DIR` (the system temp directory when unset; the Helm chart
+sets `/app/var/transfer-work` on the cache volume, sized by `cache.sizeLimit`). A
+refusal (an erasure not yet finished, a plan that changed) fails the transfer with what
+settles it; any other error runs it again, and a transfer stopped three times fails,
+naming the error its last run stopped with. A run cut off by
+`LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` counts as a stop; a run a rolling upgrade
+holds back does not.
+
+`instance.transfer.list` leaves out each transfer's map and result, which
+`instance.transfer.get` has. `instance.transfer.delete` drops the stored bundle, the
+map, the result and every earlier version of the transfer's row, and neither op shows
+the transfer again; it is refused while a run holds the transfer, and a run cut off (its
+process died) is deleted as a queued transfer is, keeping what an import wrote before
+it. A delete stops only its own transfer: an import that already read the bundle goes on
+to apply it. No answer of these ops is kept in the replay cache.
+
+An erasure of any scope in an org deletes, in the same way, every transfer whose bundle,
+map or plan names the org, and the stored bundle of each such import that began to
+apply; a queued transfer ends unrun and leaves the list, a run under way ends with no
+outcome, and what a run cut off since then stored goes at the worker's next pass. A
+bundle an erasure of its orgs was requested for since its transfer began is dropped
+before any part of it is served or imported. An import an erasure in an org its bundle
+or map names was requested for since it was queued ends unapplied, with no map or plan.
+An export or an import waits until every erasure in an org it names has completed and is
+a few minutes old (503, `retry_after_s` 300), and an upload whose bundle holds such an
+org fails: upload it again once each completes and is a few minutes old. A failed
+erasure that has used up its attempts runs again only when an operator resumes it:
+`loom erasure-re-verify` lists the failed ones, `--resume` runs each once more, and one
+waiting for a replay after a restore runs with `loom reconcile`. An import already
+applying when such an erasure is requested still writes the rest of its bundle, as any
+write after an erasure lands: the worker logs the erasures to request again.
+
+During a rolling upgrade, `instance.export`, `instance.import` and an upload's first
+part answer 503 until every replica serves the transfer tables
+([rolling upgrades](../architecture/rolling-upgrades.md)). `instance.export`,
+`instance.import`, `instance.transfer.delete` and each `instance.bundle.put_part` and
+`instance.bundle.get_part` write an audit row; the map file stays out of it.
+
 ## The map
 
 ```yaml
@@ -108,6 +201,13 @@ subjects: # "<org>/<subject>": rule
   acme/user:42: keep # the same end user on the target
   acme/sa:ci-1a2b3c: drop
 ```
+
+An `orgs` entry naming an org no cell may hold, as for an export, and an entry holding a
+lone surrogate (a `\ud800` to `\udfff` escape) are refused by name, by `loom instance
+import` and by `instance.import` (422). An org's name may hold `/`, so `instance.import`
+takes a key to name each of its prefixes up to a `/` as an org, passing over an empty one,
+`-` and `*`, which name none. It refuses (422) a key with another prefix no cell may hold,
+and a map naming more than 10,000 orgs, counting those prefixes.
 
 - **Created namespaces.** A namespace is created under its own name, or the name the map
   gives it, owned by the source's owner under the mapped subject; where the map drops
@@ -171,6 +271,10 @@ subjects: # "<org>/<subject>": rule
   differs: land its namespace as a created one, which keeps it. The reason recorded for
   an expiry is not carried. Admission may decline a memory (a pinned peer, or a
   restatement it folds into a row): the receipt counts it as `memories_not_admitted`.
+  A memory whose key a
+  [required regression suite](../architecture/regression-suites.md#a-batch-write) of the
+  target covers is not written until the suite holds passing results for its text: the
+  receipt counts it apart, as `memories_checks_required`.
   Under the Postgres authority a `memory.bulk_set` call that commits but whose
   publication to ClickHouse is owed is left to the delivery worker, and the run goes on:
   the receipt counts its entries as `memories_publication_pending`, as admission's

@@ -119,6 +119,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:consolidation",
         "process:embedding-rebuild",
         "process:erasure",
+        "process:knowledge-vector-index",
         "process:knowledge-write",
         "process:loom",
         "process:namespace_reminder",

@@ -87,6 +87,7 @@ from server.memory.api.ops_search import (
 )
 from server.memory.api.ops_temporal import (
     memory_backlinks,
+    memory_changes,
     memory_digests,
     memory_history,
     memory_outcome,
@@ -147,6 +148,7 @@ OPERATIONS: list[Operation] = [
     memory_outline,
     memory_backlinks,
     memory_history,
+    memory_changes,
     memory_recall,
     memory_export_evidence,
     memory_import_evidence,

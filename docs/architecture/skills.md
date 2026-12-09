@@ -112,6 +112,7 @@ The keys refused by name configure the host that runs the skill: its tools, hook
 | `bom_before_frontmatter` | A byte-order mark before the first `---`: a host that reads `---` only as the file's first bytes loads no name and no description        |
 | `key_not_in_format`      | An allowed key outside the open format's own: accepted here, refused by a strict reader of the format                                    |
 | `literal_namespace`      | The checked namespace's own name written out as a whole word ([the namespace token](#the-namespace-token))                               |
+| `original_namespace`     | On the answer of a fork: the name of the namespace the skill was forked from, written out as a whole word ([a fork](#a-fork))            |
 
 ## The content hash
 
@@ -223,21 +224,21 @@ A memory namespace holds skills of its own beside the built-in ones. `skill.save
 
 `loom.skills` holds one row per act on a skill (`schemas/migrations/128_skills.sql`). It is a MergeTree sorted by `(org, namespace, name, seq)`: a row is never replaced, so no read needs `FINAL`, and the rows of one skill are one range of the key.
 
-| Column                           | Holds                                                                                |
-| -------------------------------- | ------------------------------------------------------------------------------------ |
-| `seq`                            | The act's place among the acts of its name, from 1                                   |
-| `act`                            | `save`, `publish`, `reject`, `archive` or `delete`                                   |
-| `revision`, `content_sha256`     | The revision the act names, and the [content hash](#the-content-hash) of its files   |
-| `description`, `listed`          | The frontmatter `description`; `listed` is 0 when `disable-model-invocation` is true |
-| `content`, `files`               | The text of `SKILL.md`, and the other files by path                                  |
-| `op_names`                       | The names of the [operations report](#the-operations-report), in its order           |
-| `contributors`                   | The subjects behind the revision's unpublished text, the saver last                  |
-| `note`, `origin`                 | The saver's note, and the `source` the save declared, as JSON                        |
-| `agent`, `user_id`, `session_id` | `-`: a skill belongs to its namespace                                                |
-| `actor`, `source_class`          | Set by the server: from the token, and from the downgrade the request declared       |
-| `build_commit`, `at`             | The build that wrote the row, and when                                               |
+| Column                           | Holds                                                                                                    |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `seq`                            | The act's place among the acts of its name, from 1                                                       |
+| `act`                            | `save`, `publish`, `reject`, `archive` or `delete`                                                       |
+| `revision`, `content_sha256`     | The revision the act names, and the [content hash](#the-content-hash) of its files                       |
+| `description`, `listed`          | The frontmatter `description`; `listed` is 0 when `disable-model-invocation` is true                     |
+| `content`, `files`               | The text of `SKILL.md`, and the other files by path                                                      |
+| `op_names`                       | The names of the [operations report](#the-operations-report), in its order                               |
+| `contributors`                   | The subjects behind the revision's unpublished text, the saver last                                      |
+| `note`, `origin`                 | The saver's note, and as JSON the `source` a save declared or the `forked_from` a fork recorded          |
+| `agent`, `user_id`, `session_id` | `-`: a skill belongs to its namespace                                                                    |
+| `actor`, `source_class`          | Set by the server: from the token, and from the downgrade the request declared, or `imported` for a fork |
+| `build_commit`, `at`             | The build that wrote the row, and when                                                                   |
 
-`skill.save` writes `save` rows. `skill.delete` writes a `delete` row and, when it takes the served revision away or deletes the whole of an archived skill, an `archive` row above it. `skill.decide` writes `publish`, `reject` and `archive` rows. The fold reads all five.
+`skill.save` and `skill.fork` write `save` rows. `skill.delete` writes a `delete` row and, when it takes the served revision away or deletes the whole of an archived skill, an `archive` row above it. `skill.decide` writes `publish`, `reject` and `archive` rows. The fold reads all five.
 
 Every statement on the table is in `server/identity/store/skills.py`. None filters, counts or orders by a rule of the fold: the removal of a delete takes the acts it removes from its caller, and the session listing's read takes the acts it returns every row of and the acts it leaves out. Only the read of one revision's text selects `content` or `files`: a listing, a save and a delete read the acts without their text.
 
@@ -248,7 +249,7 @@ The rows record acts, never a state. `server.identity.domain.skill_state.fold` i
 - **The served revision.** Among the rows that are not a `save`, a `reject` or a `delete`, the highest `seq` decides. It serves only when every row of that `seq` is a `publish` of one revision and one hash, and that revision is not void.
 - **Each revision's state.** `draft` (no decision names it), `published` (it is served), `rejected`, `superseded` (it was published and another revision is served) or `withdrawn` (it was published and nothing is served). A decision names a revision by number and hash, so text never reads as decided under a hash it does not have.
 - **The skill's state.** `published` when a revision is served, `archived` when a row that decides serves nothing, and `unpublished` otherwise.
-- **The open draft.** The latest revision, when its state is `draft`.
+- **The open draft.** The latest revision, when its state is `draft`. The namespace's [worklist](../features/namespaces-and-sharing.md#skill-drafts-in-the-worklist) lists it to the namespace's writers until an admin decides it.
 - **The next numbers.** One above the highest `revision` and the highest `seq` of any row, the rows of void revisions included, so a number is never given twice.
 
 The fold fails closed: an `archive`, an act the build does not know, and rows that share the deciding `seq` and disagree all serve nothing. It is pure, and it reads the rows in one order whatever order they came in, so two replicas that read the same rows answer the same state.
@@ -280,6 +281,32 @@ A service account is a token with the service-account claim, and a row it saved 
 **Cost.** A save and a listing read every act of the namespaces they cover, without text: at most 200 skills of 500 saves each in a namespace, their decisions, and the rows of deleted revisions a removal has not taken yet. The text of one revision is read as one row by its key.
 
 **The audit row** holds `name`, `revision`, `content_sha256`, `bytes`, `file_count`, `written` and `conflict`. The audit log outlives an erasure, so no file text and no note reaches it.
+
+### A fork
+
+`skill.fork` copies the published revision of the skill `name` of `from_namespace`, the original, into `namespace` as a draft. It is a save whose files the server read: `skill_save.save_files` is the one function that stores a draft, called by `skill.save` with the files the request sent and by `skill.fork` with the files it read. [Skills](../features/skills.md#fork-a-skill-to-another-namespace) describes a fork from the caller's side. The steps, in order:
+
+1. **Refusals that read no skill row.** A token bound to one end user, a `from_namespace` equal to `namespace`, and a `note` that breaks the rules of a save's note.
+2. **The original's gate.** The transport admits the call at `writer` on `namespace`. The handler asks `viewer` on `from_namespace` (`authz.row_in_scope`); a role check that could not be verified refuses and marks the answer the server's.
+3. **The original.** Two sequentially consistent reads ([what that covers](clickhouse.md#read-your-writes)), before the target's claim: the acts of the name, folded, then the text of the served revision by the `seq`, the number and the hash of its `save` row. An open draft is never read.
+4. **One missing answer.** A caller without the role, no skill of that name, a skill that serves nothing, an archived skill, a namespace that holds no skill, a served revision whose `save` row the table does not hold, and text deleted between the two reads all answer 404 `RESOURCE_NOT_FOUND` with one message. It echoes the request and says nothing of what the server holds.
+5. **Integrity.** The files read are hashed again and must give the served [content hash](#the-content-hash). When they do not, the answer is 500 `INTERNAL_ERROR` and nothing is written: a stored row is never rewritten, so a retry reads the same bytes.
+6. **The original's name in the text.** The rule behind `literal_namespace` runs over the files for `from_namespace` and answers the finding `original_namespace`, at the same places and under the same cap.
+7. **The save**, from its namespace check on: the fleet gate, the package rules for `namespace`, the claim, the compare-and-set, the bounds and one `save` row.
+
+Three things differ from a save of files a client sent:
+
+- **The class.** `source_class` is `imported`, set by the handler and never by the body: the forker did not write the text.
+- **The origin.** `origin` is `{"forked_from": {namespace, name, revision, content_sha256}}` of the original's served revision. Nothing else of the original's row is copied.
+- **Nothing to write.** A fork writes nothing only when nothing would change: the target's latest revision has these bytes and its lineage already names this original's namespace, name and hash. Equal bytes saved by hand record no original, so a fork over them writes the next revision. `expected_revision` is compared after that test, as a save compares it.
+
+The answer is a save's with `forked_from`, the original's revision the call read, on every answer. Its `findings` are the package rules' for the target, then the `original_namespace` ones.
+
+**Lineage is read from the fold.** `skill_state.lineage_of` answers the original of a revision: the nearest revision at or below it whose `save` row is `imported` decides, by the `forked_from` of its `origin` or by holding none. A save of the writer's own text over a fork keeps the lineage, a save that declares its text imported from elsewhere ends it, a second fork replaces it, and a deleted fork takes its lineage with it. No row stores a lineage it inherits.
+
+**Cost.** A save's, and two reads of the original before the claim: one range of the key without text, and one row by its key.
+
+**The audit row** holds the fork's `name`, `revision` and `content_sha256`, `written`, `conflict` and `forked: true`, under the target namespace. It never holds the original's namespace or revision: the target's audit log is read by people who may not read the original. The request ledger keeps `from_namespace` among the call's argument identifiers, as for any operation that names a second namespace.
 
 ### A delete
 
@@ -332,7 +359,7 @@ Only the latest revision is published. To serve an earlier text again, a writer 
 1. **A person who administers the namespace.** `server.identity.app.reviewers.reviewer_subjects` refuses with 403 a call with no sign-in, a service account's token, an actor that is not the token's own and a caller below `admin`. A deployment with sign-in off has no person, so it publishes nothing.
 2. **Independence.** No entry of the revision's `contributors` is the caller's subject or one of its aliases, compared in any case. A match answers 403 and names the matching entries. A revision with no contributor, which only a deployment with sign-in off saves, is never independent. The aliases are read with sequential consistency, and a failed read refuses.
 3. **The approved hash.** `approved_sha256` is the revision's `content_sha256`, so the caller approves the text it read. Another hash answers 409, and the answer never holds the stored hash: the caller reads the revision again.
-4. **A known origin.** The revision's stored `origin` holds only the keys this build knows, which is `source`. Another key was stored by a newer build whose check this build does not have: 409, retry.
+4. **A known origin.** The revision's stored `origin` holds only the keys this build knows, which are `source` and `forked_from`. A publish makes no check of `forked_from`: it records the skill a fork copied. Another key was stored by a newer build whose check this build does not have: 409, retry.
 
 A repeat of a publish that landed writes nothing and skips the rule when `approved_sha256` is the served revision's hash. With another hash the rule applies and refuses the call.
 
@@ -350,6 +377,7 @@ A repeat of a publish that landed writes nothing and skips the rule when `approv
 - **Text that is not served is never in `content`.** The text of a draft, a rejected, a superseded or a withdrawn revision is answered in `unserved_content` and `unserved_files`, with a `notice` that says whether it was reviewed, and `frontmatter` stays empty. A client that loads `content` as instructions cannot load a draft by naming the wrong revision.
 - **One revision and one hash.** `skill.get` reads the acts and the text with sequential consistency ([what that covers](clickhouse.md#read-your-writes)), so an archive or a newer publish another replica wrote decides what this one serves. The text is read by the `seq`, the number and the hash of the `save` row the fold named, so a fetch during a publish answers one revision whole. A `publish` row whose hash is not its `save` row's serves nothing.
 - **A fetch leaves a receipt.** A `skill.get` that answered the served text notes a [read receipt](read-receipts.md) of kind `skill`: the namespace, the name as the item, the revision and the content hash. A read of unserved text leaves none. Neither does an inspector's fetch: the dashboard's, the assistant's, and the `loom skill` commands', which name the consumer `loom-cli-inspect`. A token minted with a `consumer` claim keeps that name, so its fetches count.
+- **A fork names its original to the original's readers.** `skill.get` answers `forked` for the revision it answers, from `lineage_of`, and `forked_from` only when the caller may read the original's namespace. Any other reader of the fork gets `forked: true` and no namespace, name, revision or hash of the original. Both are empty for a built-in, for an answer with no revision and for `found=false`. `origin` answers the declared `source` alone, and `skill.list` rows and `history` entries carry no lineage.
 - **The operations report is rebuilt.** `operations` is the stored `op_names` judged against the serving build, so `known` follows the build that answers and not the one that saved.
 
 ### The namespace token
@@ -404,7 +432,7 @@ So the report says "fetched", gives every count as a lower bound, and never says
 
 ### Erasure and retention
 
-`loom.skills` holds memory content. A namespace erasure deletes the namespace's rows in the step `skills.delete`, and its census counts what is left (`server/erasure/store/census.py`). A user erasure has no step for the table: every row's `user_id` is `-`, and a skill names no end user. The table has no TTL, so a revision is kept until an administrator deletes it or its namespace is erased.
+`loom.skills` holds memory content. A namespace erasure deletes the namespace's rows in the step `skills.delete`, and its census counts what is left (`server/erasure/store/census.py`). A user erasure has no step for the table: every row's `user_id` is `-`, and a skill names no end user. The table has no TTL, so a revision is kept until an administrator deletes it or its namespace is erased. A fork is a row of the namespace it was saved to: an erasure of that namespace removes it, and an erasure of the original's namespace leaves it, with a `forked_from` that names a namespace that is gone. `forked_from` holds identifiers and a hash, never content.
 
 ### Invariants of a decision
 
@@ -431,9 +459,18 @@ So the report says "fetched", gives every count as a lower bound, and never says
 - **Fail closed.** A namespace kind that cannot be read refuses the save, and so does a fleet view that is empty or cannot be read.
 - **Rolling upgrade.** [Rolling upgrades](rolling-upgrades.md), rule 84.
 
+### Invariants of a fork
+
+- **Identity tuple.** The row is built by the save's row builder: `agent`, `user_id` and `session_id` are `-`, `actor` comes from the token, and `source_class` is `imported`, set by the server.
+- **Tenant isolation.** The original is gated by `authz.row_in_scope` on `from_namespace`, and every refusal answers as for a missing skill, never a 403 that confirms a name. `skill.get` names the original only to a caller who may read its namespace, and the audit row names no original. A token bounded below its namespace is refused at admission.
+- **Belief revision.** Expand in the target namespace: a draft, served to nobody until it is reviewed. A fork revises nothing in the original.
+- **Loom deletes only what its writer asked to delete.** A fork deletes nothing, in either namespace.
+- **Fail closed.** A role that cannot be verified refuses, a served revision that cannot be read whole is missing, and bytes that do not give their hash are an error with nothing written.
+- **Rolling upgrade.** [Rolling upgrades](rolling-upgrades.md), rule 146.
+
 ## Invariants
 
-These hold for `skill.check`. The ones of a save are [above](#invariants-of-a-save).
+These hold for `skill.check`. The ones of a save and of a fork are [above](#invariants-of-a-save).
 
 - **Tenant isolation.** The op is addressed by namespace and the transport admits it at `viewer`. The handler reads no stored row, so nothing of another tenant can be answered. A token bounded below its namespace (to one user or session) is refused at admission.
 - **No row is written.** The request ledger keeps the argument digest, the answered `name` and `content_sha256`; it keeps no file. A `name` the name rule refuses is answered empty, so the ledger keeps a name and never a line of text.
@@ -446,6 +483,7 @@ These hold for `skill.check`. The ones of a save are [above](#invariants-of-a-sa
 - `server/identity/domain/skill_format.py`: `check_package`, `content_sha256`, `operation_mentions`, `package_mentions`, `NAMESPACE_TOKEN`, and every limit as a constant.
 - `server/identity/app/skills.py`: `handle_skill_check`, `operations_report`; `handle_skill_list`, `handle_skill_get`.
 - `server/identity/app/skill_save.py`: `handle_skill_save`, `lease_name`, `save_audit_subject`. `server/identity/domain/skill_state.py`: `fold`. `server/identity/domain/skill_drafts.py`: `bound_refusal`, `contributors`, and every bound as a constant. `server/identity/store/skills.py`: every statement on `loom.skills`.
+- `server/identity/app/skill_fork.py`: `handle_skill_fork`, `fork_audit_subject`; `server/identity/app/skill_save.py`: `save_files`; `server/identity/domain/skill_state.py`: `lineage_of`; `server/identity/domain/skill_format.py`: `original_namespace_findings`. Tests: `tests/unit/test_skill_fork.py`, the lineage cases of `tests/unit/test_skill_state_fold.py`, `tests/integration/test_skill_fork.py`, and the fork cases of `tests/integration/test_cross_principal_leakage.py` and `frontend/src/api/skills.test.ts`.
 - `server/identity/app/skill_delete.py`: `handle_skill_delete`. `server/identity/domain/skill_delete.py`: `planned`, `recorded_seq`, `left`.
 - `server/identity/app/skill_decide.py`: `handle_skill_decide`. `server/identity/domain/skill_decide.py`: `target_of`, `planned`, `unknown_origin_keys`, `matching`. `server/identity/app/reviewers.py`: `reviewer_subjects`, `independent`.
 - `server/identity/domain/skill_catalog.py`: `matches`, `page`. `server/core/served_skills.py`: `shipped`.

@@ -104,7 +104,9 @@ _HASH_KEY_SEGMENT_RE = r"(^|[/:])[0-9a-fA-F]{24,}$|(^|[/:])[0-9a-fA-F]{40,}([/:]
 _TOKEN_SPLIT_RE = re.compile(r"""[\s"',\[\]{}()<>\\]+""")
 
 _LEDGER_GETS = "('memory.get', 'memory.bulk_get')"
-_LEDGER_SEARCHES = "('memory.search', 'memory.ask')"
+# A recall by meaning: `search.query` is what an MCP client's `loom_search` calls, and the
+# default MCP listing carries no other search (`mentor_rules.RECALLS` counts the same ops).
+_LEDGER_SEARCHES = "('memory.search', 'memory.ask', 'search.query')"
 _LEDGER_SETS = (
     "('memory.set', 'memory.append_batch', 'memory.bulk_set', 'memory.update', "
     "'memory.update_by_id', 'memory.set_from_messages')"
@@ -136,7 +138,7 @@ _GET = f"operation IN {_LEDGER_GETS} AND NOT match({_READ_KEY}, {{hook_keys:Stri
 _REPORT_OPS = (
     "('namespace.audit', 'namespace.validate', 'namespace.summary', 'namespace.inventory', "
     "'namespace.tune', 'memory.inspect', 'knowledge.inspect', 'mentor.brief', "
-    "'namespace.worklist')"
+    "'namespace.worklist', 'namespace.findings_history')"
 )
 # The live keys of a type that is structured by design: read back whole by key on purpose.
 _TYPED_KEYS = f"SELECT memory_key {_LIVE} AND memory_type IN {{structured:Array(String)}}"
@@ -184,10 +186,11 @@ _TEXT: dict[str, tuple[str, str]] = {
     ),
     "exact_key_store": (
         "Exact-key reads (memory.get, memory.bulk_get) counted against searches "
-        "(memory.search, memory.ask) in the window; critical once reads reach "
+        "(memory.search, memory.ask, search.query) in the window; critical once reads reach "
         f"{EXACT_KEY_STORE_MIN_GETS} and {EXACT_KEY_STORE_RATIO:g}× the searches — the "
         "namespace is then an object store, and nothing in it is recalled by meaning.",
-        "Write readable keys and recall with `memory.search` (tags carry the facets); "
+        "Write readable keys and recall with `search.query` (`loom_search` over MCP) or "
+        "`memory.search` (tags carry the facets); "
         "keep leases and pointers in `working_memory`, not `memory.set`. "
         f"See {_RECIPE}.",
     ),
@@ -278,6 +281,12 @@ _TEXT: dict[str, tuple[str, str]] = {
 
 FINDING_CODES: tuple[str, ...] = tuple(_TEXT)
 
+
+def meaning(code: str) -> str:
+    """The detail sentence of a finding code; '' for a code this build does not know."""
+    return _TEXT[code][0] if code in _TEXT else ""
+
+
 # Each code's contract (`RuleContract`). The version goes up when the
 # code's predicate or built-in threshold changes; a setting it reads is not versioned.
 _STRUCTURED_EXCLUDED = (
@@ -290,7 +299,8 @@ _CONTRACT: dict[str, RuleContract] = {
         # 2: namespace.tune and memory.inspect calls do not close a gap.
         # 3: nor do knowledge.inspect calls.
         # 4: nor do namespace.worklist calls.
-        4,
+        # 5: nor do namespace.findings_history calls.
+        5,
         windowed=True,
         exceptions=(
             "Only rows created in the window are judged: a quiet namespace has nothing to "
@@ -316,7 +326,8 @@ _CONTRACT: dict[str, RuleContract] = {
         # 2: reads of structured-by-design rows are left out of the gauge.
         # 3: so is a coding-agent plugin's read of a repository's test cost row.
         # 4: and its read of the repository's command conventions row.
-        4,
+        # 5: a `search.query` (an MCP client's `loom_search`) counts as a search.
+        5,
         windowed=True,
         exceptions=(
             "Reads of rows whose type is structured by design are not counted "

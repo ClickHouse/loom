@@ -295,29 +295,39 @@ def test_a_cutoff_revocation_does_not_refuse_acting_for_the_subject(
     asyncio.run(authz.check_acted_for(_acting("bob"), "acme"))
 
 
-def test_the_tokens_own_org_is_checked_too(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A personal namespace is provisioned in the token's org: a spelling tied to a
-    revoked subject there refuses, though the target org ties nothing."""
+def test_an_acted_for_subject_is_checked_in_the_org_the_request_acts_in(
+    monkeypatch: pytest.MonkeyPatch, _scim: set[str]
+) -> None:
+    """The spellings come from the org the request acts in alone: one tied to a revoked
+    subject there refuses, one tied in the token's own org does not reach a request in
+    another. The `platform_admin` a trusted caller holds is not the subject's (it counts
+    as writer), so its request acts in its own org or is refused."""
     from dataclasses import replace
 
     from server.auth import authz, revocation
     from server.core import grant_cache
     from server.operations.base import Role
 
+    read: list[str] = []
+
     async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        read.append(org)
         tied = {"bob@corp.com", "bob"} if org == "clickhouse" else {subject}
         return grant_cache.GrantMap(ranks={}, held=tuple(tied))
 
     monkeypatch.setattr(grant_cache, "grant_map", grant_map)
     monkeypatch.setattr(revocation, "_revoked_folded", frozenset({"bob"}))
+    acting = replace(_acting("bob@corp.com", "clickhouse"), roles=(Role.PLATFORM_ADMIN,))
     # its own refusal, so the HTTP 403 adds no code-index reason to it
     with pytest.raises(authz.ActedForRefused, match="acts for is revoked"):
-        asyncio.run(
-            authz.check_acted_for(
-                replace(_acting("bob@corp.com", "clickhouse"), roles=(Role.PLATFORM_ADMIN,)),
-                "acme",
-            )
-        )
+        asyncio.run(authz.check_acted_for(acting, "clickhouse"))
+    with pytest.raises(PermissionError, match="token is for another org"):
+        asyncio.run(authz.check_acted_for(acting, "acme"))
+    assert read == ["clickhouse"]
+    # An org-wide (`*`) caller reaches every org and is checked in the one it acts in.
+    read.clear()
+    asyncio.run(authz.check_acted_for(replace(acting, org="*"), "acme"))
+    assert read == ["acme"]
 
 
 def test_an_end_user_token_is_not_checked_as_acted_for(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -803,6 +813,85 @@ def test_a_read_that_started_before_a_forget_is_not_remembered(
     monkeypatch.setattr(authz, "_ENDED", {})
     assert asyncio.run(authz._remembered(("bot", "ci"), read_across_a_disable)) is False
     assert ("bot", "ci") not in authz._ENDED
+
+
+def test_a_check_joins_a_read_in_flight_but_not_one_from_before_a_forget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checks of one key side by side send one read, and a check cancelled meanwhile does
+    not end it for the others; a check that starts after a disable written here reads
+    afresh rather than join the read that may predate the disable."""
+    from server.auth import authz
+
+    reads: list[str] = []
+    out = asyncio.Event()
+
+    async def read(name: str) -> bool:
+        reads.append(name)
+        disabled = len(reads) > 1  # only the second read starts after the disable
+        out.set()
+        await asyncio.sleep(0.01)
+        return disabled
+
+    async def checks() -> tuple[bool, bool, bool]:
+        first = asyncio.create_task(authz._remembered(("bot", "ci"), read))
+        await out.wait()
+        joined = asyncio.create_task(authz._remembered(("bot", "ci"), read))
+        await asyncio.sleep(0)
+        first.cancel()
+        authz.forget_ended("bot", "ci")
+        after = await authz._remembered(("bot", "ci"), read)
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        return await joined, after, ("bot", "ci") in authz._ENDED
+
+    monkeypatch.setattr(authz, "_ENDED", {})
+    assert asyncio.run(checks()) == (False, True, True)
+    assert reads == ["ci", "ci"]
+
+
+@pytest.mark.parametrize(
+    ("cause", "raised"),
+    [
+        (BackendTimeoutError("scim_users timed out"), BackendTimeoutError),
+        (ConnectionError("clickhouse is down"), BackendUnavailableError),
+    ],
+)
+def test_a_check_that_joins_a_failed_scim_read_raises_its_own_error(
+    monkeypatch: pytest.MonkeyPatch, cause: Exception, raised: type[Exception]
+) -> None:
+    """A provisioning decision and an acted-for check of one email share its SCIM read.
+    When it fails, each raises what its own read would: the decision `SignInUnavailable`,
+    which a sign-in answers, and the check the 503 under it, never a bare exception that
+    answers 500. Nothing is remembered."""
+    from server.auth import authz, login, scim
+    from server.core import grant_cache
+
+    reads: list[str] = []
+
+    async def deactivated(email: str) -> bool:
+        reads.append(email)
+        await asyncio.sleep(0)
+        raise login.SignInUnavailable("SCIM cannot be read") from cause
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={}, held=(subject, "alice@corp.com"))
+
+    async def both() -> list[Any]:
+        return await asyncio.gather(
+            scim.refuses_subject("alice@corp.com", org="acme"),
+            authz.check_acted_for(_acting("alice", "acme"), "acme"),
+            return_exceptions=True,
+        )
+
+    monkeypatch.setattr(scim, "deactivated", deactivated)
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    monkeypatch.setattr(authz, "_ENDED", {})
+    decision, check = asyncio.run(both())
+    assert reads == ["alice@corp.com"]
+    assert type(decision) is login.SignInUnavailable
+    assert type(check) is raised
+    assert authz._ENDED == {}
 
 
 def test_a_bot_save_that_raised_still_refuses_at_once(monkeypatch: pytest.MonkeyPatch) -> None:

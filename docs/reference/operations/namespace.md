@@ -46,9 +46,9 @@ Discover the namespaces in the org a person can join or ask for: public ones and
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `query` | `str` | `''` | Substring match on the namespace name or description, or on a public namespace's guide summary. |
-| `limit` | `int` | `50` | At most this many rows, most members first; `closed` rows are dropped after the limit. |
-| `include_closed` | `bool` | `False` | `closed` rows (bench/scratch) are omitted unless asked for; `kinds` narrows the directory (e.g. ["code"] for the Code view). |
-| `kinds` | `list[str]` | *(computed)* | Only these kinds (`memory`, `code`, `bench`); empty lists every kind. |
+| `limit` | `int` | `50` | At most this many rows, most members first. |
+| `include_closed` | `bool` | `False` | `closed` rows (bench/scratch) are omitted unless asked for, and then listed only where the caller holds a grant or request, or to a flat admin. |
+| `kinds` | `list[str]` | *(computed)* | Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty lists every kind. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -90,6 +90,29 @@ Tombstone a namespace and stop accepting writes against it; the document sources
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `updated_at` | `datetime` | When the soft-delete was written, or the time of the call when nothing changed. |
 | `sources_retired` | `list[str]` | The document sources this delete retired, also when `deleted` is false. |
+
+## `namespace.findings_history`
+
+Read a namespace's stored finding counts by day, newest first: how many findings each rule of the usage report, the integrity report and the worklist counted, with the codes that rose against the…
+
+`POST /v1/namespace.findings_history` · MCP `loom_namespace_findings_history` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The organization that holds the namespace. |
+| `namespace` | `str` | required | The namespace whose stored finding counts are read. |
+| `days` | `int` | `30` | How many UTC days, ending today, to answer; 1 to 90, default 30. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The organization that holds the namespace. |
+| `namespace` | `str` | The namespace the counts are of. |
+| `window_days` | `int` | The `days` the call asked for. |
+| `scheduled` | `bool` | Whether a count is stored from now on: the curator worker runs and the namespace's curator mode is not `off`. |
+| `cadence_seconds` | `int` | The seconds between two scheduled passes of a namespace. |
+| `codes` | `list[StoredFindingCode]` | Every code an answered day counted, zero included, once: by source (`audit`, `validate`, `worklist`), then by code. |
+| `days` | `list[StoredFindingDay]` | The stored days of the window, newest first; a day with no row is absent. |
+| `not_shown` | `list[str]` | The stored keys of worklist kinds the caller's role may not list: named, and in no other list or map of the answer. |
 
 ## `namespace.get`
 
@@ -151,6 +174,7 @@ The namespace's guide: Markdown its writers keep on what it holds, its key layou
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `revision` | `int` | `0` | A past revision to read; 0 (the default) reads the current guide. |
+| `known_as_of` | `datetime \| None` | `None` | A record time: read the revision that was current at that time. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -161,6 +185,9 @@ The namespace's guide: Markdown its writers keep on what it holds, its key layou
 | `note` | `str` | The writer's note on what this revision changed. |
 | `updated_by` | `str` | The actor (`human:<subject>` or `process:<subject>`) that wrote the revision. |
 | `updated_at` | `datetime \| None` | When the revision was written (UTC); None when the namespace never had a guide. |
+| `since` | `Literal['', 'current', 'changed']` | With `known_as_of`: `current` when the revision read is the newest, `changed` when a later one exists. |
+| `superseded_at` | `datetime \| None` | With `known_as_of`: when the next revision was written; None while current. |
+| `coverage` | `Coverage \| None` | With `known_as_of`: what the answer covers and what it may leave out. |
 
 ## `namespace.guide_history`
 
@@ -200,6 +227,27 @@ Save a new revision of the namespace's guide after you change one of its convent
 | `revision` | `int` | The current revision after the call (the one written, or the one that refused it), which the next edit passes as `expected_revision`. |
 | `current` | `NamespaceGuideGetOutput \| None` | On a conflict, the current guide; otherwise None. |
 
+## `namespace.history_coverage`
+
+State what a read of a namespace at another time can answer for, without reading any content: from when memory history is retained, the retention window in force, whether the time is settled, and the…
+
+`POST /v1/namespace.history_coverage` · MCP `loom_namespace_history_coverage` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `known_as_of` | `datetime \| None` | `None` | Record time of the instant, now when unset: what the namespace held by then. |
+| `as_of` | `datetime \| None` | `None` | World time of the instant: what held at that time, as recorded by `known_as_of`. |
+| `since` | `datetime \| None` | `None` | Record time a period starts at, exclusive; not with `known_as_of` or `as_of`. |
+| `until` | `datetime \| None` | `None` | Record time the period ends at, inclusive, now when unset; needs `since`. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `coverage` | `Coverage` | What a read at the instant, or at the end of the period, covers. |
+| `coverage_start` | `Coverage \| None` | What a read at the start of the period covers; null for an instant. |
+| `changes` | `dict[str, int] \| None` | For a period, how many keys changed in it by kind (`added`, `revised`, `retired`, `deleted`, `restored`), as `counts` of memory.changes; null for an instant. |
+
 ## `namespace.inventory`
 
 What one namespace holds and who appears in it, with what was not counted.
@@ -233,17 +281,17 @@ Self-join a namespace or ask its admins for a role, writer unless role names ano
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `role` | `Literal['viewer', 'writer', 'admin']` | `'writer'` | Role to self-grant or ask for, writer by default: viewer on an open namespace whose directory row is not restricted is active at once, and a join for more than the caller holds waits for an admin's grants.approve. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | `'writer'` | Role to self-grant or ask for, writer by default. |
 | `subject` | `str \| None` | `None` | Dev-mode override; ignored when a JWT is present. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `joined` | `bool` | True when this call granted access or recorded an elevation on an existing grant; false for a no-op or a request that left the caller with no access yet. |
+| `joined` | `bool` | True when this call granted access or filed a request beside a role the caller holds; false for a no-op or a request that left the caller with no access yet. |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role after the call; while the request of a caller holding no grant waits, the role it asks for, which gives no access until an admin approves it. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role after the call, an inheriting service account's creator's where it holds none of its own; while the request of a caller holding no role waits, the role it asks for, which gives no access until an admin approves it. |
 | `status` | `str` | `active` when the role this call asked for is in effect, `pending` while it waits for an admin. |
 | `requested_role` | `Literal['viewer', 'writer', 'admin'] \| None` | The role a waiting request asks for; None when no request waits. |
-| `pending_admins` | `list[str]` | Active admins who can approve the pending request; empty when nothing is pending. |
+| `pending_admins` | `list[str]` | Active admins who can approve the pending request; empty when nothing is pending, or when the namespace has no admin and the request waits on the org's admins. |
 | `joined_at` | `datetime` | When the call ran, which is the written row's `granted_at` when it wrote one. |
 
 ## `namespace.leave`
@@ -489,6 +537,8 @@ Return every memory head in a namespace to the version it had at `as_of`.
 | `truncated` | `bool` | More keys differ than max_keys; call again (or narrow memory_keys). |
 | `sample` | `list[dict[str, Any]]` | Up to 20 planned moves (`memory_key`, `agent`, `action`, `version_from`, `version_to`). |
 | `applied_at` | `datetime \| None` | When the rollback was written; None on a dry run or when no key differed. |
+| `held` | `list[ChecksHeld]` | Up to 50 reinstated keys a required regression suite holds, in plan order, each as the 409 `CHECKS_REQUIRED` lists it; `content_sha256` is '' for a row graded `high`. |
+| `held_total` | `int` | How many reinstated keys are held, listed or not. |
 
 ## `namespace.search_categories`
 

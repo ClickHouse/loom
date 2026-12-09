@@ -48,6 +48,9 @@ mod onboarding_review;
 #[path = "routes/mod.rs"]
 mod routes;
 
+#[path = "assistant_stream/mod.rs"]
+mod assistant_stream;
+
 #[path = "retry_scope/mod.rs"]
 mod retry_scope;
 
@@ -914,7 +917,7 @@ async fn op_without_coverage_does_not_raise() {
             json!({"memory_key": "key", "known_as_of": null}),
         ),
         (
-            "memory.search",
+            "memory.search_trace",
             json!({"query": "q", "as_of": "2030-01-01T00:00:00Z"}),
         ),
     ] {

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pydantic
@@ -46,6 +47,25 @@ def _add(name: str, key: str, **target: Any) -> dict[str, Any]:
     item["target"] = {**item["target"], "memory_id": "", "version": 0, "content_sha256": ""}
     item["target"] |= {"memory_key": key, **target}
     return item
+
+
+DIGEST = "0123456789abcdef"
+
+
+def _graph(*steps: str) -> dict[str, Any]:
+    """A linear procedure graph of `steps`."""
+    nodes = [{"id": f"n{n}", "kind": "step", "text": text} for n, text in enumerate(steps)]
+    edges = [{"src": f"n{n}", "dst": f"n{n + 1}"} for n in range(len(steps) - 1)]
+    return {"nodes": nodes, "edges": edges}
+
+
+def _procedure(name: str, **changed: Any) -> dict[str, Any]:
+    """A `procedure` item on `procedure_refund` as its request states it."""
+    value = changed.pop("value", _graph("Check", "Refund"))
+    target = {"memory_id": "", "version": 0, "content_sha256": "", "memory_type": "semantic"}
+    target |= {"memory_key": "procedure_refund", "agent": "cli", "user_id": "-"}
+    target |= {"session_id": "-", "graph_digest": DIGEST, **changed}
+    return _item(name, action="procedure", target=target, value=value)
 
 
 def _stored(item: dict[str, Any], *references: dict[str, Any]) -> dict[str, Any]:
@@ -154,6 +174,16 @@ def test_two_items_on_one_target_are_refused() -> None:
         assert refused.value.item == "b"
     # The same key for another user is another row.
     rules.check_items([_add("a", "pricing/new"), _add("b", "pricing/new", user_id="u1")], 50)
+    # A procedure key and a definition key named twice are refused as any target is.
+    definition = {"memory_type": "definition"}
+    for pair in (
+        [_procedure("a"), _procedure("b", value=_graph("Charge", "Send"))],
+        [_add("a", "definition/arr", **definition), _add("b", "definition/arr", **definition)],
+    ):
+        with pytest.raises(CorrectionRefused) as refused:
+            rules.check_items(pair, 50)
+        assert (refused.value.reason, refused.value.item) == ("duplicate_target", "b")
+    rules.check_items([_procedure("a"), _procedure("b", agent="other")], 50)
 
 
 @pytest.mark.parametrize("name", ["", "-a", ".a", "a b", "a/b", "é", "a" * 65, "a\n"])
@@ -180,29 +210,240 @@ def test_a_target_of_another_form_or_type_is_refused() -> None:
         with pytest.raises(CorrectionRefused) as refused:
             rules.check_items([item], 50)
         assert refused.value.item == item["item"]
-    for unsupported in (
-        _add("a", "k", memory_type="definition"),
-        _add("a", "k", memory_type="procedural"),
-        _add("a", "definition/term"),
-    ):
+    with pytest.raises(CorrectionRefused) as refused:
+        rules.check_items([_add("a", "k", memory_type="procedural")], 50)
+    assert refused.value.reason == "type_not_supported" and refused.value.item == "a"
+    # The 422 names the item, as every refusal of a check does.
+    assert plans._refused(refused.value).extra == {"reason": "type_not_supported", "item": "a"}
+
+
+def test_the_plan_model_admits_a_definition_and_a_procedure_item() -> None:
+    """Fails when the namespace-wide definition row or a `procedure` item is refused, or
+    a definition outside the scope the shared layer governs is admitted or refused with
+    another reason than `definition_scope`."""
+    definition = {"term": "ARR", "aliases": [], "body": "Yearly revenue."}
+    governed = _add("term", "definition/arr", memory_type="definition")
+    governed["value"] = definition
+    asked = [
+        CorrectionPlanItem(**{k: governed[k] for k in ("item", "action", "target", "value")}),
+        CorrectionPlanItem(
+            item="steps",
+            action="procedure",
+            target={"memory_key": "procedure_refund", "agent": "cli", "graph_digest": DIGEST},
+            value=_graph("Check", "Refund"),
+        ),
+    ]
+    items = [item.model_dump(mode="json") for item in asked]
+    rules.check_items(items, 50)
+    assert rules.is_definition(items[0]["target"]) and not rules.is_definition(items[1]["target"])
+    assert items[1]["target"]["graph_digest"] == DIGEST
+    outside = (
+        _add("a", "definition/arr", memory_type="definition", agent="cli"),
+        _add("a", "definition/arr", memory_type="definition", user_id="u1"),
+        _add("a", "definition/arr", memory_type="definition", session_id="s1"),
+        _add("a", "terms/arr", memory_type="definition"),
+        _add("a", "definition/", memory_type="definition"),
+        _add("a", "definition/arr"),
+    )
+    for item in outside:
         with pytest.raises(CorrectionRefused) as refused:
-            rules.check_items([unsupported], 50)
-        assert refused.value.reason == "type_not_supported" and refused.value.item == "a"
-        # The 422 names the item, as every refusal of a check does.
-        assert plans._refused(refused.value).extra == {"reason": "type_not_supported", "item": "a"}
+            rules.check_items([item], 50)
+        assert (refused.value.reason, refused.value.item) == ("definition_scope", "a")
+        assert "a definition" in str(refused.value) or "type definition" in str(refused.value)
+    # The row a `revise` names is held to the same scope once it is read.
+    row = {"memory_key": "definition/arr", "memory_type": "definition"}
+    rules.check_type("a", {**row, "agent": "-", "user_id": "-", "session_id": "-"})
+    with pytest.raises(CorrectionRefused) as refused:
+        rules.check_type("a", {**row, "agent": "cli", "user_id": "-", "session_id": "-"})
+    assert refused.value.reason == "definition_scope"
+
+
+def test_a_procedure_target_names_a_digest() -> None:
+    """Fails when a `procedure` item passes without the 16 hex characters of the graph
+    it was written against, with a memory id, without a key, for every agent or with a
+    value that is no object, or when a moved digest does not make the item stale."""
+    rules.check_items([_procedure("a")], 50)
+    bad = [
+        _procedure("a", graph_digest=""),
+        _procedure("a", graph_digest="0" * 15),
+        _procedure("a", graph_digest="G" * 16),
+        _procedure("a", graph_digest=SHA),
+        _procedure("a", memory_id=MEMORY_ID),
+        _procedure("a", memory_key=""),
+        _procedure("a", agent="*"),
+        _procedure("a", value="Check, then refund."),
+    ]
+    for item in bad:
+        with pytest.raises(CorrectionRefused) as refused:
+            rules.check_items([item], 50)
+        assert refused.value.item == "a"
+    stored = rules.stored_item(_procedure("a"), _procedure("a")["target"], [])
+    assert rules.stale_reason(stored, {"graph_digest": DIGEST}, []) == ""
+    assert rules.stale_reason(stored, {"graph_digest": "f" * 16}, []) == "target_changed"
+    assert rules.stale_reason(stored, None, []) == "target_not_found"
+    assert rules.stale_reason({**stored, "value": None}, {"graph_digest": DIGEST}, []) == (
+        "target_changed"
+    )
+    # A repeated close is the stored plan only while it names the same digest.
+    asked = [_procedure("a")]
+    assert rules.same_plan([stored], asked, [[]])
+    assert not rules.same_plan([stored], [_procedure("a", graph_digest="f" * 16)], [[]])
+    # The outcome of an applied procedure item states the revision and whether it is
+    # under test; a definition's states its promotion.
+    revised = rules.outcome("a", rules.ITEM_APPLIED, version=9, revision=3, under_test=True)
+    assert (revised["revision"], revised["under_test"], revised["memory_id"]) == (3, True, "")
+    promoted = rules.outcome("d", rules.ITEM_APPLIED, promoted=True, promotion_event="e1")
+    assert (promoted["promoted"], promoted["promotion_event"]) == (True, "e1")
+
+
+def test_the_proposed_steps_are_the_steps_the_revision_serves() -> None:
+    """Fails when a step the proposed graph flags `dead_end` is left out of the item's
+    `proposed_steps` or of the dry run's `steps`: a revision clears the flag and serves
+    the step."""
+    graph = _graph("Check", "Skip the check", "Refund")
+    graph["nodes"][1]["dead_end"] = True
+    steps = ["Check", "Skip the check", "Refund"]
+    stored = rules.stored_item(_procedure("a", value=graph), _procedure("a")["target"], [])
+    assert plans._proposed_steps(stored) == steps
+    assert plans._proposed_steps({**stored, "value": None}) == []
+    held = {"name": "refund", "steps": ["Check", "Refund"], "graph": _graph("Check", "Refund")}
+    row = SimpleNamespace(value=held, agent="cli", user_id="-", session_id="-", content_sha256=SHA)
+    write = plans._revision_write({"org": "o", "namespace": "kb"}, stored, row)  # type: ignore[arg-type]
+    assert write.value["steps"] == steps  # type: ignore[index]
+    # The graph is judged as the author wrote it: the flag is cleared only by the write.
+    assert write.value["graph"]["nodes"][1]["dead_end"] is True  # type: ignore[index]
+
+
+def _report(report_id: str = "r1", **changed: Any) -> dict[str, Any]:
+    """A stored report on the memory row `pricing/plan` of agent `cli`."""
+    report = {"report_id": report_id, "target_kind": "memory", "target_key": "pricing/plan"}
+    return {**report, "agent": "cli", "user_id": "-", "session_id": "-", **changed}
+
+
+def _revises(name: str = "price", **changed: Any) -> dict[str, Any]:
+    """A stored `revise` item of the row `_report` is about."""
+    item = _item(name, **changed)
+    item["target"] = {**item["target"], "agent": "cli", "memory_key": "pricing/plan"}
+    return item
 
 
 def test_a_report_is_resolved_only_by_a_revise_of_its_row() -> None:
-    target = {"agent": "cli", "user_id": "-", "session_id": "-", "memory_key": "pricing/plan"}
-    report = {"target_kind": "memory", "target_key": "pricing/plan"}
-    report |= {"agent": "cli", "user_id": "-", "session_id": "-"}
-    assert rules.resolves(report, [target])
-    assert not rules.resolves({**report, "target_kind": "document"}, [target])
-    assert not rules.resolves({**report, "target_key": "pricing/other"}, [target])
-    assert not rules.resolves({**report, "agent": "other"}, [target])
-    assert not rules.resolves({**report, "target_kind": "", "target_key": ""}, [target])
-    assert not rules.resolves(report, [])
+    report, item = _report(), _revises()
+    assert rules.publishing_item(report, [_add("other", "pricing/new"), item]) is item
+    assert rules.publishing_item({**report, "target_kind": "document"}, [item]) is None
+    assert rules.publishing_item({**report, "target_key": "pricing/other"}, [item]) is None
+    assert rules.publishing_item({**report, "agent": "other"}, [item]) is None
+    assert rules.publishing_item({**report, "target_kind": "", "target_key": ""}, [item]) is None
+    assert rules.publishing_item(report, []) is None
+    # An `add` under the reported key in the same scope revises nothing.
+    assert rules.publishing_item(report, [_add("a", "pricing/plan", agent="cli")]) is None
     assert rules.refuse_unresolved("a").reason == "report_not_resolved_by_plan"
+
+
+def test_a_report_without_a_target_is_admitted_only_on_a_namespace_wide_add_item() -> None:
+    """Fails when an `add` item in a user's scope, or a plan with no `add` item that
+    lists the report, publishes a report with no target, or the publishing item is not
+    the first namespace-wide `add` that lists it."""
+    report = _report(target_kind="", target_key="", agent="-")
+    wide = _add("wide", "pricing/refund", agent="cli")
+    wide["resolves"] = ["r1"]
+    late = _add("late", "pricing/late", agent="cli")
+    late["resolves"] = ["r1"]
+    assert rules.publishing_item(report, [_revises(resolves=["r1"]), wide, late]) is wide
+    for scope in ({"user_id": "u1"}, {"session_id": "s1"}):
+        own = _add("own", "pricing/refund", agent="cli", **scope)
+        own["resolves"] = ["r1"]
+        assert rules.publishing_item(report, [own]) is None
+        assert rules.publishing_item(report, [own, late]) is late
+    # A revise that lists it publishes no row the report can name, and neither does an
+    # `add` that does not list it.
+    assert rules.publishing_item(report, [_revises(resolves=["r1"])]) is None
+    assert rules.publishing_item(report, [_add("silent", "pricing/refund", agent="cli")]) is None
+
+
+def test_a_report_on_a_procedure_is_admitted_on_its_procedure_item() -> None:
+    """Fails when the `procedure` item that revises the reported procedure does not
+    publish its report, or one on another agent's procedure does."""
+    report = _report(target_key="procedure_refund")
+    steps = _procedure("steps")
+    assert rules.publishing_item(report, [_revises(), steps]) is steps
+    assert rules.publishing_item(report, [_procedure("steps", agent="other")]) is None
+    assert rules.publishing_item(report, [_procedure("steps", user_id="u1")]) is None
+
+
+def test_a_plan_naming_eleven_reports_is_refused() -> None:
+    """Fails when a plan whose items name more than ten distinct reports passes, or one
+    that names ten, some of them twice, is refused."""
+    ids = [f"r{n}" for n in range(11)]
+    ten = [_item("a", resolves=ids[:6]), {**_add("b", "k"), "resolves": ids[4:10]}]
+    rules.check_items(ten, 50)
+    assert rules.named_reports(ten) == ids[:10]
+    eleven = [ten[0], {**ten[1], "resolves": ids[5:11]}]
+    with pytest.raises(CorrectionRefused, match="at most 10 reports") as refused:
+        rules.check_items(eleven, 50)
+    assert refused.value.reason == "too_many_reports"
+
+
+def test_applied_needs_every_report_line_settled() -> None:
+    """Fails when a plan whose report line is `open`, or whose report has no line yet,
+    reads `applied`, when a `dismissed` or `resolved` line keeps the plan open, or when
+    an item's new outcome drops a line that names it."""
+    order = ["a", "b"]
+    done = [rules.outcome(n, rules.ITEM_APPLIED, memory_id=MEMORY_ID, version=9) for n in order]
+    assert rules.plan_state_after(2, done, []) == ("applied", 2)
+    assert rules.plan_state_after(2, done, ["r1", "r2"]) == ("partly_applied", 2)
+    resolved = rules.report_line("r1", rules.REPORT_RESOLVED, resolution_revision="9")
+    stays = rules.report_line("r2", rules.REPORT_OPEN, reason="item_refused", item="b")
+    held = rules.with_lines(done, [resolved, stays])
+    assert rules.item_outcomes(held) == done and rules.report_lines(held) == [resolved, stays]
+    assert rules.plan_state_after(2, held, ["r1", "r2"]) == ("partly_applied", 2)
+    assert resolved == {
+        "report_id": "r1",
+        "state": "resolved",
+        "resolution_revision": "9",
+        "reason": "",
+        "item": "",
+    }
+    dismissed = rules.report_line("r2", rules.REPORT_DISMISSED)
+    settled = rules.with_lines(held, [resolved, dismissed])
+    assert rules.plan_state_after(2, settled, ["r1", "r2"]) == ("applied", 2)
+    assert rules.report_lines(settled) == [resolved, dismissed]
+    # An item's outcome replaces that item's outcome and keeps every line, also one
+    # that names the item.
+    again = rules.with_outcome(held, rules.outcome("b", rules.ITEM_REFUSED, code="X"), order)
+    assert rules.report_lines(again) == [resolved, stays]
+    assert [o["state"] for o in rules.item_outcomes(again)] == ["applied", "refused"]
+    assert rules.applied_names(again) == {"a"}
+    assert rules.plan_state_after(2, again, ["r1", "r2"]) == ("partly_applied", 1)
+    # With no item applied the plan awaits review, whatever its lines say.
+    none = rules.with_lines([], [stays])
+    assert rules.plan_state_after(2, none, ["r2"]) == ("awaiting_review", 0)
+
+
+def test_a_report_line_follows_the_items_and_the_revision_under_test() -> None:
+    """Fails when a report whose listing item is not applied is not held open on the
+    first such item, when a revision under test or a replaced graph does not hold its
+    report open, or when a refusal without a reason code keeps its words."""
+    items = [_item("a", resolves=["r1"]), {**_add("b", "k"), "resolves": ["r1", "r2"]}]
+    applied = [rules.outcome("a", rules.ITEM_APPLIED, memory_id=MEMORY_ID, version=9)]
+    assert rules.named_reports(items) == ["r1", "r2"]
+    assert rules.unapplied(["a", "b"], applied) == "b"
+    assert rules.unapplied(["a"], applied) == ""
+    assert rules.listing(items, "r2") == ["b"] and rules.listing(items, "r1") == ["a", "b"]
+    assert rules.revision_reason("d1", "d1", under_test=True) == "under_test"
+    assert rules.revision_reason("d1", "d1", under_test=False) == ""
+    assert rules.revision_reason("d2", "d1", under_test=False) == "revision_replaced"
+    assert rules.revision_reason(None, "d1", under_test=False) == "revision_replaced"
+    assert rules.resolve_refusal(422, "VALIDATION_FAILED", "awaits_promotion") == (
+        "awaits_promotion"
+    )
+    for status, code, reason in (
+        (422, "VALIDATION_FAILED", ""),
+        (409, "PRECONDITION_FAILED", "state"),
+        (503, "OVERLOADED", ""),
+        (422, "BLACKLISTED", "consent"),
+    ):
+        assert rules.resolve_refusal(status, code, reason) == "resolve_failed"
 
 
 def test_a_repeated_plan_is_the_stored_one_only_when_nothing_differs() -> None:
@@ -255,7 +496,7 @@ def test_references_at_the_row_bound_with_addresses_outside_ascii_are_read_whole
 
 
 def test_a_refused_read_stops_the_others() -> None:
-    """Fails when a read that raised leaves another one running after `_each` answered."""
+    """Fails when a read that raised leaves another one running after `each` answered."""
     stopped: list[str] = []
 
     async def refused() -> None:
@@ -270,7 +511,7 @@ def test_a_refused_read_stops_the_others() -> None:
 
     async def scenario() -> None:
         with pytest.raises(ValueError, match="refused"):
-            await plans._each([slow, refused, slow])
+            await plans.each([slow, refused, slow])
         # Before the loop closes, which would cancel what is left.
         assert stopped == ["slow", "slow"]
 
@@ -305,6 +546,7 @@ def test_every_op_that_answers_a_correction_prices_the_plan_it_serves() -> None:
     and that plan's quote check, declares no budget for the shape that check notes."""
     serving = [op for op in ALL_OPERATIONS if "correction" in op.output_model.model_fields]
     assert sorted(op.name.rsplit(".", 1)[1] for op in serving) == [
+        "apply",
         "cancel",
         "checkpoint",
         "close",
@@ -336,3 +578,108 @@ def test_a_passage_is_cut_at_word_boundaries_and_its_span_selects_the_quote() ->
     solid = compared_text("x" * 600 + " the quoted words here " + "y" * 600)
     [(mid, _)] = locate_each(solid, ["the quoted words here"])
     assert passage(solid, mid) == ("the quoted words here", [[0, 21]])
+
+
+def test_the_stale_rule_names_each_reason() -> None:
+    """Fails when a moved target, a taken key or a changed source does not make an item
+    stale with its own reason, or when a citation the reviewer cannot read does."""
+    revise = _stored(_item())
+    at = {"version": 7, "content_sha256": SHA}
+    assert rules.stale_reason(revise, at, [("found", "")]) == ""
+    for head in (None, {**at, "version": 8}, {**at, "content_sha256": "c" * 64}):
+        assert rules.stale_reason(revise, head, []) == "target_changed"
+    add = _stored(_add("refund", "pricing/refund"))
+    assert rules.stale_reason(add, None, []) == ""
+    assert rules.stale_reason(add, at, []) == "key_holds_row"
+    for reason in ("superseded", "missing", "too_large"):
+        assert rules.citation_blocks("unchecked", reason) == ("stale", reason)
+        assert rules.stale_reason(revise, at, [("found", ""), ("unchecked", reason)]) == reason
+    missed = "not_in_cited_revision"
+    assert rules.stale_reason(revise, at, [(missed, "")]) == missed
+    # The target is judged first; a check that read nothing is no changed source.
+    assert rules.stale_reason(revise, None, [("unchecked", "superseded")]) == "target_changed"
+    assert rules.citation_blocks("found", "") == ("", "")
+    assert rules.citation_blocks("unchecked", "over_budget") == ("over_budget", "")
+    for reason in ("unreadable", "revision_not_recorded", "kind_not_checked", ""):
+        assert rules.citation_blocks("unchecked", reason) == ("unreadable", "")
+        assert rules.stale_reason(revise, at, [("unchecked", reason)]) == ""
+    # A redacted item holds no text to publish.
+    assert rules.stale_reason({**revise, "value": None}, at, []) == "target_changed"
+
+
+def test_the_plan_state_follows_the_outcomes() -> None:
+    """Fails when all, some or no applied items do not read `applied`,
+    `partly_applied` and `awaiting_review`, or a stale item does not end the plan."""
+    order = ["a", "b", "c"]
+    done = [rules.outcome(n, rules.ITEM_APPLIED, memory_id=MEMORY_ID, version=9) for n in order]
+    refused = rules.outcome("b", rules.ITEM_REFUSED, code="BLACKLISTED")
+    assert rules.plan_state_after(3, done, []) == ("applied", 3)
+    some = rules.with_outcome(done, refused, order)
+    assert [o["item"] for o in some] == order
+    assert rules.plan_state_after(3, some, []) == ("partly_applied", 2)
+    assert rules.plan_state_after(3, [refused], []) == ("awaiting_review", 0)
+    assert rules.plan_state_after(3, [], []) == ("awaiting_review", 0)
+    stale = rules.outcome("c", rules.ITEM_STALE, reason="target_changed")
+    assert rules.plan_state_after(3, rules.with_outcome(some, stale, order), []) == ("stale", 1)
+    # A repeat that publishes the refused item replaces its outcome in place.
+    again = rules.with_outcome(some, done[1], order)
+    assert again == done and rules.applied_names(again) == set(order)
+    assert refused == {
+        "item": "b",
+        "state": "refused",
+        "memory_id": "",
+        "version": 0,
+        "content_sha256": "",
+        "code": "BLACKLISTED",
+        "reason": "",
+    }
+
+
+def test_a_redacted_item_keeps_its_place_and_loses_its_value() -> None:
+    """Fails when blanking one item changes another, or leaves the value."""
+    plan = rules.canonical([_stored(_item()), _stored(_add("refund", "pricing/refund"))])
+    blank = rules.stored_items(rules.without_value(plan, "price"))
+    assert (blank[0]["value"], blank[0]["redacted"]) == (None, True)
+    assert blank[1] == rules.stored_items(plan)[1]
+    assert rules.item_named(plan, "refund") == blank[1] and rules.item_named(plan, "x") is None
+
+
+def test_only_a_version_that_keeps_the_text_carries_the_correction_trace() -> None:
+    """Fails when a copy, a restored row or a revision with another text keeps the trace
+    of an accepted plan: its redaction would then blank the plan's item."""
+    from server.memory.domain import delete_marks
+
+    trace = delete_marks.correction_trace("c1", "price")
+    assert delete_marks.correction_of(trace) == ("c1", "price")
+    assert delete_marks.carried_trace(trace) == trace
+    assert delete_marks.copied_trace(trace) == ""
+    assert delete_marks.copied_trace("session:42") == "session:42"
+    with pytest.raises(ValueError, match="correction:"):
+        delete_marks.caller_trace(trace)
+
+
+@pytest.mark.parametrize(
+    ("read", "answer"),
+    [
+        ({"r1": "bo", "r2": "cy"}, ""),
+        ({"r1": "ann", "r2": "cy"}, "filer"),
+        # The report that is gone may be the reviewer's own.
+        ({"r2": "cy"}, "filer"),
+        ({}, "filer"),
+    ],
+)
+def test_an_item_resting_on_a_report_that_cannot_be_read_has_no_independent_reviewer(
+    read: dict[str, str], answer: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the filer of a report that is gone accepts a plan because the item's
+    other report names someone else."""
+    from server.knowledge.app import corrections, report_refs
+
+    async def readable(*_: Any, **__: Any) -> dict[str, dict[str, Any]]:
+        return {ident: {"reporter": reporter} for ident, reporter in read.items()}
+
+    monkeypatch.setattr(report_refs, "readable_reports", readable)
+    item = _stored(_item(supports=["report:r1", "report:r2"]))
+    row = {"org": "acme", "namespace": "kb", "opened_by": "human:host"}
+    row["plan"] = rules.canonical([item])
+    assert asyncio.run(corrections.not_independent(row, {"ann"}, "ann")) == answer

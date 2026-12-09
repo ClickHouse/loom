@@ -48,7 +48,7 @@ async def test_existing_inheritance_reader_keeps_its_query_contract(
     people.services[subject] = {"created_by": "alice@example.test", "lineage": []}
     monkeypatch.setattr(service_accounts, "_creators", {})
 
-    creator = await service_accounts.sa_creator(org, subject)
+    creator = await service_accounts.read_sa_creator(org, subject)
 
     assert creator is not None and creator.subject == "alice@example.test"
     assert len(people.reads) == 1

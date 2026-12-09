@@ -166,6 +166,32 @@ class KindCoverage(BaseModel):
     reason: str | None = None
 
 
+# Why a kind no read of the past reconstructs is at `none`.
+_NOT_READ = "this kind is not read at a past time"
+# The level a read of the past reconstructs each kind at, and the reason of a level that
+# is not exact. A content read names the kind it read; the statement of what a namespace
+# can answer for names every kind. A kind becomes reconstructible by changing its entry.
+KIND_LEVELS: dict[Kind, tuple[Level, str | None]] = {
+    "memory": ("exact", None),
+    "shared": ("none", _NOT_READ),
+    "documents": ("none", _NOT_READ),
+    "skills": ("exact", None),
+    "guides": ("exact", None),
+    "receipts": ("none", _NOT_READ),
+    "graph": ("today_only", "the graph is read as projected today"),
+    "conversations": ("none", _NOT_READ),
+    "code": ("none", _NOT_READ),
+    "tracker": ("none", _NOT_READ),
+}
+
+
+def kind_coverage(kind: Kind, *, retained_from: datetime | None = None) -> KindCoverage:
+    """How well `kind` is answered for, at the level and with the reason `KIND_LEVELS`
+    gives it."""
+    level, reason = KIND_LEVELS[kind]
+    return KindCoverage(kind=kind, level=level, retained_from=retained_from, reason=reason)
+
+
 class Gap(BaseModel):
     """One reason the answer may leave something out."""
 
@@ -228,7 +254,13 @@ def _stamp(instant: datetime) -> str:
     return as_aware_utc(instant).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
-def _gap_phrase(gap: Gap) -> str:
+def _day(instant: datetime) -> str:
+    return f"{as_aware_utc(instant).astimezone(UTC):%Y-%m-%d}"
+
+
+def _gap_phrase(gap: Gap, retained_from: datetime | None) -> str:
+    if gap.reason == "before_retained_history" and retained_from is not None:
+        return f"{_GAP_PHRASES[gap.reason]}, which starts {_day(retained_from)}"
     if gap.reason != "date_not_stated":
         return _GAP_PHRASES[gap.reason]
     if gap.count is None:
@@ -249,10 +281,12 @@ def summary_sentence(
     kinds: list[KindCoverage],
     gaps: list[Gap],
     todays: list[str],
+    searched: bool = False,
 ) -> str:
     """The coverage block as one line: the question, whether the answer is complete,
-    each further kind's level, what is today's, and the two sentences every answer
-    about the past ends with."""
+    the level of each further kind a read of the past reads, what is today's, and the
+    two sentences every answer about the past ends with. `searched` (a search, which
+    reads one namespace where today's may read several) says so after naming it."""
     first = kinds[0] if kinds else None
     subject = (first.kind if first else "memory").capitalize()
     recorded = f"as recorded at {_stamp(known_as_of)}"
@@ -260,16 +294,23 @@ def summary_sentence(
         lead = f"{subject} {recorded}"
     else:
         lead = f"{subject} about {_stamp(as_of)} {'as held now' if clock == 'world' else recorded}"
+    retained_from = first.retained_from if first is not None else None
     if gaps:
-        state = "incomplete: " + "; ".join(_gap_phrase(g) for g in gaps) + "."
-    elif first is not None and first.retained_from is not None:
-        state = f"complete from {as_aware_utc(first.retained_from).astimezone(UTC):%Y-%m-%d}."
+        state = "incomplete: " + "; ".join(_gap_phrase(g, retained_from) for g in gaps) + "."
+    elif retained_from is not None:
+        state = f"complete from {_day(retained_from)}."
     else:
         state = "complete."
     # An answer that names no namespace (an id that resolves to none) names none here.
     where = f" in namespace {namespace}" if namespace else ""
     parts = [f"{lead}{where}: {state}"]
-    parts += [f"{k.kind.capitalize()}: {k.level.replace('_', ' ')}." for k in kinds[1:]]
+    if searched:
+        parts.append("Only this namespace was searched.")
+    parts += [
+        f"{k.kind.capitalize()}: {k.level.replace('_', ' ')}."
+        for k in kinds[1:]
+        if k.level != "none"
+    ]
     shown = [t for t in todays if t != "access"]
     if shown:
         verb = "is" if len(shown) == 1 else "are"
@@ -288,8 +329,9 @@ def build_coverage(
     todays: list[str],
     retention_days: int | None,
     valid_basis: ValidBasis | None = None,
+    searched: bool = False,
 ) -> Coverage:
-    """The coverage block of an answer read at `instants`."""
+    """The coverage block of an answer read at `instants`; `searched` for a search's."""
     known_as_of = bound_time(instants.record_ns)
     return Coverage(
         clock=instants.clock,
@@ -312,5 +354,6 @@ def build_coverage(
             kinds=kinds,
             gaps=gaps,
             todays=todays,
+            searched=searched,
         ),
     )

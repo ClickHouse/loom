@@ -2122,7 +2122,9 @@ async def test_an_unreadable_mirror_is_retried_not_read_as_removed_code(env) -> 
     try:
         result = code_link_pass.PassResult()
         await code_link_recheck.recheck_all(result)
-        assert result.errors  # reported, not read as a deletion
+        # the mirror is not on this host: named and left alone, not read as a deletion
+        assert any(s.startswith(f"recheck {ORG}/{TRUNK}: ") for s in result.skipped)
+        assert not result.errors
     finally:
         (repo.root / ".git-away").rename(git_dir)
     assert [link["state"] for link in await _links(mid)] == ["fresh"]
@@ -4413,6 +4415,10 @@ async def test_a_change_survives_a_stop_in_unresolved(env) -> None:
 
 
 async def test_the_sweep_reads_page_after_page(env, monkeypatch) -> None:
+    from uuid import uuid4
+
+    from server.core.ch import get_client
+    from server.memory.domain.code_link_keys import LINK_KEY
     from server.memory.store import code_links as store
 
     monkeypatch.setattr(store, "SWEEP_ROWS_PER_WRITE", 1)
@@ -4421,16 +4427,38 @@ async def test_the_sweep_reads_page_after_page(env, monkeypatch) -> None:
     await _index(TRUNK, repo, c1, ["src/widgets/reader.py"])
     mids = [await _remember(MEM, f"swept-{i}", f"`Reader.read_rows` note {i}") for i in range(3)]
     await _pass()
-    # one row a page through this repository's rows, each page after the last (earlier
-    # tests' memories share the remote, so some of them are linked here too)
+    # the table-wide sweep reads on past this namespace: seed an unlinkable row where it
+    # goes next
+    adjacent = store.link_row(
+        org=ORG,
+        code_namespace=f"{TRUNK}--adjacent",
+        namespace=MEM,
+        memory_id=str(uuid4()),
+        path="adjacent.py",
+    )
+    await get_client().insert(store.TABLE, [dict(adjacent)])
+
     after: tuple[str, ...] | None = (ORG, TRUNK, "", "", "", "00000000-0000-0000-0000-000000000000")
-    pages = []
-    while after is not None and after[:2] == (ORG, TRUNK):
-        pages.append(after)
+    pages: set[tuple[str, ...]] = set()
+    while True:
         after, dropped = await store.sweep_page(after, 1)
+        assert after is not None
+        if after[:2] != (ORG, TRUNK):
+            break
         assert dropped == 0
-    # no page twice (ClickHouse orders a UUID by its value, not its text)
-    assert len(pages) == len(set(pages)) and set(mids) <= {page[-1] for page in pages}
+        # no page twice: ClickHouse orders a UUID by its value, not its text
+        assert after not in pages
+        pages.add(after)
+    # earlier tests' memories share the remote, so some of them are linked here too
+    assert set(mids) <= {page[-1] for page in pages}
+    assert after == tuple(str(adjacent[c]) for c in LINK_KEY)
+    assert dropped == 1
+    left = await get_client().query_one(
+        f"SELECT count() AS n FROM {store.TABLE} WHERE org = {{org:String}} "
+        "AND code_namespace = {ns:String}",
+        {"org": ORG, "ns": adjacent["code_namespace"]},
+    )
+    assert left is not None and left["n"] == 0
 
 
 async def test_a_memory_stored_without_a_user_or_session_keeps_its_links_through_backfill(

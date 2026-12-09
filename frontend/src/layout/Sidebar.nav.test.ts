@@ -255,7 +255,11 @@ describe("operator entries", () => {
   const who = (roles: string[]) => ({ authenticated: true, roles }) as never;
   it("open Users to an org admin and Deployment settings to a platform admin alone", () => {
     expect(operatorItems(who(["org_admin"])).map((i) => i.id)).toEqual(["admin:users"]);
-    expect(operatorItems(who(["platform_admin"])).map((i) => i.id)).toEqual(["admin:users", "admin:settings"]);
+    expect(operatorItems(who(["platform_admin"])).map((i) => i.id)).toEqual([
+      "admin:users",
+      "admin:settings",
+      "admin:transfers",
+    ]);
     expect(operatorItems(who(["admin"]))).toEqual([]);
   });
   it("file Deployment settings under Deployment, for every org", () => {

@@ -375,6 +375,7 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
         "tracker",
         "withheld",
         "namespaces_skipped",
+        "coverage",
     }
     assert schema["properties"]["live"]["type"] == "object"
     assert "live" not in schema.get("required", [])

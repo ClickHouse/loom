@@ -48,7 +48,6 @@ async def _chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_text="binoculars trip" if c["words"] else "42",
         top_k=5,
         session_ids=["s1"] if c["session_ids"] else [],
-        as_of=_AS_OF if c["as_of"] else None,
         user_id="alice" if c["user_id"] else None,
     )
     await _search_memory_chunks(ch, q, {"q": q.query_vec})
@@ -188,7 +187,6 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         namespace=NS,
         query_triples=[("user", "likes", "tea")],
         expand_synonyms=c["triples"],
-        as_of=_AS_OF if c["accessible"] else None,
     )
     await fetch_derived_aggregate(
         ch,
@@ -212,7 +210,6 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
     user = "alice" if c["user_id"] else None
-    as_of = _AS_OF if c["as_of"] else None
     await fetch_session_summaries(
         ch,
         org=ORG,
@@ -221,8 +218,6 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id=user,
         query_vec=VEC,
         embedding_model=MODEL,
-        as_of=as_of,
-        as_of_basis=c["basis"],
         run_id="run-1" if c["user_id"] else None,
     )
     await fetch_entity_summaries(
@@ -234,8 +229,6 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_vec=VEC,
         embedding_model=MODEL,
         entity_filter=["nate"],
-        as_of=as_of,
-        as_of_basis=c["basis"],
     )
     await fetch_current_state_observation(
         ch,
@@ -246,8 +239,6 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_vec=VEC,
         embedding_model=MODEL,
         entity_filter=["nate"],
-        as_of=as_of,
-        as_of_basis=c["basis"],
     )
     await fetch_temporal_diff(
         ch,
@@ -257,8 +248,8 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id=user,
         operand_vecs=[VEC, VEC],
         embedding_model=MODEL,
-        observation_date="2026-01-01" if c["as_of"] else None,
-        to_observation=c["as_of"],
+        observation_date="2026-01-01" if c["observed"] else None,
+        to_observation=c["observed"],
         run_id="run-1" if c["user_id"] else "",
     )
 
@@ -288,6 +279,9 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         scope=WHOLE_NAMESPACE,
         namespace=NS,
     )
+    await M.heads_by_ids(
+        ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch, strong=c["as_of"]
+    )
     await M.list_by_namespace(
         ident,
         memory_type="preference" if c["as_of"] else None,
@@ -304,6 +298,7 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         exclude_high_sensitivity=c["as_of"],
         ch=ch,
         include_duplicates=c["as_of"],
+        include_lapsed=c["as_of"],
         exclude_transcripts=not c["as_of"],
         exclude_memory_types=[] if c["as_of"] else ["episodic", "reflection"],
         scope=WHOLE_NAMESPACE,
@@ -321,6 +316,42 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await M.list_history(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
     await M.find_related_by_entities(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
+
+
+async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narrowed: bool) -> None:
+    """The two legs of a search at another time over the as-of set: about the record
+    alone, where the set applies the served statuses, expiry and validity end, and about
+    a world time, where it does not; unfiltered, and with every filter of a search."""
+    from server.memory.app.retrieval.lexical import _lexical_score_expr
+    from server.memory.store import past_time, past_time_search
+
+    words = _q(query_text="binoculars trip", search_mode="lexical")
+    for served in (("active", "conflicted"), None):
+        search = past_time_search.SearchSet(
+            query=past_time.ScopeQuery(
+                org=ORG,
+                namespace=NS,
+                agent="bot" if narrowed else "*",
+                user_id="u1" if narrowed else "*",
+                session_id="s1" if narrowed else "*",
+            ),
+            served=served,
+            memory_type="preference" if narrowed else None,
+            excluded_types=() if narrowed else ("episodic", "profile", "reflection"),
+            tags=("kind:fact",) if narrowed else (),
+            run_id="run-1" if narrowed else None,
+            session_ids=("s1", "s2") if narrowed else (),
+            exclude_keys=("k9",) if narrowed else (),
+        )
+        as_of = past_time_search.as_of_set(
+            search, record_ns, scope=scope, since_s=1_700_000_000, margin_s=60
+        )
+        sql, params = past_time_search.vector_leg(as_of, ORG, NS, MODEL, VEC, 60)
+        await past_time_search.candidates(sql, params, "value_distance", ch=ch)
+        score_params: dict[str, Any] = {}
+        score = _lexical_score_expr(words, score_params)
+        sql, params = past_time_search.words_leg(as_of, score, 60)
+        await past_time_search.candidates(sql, params | score_params, "score", ch=ch)
 
 
 async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -358,7 +389,40 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.key_of_id(ORG, NS, "00000000-0000-0000-0000-000000000001", scope=scope, ch=ch)
     await past_time.namespaces_of_id(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
     await past_time.before_retained_history(ORG, NS, record_ns, scope=scope, ch=ch)
+    await _past_time_search(ch, scope, record_ns, narrowed=c["narrowed"])
     await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
+    # the keys that changed in a window: the key that ends a page's span, the page to
+    # the end of the scope and up to a key, its detail rows and the counts; narrowed,
+    # with a retention window and without what a user erasure's fence drops, which the
+    # two statements of the history start leave out too
+    changed = past_time.ChangeQuery(
+        org=ORG,
+        namespace=NS,
+        agent="bot" if c["narrowed"] else None,
+        user_id="u1" if c["narrowed"] else None,
+        session_id=None,
+        since_ns=record_ns - 86_400_000_000_000,
+        until_ns=record_ns,
+        retention_days=30 if c["narrowed"] else None,
+        now_s=1_700_000_000,
+        fenced_users=("u2",) if c["narrowed"] else (),
+    )
+    await past_time.changed_keys(
+        changed,
+        scope=scope,
+        kinds=["added", "deleted"] if c["narrowed"] else [],
+        after=ids[0] if c["narrowed"] else None,
+        limit=10,
+        ch=ch,
+    )
+    await ch.query_all(*past_time._changes(changed, scope=scope, after=ids[0], up_to=ids[1]))
+    await past_time._change_details(ch, changed, [(ids[0], 3)])
+    await past_time.change_counts(changed, scope=scope, ch=ch)
+    fenced = changed.fenced_users
+    await past_time.before_retained_history(
+        ORG, NS, record_ns, scope=scope, fenced_users=fenced, ch=ch
+    )
+    await history.earliest_version_in_namespace(ORG, NS, scope=scope, fenced_users=fenced, ch=ch)
     # a list's keys: the first page of a whole namespace by its head at the record time,
     # and a later page of one identity under a prefix, for a world time
     head = past_time.HeadFilters(
@@ -651,6 +715,8 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.memory_rows_by_identity_keys(
         [(ORG, NS, AGENT, "-", "-", "k1")], ch=ch, sequential=True, include_tombstoned=True
     )
+    # and each key's live vector row, whose resolver mark a stub of the same text keeps
+    await M.conflict_marks([(ORG, NS, AGENT, "-", "-", "k1")], model="m", ch=ch)
     # The sensitivity sweep's owed facts read ClickHouse's head version
     await M.clickhouse_head_versions([(ORG, NS, AGENT, "-", "-", "k1")], ch=ch)
     await ch.query_all(M.status_divergence_sql(), {})
@@ -786,7 +852,6 @@ def cases() -> list[Case]:
                 "words": (True, False),
                 "entities": (False, True),
                 "session_ids": (False, True),
-                "as_of": (False, True),
                 "user_id": (False, True),
             },
             rows=_CHUNK_ROWS,
@@ -848,8 +913,7 @@ def cases() -> list[Case]:
             _summary_legs,
             {
                 "user_id": (False, True),
-                "as_of": (False, True),
-                "basis": ("valid_time", "knowledge_time"),
+                "observed": (False, True),
             },
         ),
         Case(

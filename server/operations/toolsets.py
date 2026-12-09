@@ -34,6 +34,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # The repository card's "opened by agents" counts — a dashboard view
         # over the event ledger, nothing an agent asks.
         "knowledge.reads",
+        # A person accepts a correction plan over HTTP or an SDK: a session that read a
+        # plan must not publish it.
+        "knowledge.corrections.apply",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -75,6 +78,15 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # Refuse verb — a mid-conversation consent request must be honorable
         # without sending the user to the dashboard).
         "blacklist.list",
+        # A platform admin's instance transfers: whole orgs moved between deployments,
+        # from the dashboard, the CLI or the SDK, never by an agent.
+        "instance.export",
+        "instance.import",
+        "instance.transfer.get",
+        "instance.transfer.list",
+        "instance.transfer.delete",
+        "instance.bundle.put_part",
+        "instance.bundle.get_part",
         # History policy: rules are an operator surface; the dry run
         # `policy.check` stays callable so an agent can ask first.
         "policy.set",

@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from server.core import pg
 from server.core.datetimes import naive_utc_now
@@ -21,7 +22,7 @@ from server.identity.domain.read_scope import (
     scope_where,
 )
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
-from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.temporal_sql import served_status_sql, served_statuses
@@ -464,6 +465,76 @@ async def get_by_id(
         return None
     hydrated = _hydrate(row)
     return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
+
+
+# The identity keys any version of each id was written under, read without FINAL for
+# the reason `get_by_id` gives.
+_LOCATE_IDS_SQL = """
+        SELECT DISTINCT agent, user_id, session_id, memory_key
+        FROM loom.memory
+        WHERE memory_id IN {ids:Array(UUID)}
+          AND org = {org:String} AND namespace = {ns:String}
+        """
+
+
+async def heads_by_ids(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+    strong: bool = False,
+) -> dict[str, MemoryRow]:
+    """`get_by_id` over the whole namespace for many ids: each live id's head, keyed by each
+    spelling of the id given. An id that is not a UUID, deleted, or no longer the head of
+    its key is absent. On ClickHouse, a statement per slice of ids locates their keys and
+    one per slice of keys reads those keys' heads under FINAL, instead of two per id.
+    `strong` reads both with sequential consistency, as `get_by_id(strong=True)` does."""
+    canonical: dict[str, str] = {}  # each spelling given -> the id
+    for mid in map(str, memory_ids):
+        try:
+            canonical[mid] = str(UUID(mid))
+        except ValueError:
+            continue
+    ids = sorted(set(canonical.values()))
+    if not ids:
+        return {}
+    if pg.enabled():
+        heads = {
+            mid: _hydrate(row)
+            for mid, row in (await pg_memory.heads_by_ids(org, namespace, ids)).items()
+        }
+    else:
+        heads = await _clickhouse_heads_by_ids(org, namespace, ids, ch=ch, strong=strong)
+    return {given: heads[mid] for given, mid in canonical.items() if mid in heads}
+
+
+async def _clickhouse_heads_by_ids(
+    org: str, namespace: str, ids: list[str], *, ch: _CHClient | None, strong: bool
+) -> dict[str, MemoryRow]:
+    ch = ch or _default_client()
+    sequential = strong and read_your_writes_enabled()
+    located = await query_all_sliced(
+        ch,
+        _LOCATE_IDS_SQL + (_SEQUENTIAL if sequential else ""),
+        {"ids": ids, "org": org, "ns": namespace},
+        "ids",
+    )
+    keys = sorted(
+        {
+            (org, namespace, r["agent"], r["user_id"], r["session_id"], r["memory_key"])
+            for r in located
+        }
+    )
+    rows = await memory_rows_by_identity_keys(keys, ch=ch, sequential=sequential)
+    # An id found under two keys (a restore) answers with its newer head. A key whose head
+    # is another id's row is that id's head; `heads_by_ids` keeps only the ids asked.
+    heads: dict[str, MemoryRow] = {}
+    for row in rows.values():
+        mid = str(row.memory_id)
+        if mid not in heads or row.version > heads[mid].version:
+            heads[mid] = row
+    return heads
 
 
 async def memory_rows_by_identity_keys(
@@ -1336,6 +1407,7 @@ async def list_by_namespace(
     include_duplicates: bool = True,
     include_superseded: bool = True,
     include_proposed: bool = True,
+    include_lapsed: bool = True,
     exclude_transcripts: bool = False,
     exclude_memory_types: Sequence[str] = (),
 ) -> list[MemoryRow]:
@@ -1351,6 +1423,9 @@ async def list_by_namespace(
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
+      - include_lapsed: False leaves out a row past its `expires_at` or its
+                     `valid_to`, and the shell an `anonymize` expiry left, none of
+                     which search serves
       - exclude_transcripts: no trajectory transcript rows (`TRANSCRIPT_ROW_SQL`)
       - exclude_memory_types: none of these types
 
@@ -1392,6 +1467,11 @@ async def list_by_namespace(
     if not include_proposed:
         # A fact on trial is served only when asked.
         where.append("status != 'proposed'")
+    if not include_lapsed:
+        where.append("(expires_at IS NULL OR expires_at > now())")
+        where.append("(valid_to IS NULL OR valid_to > now())")
+        where.append("NOT startsWith(redaction_reason, {anonymized:String})")
+        params["anonymized"] = ANONYMIZED_REASON
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
     if memory_type is not None:
@@ -1795,6 +1875,18 @@ async def live_tally(
         params,
     )
     return (int(row["n"]), row["latest"]) if row else (0, None)
+
+
+async def live_row_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+    """How many memory rows of the namespace are not tombstoned, served or not (unlike
+    `live_tally`), with no read scope."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        "SELECT count() AS n FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
+        {"org": org, "ns": namespace},
+    )
+    return int((row or {}).get("n") or 0)
 
 
 # Identity column → the rows that name one. `user_id` '-' is the unset identity, never
