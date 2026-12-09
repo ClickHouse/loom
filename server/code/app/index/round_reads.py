@@ -357,11 +357,7 @@ class RoundReads:
                 except Exception:  # noqa: BLE001 — the file's own ingest reports it
                     continue
         paths = list(sources)
-        self._edges = await self._round_read("live_edges_for_paths", paths, self._tier)
-        self._symbols = await self._round_read("live_symbols_for_paths", paths, self._tier)
-        self._misses = await self._round_read("live_call_misses_for_paths", paths)
-        self._guards = await self._round_read("live_call_guards_for_paths", paths)
-        self._facets = await self._round_read("live_facets_for_paths", paths)
+        await self._read_live_rows(paths)
         if embedding_model:
             await self._prefetch_chunk_rows(
                 paths, embedding_model, edges_only=edges_only, reuse_from=reuse_from
@@ -377,6 +373,15 @@ class RoundReads:
         except Exception as exc:  # noqa: BLE001 — a missed prefetch: each file reads its own names
             logger.debug("round reads: name prefetch skipped (%s)", exc)
             self._names, self._read_names, self._known = {}, {}, set()
+
+    async def _read_live_rows(self, paths: list[str]) -> None:
+        """The round-wide reads of the live rows each path's key-diffs compare with:
+        edges, symbols, declined sites, caller guards and facets."""
+        self._edges = await self._round_read("live_edges_for_paths", paths, self._tier)
+        self._symbols = await self._round_read("live_symbols_for_paths", paths, self._tier)
+        self._misses = await self._round_read("live_call_misses_for_paths", paths)
+        self._guards = await self._round_read("live_call_guards_for_paths", paths)
+        self._facets = await self._round_read("live_facets_for_paths", paths)
 
     async def _prefetch_chunk_rows(
         self, paths: list[str], model: str, *, edges_only: bool, reuse_from: str

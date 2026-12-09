@@ -1618,12 +1618,13 @@ def test_the_instructions_give_a_worklist_row_no_citation_form():
 
 def test_the_worklist_paragraph_names_the_curator_tab():
     paragraph = _worklist_paragraph()
-    # The worklist holds no curator finding: an admin's answer ends with where they are,
-    # in one fixed sentence that needs no read.
+    # The worklist holds no curator finding and no word of a report: an admin's answer
+    # ends with where they are, in two fixed sentences that need no read.
     said = " ".join(paragraph.split())
     assert said.endswith(
-        "For an admin, end with: Facts reported as harmful or out of date are on the "
-        "Review queue's Curator tab."
+        "For an admin, end with: Reports that a fact is missing, incorrect or outdated are "
+        "on the Review queue's Reports tab. Facts reported as harmful or out of date are on "
+        "the Review queue's Curator tab."
     )
     assert len(paragraph.splitlines()) <= _WORKLIST_PARAGRAPH_LINES
 

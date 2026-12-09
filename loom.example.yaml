@@ -273,15 +273,17 @@ settings:
   # llm_model: ""
 
   # The assistant's model, required for real providers. The fake route defaults to
-  # fake-echo-1. [restart]
+  # fake-echo-1. [live]
   # assistant_model: ""
 
   # Price-table model used for assistant route aliases (for example a Bedrock inference
-  # profile). Empty uses assistant_model. The operator verifies its rate. [restart]
+  # profile). Empty uses assistant_model, or for the `local` provider on a server off
+  # the inference gateway the $0 `local` price. The operator verifies its rate.
+  # [restart]
   # assistant_price_model: ""
 
   # Native streaming provider. Vertex uses Google Application Default Credentials. Empty
-  # disables native model admission. [restart]
+  # disables native model admission. [live]
   # assistant_provider: ""
 
   # Model to answer with when a client's provider is still unavailable after its retries
@@ -447,7 +449,7 @@ settings:
   # vertex_location: ""
 
   # LOOM_LLM_PROVIDER=local's chat-completions root, called with no key (Ollama's
-  # <host>:11434/v1, llama.cpp's server <host>:8080/v1). [restart]
+  # <host>:11434/v1, llama.cpp's server <host>:8080/v1). [live]
   # local_llm_base_url: "http://localhost:11434/v1"
 
   # Model calls with no provider key: exchange an identity token (RFC 8693) at this
@@ -1607,6 +1609,10 @@ settings:
   # Most `{`, `[` and `,` bytes one apply round of a compiler-tier delta parses: its
   # memory bound; one value over it fails the pass (code-index-operations.md). [live]
   # code_scip_delta_round_max_nodes: 3000000
+
+  # True fails the compiler-tier pass on a document that fails to parse or convert;
+  # false skips and logs it, and its file's compiler rows stay, marked stale. [restart]
+  # code_scip_stop_on_failed_document: false
 
   # C++ full re-index: seeds an entry the delta has no watermark for, and re-indexes
   # each entry every `code_scip_full_every_hours` (heals deltas that hit the TU cap).
@@ -2833,6 +2839,12 @@ settings:
   # agent transcript with tool results runs ~190K chars a session at the median). 0
   # disables the character budget (turn budget only). [live]
   # memory_extract_size_segment_chars: 60000
+
+  # --- transcript export import ---
+
+  # Maximum characters kept per imported turn from a Claude or ChatGPT data export after
+  # client-side secret redaction. [restart]
+  # transcript_export_max_content_chars: 8000
 
   # --- observed events ---
 
@@ -4141,9 +4153,10 @@ settings:
   # --- copy rules ---
 
   # Scheduled and requested runs of copy rules: a run made with nobody signed in, on the
-  # authority of the rule's owner. Off refuses a service account's
-  # `memory.copy_rule.run`; an owner's consent to a schedule is still stored, and the
-  # owner still runs the rule by hand. [live]
+  # authority of the rule's owner. Off: the schedule's worker runs no rule from its next
+  # pass on, and a service account's `memory.copy_rule.run` is refused; an owner's
+  # consent to a schedule is still stored, and the owner still runs the rule by hand.
+  # [live]
   # copy_rule_runs_enabled: true
 
   # --- code-linked memories ---
@@ -5806,8 +5819,8 @@ settings:
   # Days `loom.agent_events` rows are kept; 0 = forever. [restart]
   # retention_agent_events_days: 0
 
-  # Days `loom.memory` rows are kept; 0 = forever. The Postgres authority refuses it.
-  # [restart]
+  # Days a memory key and its version history are kept, from the key's first write; 0 =
+  # forever. The Postgres authority refuses it. [restart]
   # retention_memory_days: 0
 
   # Days `loom.memory_embeddings` rows are kept; 0 = forever. The Postgres authority

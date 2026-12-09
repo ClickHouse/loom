@@ -1633,3 +1633,54 @@ async def test_under_postgres_a_clickhouse_outage_at_the_job_comparison_fails_th
     authority.jobs = BackendUnavailableError("ClickHouse is down")
     with pytest.raises(BackendUnavailableError):
         await ki.handle_knowledge_inspect(_inp())
+
+
+@pytest.mark.asyncio
+async def test_a_withheld_copy_answers_as_a_missing_document(stubs: Stubs) -> None:
+    """Fails when the inspection names a copy of a source nobody verified within the
+    bound: when the statement of the listed documents is not told to leave the source
+    out, so its page of the newest documents could hold nothing but withheld copies, or
+    in a finding's samples. The totals count what is stored, so they still count it."""
+    from tests.unit.withheld_copies import SOURCE_ID, withhold
+
+    before = await ki.handle_knowledge_inspect(_inp(sample_limit=5))
+    uri = withhold("o", "ns")
+    stubs.answers["chunk_health"] = _health(
+        without_chunks=([uri, "docs/empty.md"], [uri]),
+        other_model=(["a", "b", "c"], ["b", "c"]),
+        mixed_versions=(["docs/b.md"], []),
+    )
+    ingest = dict(INGEST_HEALTH)
+    code = next(iter(store.INGEST_CHECKS))
+    ingest[f"{code}_samples"] = [(uri, "job-withheld"), *ingest[f"{code}_samples"]]
+    stubs.answers["ingestion_health"] = ingest
+    stubs.answers["extraction_health"] = {
+        **EXTRACTION,
+        "incomplete_uris": [uri, *EXTRACTION["incomplete_uris"]],
+    }
+    stubs.answers["sources_without_document"] = [
+        {**WITHOUT_DOCUMENT[0], "source_uri": uri},
+        *WITHOUT_DOCUMENT,
+    ]
+    stubs.calls.clear()
+
+    out = await ki.handle_knowledge_inspect(_inp(sample_limit=5))
+    assert [d.source_uri for d in out.listed] == [d.source_uri for d in before.listed]
+    ((_org, _ns, listing),) = stubs.calls["newest_documents"]
+    params: dict[str, Any] = {}
+    assert listing["exclude"](params) and params["wh_pairs"] == [("ns", SOURCE_ID)]
+    named = [
+        *(u for f in out.findings for u in (*f.samples, *f.ingested_samples)),
+        *(u for f in out.ingest_findings for u in f.samples),
+        *(s.source_uri for s in out.ingestions.without_document_listed),
+    ]
+    assert uri not in named and "job-withheld" not in repr(out.ingest_findings)
+    without = next(f for f in out.findings if f.code == "documents_without_chunks")
+    # Counted, not named: the samples no longer hold every match.
+    assert (without.count, without.samples, without.samples_complete) == (
+        2,
+        ["docs/empty.md"],
+        False,
+    )
+    assert (without.ingested, without.ingested_samples) == (1, [])
+    assert out.documents == before.documents and out.chunks == before.chunks

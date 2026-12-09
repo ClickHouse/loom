@@ -15,11 +15,13 @@ import logging
 import math
 from typing import Any
 
+from server.core import pg
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import to_its_end
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.memory.store import pg_memory
 
 log = logging.getLogger(__name__)
 
@@ -370,10 +372,14 @@ async def newest_key_ids(
     `memory_key`. A key is shared by every session's copy of the same fact (hundreds of
     rows for a generic key); usage on each copy would turn one read into hundreds of
     events, so the newest live row carries it. `scope` keeps the pick inside a narrowed
-    reader's rows, the ones it could have been served."""
+    reader's rows, the ones it could have been served. Under Postgres, from the
+    authority's heads by key; ClickHouse sorts `loom.memory` by key last, so its read
+    scans the namespace."""
     pairs = {(ns, k) for ns, keys in ns_keys.items() for k in keys if ns and k}
     if not pairs:
         return []
+    if pg.enabled():
+        return await pg_memory.newest_live_ids(org, pairs, scope=scope)
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,

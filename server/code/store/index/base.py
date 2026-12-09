@@ -7,13 +7,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.code.domain.index.state import IndexState, StateEntry
+from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
 from server.code.store.index.rows import (
     _TABLE_COLS,
     VERSION_INVARIANT_COLS,
     _mirror_row,
     namespace_blocks,
 )
+from server.core.ch import own_write_reads
+from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
@@ -132,9 +134,10 @@ class CodeRepoBase:
             SELECT state_key, state_value, detail, updated_at
             FROM loom.code_index_state FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
+              AND NOT startsWith(state_key, {stale:String})
             ORDER BY state_key
             """,
-            {"org": org, "ns": ns},
+            {"org": org, "ns": ns, "stale": SCIP_STALE_PREFIX},
         )
         return {
             str(r["state_key"]): StateEntry(
@@ -156,9 +159,10 @@ class CodeRepoBase:
             SELECT org, namespace, state_key, state_value, detail, updated_at
             FROM loom.code_index_state FINAL
             WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))}
+              AND NOT startsWith(state_key, {stale:String})
             ORDER BY org, namespace, state_key
             """,
-            {"pairs": [(str(o), str(n)) for o, n in pairs]},
+            {"pairs": [(str(o), str(n)) for o, n in pairs], "stale": SCIP_STALE_PREFIX},
         )
         out: dict[tuple[str, str], IndexState] = {(str(o), str(n)): {} for o, n in pairs}
         for r in rows:
@@ -191,6 +195,43 @@ class CodeRepoBase:
                 }
             ],
         )
+
+    async def set_states(self, org: str, ns: str, values: dict[str, str]) -> None:
+        """Several state rows of one namespace, one version read and one insert for each
+        group of keys one bound parameter carries (`chunks`), at a version past every
+        key's newest row in the group, on ClickHouse's clock. The floor is the newest
+        version among the group's keys, which `set_state` avoids for keys a previous
+        build writes on its own clock; this is for the stale marks, which no other build
+        writes, so a full tree of them costs a few reads instead of one a key."""
+        for keys in chunks(sorted(values)):
+            with own_write_reads():  # the newest row may have landed a moment ago elsewhere
+                row = await self._ch.query_one(
+                    """
+                    SELECT greatest(toUInt64(toUnixTimestamp64Nano(now64(9))), max(version) + 1)
+                        AS v
+                    FROM loom.code_index_state
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND state_key IN {keys:Array(String)}
+                    """,
+                    {"org": org, "ns": ns, "keys": keys},
+                )
+            assert row is not None  # An aggregate without GROUP BY always returns one row.
+            version, now = int(row["v"]), _now()
+            await self._ch.insert(
+                "loom.code_index_state",
+                [
+                    {
+                        "org": org,
+                        "namespace": ns,
+                        "state_key": key,
+                        "state_value": values[key],
+                        "detail": "",
+                        "updated_at": now,
+                        "version": version,
+                    }
+                    for key in keys
+                ],
+            )
 
     async def rewrite_state(
         self, org: str, ns: str, key: str, value: str, detail: str = ""

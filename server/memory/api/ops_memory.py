@@ -29,6 +29,7 @@ from server.memory.api.ops_bulk import (
     memory_set_from_messages,
 )
 from server.memory.api.ops_crud import (
+    memory_amend,
     memory_apply,
     memory_auto_retirements,
     memory_clear,
@@ -108,6 +109,7 @@ OPERATIONS: list[Operation] = [
     memory_delete,
     memory_delete_version,
     memory_restore,
+    memory_amend,
     memory_statuses,
     memory_auto_retirements,
     memory_move,

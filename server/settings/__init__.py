@@ -12,6 +12,7 @@ over all of them while Loom runs.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -25,6 +26,7 @@ from server.settings._file import SettingsFileSource
 from server.settings._loaded import LOADING, Recorded
 from server.settings.catalog import (
     BUILTIN_COHERE,
+    RECHECK,
     AssistantSettings,
     AuthSettings,
     ClickHouseSettings,
@@ -126,6 +128,19 @@ class Settings(
         LOADING.clear()
         super().__init__(**values)
         self._loaded_from = dict(LOADING)
+
+    @classmethod
+    def validated(cls, values: Mapping[str, Any]) -> Settings:
+        """`values` (every field) validated as one object under the rules a load runs,
+        reading no source: the environment and the files were read at load and may have
+        changed or broken since. `model_validate` would run `__init__`, which reads them.
+        A warning the load gave about the same values is not given again (`RECHECK`)."""
+        out = cls.__new__(cls)
+        # What `BaseModel.__init__` runs, with a validation context.
+        cls.__pydantic_validator__.validate_python(
+            dict(values), self_instance=out, context={RECHECK: True}
+        )
+        return out
 
     def loaded_from(self, source: str) -> frozenset[str]:
         """The fields `source` (env, env_file, env_copied_from_env_file, settings_file,

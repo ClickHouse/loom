@@ -1307,6 +1307,74 @@ class MemoryUpdateOutput(BaseModel):
     duplicate_of: str = ""
 
 
+class MemoryAmendInput(BaseModel):
+    """Correct what a memory says about a past period that is over.
+
+    Records `value` as what the key held from `valid_from` up to, not including,
+    `valid_to`. The current text is kept and stays the newest version, so a read with no
+    time field answers as before. A read about a date inside the period answers `value`
+    from the record time of this call onward; a read as recorded before it answers what
+    was held then. When the period ends after the current text's stated start, that
+    start moves to the end of the period.
+
+    The key is resolved as memory.update resolves it. The call writes nothing memory.set
+    would refuse for the caller and the key (another member's row, a locked key, a
+    refused value, a row held for review), and nothing to a key with no live row: a
+    deleted key answers `reason: "not_found"`.
+    """
+
+    org: str
+    namespace: str
+    # The key to correct, resolved across the namespace unless an identity field below
+    # narrows it.
+    memory_key: str
+    # The corrected text for the period.
+    value: dict[str, Any] | list[Any] | str | int | float | bool
+    # Start of the period, inclusive; a time without an offset is UTC, cut to the second.
+    valid_from: datetime
+    # End of the period, exclusive: after `valid_from`, not in the future and not after
+    # the current text's own end. A time without an offset is UTC, cut to the second.
+    valid_to: datetime
+    # Narrows the key to rows written by this agent; "", "-" or "*" = any agent.
+    agent: str = ""
+    # Narrows the key to this user's rows; "" or "-" = any user.
+    user_id: str = ""
+    # Narrows the key to this session's rows; "" or "-" = any session.
+    session_id: str = ""
+    # Why the period is corrected: lands in the audit row, not on the memory.
+    reason: str = Field(default="", max_length=500)
+    # Where the corrected text came from, as MemorySetInput.source_trace.
+    source_trace: str = ""
+    # Content hash the current text must still carry, else 409 PRECONDITION_FAILED;
+    # unset skips the check.
+    if_match_sha256: str | None = None
+
+    @field_validator("source_trace")
+    @classmethod
+    def _source_trace(cls, v: str) -> str:
+        return caller_trace(v)
+
+
+class MemoryAmendOutput(BaseModel):
+    # True when the correction was written; False with `reason` otherwise.
+    amended: bool
+    # "" on success; "not_found" when no live row carries the key.
+    reason: str = ""
+    # Stable id of the corrected memory; "" when not found.
+    memory_id: str = ""
+    # The row's key (the asked key when not found).
+    memory_key: str = ""
+    # Version of the correction; null when nothing was written.
+    correction_version: int | None = None
+    # Version of the current text's new copy, the key's newest; null when nothing was
+    # written.
+    head_version: int | None = None
+    # SHA-256 of the corrected value; "" when nothing was written.
+    content_sha256: str = ""
+    # The current text's stated start after the call; null when it states none.
+    head_valid_from: datetime | None = None
+
+
 class MemoryRedactInput(BaseModel):
     """Scrub the value of a historical memory row, preserving its audit entry.
     Refuses the live head (caller must memory.delete first).
@@ -1453,8 +1521,8 @@ class MemoryVerifyInput(BaseModel):
     # being attested or revoked: another live hash answers 409 `PRECONDITION_FAILED`
     # and writes nothing; '' checks nothing.
     if_match_sha256: str = ""
-    # Attester recorded when the server runs without auth (`human:` / `process:` +
-    # subject); under auth the token decides.
+    # Attester recorded without auth (`human:` / `process:` + subject; '' is `human:you`
+    # on a single-user server's own HTTP call), while under auth the token decides.
     actor: str = ""
 
 

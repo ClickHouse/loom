@@ -51,6 +51,15 @@ export function isAuthDisabled(): boolean {
   return _AUTH_DISABLED;
 }
 
+// Whether this page's user makes the decisions of a single-user server only this
+// machine reaches (publish, accept, review): the server takes them from the dashboard
+// with sign-in off, as the one person there is (`server/auth/single_user.py`).
+const _SINGLE_USER: boolean = !!window.__LOOM_SINGLE_USER;
+
+export function isSingleUser(): boolean {
+  return _SINGLE_USER;
+}
+
 // Where an auth-disabled deployment's calls that name no namespace land
 // (LOOM_DEFAULT_NAMESPACE, injected by the dashboard's boot snippet). "local" is the
 // default for `npm run dev` against the static globals.

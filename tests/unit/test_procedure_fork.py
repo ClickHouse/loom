@@ -12,6 +12,7 @@ import pytest
 from server.auth.jwt import AuthInfo
 from server.core.errors import ValidationError
 from server.operations.base import Role
+from tests.unit.single_user import NOT_LOCAL, serve
 
 
 def _auth(
@@ -260,3 +261,25 @@ def test_fork_refuses_a_source_with_no_name_unless_given_one(
                 )
             )
         )
+
+
+def test_the_local_single_user_forks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a call without a token on a single-user server only this machine
+    reaches cannot fork, or the fork names someone else than `you`; or when any other
+    server lets a call without a token fork."""
+
+    from server.memory.api.models_procedure import ProcedureForkInput
+    from server.memory.app.procedure_evolve import handle_procedure_fork
+
+    inp = ProcedureForkInput(
+        org="o", namespace="team", from_namespace="library", memory_key="procedure_ship_it"
+    )
+    rec = _wire(monkeypatch, auth=None)
+    serve(monkeypatch)
+    assert asyncio.run(handle_procedure_fork(inp)).memory_key == "procedure_ship_it"
+    (written,) = rec["sets"]
+    assert written.value["forked_from"]["by"] == "you"
+    for posture in NOT_LOCAL.values():
+        serve(monkeypatch, **posture)
+        with pytest.raises(ValidationError, match="authenticated caller"):
+            asyncio.run(handle_procedure_fork(inp))

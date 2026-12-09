@@ -4,6 +4,7 @@ live rows, inserting what is new, re-emitting what moved and tombstoning what is
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from server.code.app.index.ingest_edges import _derive_edges, _with_deep_recursion
@@ -52,11 +53,28 @@ async def _reconcile_symbols(
     anything was written."""
     if not run_symbol:
         return False
+    return await write_symbol_diff(repo, org, ns, path, pf.symbols, commit_sha, stats)
+
+
+async def write_symbol_diff(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    path: str,
+    symbols: Sequence[Any],
+    commit_sha: str,
+    stats: FileIngestStats,
+) -> bool:
+    """Key-diff the symbols `path` should hold against its live parser-tier rows: a row
+    whose kind, span and signature match is kept, a moved one is rewritten, one the file
+    no longer holds is tombstoned. Of each symbol it reads `qualified_name`, `id`, `name`,
+    `kind`, `signature`, `return_type`, `start_line`, `end_line` and `doc_comment`.
+    Returns whether anything was written."""
     existing_syms = await repo.live_symbols_for_path(org, ns, path, "treesitter")
     existing_sym_keys = {(str(r["qualified_name"]), str(r["symbol_id"])): r for r in existing_syms}
     new_sym_keys = set()
     sym_rows = []
-    for s in pf.symbols:
+    for s in symbols:
         key = (s.qualified_name, s.id)
         if key in new_sym_keys:
             continue
@@ -108,7 +126,7 @@ async def _reconcile_symbols(
             "path": path,
             "kind": s.kind,
         }
-        for s in pf.symbols
+        for s in symbols
     ]
     await repo.insert_rows("code_symbols", sym_rows + sym_tombstones)
     return bool(sym_rows or sym_tombstones)
@@ -192,12 +210,42 @@ async def _reconcile_edges_and_misses(
     keeps the guard diff here (the dependents path, which re-resolves edges
     and so re-derives their guards); `ingest_file` runs the guard stage
     itself, scoped by the heal."""
-    # ---- edges -------------------------------------------------------------
     edges, misses = await _derive_edges(repo, org, ns, pf, path, stats)
     if stats.error:
         # A failed derivation is not evidence that the stored graph disappeared.
         return edges
+    await write_edge_diff(repo, org, ns, path, edges, commit_sha, stats)
 
+    if write_guards:
+        await _maybe_write_call_guards(repo, org, ns, pf, path, commit_sha, edges, stats)
+
+    try:
+        # A SQL file never records a declined call site (a table nobody creates in the
+        # tree is the norm, not a miss), so its live rows are known empty — skip the
+        # per-path read, about 1.4 MB a file
+        await write_miss_diff(
+            repo, org, ns, path, misses, commit_sha, stats, known_empty=pf.lang == SQL_LANG
+        )
+    except Exception as miss_exc:  # noqa: BLE001 — a disclosure table must never fail an ingest
+        stats.error = "; ".join(x for x in (stats.error, error_text("edges", miss_exc)) if x)
+        logger.warning("code ingest: declined-call rows failed for %s: %s", path, miss_exc)
+    return edges
+
+
+async def write_edge_diff(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    path: str,
+    edges: Sequence[Any],
+    commit_sha: str,
+    stats: FileIngestStats,
+) -> None:
+    """Key-diff the edges `path` should hold against its live parser-tier rows: an
+    existing key is kept (never written again), a new one is inserted, one the file no
+    longer holds is tombstoned. Of each edge it reads `edge_kind`, `from_symbol_id`,
+    `to_symbol_id`, `path`, `line`, `from_qualified_name`, `to_qualified_name` and
+    `confidence`."""
     existing_edges = await repo.live_edges_for_path(org, ns, path, "treesitter")
 
     def edge_key(r: dict[str, Any]) -> tuple[str, str, str, str, int]:
@@ -247,81 +295,83 @@ async def _reconcile_edges_and_misses(
     )
     await repo.insert_rows("code_edges", edge_rows + edge_tombstones)
 
-    if write_guards:
-        await _maybe_write_call_guards(repo, org, ns, pf, path, commit_sha, edges, stats)
 
-    # ---- declined call sites: same per-path tombstone diff
-    # as edges, so a re-ingest that resolves a former miss retires its row.
-    try:
-        # A SQL file never records a declined call site (a table nobody creates in the
-        # tree is the norm, not a miss), so its live rows are known empty — skip the
-        # per-path read, about 1.4 MB a file
-        existing_misses = (
-            [] if pf.lang == SQL_LANG else await repo.live_call_misses_for_path(org, ns, path)
-        )
+async def write_miss_diff(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    path: str,
+    misses: Sequence[Any],
+    commit_sha: str,
+    stats: FileIngestStats,
+    *,
+    known_empty: bool = False,
+) -> None:
+    """Key-diff the declined call sites `path` should hold against its live rows: the
+    same per-path tombstone diff as the edges, so a re-ingest that resolves a former miss
+    retires its row. Of each site it reads `callee_name`, `path`, `line`,
+    `from_symbol_id`, `from_qualified_name`, `call_text`, `disposition` and `candidates`.
+    `known_empty` says the path has no live row, and the diff then reads none."""
+    existing_misses = [] if known_empty else await repo.live_call_misses_for_path(org, ns, path)
 
-        def miss_key(r: dict[str, Any]) -> tuple[str, str, int, str]:
-            return (str(r["callee_name"]), str(r["path"]), int(r["line"]), str(r["from_symbol_id"]))
+    def miss_key(r: dict[str, Any]) -> tuple[str, str, int, str]:
+        return (str(r["callee_name"]), str(r["path"]), int(r["line"]), str(r["from_symbol_id"]))
 
-        existing_miss_keys = {miss_key(r): r for r in existing_misses}
-        new_miss_keys: set[tuple[str, str, int, str]] = set()
-        miss_rows = []
-        refreshed = 0
-        for m in misses:
-            mkey = (m.callee_name, m.path, m.line, m.from_symbol_id)
-            new_miss_keys.add(mkey)
-            live = existing_miss_keys.get(mkey)
-            if live is not None:
-                # The key is the site; the verdict is not. A definition that appeared or
-                # vanished in ANOTHER file flips `unresolved` <-> `ambiguous` or moves
-                # the candidate count, and the dependents pass re-derives this path
-                # exactly to refresh it — same ReplacingMergeTree key, newer version, no
-                # tombstone.
-                cands = min(m.candidates, 65535)
-                if (
-                    str(live.get("disposition") or "") != m.disposition
-                    or int(live.get("candidates") or 0) != cands
-                ):
-                    miss_rows.append(
-                        CodeRepo.moved_of(
-                            "code_call_sites_unresolved",
-                            live,
-                            disposition=m.disposition,
-                            candidates=cands,
-                            indexed_commit=commit_sha,
-                        )
+    existing_miss_keys = {miss_key(r): r for r in existing_misses}
+    new_miss_keys: set[tuple[str, str, int, str]] = set()
+    miss_rows = []
+    refreshed = 0
+    for m in misses:
+        mkey = (m.callee_name, m.path, m.line, m.from_symbol_id)
+        new_miss_keys.add(mkey)
+        live = existing_miss_keys.get(mkey)
+        if live is not None:
+            # The key is the site; the verdict is not. A definition that appeared or
+            # vanished in ANOTHER file flips `unresolved` <-> `ambiguous` or moves
+            # the candidate count, and the dependents pass re-derives this path
+            # exactly to refresh it — same ReplacingMergeTree key, newer version, no
+            # tombstone.
+            cands = min(m.candidates, 65535)
+            if (
+                str(live.get("disposition") or "") != m.disposition
+                or int(live.get("candidates") or 0) != cands
+            ):
+                miss_rows.append(
+                    CodeRepo.moved_of(
+                        "code_call_sites_unresolved",
+                        live,
+                        disposition=m.disposition,
+                        candidates=cands,
+                        indexed_commit=commit_sha,
                     )
-                    refreshed += 1
-                continue
-            miss_rows.append(
-                build_row(
-                    "code_call_sites_unresolved",
-                    org=org,
-                    namespace=ns,
-                    callee_name=m.callee_name,
-                    path=m.path,
-                    line=m.line,
-                    from_symbol_id=m.from_symbol_id,
-                    from_qualified_name=m.from_qualified_name,
-                    call_text=m.call_text,
-                    disposition=m.disposition,
-                    candidates=min(m.candidates, 65535),
-                    indexed_commit=commit_sha,
                 )
+                refreshed += 1
+            continue
+        miss_rows.append(
+            build_row(
+                "code_call_sites_unresolved",
+                org=org,
+                namespace=ns,
+                callee_name=m.callee_name,
+                path=m.path,
+                line=m.line,
+                from_symbol_id=m.from_symbol_id,
+                from_qualified_name=m.from_qualified_name,
+                call_text=m.call_text,
+                disposition=m.disposition,
+                candidates=min(m.candidates, 65535),
+                indexed_commit=commit_sha,
             )
-        miss_tombstones = [
-            CodeRepo.tombstone_of("code_call_sites_unresolved", row)
-            for mkey, row in existing_miss_keys.items()
-            if mkey not in new_miss_keys
-        ]
-        stats.misses_new = len(miss_rows) - refreshed
-        stats.misses_refreshed = refreshed
-        stats.misses_tombstoned = len(miss_tombstones)
-        await repo.insert_rows("code_call_sites_unresolved", miss_rows + miss_tombstones)
-    except Exception as miss_exc:  # noqa: BLE001 — a disclosure table must never fail an ingest
-        stats.error = "; ".join(x for x in (stats.error, error_text("edges", miss_exc)) if x)
-        logger.warning("code ingest: declined-call rows failed for %s: %s", path, miss_exc)
-    return edges
+        )
+    miss_tombstones = [
+        CodeRepo.tombstone_of("code_call_sites_unresolved", row)
+        for mkey, row in existing_miss_keys.items()
+        if mkey not in new_miss_keys
+    ]
+    stats.misses_new = len(miss_rows) - refreshed
+    stats.misses_refreshed = refreshed
+    stats.misses_tombstoned = len(miss_tombstones)
+    await repo.insert_rows("code_call_sites_unresolved", miss_rows + miss_tombstones)
 
 
 async def _maybe_write_call_guards(
@@ -364,6 +414,23 @@ async def _reconcile_call_guards(
     from server.code.domain.extract.call_guards import extract_call_guards
 
     records = extract_call_guards(pf, edges)
+    await write_guard_diff(repo, org, ns, path, records, commit_sha, stats)
+
+
+async def write_guard_diff(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    path: str,
+    records: Sequence[Any],
+    commit_sha: str,
+    stats: FileIngestStats,
+) -> None:
+    """Key-diff the caller-guard records `path` should hold against its live rows: an
+    unchanged record is kept, one whose guards or sites changed is re-emitted under its
+    key, a new caller is inserted, one the file no longer holds is tombstoned. Of each
+    record it reads `from_symbol_id`, `path`, `guards`, `guard_kinds`, `sites`,
+    `site_callees` and `site_guards`."""
     existing = await repo.live_call_guards_for_path(org, ns, path)
 
     def gkey(r: dict[str, Any]) -> tuple[str, str]:

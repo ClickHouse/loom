@@ -86,6 +86,7 @@ AUTHORIZED: dict[tuple[str, str], str] = {
         "server.memory.app.procedure_evolve._assert_can_read_namespace"
     ),
     ("procedure.fork", "from_org"): "server.memory.app.procedure_evolve._assert_can_read_namespace",
+    ("skill.fork", "from_namespace"): "server.identity.app.skill_fork.handle_skill_fork",
     ("tracker.duplicate_check", "namespaces"): (
         "server.tracker.app.dupcheck_fanout.readable_tracker_namespaces"
     ),

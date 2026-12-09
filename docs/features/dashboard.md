@@ -454,7 +454,8 @@ Under the tabs, **Decision** holds the review of a draft:
   dropped, the server refuses the note) keeps its dialog open with the error and the note,
   to send again.
 - Where the server would refuse the publish, the page shows the reason in place of a live
-  button: the server runs without sign-in, the token is a service account's, you wrote the
+  button: the server runs without sign-in (other than one this machine alone reaches,
+  where you publish your own drafts), the token is a service account's, you wrote the
   revision or it builds on text you saved, your role on the skill's namespace is below
   `admin`, or a newer revision was saved after this one. A service account that
   administers the namespace is still offered **Send back**.
@@ -497,7 +498,8 @@ of that revision is shown the reason in place of the button.
 stores a [draft](skills.md#a-namespaces-skills): the namespace's writers read it, no
 session is served it, and a signed-in administrator of the namespace other than its author
 publishes it. The editor says so under the text, or that the server runs without sign-in
-and its skills stay drafts.
+and its skills stay drafts, or, on a single-user server this machine alone reaches, that
+you publish the draft yourself.
 
 - **Edit** opens the skill's latest revision and says who saved it and when. The save
   names that revision, so it never replaces one its author did not see.
@@ -805,7 +807,7 @@ the table it stored.
 The **Worklist** card lists what waits for a person's decision, read with
 the operation's defaults (served reads over 30 days, 10 rows of each kind) and with no
 window or limit control. Each kind that holds a waiting row is a section (Conflicts,
-Disputed definitions, Stale verifications, Reviews, Proposals, Skill drafts) with why its
+Disputed definitions, Reports, Stale verifications, Reviews, Proposals, Skill drafts) with why its
 rows wait and its count, or "N of M
 listed" when more wait than the card lists; a count the server could only bound reads "at
 least M". A section shows five rows, and **Show the other N listed** shows the rest of
@@ -822,6 +824,10 @@ Reviews is a memory or a document under stewardship whose review needs a person,
 opens the Review queue's Stewardship tab at that item. A row under Disputed definitions
 is a name whose definitions disagree: it shows the dispute's names and its state ("Needs
 review"), and opens the Review queue's Definitions tab filtered to the name. A row under
+Reports is an open problem report: it shows the report's kind ("Missing", "Incorrect" or
+"Outdated"), the key of what it is about when the answer names one, and its state in the
+Reports tab's words ("Open", "Taken", "Needs evidence"), and opens the Review queue's
+Reports tab at that report. It shows no word of the report. A row under
 Skill drafts shows the skill's name, its revision and "Waiting for review", and opens the
 skill's page on Changes at that revision, where an admin publishes it or sends it back.
 A kind the caller's role may not
@@ -1456,7 +1462,9 @@ The suite's page is where the suite is edited. A key or prefix is added in its f
 removed with its own button. **Add case** and a case's id open the case form: the id,
 the kind, the prompt, the expected behaviour or rubric, and for **Must not state** the
 withdrawn statement. The id of a case that a published revision holds is fixed, and the
-origin runs the server served the reader are shown as text. **Remove** in a case's menu
+origin the server served the reader is shown as text, under **Origin runs** and, for a
+case written from a problem report the reader can open, **Origin reports**: each entry
+is a namespace and an id, and neither is a link. **Remove** in a case's menu
 removes it, and **Restore** puts a published case back before the next publish. Removing
 a case that was added or edited in the page asks first, because that text is not
 published and **Restore** cannot bring it back. Each edit is an unpublished change,
@@ -1487,8 +1495,8 @@ behind did not turn the requirement on, or off. After **Publish**:
 
 Below the cases, **Draft cases** lists the suite's pending
 [drafts](regression-suites.md#file-a-draft-case-from-an-agent), the cases agents filed
-for it: each draft's prompt, its kind, who drafted it and when, and the origin runs the
-server served the reader. A suite with none says **Agents file cases here for a
+for it: each draft's prompt, its kind, who drafted it and when, and the origin runs and
+reports the server served the reader. A suite with none says **Agents file cases here for a
 maintainer to take.**, and the list of suites counts each suite's drafts under its cases.
 **Add to suite** on a draft makes it an unpublished **Added** case under the draft's id,
 which is fixed; the case opens in the case form like any other and is sent with

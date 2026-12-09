@@ -151,7 +151,7 @@
         "assistant_price_model": {
           "default": "",
           "type": "string",
-          "description": "Price-table model used for assistant route aliases (for example a Bedrock inference profile). Empty uses assistant_model. The operator verifies its rate."
+          "description": "Price-table model used for assistant route aliases (for example a Bedrock inference profile). Empty uses assistant_model, or for the `local` provider on a server off the inference gateway the $0 `local` price. The operator verifies its rate."
         },
         "assistant_provider": {
           "default": "",
@@ -2026,6 +2026,11 @@
           "type": "string",
           "description": "The scip-python binary: a name looked up on PATH, or a path."
         },
+        "code_scip_stop_on_failed_document": {
+          "default": false,
+          "type": "boolean",
+          "description": "True fails the compiler-tier pass on a document that fails to parse or convert; false skips and logs it, and its file's compiler rows stay, marked stale."
+        },
         "code_scip_ts_delta_enabled": {
           "default": true,
           "type": "boolean",
@@ -2691,7 +2696,7 @@
         "copy_rule_runs_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Scheduled and requested runs of copy rules: a run made with nobody signed in, on the authority of the rule's owner. Off refuses a service account's `memory.copy_rule.run`; an owner's consent to a schedule is still stored, and the owner still runs the rule by hand."
+          "description": "Scheduled and requested runs of copy rules: a run made with nobody signed in, on the authority of the rule's owner. Off: the schedule's worker runs no rule from its next pass on, and a service account's `memory.copy_rule.run` is refused; an owner's consent to a schedule is still stored, and the owner still runs the rule by hand."
         },
         "cors_origins": {
           "default": "",
@@ -6886,7 +6891,7 @@
         "retention_memory_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.memory` rows are kept; 0 = forever. The Postgres authority refuses it."
+          "description": "Days a memory key and its version history are kept, from the key's first write; 0 = forever. The Postgres authority refuses it."
         },
         "retention_memory_embeddings_days": {
           "default": 0,
@@ -7813,6 +7818,12 @@
           "default": 300,
           "type": "integer",
           "description": "How long a namespace's registry class is kept in the process cache."
+        },
+        "transcript_export_max_content_chars": {
+          "default": 8000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum characters kept per imported turn from a Claude or ChatGPT data export after client-side secret redaction."
         },
         "trusted_callers": {
           "default": "",

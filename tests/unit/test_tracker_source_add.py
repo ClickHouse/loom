@@ -45,6 +45,7 @@ from server.tracker.domain import contract as rc
 from server.tracker.store.source import contract_reports as reports
 from tests.unit._hosts import resolves
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
+from tests.unit.single_user import serve
 
 REAL_HOST_REFUSAL = ob.host_refusal  # captured before the fixture replaces it
 REAL_RESOLVE = hosts._resolve
@@ -1305,3 +1306,30 @@ async def test_the_listing_reports_the_classification_the_checks_use(_cfg) -> No
         row["classification"] = "standard"
     ch.namespace_rows.extend(rows)
     assert await classifications() == ["standard"]
+
+
+@pytest.mark.asyncio
+async def test_the_local_single_user_registers_and_administers_a_source(_cfg, monkeypatch) -> None:
+    """Fails when a source added without a token on a single-user server only this
+    machine reaches names no registrant, grants the user no admin on its namespaces, or
+    lists without the user's role, so the dashboard hides the source's actions."""
+    ch = _cfg
+    serve(monkeypatch)
+    token = current_auth_var.set(None)
+    try:
+        out = await handle_tracker_source_add(_add_input())
+        listed = await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
+    finally:
+        current_auth_var.reset(token)
+    assert out.my_role == "admin"
+    (row,) = ch.inserted["loom.qa_sources"]
+    assert row["created_by"] == "you"
+    grants = {
+        (g["subject"], g["namespace"], g["role"]) for g in ch.inserted["loom.namespace_grants"]
+    }
+    assert grants == {
+        ("you", "tracker-clickstack", "admin"),
+        ("you", "tracker-stack-private", "admin"),
+    }
+    cs = next(s for s in listed.sources if s["name"] == "clickstack")
+    assert {n["member_role"] for n in cs["namespaces"]} == {"admin"}
