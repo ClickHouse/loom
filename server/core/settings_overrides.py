@@ -214,8 +214,8 @@ async def change(
         try:
             wanted, current = coerce(Settings, name, expected), getattr(settings, name)
             # A caller sends back what a listing showed it, a URL at least up to its `@` as
-            # ***: no override holds an `@` after a `//`, so the shown form hides only the
-            # environment's own.
+            # ***: no override holds an `@` after a `//`, so the shown form hides only a
+            # started-with value's own.
             matches = wanted == current or (
                 not is_secret_field(name)
                 and "***@" in str(expected)
