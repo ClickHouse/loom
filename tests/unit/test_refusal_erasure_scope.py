@@ -10,8 +10,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import asyncpg
 import pytest
 
+from server.core import pg
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.memory.store import refusals
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -66,10 +68,21 @@ async def test_the_postgres_policy_read_waits_only_for_an_erasure_that_may_reach
 
 
 class _Locks:
-    def __init__(self) -> None:
-        self.taken: list[tuple[str, str]] = []
+    """Records each statement: a lock as its function and scope, a SET as itself. A lock
+    of the scope `refuse` raises the driver's 55P03, as a lock_timeout does."""
 
-    async def execute(self, sql: str, name: str) -> None:
+    def __init__(self, refuse: str | None = None) -> None:
+        self.taken: list[tuple[str, str] | str] = []
+        self.refuse = refuse
+
+    async def execute(self, sql: str, name: str | None = None) -> None:
+        if name is None:
+            self.taken.append(sql)
+            return
+        if name == self.refuse:
+            raise asyncpg.exceptions.LockNotAvailableError(
+                "canceling statement due to lock timeout"
+            )
         fn = sql.removeprefix("SELECT ").split("(", 1)[0]
         self.taken.append((fn, name))
 
@@ -84,6 +97,8 @@ _SHARED, _EXCLUSIVE = "pg_advisory_xact_lock_shared", "pg_advisory_xact_lock"
 async def test_an_erasure_locks_its_scope_and_only_a_user_erasure_locks_the_organization_exclusively(
     kind: str, value: str, org_lock: str
 ) -> None:
+    """An erasure sets no lock_timeout: it waits on its own connection for as long as the
+    writers ahead of it take."""
     conn = _Locks()
     await refusals.lock_postgres(conn, [], erasure=(kind, "o", value))
     assert conn.taken == [
@@ -92,14 +107,45 @@ async def test_an_erasure_locks_its_scope_and_only_a_user_erasure_locks_the_orga
     ]
 
 
-async def test_a_writer_shares_the_organization_namespace_and_user_locks() -> None:
+@pytest.mark.parametrize(("forgetting", "user_lock"), [(False, _SHARED), (True, _EXCLUSIVE)])
+async def test_a_writer_does_not_queue_for_the_organization_and_namespace_locks(
+    monkeypatch: pytest.MonkeyPatch, forgetting: bool, user_lock: str
+) -> None:
+    """Only an erasure takes the organization or namespace lock exclusively, so a writer
+    takes them under a 1 ms lock_timeout and its user lock under the commit's bound."""
+    monkeypatch.setattr(refusals.settings, "pg_commit_lock_timeout_ms", 1234)
     conn = _Locks()
-    await refusals.lock_postgres(conn, [_ROW])
+    await refusals.lock_postgres(conn, [_ROW], forgetting=forgetting)
     assert conn.taken == [
+        "SET LOCAL lock_timeout = 1",
         (_SHARED, refusals._scope("org", "o", "")),
         (_SHARED, refusals._scope("namespace", "o", "n")),
-        (_SHARED, refusals._scope("user_id", "o", "u")),
+        "SET LOCAL lock_timeout = 1234",
+        (user_lock, refusals._scope("user_id", "o", "u")),
     ]
+
+
+@pytest.mark.parametrize("kind", ["org", "namespace"])
+async def test_a_writer_an_erasure_holds_back_is_refused_at_once(kind: str) -> None:
+    value = {"org": "", "namespace": "n"}[kind]
+    conn = _Locks(refuse=refusals._scope(kind, "o", value))
+    with pytest.raises(refusals.RefusalLocked) as raised:
+        await refusals.lock_postgres(conn, [_ROW])
+    error = raised.value
+    assert isinstance(error, pg.PostgresUnavailableError)
+    assert (error.code, error.status_code, error.extra["retry_after_s"]) == (
+        "POSTGRES_UNAVAILABLE",
+        503,
+        1,
+    )
+
+
+async def test_a_user_lock_wait_that_times_out_is_not_an_erasure_refusal() -> None:
+    """The user lock is waited for under the commit's bound: running past it is the
+    plain error, as a statement timeout is."""
+    conn = _Locks(refuse=refusals._scope("user_id", "o", "u"))
+    with pytest.raises(asyncpg.exceptions.LockNotAvailableError):
+        await refusals.lock_postgres(conn, [_ROW])
 
 
 def test_an_erasure_takes_every_stripe_of_its_scope_and_a_user_erasure_the_organizations() -> None:

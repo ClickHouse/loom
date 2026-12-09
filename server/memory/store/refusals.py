@@ -22,6 +22,7 @@ from server.core.hashing import hash_text, served_row_value, sha256_value
 from server.core.repo_base import _CHClient
 from server.erasure.domain.scopes import may_cover
 from server.memory.domain import refusals
+from server.settings import settings
 
 # Protocol constant: an eraser acquires every stripe of its scope (a user erasure the
 # organization's too); a publisher one stripe of each of its scopes.
@@ -34,6 +35,12 @@ _writer: Callable[[], str] | None = None
 _shared_permit: ContextVar[tuple[str, str, str, str] | None] = ContextVar(
     "shared_refusal_permit", default=None
 )
+
+
+class RefusalLocked(pg.PostgresUnavailableError):
+    """An erasure holds, or waits for, the organization's or the namespace's refusal lock
+    (`lock_postgres`). Raised before any statement that writes, so nothing was sent; the
+    answer stays the retryable 503 of a Postgres outage."""
 
 
 _CH_SCOPE = (
@@ -568,25 +575,48 @@ async def lock_postgres(
 ) -> None:
     """Lock scope admission before generation rows, including empty/new namespaces. An
     erasure locks its scope exclusively; a user erasure also locks the organization
-    exclusively (`erasure_fence_names`), a namespace erasure shares it with writers."""
-    scopes: dict[str, bool] = {}
+    exclusively (`erasure_fence_names`), a namespace erasure shares it with writers.
+
+    A writer does not queue for its organization and namespace locks: only an erasure
+    takes them exclusively, and a shared request also waits behind an erasure queued for
+    one, so a 1 ms lock_timeout answers it `RefusalLocked` rather than holding a pooled
+    connection for the erasure's whole run. Its user locks, which a forget takes
+    exclusively, and every later lock of the transaction wait up to
+    `pg_commit_lock_timeout_ms`. An erasure waits on its own connection, unbounded."""
+    import asyncpg
+
     orgs = {str(row["org"]) for row in rows}
-    if erasure is not None:
-        orgs.add(erasure[1])
-    exclusive_org = erasure is not None and erasure[0] == "user_id"
-    # Every transaction takes organization locks first, including multi-namespace erasure.
-    for org in sorted(orgs):
-        fn = "pg_advisory_xact_lock" if exclusive_org else "pg_advisory_xact_lock_shared"
-        await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", _scope("org", org, ""))
+    namespaces: dict[str, bool] = {}
+    users: dict[str, bool] = {}
     for row in rows:
         org = str(row["org"])
-        scopes[_scope("namespace", org, str(row["namespace"]))] = False
-        scopes[_scope("user_id", org, str(row.get("user_id") or "-"))] = forgetting
+        namespaces[_scope("namespace", org, str(row["namespace"]))] = False
+        users[_scope("user_id", org, str(row.get("user_id") or "-"))] = forgetting
     if erasure is not None:
-        scopes[_scope(*erasure)] = True
-    for name, exclusive in sorted(scopes.items()):
-        fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
-        await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", name)
+        orgs.add(erasure[1])
+        (users if erasure[0] == "user_id" else namespaces)[_scope(*erasure)] = True
+    exclusive_org = erasure is not None and erasure[0] == "user_id"
+    try:
+        if erasure is None:
+            # Not a setting: 1 ms means do not queue.
+            await conn.execute("SET LOCAL lock_timeout = 1")
+        # Every transaction takes organization locks first, including multi-namespace
+        # erasure, then namespace locks, then user locks.
+        for org in sorted(orgs):
+            await _advisory_lock(conn, _scope("org", org, ""), exclusive=exclusive_org)
+        for name, exclusive in sorted(namespaces.items()):
+            await _advisory_lock(conn, name, exclusive=exclusive)
+    except asyncpg.exceptions.LockNotAvailableError as e:
+        raise RefusalLocked("an erasure holds this scope's writes; retry") from e
+    if erasure is None:
+        await conn.execute(f"SET LOCAL lock_timeout = {int(settings.pg_commit_lock_timeout_ms)}")
+    for name, exclusive in sorted(users.items()):
+        await _advisory_lock(conn, name, exclusive=exclusive)
+
+
+async def _advisory_lock(conn: Any, name: str, *, exclusive: bool) -> None:
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", name)
 
 
 async def _matches_postgres(

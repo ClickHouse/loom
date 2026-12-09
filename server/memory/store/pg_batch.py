@@ -34,7 +34,7 @@ from server.core.ch_errors import is_connection_failure, is_passing_state
 from server.core.ch_writes import partition_blocks
 from server.core.error_summary import error_summary
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.store import inserts, pg_memory, pg_publish
+from server.memory.store import inserts, pg_memory, pg_publish, refusals
 from server.memory.store.pg_memory import AUDIT_ROW, MEMORY_ROW, SEARCH_DOC, Committed
 from server.memory.store.rows import (
     IdentityKey,
@@ -209,7 +209,10 @@ async def _run(batch: _Batch) -> None:
 def _unanswered(error: BaseException) -> bool:
     """Nothing refused a row: ClickHouse did not answer (a state that clears on its own,
     a connection, a timeout), Postgres did not, or a lease ended. Sent alone, each commit
-    would fail the same way, one deadline after another."""
+    would fail the same way, one deadline after another. An erasure holding a refusal
+    lock refused before any insert, and holds back only its own scope's commits."""
+    if isinstance(error, refusals.RefusalLocked):
+        return False
     return (
         is_passing_state(error)
         or is_connection_failure(error)

@@ -897,9 +897,9 @@ async def commit_versions(
     # commit takes no client, so the process's own reads them.
     required = await suite_gate.read(stored, None)
     async with pg.transaction() as conn:
-        await _bound_lock_waits(conn)
         from server.memory.store import refusals
 
+        # It also bounds this transaction's later lock waits.
         await refusals.lock_postgres(conn, stored, forgetting=refuse_values)
         if admission is not None:
             await check_policy(

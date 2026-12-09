@@ -5,8 +5,9 @@ what it removes.
 The step deletes inside one transaction. It first takes the scope's refusal locks
 exclusively, and a user's erasure the organization's too (`refusals.lock_postgres`),
 which orders it against commits and their erasure and refusal checks. A commit that has
-not taken its refusal locks yet waits, then refuses a write of a memory the erasure
-removed (`pg_memory.MemoryErased`) or reads its peers anew when its verdict links one
+not taken its refusal locks yet answers 503 at once (`refusals.RefusalLocked`); its retry
+after the erasure refuses a write of a memory the erasure removed
+(`pg_memory.MemoryErased`) or reads its peers anew when its verdict links one
 (`pg_memory.PeerErased`); a commit that holds them makes the erasure wait, and the
 erasure removes what that commit wrote in the erased scope. It then advances the scope's
 generation rows, so an admission that captured the old generation checks the gap again.
