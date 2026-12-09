@@ -489,3 +489,26 @@ def test_set_input_dry_run_defaults_off_and_output_defaults_are_empty() -> None:
     out = MemorySetOutput(version=1)
     assert out.conflict_verdict == "" and out.peers == [] and out.next == ""
     assert out.noop is False and out.dry_run is False
+
+
+@pytest.mark.asyncio
+async def test_only_a_stored_write_is_judged_against_the_scan_ceiling(monkeypatch) -> None:
+    from server.memory.app import scan_ceiling
+
+    flagged: list[tuple[str, str]] = []
+    monkeypatch.setattr(scan_ceiling, "flag_write", lambda org, ns: flagged.append((org, ns)))
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    await write_mod.handle_memory_set(_input(dry_run=True))
+    assert flagged == [] and ch.inserts == []
+    await write_mod.handle_memory_set(_input())
+    assert flagged == [("test", "personal")] and ch.inserts
+    # a merge stores nothing either
+    _wire(
+        monkeypatch,
+        ConflictResult(
+            verdict="merge", peers=[_peer(similarity=0.99)], existing_memory_id=_PEER_ID
+        ),
+        existing_by_id=_existing_row(),
+    )
+    assert (await write_mod.handle_memory_set(_input())).noop
+    assert flagged == [("test", "personal")]

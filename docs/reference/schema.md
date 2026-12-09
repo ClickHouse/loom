@@ -178,7 +178,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `code_backport_gaps` | `ReplacingMergeTree(version)` | `(org, code_namespace, branch_namespace, pr_number)` |  |  |  |
 | `code_call_sites_unresolved` | `ReplacingMergeTree(version)` | `(org, namespace, callee_name, path, line, from_symbol_id)` |  |  | 1 skip index (bloom_filter); 1 projection |
 | `code_caller_guards` | `ReplacingMergeTree(version)` | `(org, namespace, from_symbol_id, path)` |  |  | 1 skip index (bloom_filter) |
-| `code_chunks` | `ReplacingMergeTree(version)` | `(org, namespace, embedding_model, path, chunk_id)` | `(org, namespace)` |  | 4 skip index (bloom_filter, text) |
+| `code_chunks` | `ReplacingMergeTree(version)` | `(org, namespace, embedding_model, path, chunk_id)` |  |  | 4 skip index (bloom_filter, text) |
 | `code_chunks_prefix` | `ReplacingMergeTree(version)` | `(org, namespace, embedding_model, path, chunk_id)` |  |  |  |
 | `code_context_packs` | `ReplacingMergeTree(version)` | `(org, namespace, pr_number)` |  |  |  |
 | `code_coverage_files` | `ReplacingMergeTree(version)` | `(org, namespace, path)` |  |  |  |

@@ -31,7 +31,6 @@ of each hit served with its text, and one exposure-ledger row. Nothing else is w
 
 from __future__ import annotations
 
-import asyncio
 import functools
 import logging
 import time
@@ -39,6 +38,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from server.core import tenant_slots
+from server.core.background import gather_or_cancel
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.naming import named
@@ -248,7 +249,9 @@ async def _legs(
         if vector is None:
             return []
         sql, params = store.vector_leg(as_of, input.org, input.namespace, model, vector, limit)
-        return await store.candidates(sql + await store.codes_settings(), params, "value_distance")
+        codes_clause = await store.codes_settings()
+        with tenant_slots.vector_scan(input.org):
+            return await store.candidates(sql + codes_clause, params, "value_distance")
 
     async def by_words() -> list[Candidate]:
         if input.search_mode == "semantic":
@@ -259,7 +262,8 @@ async def _legs(
         return await store.candidates(sql, params | score_params, "score")
 
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
-        vectors, words = await asyncio.gather(by_vector(), by_words())
+        # A refused vector leg stops the words leg too, so nothing reads on after the 429.
+        vectors, words = await gather_or_cancel(by_vector(), by_words())
     return vectors, words
 
 
@@ -436,7 +440,9 @@ async def _shared_legs(
             return []
         sql, params = store.shared_vector_leg(org, namespace, model, vector, limit, *types)
         sql += await store.codes_settings()
-        return await store.shared_candidates(sql, params, pairs, "value_distance")
+        # The scan of the shared vectors runs on the request's slot, as the private one.
+        with tenant_slots.vector_scan(org):
+            return await store.shared_candidates(sql, params, pairs, "value_distance")
 
     async def by_words() -> list[Candidate]:
         if input.search_mode == "semantic":
@@ -447,7 +453,7 @@ async def _shared_legs(
         return await store.shared_candidates(sql, params | score_params, pairs, "score")
 
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
-        vectors, words = await asyncio.gather(by_vector(), by_words())
+        vectors, words = await gather_or_cancel(by_vector(), by_words())
     return vectors, words
 
 
@@ -701,6 +707,9 @@ async def search_at(
     started_s = int(time.time())
     input, ceiling = _settled(input)
     await past_time._admit(input.org, input.namespace)
+    if input.search_mode != "lexical":  # a words-only search scans no vector
+        # The org's scan share is checked before the query is embedded.
+        tenant_slots.check_vector_scan(input.org)
     embedder = get_embedder()
     model = str(embedder.model_name)
     vector = await _query_vector(input, embedder)

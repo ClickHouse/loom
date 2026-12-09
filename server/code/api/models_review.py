@@ -112,6 +112,10 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     # read (added functions are seeds). Keyed by the head: a pushed head is a miss and a
     # rebuild. `merge_sha` is ignored; `pr_number` is required.
     open: bool = False
+    # Build an unstored brief whose `history` reads the record as it stood at the PR's merge
+    # in the PR ledger, refusing with NOT_IN_LEDGER a PR the ledger does not hold inside
+    # the indexed head; false by default, not with `open`.
+    history_at_merge: bool = False
 
 
 class CodeReviewBriefOutput(BaseModel):

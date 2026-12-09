@@ -79,15 +79,15 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 
 `memory.set` returns `memory_id`, `version`, `content_sha256` and `status`, plus:
 
-| Field              | Meaning                                                                                                                                     |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `conflict_verdict` | The verdict ([table](./conflicts-and-refusal.md#verdicts)). Empty when no check ran.                                                        |
-| `peers`            | Rows the verdict was reached against, closest first, at most five: key, 200-character excerpt, similarity.                                  |
-| `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                                                      |
-| `noop`             | True when nothing was written: a merge or a dry run.                                                                                        |
-| `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row.                                                                     |
-| `advisories`       | Value-shape advice.                                                                                                                         |
-| `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`; absent when nothing was noted. |
+| Field              | Meaning                                                                                                                                                                                                                                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `conflict_verdict` | The verdict ([table](./conflicts-and-refusal.md#verdicts)). Empty when no check ran.                                                                                                                                                                                                                    |
+| `peers`            | Rows the verdict was reached against, closest first, at most five: key, 200-character excerpt, similarity.                                                                                                                                                                                              |
+| `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                                                                                                                                                                                                                  |
+| `noop`             | True when nothing was written: a merge or a dry run.                                                                                                                                                                                                                                                    |
+| `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row.                                                                                                                                                                                                                                 |
+| `advisories`       | Value-shape advice.                                                                                                                                                                                                                                                                                     |
+| `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, or the advisory `memory.search: namespace_over_scan_ceiling` ([search cost per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)); absent when nothing was noted. |
 
 - `dry_run=true` runs the full check and writes nothing: no row, embedding or audit hash.
 - A write under a `run_id` that canonically matches a peer from another run is stored as
@@ -95,7 +95,9 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 - `memory.bulk_set` reports per entry in `written[]` and in the lists `merged`,
   `duplicates`, `conflicted`, `rejected_pinned`, `skipped_pinned` and `skipped_locked`.
   A blacklisted entry is skipped. Entries past `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`
-  (200) are written unchecked and counted in `unchecked`.
+  (200) are written unchecked and counted in `unchecked`. A batch that stored a row carries
+  the `degraded` advisory `memory.search: namespace_over_scan_ceiling` when its namespace is
+  past the scan ceiling, as `memory.set` does.
 - An entry whose text a
   [required regression suite](../../architecture/regression-suites.md#a-batch-write) holds
   is left out and the rest of the batch is written: its result has `version: 0` and

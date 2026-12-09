@@ -6,7 +6,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any
 
-from server.core import pg
+from server.core import pg, tenant_slots
 from server.core.ch import get_client, sequential_reads
 from server.core.errors import PastTimeUnsupportedError, VectorInputTooLargeError
 from server.core.naming import named
@@ -54,6 +54,8 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
         raise VectorInputTooLargeError("entity_filter accepts at most 64 raw names")
     input, _ = pin_read_filters(input, current_auth())
     input = input.model_copy(update={"run_id": named(input.run_id)})
+    # The org's scan share is checked before the query embedding.
+    tenant_slots.check_vector_scan(input.org)
     embedder = get_embedder()
     with traced("embed.compute.query", model=embedder.model_name):
         query_vec, spellings = await embed_query(

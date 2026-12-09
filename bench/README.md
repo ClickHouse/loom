@@ -301,7 +301,8 @@ Access patterns where vector-only memory falls down.
   (wrong-abstain replay), `code_grep_handler.py`.
 - Edges and oracles: `code_python_layouts.py`, `go_scip_gold.py`,
   `code_dependents_replay.py`.
-- History and impact: `owners_precision.py`.
+- History and impact: `owners_precision.py`, `regression_record_grade.py` (a review
+  brief's regression record scored against confirmed bugs).
 - Ingest: `code_search_stage_latency.py`.
 - `code_ask_cache_threshold/` — re-measures the `code.ask` answer-cache
   threshold for the served embedder.
@@ -456,10 +457,10 @@ already-loaded namespace; they do not seed.
 ## Datasets
 
 `datasets/synthetic_memory_qa.json` and the fixtures in `bench/fixtures/` are
-committed and synthetic. Third-party corpora go in the gitignored `bench/datasets/`;
-where each comes from and its licence are in
-[docs/benchmarks/running.md](../docs/benchmarks/running.md#datasets). The non-commercial ones
-(LoCoMo, PerLTQA) are for research runs only.
+committed: synthetic data, or questions and labels drawn from public repositories.
+Third-party corpora go in the gitignored `bench/datasets/`; where each comes from and its
+licence are in [docs/benchmarks/running.md](../docs/benchmarks/running.md#datasets). The
+non-commercial ones (LoCoMo, PerLTQA) are for research runs only.
 
 ## Blocking a release on a retrieval regression
 

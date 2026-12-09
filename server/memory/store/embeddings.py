@@ -1200,3 +1200,19 @@ async def live_vectors(
         "ids",
     )
     return {key_in_namespace(r): list(r["embedding"]) for r in rows}
+
+
+async def namespace_vector_rows(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+    """Every row of the namespace's memory vectors: an upper bound of what the fact leg's
+    vector scan of it reads (the chunk leg's `memory_chunks` are not counted). A scan of one
+    scope reads up to all of them, as the sort key holds the scope after the agent, user and
+    session, so the index skips the other scope's granules only as far as those sort them
+    apart. The scan filters tombstones after `FINAL`, so tombstoned rows and versions not
+    yet merged away count; another model's rows count too, though the index may skip some of
+    their granules."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT count() AS vector_rows FROM loom.memory_embeddings "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        {"org": org, "ns": namespace},
+    )
+    return int(row["vector_rows"]) if row else 0

@@ -35,7 +35,7 @@ from server.auth.delegation import delegate
 from server.auth.directory import directory
 from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.session_protection import protected_for
-from server.core import request_tail, request_work, shielded
+from server.core import request_tail, request_work, shielded, tenant_slots
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import (
@@ -290,6 +290,15 @@ def _place(org: str, namespace: str) -> str:
 async def _afford(org: str, namespace: str) -> None:
     """Refuse unconfigured models, a disabled org or an unreadable or spent share."""
     reason = service.configuration_error()
+    if reason in service.TOKEN_STATE_REASONS:
+        # The next refresh clears it, so a client may ask again: not an operator's fix.
+        raise AssistantUnavailableError(
+            "the native assistant cannot answer",
+            reason=reason,
+            category="dependency",
+            retryable=True,
+            retry_after_s=5,
+        )
     if reason:
         raise AssistantUnavailableError("the native assistant cannot answer", reason=reason)
     if await switched_off(org):
@@ -367,10 +376,13 @@ def _take_slot(org: str, namespace: str) -> int:
 
 
 async def open_answer(auth: AuthInfo, org: str, namespace: str) -> Ticket:
-    """After `authorize` and the caller's rate-limit buckets: the cost refusals, the
-    answer's slot, its token and its asker line, run before anything streams, so a
-    refused request is an HTTP error and pays for no line. The stream gives the slot
-    back; so does `Ticket.release` on a refusal after this."""
+    """After `authorize` and the caller's rate-limit buckets: the org's vector-scan
+    admission, the cost refusals, the answer's slot, its token and its asker line, run
+    before anything streams, so a refused request is an HTTP error and pays for no line.
+    The stream gives the slot back; so does `Ticket.release` on a refusal after this."""
+    # Its memory scans come from tool calls after model calls: admitted now or refused
+    # before any spend, never partway through the answer.
+    tenant_slots.admit_vector_scans(org)
     mirrored = await _mirror_admission(org, namespace)
     with private_work() if mirrored else contextlib.nullcontext():
         await _afford(org, namespace)

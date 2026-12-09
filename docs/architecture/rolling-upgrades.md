@@ -41,7 +41,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    brings it back there. A move N makes builds the row with every column; its chunks and
    table rows are copied with `SELECT *` and keep every column.
    - Each process checks `loom._migrations` and the carried tables' metadata time
-     every 2 s in the background and then re-reads the column lists.
+     in the background each time it renews its acknowledgement (every 7.5 s, below),
+     and then re-reads the column lists.
    - A write that took the lists before the `ALTER` would still drop the column. So
      each process acknowledges the lists it carries by in `loom.carry_acks` (a
      fingerprint per carried table), once no write that took older lists is in flight,
@@ -2919,7 +2920,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      followed, and the mixed-version gate does not check this rule.
 
 157. **The history of shared copies** (`loom.shared_versions`, filled by
-     `shared_versions_mv`, migration `165_shared_versions.sql`): the view copies every
+     `shared_versions_mv`, migration `166_shared_versions.sql`): the view copies every
      row inserted into `loom.shared`, whichever build inserts it, so a promote or a
      demote by N-1 is in the history, and N reads it at a past record time. N-1's insert
      does not pin `deduplicate_blocks_in_dependent_materialized_views`; the history is
