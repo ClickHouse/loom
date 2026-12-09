@@ -1444,8 +1444,10 @@ both decisions stay in the review. A server that sends no advice shows none. In 
 namespace whose curator mode uses a model, an admin also sees the
 [model's opinion](memory/writing.md#a-models-opinion-on-a-proposal) on a proposal that
 has one: a line **Model opinion** under the advice, apart from it, and the same with its
-reason in the review, which says that an opinion is not evidence. An opinion given under
-an earlier revision of the guide says so. Below admin the tab shows no opinion.
+reason in the review, which says that an opinion is not evidence. A proposal whose
+opinion was given on other text, or under an earlier revision of the guide, shows
+**Needs a new opinion** with which of the two changed, and no verdict. Below admin the
+tab shows no opinion.
 
 A proposal that [cites documents](memory/writing.md#citing-a-document-on-a-proposal)
 has a line **Citations** under its advice: how many of its citations the server found in

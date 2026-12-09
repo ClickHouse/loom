@@ -37,11 +37,13 @@ class CuratorStatusInput(BaseModel):
     # `opinions`, `budget`, `stewardship`, `drafts`; empty (the default) computes all of
     # them.
     sections: list[StatusSection] = Field(default_factory=list)
-    # Findings returned per section, 1 to 50 (default 20).
+    # Findings returned per section, 1 to 50 (default 20); the `opinions` section
+    # returns that many opinions and that many withheld entries.
     limit: int = Field(default=20, ge=1, le=50)
     # The proposals whose opinions the `opinions` section returns, at most 100: every one
-    # of them that has an opinion, whatever `limit` is. Empty (the default) returns the
-    # opinions on the newest proposals, `limit` of them.
+    # of them that has an opinion or a withheld one, whatever `limit` is. Empty (the
+    # default) returns the opinions on the newest proposals and the newest withheld
+    # entries, `limit` of each.
     memory_ids: list[str] = Field(default_factory=list, max_length=100)
     # The review candidates the `drafts` section lists, at most 100: those of them that
     # are drafted answers waiting for review. Empty (the default) lists every one.
@@ -63,9 +65,13 @@ class CuratorProposals(BaseModel):
     # listing (`memory_proposals_scan_cap`): the listing shows the newest of them, or the
     # oldest with `order="oldest"`.
     over_scan_cap: bool = False
-    # Pending proposals with a model opinion on their current content: what the
-    # `opinions` section lists when it is asked for without `memory_ids` and `limit`.
+    # Pending proposals with a model opinion on their current content at the guide's
+    # current revision: what the `opinions` section lists under `items` when it is
+    # asked for without `memory_ids` and `limit`.
     with_opinion: int = 0
+    # Pending proposals whose stored opinion is not served: what the `opinions` section
+    # lists under `withheld` when it is asked for without `memory_ids` and `limit`.
+    opinion_withheld: int = 0
     # Why the section could not be computed, or "".
     unavailable: str = ""
 
@@ -155,21 +161,37 @@ class CuratorOpinion(BaseModel):
     guide_revision: int
     # The version of the prompt the model was asked with.
     prompt_version: int
-    # True when the guide has a later revision than the one the model read; the next
-    # pass asks again.
-    earlier_guide: bool = False
+
+
+class CuratorWithheldOpinion(BaseModel):
+    """A pending proposal whose stored opinion is not served: the model read other text
+    or another revision of the guide. It carries no verdict; the next pass asks again."""
+
+    # The proposal's stable id, the one `memory.proposals` lists it under.
+    memory_id: str
+    # The proposal's key.
+    memory_key: str
+    # `proposal_changed` when the proposal holds other text than the model read, also
+    # when the guide changed as well; `evidence_changed` when the text is the one the
+    # model read and the guide has another revision.
+    reason: str
+    # The words for `reason`, the same on every surface.
+    title: str
 
 
 class CuratorOpinions(BaseModel):
     """The opinions on the namespace's pending proposals, the newest proposal first."""
 
-    # One for each pending proposal whose content is what the model read. A proposal
-    # edited since has none until the next pass, and neither has one marked `high` or
-    # filed under a user or a session.
+    # One for each pending proposal whose content is what the model read, at the
+    # revision the guide has now. A proposal marked `high` or filed under a user or a
+    # session has none.
     items: list[CuratorOpinion] = Field(default_factory=list)
+    # One for each pending proposal with a stored opinion and none on its content now at
+    # the guide's revision now, in the order of `items`.
+    withheld: list[CuratorWithheldOpinion] = Field(default_factory=list)
     # `too_large` when more proposals are pending than one listing reads
-    # (`memory_proposals_scan_cap`): `items` is empty because a cut list would read as
-    # complete. "" when the section was computed.
+    # (`memory_proposals_scan_cap`): both lists are empty because a cut list would read
+    # as complete. "" when the section was computed.
     unavailable: str = ""
 
 

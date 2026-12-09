@@ -3051,6 +3051,7 @@ export interface CuratorProposals {
   decided_7d?: number;
   over_scan_cap?: boolean;
   with_opinion?: number;
+  opinion_withheld?: number;
   unavailable?: string;
 }
 
@@ -3090,6 +3091,7 @@ export interface CuratorPrimer {
 
 export interface CuratorOpinions {
   items?: CuratorOpinion[];
+  withheld?: CuratorWithheldOpinion[];
   unavailable?: string;
 }
 
@@ -3100,11 +3102,17 @@ export interface CuratorOpinion {
   reason: CuratorCode;
   guide_revision: number;
   prompt_version: number;
-  earlier_guide?: boolean;
 }
 
 export interface CuratorCode {
   code: string;
+  title: string;
+}
+
+export interface CuratorWithheldOpinion {
+  memory_id: string;
+  memory_key: string;
+  reason: string;
   title: string;
 }
 

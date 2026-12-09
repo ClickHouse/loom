@@ -2990,6 +2990,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's tail over the
      new rollup, and the mixed-version gate does not check this rule.
 
+161. **A withheld opinion in `curator.status`** (no migration): N serves a verdict only
+     for a proposal's content now at the guide's revision now, lists every other pending
+     proposal that has a stored opinion under `opinions.withheld` with `proposal_changed`
+     or `evidence_changed`, counts them in `proposals.opinion_withheld`, and answers no
+     `earlier_guide`. N-1 serves an opinion given under an earlier revision of the guide
+     in `items` with `earlier_guide: true`, and answers neither `withheld` nor
+     `opinion_withheld`. N's dashboard and `loom curator status` read such an item as
+     withheld with `evidence_changed`, show no verdict for it, and read a missing
+     `withheld` as an empty list. N-1's dashboard and command, answered by N, show the
+     verdicts N serves and no line for a withheld one. The pass rows are unchanged, and
+     each build reads the other's. No gate holds the rollout and a rollback needs
+     nothing. `frontend/src/views/admin/Proposals.test.tsx` and
+     `tests/unit/test_cli_curator.py` check how N reads N-1's answer; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

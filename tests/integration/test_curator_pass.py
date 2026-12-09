@@ -71,6 +71,8 @@ OWNER = "owner@example.com"
 # What `last_pass` says of the model work and the repeated questions of a pass that
 # called no model and decided no question.
 NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0, "questions": []}
+# The `opinions` section of a namespace where no verdict is served and none is withheld.
+NO_OPINIONS: dict[str, Any] = {"items": [], "withheld": [], "unavailable": ""}
 
 
 class _Org:
@@ -499,9 +501,9 @@ async def test_an_assist_pass_stores_opinions_and_status_serves_the_current_ones
         },
         "guide_revision": 1,
         "prompt_version": 1,
-        "earlier_guide": False,
     }
-    assert served["proposals"]["with_opinion"] == 3
+    assert served["opinions"]["withheld"] == []
+    assert _opinion_counts(served) == (3, 0)
     last = served["last_pass"]
     assert (last["mode"], last["model"], last["llm_calls"], last["spend_usd"]) == (
         "assist",
@@ -523,18 +525,170 @@ async def test_an_assist_pass_stores_opinions_and_status_serves_the_current_ones
         "rollback-rule",
         "deploy-window",
     ]
-    assert after["proposals"]["with_opinion"] == 2
-    # A newer guide: each opinion stays, marked as made on an earlier revision.
+    assert _withheld(after) == {"lunch-order": "proposal_changed"}
+    assert _opinion_counts(after) == (2, 1)
+    # A newer guide: no verdict answers it, so none is served.
     await org.call(
         "namespace.guide_set", namespace=team, content=GUIDE + " Two.", expected_revision=1
     )
     newer = await org.call("curator.status", namespace=team, sections=["opinions"])
-    assert [o["earlier_guide"] for o in newer["opinions"]["items"]] == [True, True]
+    assert newer["opinions"]["items"] == []
+    assert _withheld(newer) == {
+        "rollback-rule": "evidence_changed",
+        "lunch-order": "proposal_changed",
+        "deploy-window": "evidence_changed",
+    }
     # `findings` again: the namespace no longer asks a model, and no opinion is served.
     await org.call("namespace.register", namespace=team, owner_email=OWNER, curator_mode="findings")
     off = await org.call("curator.status", namespace=team, sections=["proposals", "opinions"])
-    assert off["opinions"] == {"items": [], "unavailable": ""}
-    assert off["proposals"]["with_opinion"] == 0
+    assert off["opinions"] == NO_OPINIONS
+    assert _opinion_counts(off) == (0, 0)
+
+
+def _withheld(answer: dict[str, Any]) -> dict[str, str]:
+    """Why each withheld opinion of a `curator.status` answer is withheld, by key, in
+    the order listed."""
+    return {w["memory_key"]: w["reason"] for w in answer["opinions"]["withheld"]}
+
+
+def _opinion_counts(answer: dict[str, Any]) -> tuple[int, int]:
+    """The served verdicts and the withheld opinions the queue's section counts."""
+    return answer["proposals"]["with_opinion"], answer["proposals"]["opinion_withheld"]
+
+
+def _a_cadence_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tick's clock a cadence ahead: each namespace's next pass is due."""
+    ahead = int(settings.curator_cadence_seconds) + 1
+    clock = SimpleNamespace(time=lambda: time.time() + ahead, monotonic=time.monotonic)
+    monkeypatch.setattr(worker, "time", clock)
+
+
+async def test_editing_a_proposal_withholds_its_opinion_with_the_reason(
+    org: _Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a proposal whose opinion stopped applying reads as one no model was
+    asked about, when a verdict given under an earlier revision of the guide is served,
+    or when an entry outlives the pass that asked again."""
+    model = _Model('{"verdict": "fits", "reason": "in_scope"}')
+    _asks(monkeypatch, model)
+    team = await org.namespace("assist")
+    await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
+    await _propose(org, team, "deploy-window", "Deploys wait for a second review.")
+    edited = await _propose(org, team, "lunch-order", "The team orders lunch at noon.")
+    await _propose(org, team, "rollback-rule", "Roll back before you debug.")
+    assert (await worker.run_pass())["failed"] == 0
+    sections = ["proposals", "opinions"]
+    served = await org.call("curator.status", namespace=team, sections=sections)
+    assert (_opinion_counts(served), served["opinions"]["withheld"]) == ((3, 0), [])
+
+    # Proposed again with other text: the model read text the proposal no longer holds.
+    await _propose(org, team, "lunch-order", "The team orders lunch at one.")
+    after = await org.call("curator.status", namespace=team, sections=sections)
+    assert [o["memory_key"] for o in after["opinions"]["items"]] == [
+        "rollback-rule",
+        "deploy-window",
+    ]
+    assert after["opinions"]["withheld"] == [
+        {
+            "memory_id": edited["memory_id"],
+            "memory_key": "lunch-order",
+            "reason": "proposal_changed",
+            "title": "Text changed since opinion",
+        }
+    ]
+    assert _opinion_counts(after) == (2, 1)
+
+    # A new revision of the guide: the others answer a guide the namespace no longer has.
+    await org.call(
+        "namespace.guide_set", namespace=team, content=GUIDE + " Two.", expected_revision=1
+    )
+    newer = await org.call("curator.status", namespace=team, sections=sections)
+    assert newer["opinions"]["items"] == []
+    assert _withheld(newer) == {
+        "rollback-rule": "evidence_changed",
+        "lunch-order": "proposal_changed",
+        "deploy-window": "evidence_changed",
+    }
+    assert {w["title"] for w in newer["opinions"]["withheld"]} == {
+        "Text changed since opinion",
+        "Guide changed since opinion",
+    }
+    assert _opinion_counts(newer) == (0, 3)
+    # `limit` and `memory_ids` bound the entries as they bound the verdicts.
+    cut = await org.call("curator.status", namespace=team, sections=sections, limit=1)
+    assert (list(_withheld(cut)), _opinion_counts(cut)) == (["rollback-rule"], (0, 3))
+    named = await org.call(
+        "curator.status", namespace=team, sections=sections, memory_ids=[edited["memory_id"]]
+    )
+    assert list(_withheld(named)) == ["lunch-order"]
+
+    # The next pass asks about each again, and every verdict is served.
+    asked = len(model.prompts)
+    _a_cadence_later(monkeypatch)
+    assert (await worker.run_pass())["failed"] == 0
+    assert sum(GUIDE + " Two." in prompt for prompt in model.prompts[asked:]) == 3
+    again = await org.call("curator.status", namespace=team, sections=sections)
+    assert [(o["memory_key"], o["guide_revision"]) for o in again["opinions"]["items"]] == [
+        ("rollback-rule", 2),
+        ("lunch-order", 2),
+        ("deploy-window", 2),
+    ]
+    assert (again["opinions"]["withheld"], _opinion_counts(again)) == ([], (3, 0))
+
+
+async def test_a_deleted_or_erased_proposal_serves_no_withheld_entry(
+    org: _Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry names a proposal that is no longer pending: a rejected, a
+    deleted or an erased one would be listed, and counted, as waiting for an opinion."""
+    _asks(monkeypatch, _Model('{"verdict": "fits", "reason": "in_scope"}'))
+    team, erased = await org.namespace("assist"), await org.namespace("assist")
+    for namespace in (team, erased):
+        await org.call(
+            "namespace.guide_set", namespace=namespace, content=GUIDE, expected_revision=0
+        )
+    for key in ("kept-rule", "rejected-rule", "deleted-rule"):
+        await _propose(org, team, key, f"The {key} holds for every deploy.")
+    await _propose(org, erased, "erased-rule", "The erased rule holds for every deploy.")
+    assert (await worker.run_pass())["failed"] == 0
+    # A new revision of each guide: every stored opinion is withheld.
+    for namespace in (team, erased):
+        await org.call(
+            "namespace.guide_set",
+            namespace=namespace,
+            content=GUIDE + " Two.",
+            expected_revision=1,
+        )
+    sections = ["proposals", "opinions"]
+    before = await org.call("curator.status", namespace=team, sections=sections)
+    assert set(_withheld(before)) == {"kept-rule", "rejected-rule", "deleted-rule"}
+    assert _opinion_counts(before) == (0, 3)
+    there = await org.call("curator.status", namespace=erased, sections=sections)
+    assert (list(_withheld(there)), _opinion_counts(there)) == (["erased-rule"], (0, 1))
+
+    listed = await org.call("memory.proposals", namespace=team)
+    hashes = {p["memory_key"]: p["content_sha256"] for p in listed["proposals"]}
+    rejected = await org.call(
+        "memory.proposal_decide",
+        namespace=team,
+        memory_keys=["rejected-rule"],
+        decision="reject",
+        approved_sha256={"rejected-rule": hashes["rejected-rule"]},
+    )
+    assert [d["decided"] for d in rejected["results"]] == [True], rejected
+    await org.call("memory.delete", namespace=team, agent="bot", memory_key="deleted-rule")
+    erasure = await org.call(
+        "erasure.request", scope_type="namespace", scope_value=erased, requester="sa:ops"
+    )
+    assert erasure["status"] == "completed", erasure
+
+    after = await org.call("curator.status", namespace=team, sections=sections)
+    assert (_withheld(after), _opinion_counts(after)) == (
+        {"kept-rule": "evidence_changed"},
+        (0, 1),
+    )
+    gone = await org.call("curator.status", namespace=erased, sections=sections)
+    assert (gone["opinions"], _opinion_counts(gone)) == (NO_OPINIONS, (0, 0))
 
 
 async def test_spend_is_recorded_for_the_namespace_under_the_curator_operation(
@@ -617,7 +771,7 @@ async def test_setup_says_why_no_opinion_was_given(
 
     served = await org.call("curator.status", namespace=team, sections=["opinions", "budget"])
     assert served["last_pass"]["model"] == "not_called"
-    assert served["opinions"] == {"items": [], "unavailable": ""}
+    assert served["opinions"] == NO_OPINIONS
     # Every prerequisite is listed, with who can change it; the guide is the one the
     # namespace's admin has left.
     assert [entry["code"] for entry in served["setup"]] == [p.code for p in codes.SETUP]

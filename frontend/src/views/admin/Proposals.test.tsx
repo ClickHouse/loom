@@ -30,8 +30,12 @@ vi.mock("../../api/suiteResults", () => ({
   getSuiteAt: vi.fn(),
 }));
 
-// The read of the model's opinions, which the panel makes for a role that reaches it.
-vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn() }));
+// The read of the model's opinions, which the panel makes for a role that reaches it. How
+// the answer is read by proposal stays the module's own.
+vi.mock("../../api/curator", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/curator")>()),
+  curatorStatus: vi.fn(),
+}));
 
 const P: MemoryProposal = {
   content_sha256: "a".repeat(64),
@@ -528,7 +532,6 @@ describe("ProposalsPanel", () => {
     // Titles no client could hold: the words on screen are the server's.
     verdict: { code: "does_not_fit", title: "Does not fit, the server says" },
     reason: { code: "not_durable", title: "True for one task only" },
-    earlier_guide: false,
     ...over,
   });
   const opinionLine = (key: string) =>
@@ -569,7 +572,7 @@ describe("ProposalsPanel", () => {
     const said = fact(dialog, "Model opinion");
     expect(said).toHaveTextContent("Does not fit, the server says. True for one task only.");
     expect(said).toHaveTextContent("An opinion is not evidence.");
-    expect(said).not.toHaveTextContent("earlier guide");
+    expect(said).not.toHaveTextContent("Needs a new opinion");
     const dialogAdvice = fact(dialog, "Advice");
     expect(dialogAdvice).not.toHaveTextContent("Does not fit");
     expect(dialogAdvice.compareDocumentPosition(said) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -587,16 +590,42 @@ describe("ProposalsPanel", () => {
     expect(within(dialog).queryByText("Model opinion")).toBeNull();
   });
 
-  it("says when the opinion was given under an earlier guide", async () => {
+  it("a withheld opinion shows the reason and no verdict", async () => {
+    // Fails when a proposal whose opinion stopped applying looks like one no model was
+    // asked about, or when the row or the review still shows what the model said.
+    const plain: MemoryProposal = { ...P, memory_id: "m2", memory_key: "standup_time" };
+    // Words no client could hold: the reason on screen is the server's.
+    const withheld = [{ memory_id: "m1", reason: "proposal_changed", title: "Text changed, the server says" }];
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [], withheld } });
+    await show([P, plain]);
+    await waitFor(() =>
+      expect(opinionLine("deploy_window")).toHaveTextContent(/^Needs a new opinion: Text changed, the server says$/),
+    );
+    // A proposal with neither a verdict nor an entry shows nothing.
+    expect(opinionLine("standup_time")).toBeNull();
+    const dialog = await open();
+    const said = fact(dialog, "Model opinion");
+    expect(said).toHaveTextContent(/Needs a new opinion\. Text changed, the server says\.$/);
+    expect(said).not.toHaveTextContent("Does not fit");
+    expect(within(dialog).queryByText(/not evidence/)).toBeNull();
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it("an older replica's earlier-guide item reads as withheld", async () => {
+    // A server one release behind serves the opinion in `items`, marked `earlier_guide`,
+    // and sends no `withheld` list. Fails when its verdict is shown: it answers a guide the
+    // namespace no longer has.
     vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion("m1", { earlier_guide: true })] } });
     await show([P]);
     await waitFor(() =>
-      expect(opinionLine("deploy_window")).toHaveTextContent(
-        /^Model opinion: Does not fit, the server says\. Given under an earlier guide\.$/,
-      ),
+      expect(opinionLine("deploy_window")).toHaveTextContent(/^Needs a new opinion: Guide changed since opinion$/),
     );
-    const said = fact(await open(), "Model opinion");
-    expect(said).toHaveTextContent("Given under an earlier guide. An opinion is not evidence.");
+    const dialog = await open();
+    const said = fact(dialog, "Model opinion");
+    expect(said).toHaveTextContent(/Needs a new opinion\. Guide changed since opinion\.$/);
+    expect(said).not.toHaveTextContent("Does not fit");
+    expect(said).not.toHaveTextContent("True for one task only");
+    expect(within(dialog).queryByText(/not evidence/)).toBeNull();
   });
 
   it("leaves the rows as they are when the opinions cannot be read", async () => {
