@@ -238,15 +238,19 @@ async def test_a_postgres_batch_of_definitions_waits_for_no_search(
 
     caught_up: list[str] = []
 
-    async def catch_up(org: str, namespace: str, generations: Any) -> Any:
+    async def catch_up(org: str, namespace: str, generations: Any, current: int) -> Any:
         caught_up.append(namespace)
         return generations
+
+    async def generation(org: str, namespace: str) -> int:
+        return 0
 
     async def verdicts(*a: Any, **kw: Any) -> dict[int, Any]:
         return {}
 
     monkeypatch.setattr(bulk_set.pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_admission, "catch_up", catch_up)
+    monkeypatch.setattr(bulk_set.pg_memory, "generation", generation)
     monkeypatch.setattr(bulk_set, "_bulk_conflict_verdicts", verdicts)
     monkeypatch.setattr(bulk_set, "_apply_verdicts", lambda *a: None)
 

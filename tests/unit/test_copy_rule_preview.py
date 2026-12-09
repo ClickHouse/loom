@@ -144,7 +144,7 @@ def preview(monkeypatch: pytest.MonkeyPatch) -> Any:
         row = state.rules.get(rule_id) if (org, namespace) == (ORG, TEAM) else None
         return dict(row) if row else None
 
-    async def row_in_scope(org: str, namespace: str, role: Role) -> bool:
+    async def row_in_scope(org: str, namespace: str, role: Role, **_: Any) -> bool:
         state.asked.append((namespace, role))
         caller = copy_rules.current_auth()
         return caller is None or (namespace in caller.namespaces and max(caller.roles) >= role)
@@ -181,6 +181,9 @@ def _rule(**over: Any) -> dict[str, Any]:
         "updated_at": NOW,
         "tombstoned_at": None,
         "version": 7,
+        "schedule_hours": 0,
+        "schedule_revision": 0,
+        "schedule_consented_at": None,
     }
     return {**fields, **over}
 
@@ -224,6 +227,9 @@ async def test_a_preview_names_every_selected_row_in_key_order(preview: Any) -> 
         "revision": 3,
         "from_namespace": SOURCE,
         "conditions_sha256": copy_rules.hashlib.sha256(CONDITIONS.encode()).hexdigest(),
+        # A preview is refused to a caller who cannot read the source, so it withholds
+        # no count.
+        "source_counts": "served",
         "matched": 14,
         "would_apply": 3,
         "noop": 1,
@@ -245,6 +251,9 @@ async def test_a_preview_names_every_selected_row_in_key_order(preview: Any) -> 
         "applied": 0,
         "failed": 0,
         "pending": 0,
+        # A preview is no run: it records none and names no outcome.
+        "outcome": None,
+        "reason": None,
     }
     by_key = {(r.memory_key, r.agent): r for r in out.rows}
     # A row names its source memory, and the destination's copy where one is held.

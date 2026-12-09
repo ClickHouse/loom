@@ -2246,6 +2246,46 @@ def test_a_copy_rule_preview_reads_the_source_only_for_its_readers(
     assert r.status_code == 200 and r.json()["deleted"] is True, r.text
 
 
+def test_a_requested_copy_rule_run_tells_a_non_reader_of_the_source_nothing_of_it(
+    control_plane_url, ch_client, mint_test_token
+) -> None:
+    """A service account that writes the destination and does not read a scheduled
+    rule's source runs the rule. Its answer, and the last run it lists, hold no count
+    over the source, no reason and no key of a memory the run did not propose. A service
+    account that reads the source lists the reason."""
+    from tests.integration.test_copy_rule_unattended import _WITHHELD, _Scheduled
+    from tests.integration.test_copy_rules_stored import ok, person, post
+
+    rule = _Scheduled(control_plane_url, ch_client, mint_test_token, "runbook/deploys")
+    canary = _canary()
+    rule.write(f"runbook/{canary}", f"canary {canary}", sensitivity="high")
+    r = rule.request()
+    assert r.status_code == 200, r.text
+    answer, hidden = r.json(), (*_WITHHELD, "reason")
+    assert (answer["source_counts"], answer["applied"]) == ("withheld", 1), r.text
+    assert {name: answer[name] for name in hidden} == dict.fromkeys(hidden), r.text
+    assert canary not in r.text, r.text[:200]
+
+    # The owner loses the source, and the next run is refused for that reason.
+    boss = person(rule.org, ["*"], "boss", "org_admin")
+    source = {"org": rule.org, "namespace": rule.source}
+    assert ok(control_plane_url, boss, "grants.revoke", {**source, "subject": "alice"})["revoked"]
+    acl_change_adopted()
+    rule.backdated()
+    rule.due_again()
+    r = rule.request()
+    assert r.status_code == 200 and r.json()["outcome"] == "refused", r.text
+    assert r.json()["reason"] is None and "owner_lost_access" not in r.text, r.text
+    by_id = {**rule.scope, "rule_id": "runbooks"}
+    listed = post(control_plane_url, rule.robot, "memory.copy_rule.list", by_id)
+    assert listed.status_code == 200, listed.text
+    [seen] = listed.json()["rules"]
+    assert (seen["last_run"]["outcome"], seen["last_run"]["reason"]) == ("refused", None)
+    assert "owner_lost_access" not in listed.text and canary not in listed.text, listed.text
+    [whole] = ok(control_plane_url, rule.reader, "memory.copy_rule.list", by_id)["rules"]
+    assert whole["last_run"]["reason"] == "owner_lost_access", whole
+
+
 def _conflicted_pair(base: str, owner: str, org: str, ns: str) -> tuple[str, str]:
     """Two memories in `ns` flagged as conflicting with each other; their ids."""
     ident = {"org": org, "namespace": ns, "agent": "a"}

@@ -477,8 +477,9 @@ settings:
   # Seconds one token exchange with the inference gateway may take. [restart]
   # inference_token_exchange_timeout_s: 10.0
 
-  # Seconds a provider check (the dashboard's Models & keys validate and save) waits for
-  # its probe call before it reports `timeout`. [live]
+  # Seconds a hosted provider check (the dashboard's Models & keys validate and save)
+  # waits for its probe call before it reports `timeout`; a local embedding check has no
+  # deadline. [live]
   # provider_check_timeout_s: 30.0
 
   # True: model calls and memory content go only to inference_gateway_hosts; on whenever
@@ -4133,6 +4134,14 @@ settings:
   # politics). A label, never a gate; the profile fold leaves such rows out. [restart]
   # memory_attribute_tagging: true
 
+  # --- copy rules ---
+
+  # Scheduled and requested runs of copy rules: a run made with nobody signed in, on the
+  # authority of the rule's owner. Off refuses a service account's
+  # `memory.copy_rule.run`; an owner's consent to a schedule is still stored, and the
+  # owner still runs the rule by hand. [live]
+  # copy_rule_runs_enabled: true
+
   # --- code-linked memories ---
 
   # Link memories to the code they name (symbols and files of the repository their
@@ -5881,12 +5890,11 @@ settings:
   # their next pass. [restart]
   # pg_admission_rounds: 3
 
-  # Milliseconds a memory commit or a `memory.redact` waits for a lock (its namespace's
-  # generation, which an erasure of the scope holds while it runs) before answering a
-  # retryable 503, so a long erasure does not hold every pooled connection it blocks;
-  # also how long a read that judges a head once it settles (a write whose commit answer
-  # was lost, a sensitivity relabel's close of its owed facts, by the sweep or the
-  # projection repair) waits on each head's lock. [restart]
+  # Milliseconds a Postgres commit or a `memory.redact` waits for any one lock before
+  # answering a retryable 503, so a long erasure or forget does not hold every pooled
+  # connection it blocks. It is also how long a read that judges a head once it settles
+  # (a write whose commit answer was lost, a sensitivity relabel's close of its owed
+  # facts, by the sweep or the projection repair) waits on each head's lock. [restart]
   # pg_commit_lock_timeout_ms: 2000
 
   # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while

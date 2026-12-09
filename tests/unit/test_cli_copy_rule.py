@@ -1,5 +1,6 @@
 """`loom copy-rule run` (the Python SDK's command): a preview by default, a run with
-`--apply --revision <n>`, and nothing sent when `--apply` names no revision."""
+`--apply`, sent with the revision only when one is named, and what the command prints
+and exits with for a service account's recorded run."""
 
 from __future__ import annotations
 
@@ -58,20 +59,106 @@ def _run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]
     return code, printed.out, printed.err
 
 
-def test_apply_without_a_revision_sends_nothing(
+def test_apply_without_revision_is_sent(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER))
-    code, out, err = _run(capsys, "--apply")
-    assert (code, out) == (1, "")
-    assert "--apply needs --revision" in err
-    assert wire.bodies == []
-    # With the revision the same command sends the run.
-    code, _, err = _run(capsys, "--apply", "--revision", "3")
+    """The server decides who runs without a revision: the command sends the run and
+    leaves `revision` out of the body, never as a null the server would read as sent."""
+    wire = _wired(monkeypatch, tmp_path, _Wire({**ANSWER, "dry_run": False}))
+    code, _, err = _run(capsys, "--apply")
     assert (code, err) == (0, "")
     [body] = wire.bodies
+    assert (body["rule_id"], body["dry_run"], "revision" in body) == ("runbooks", False, False)
+    # With the revision the same command sends it.
+    code, _, err = _run(capsys, "--apply", "--revision", "3")
+    assert (code, err) == (0, "")
+    body = wire.bodies[-1]
     assert (body["rule_id"], body["dry_run"], body["revision"]) == ("runbooks", False, 3)
     assert (body["org"], body["namespace"]) == ("acme", "team")
+
+
+def test_the_servers_refusal_of_a_run_is_printed_as_worded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    message = "a run names the revision it previewed: preview the rule and send its `revision`"
+
+    def refuses(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            422, json={"detail": {"code": "VALIDATION_FAILED", "message": message}}
+        )
+
+    _wired(monkeypatch, tmp_path, refuses)
+    code, out, err = _run(capsys, "--apply")
+    assert (code, out) == (1, "")
+    assert message in err
+
+
+# What a service account that does not read the source is answered for a run it asked for.
+WITHHELD: dict[str, Any] = {
+    **ANSWER,
+    **dict.fromkeys(
+        ("matched", "would_apply", "noop", "refused", "already_copied", "truncated", "reasons")
+    ),
+    "source_counts": "withheld",
+    "rows": [{"memory_key": "runbook/deploy", "status": "applied", "reason": ""}],
+    "dry_run": False,
+    "applied": 1,
+    "outcome": "ran",
+    "reason": None,
+}
+
+
+def test_cli_prints_withheld_not_zero(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A count the server withheld is not printed, least of all as 0: a scheduler's log
+    that read "0 matched" would say the rule selects nothing."""
+    _wired(monkeypatch, tmp_path, _Wire(WITHHELD))
+    code, out, err = _run(capsys, "--apply")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "copy rule runbooks revision 3, from alice-notes: run, source counts withheld",
+        "applied 1, failed 0; 1 undecided before this call",
+        "outcome: ran",
+        "  applied: runbook/deploy",
+        "",
+    ]
+    for word in ("matched", "would_apply", "noop", "refused", "already_copied", "None"):
+        assert word not in out
+
+
+def test_a_refused_outcome_exits_1_with_the_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run recorded `refused` or `failed` answers 200: the command still fails, with
+    the answer on stderr, so a scheduled job that proposed nothing does not pass."""
+    recorded = {
+        **ANSWER,
+        "matched": 0,
+        "would_apply": 0,
+        "noop": 0,
+        "refused": 0,
+        "reasons": {},
+        "rows": [],
+        "dry_run": False,
+        "pending": 0,
+        "source_counts": "served",
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(recorded))
+    for outcome, reason in (("refused", "owner_lost_access"), ("failed", "standing_unverified")):
+        wire.reply = {**recorded, "outcome": outcome, "reason": reason}
+        code, out, err = _run(capsys, "--apply")
+        assert (code, out) == (1, "")
+        assert "copy rule runbooks revision 3, from alice-notes: run, 0 matched" in err
+        assert f"outcome: {outcome} ({reason})" in err
+    # A withheld reason prints the outcome alone; `waiting` and `ran` exit 0.
+    wire.reply = {**WITHHELD, "applied": 0, "rows": [], "outcome": "refused"}
+    code, _, err = _run(capsys, "--apply")
+    assert code == 1 and err.rstrip().endswith("outcome: refused")
+    wire.reply = {**recorded, "outcome": "waiting", "reason": "deferred", "pending": 25}
+    code, out, err = _run(capsys, "--apply")
+    assert (code, err) == (0, "")
+    assert "outcome: waiting (deferred)" in out
 
 
 def test_the_default_is_a_preview_that_prints_the_counts_and_the_revision(
