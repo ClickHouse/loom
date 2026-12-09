@@ -161,6 +161,10 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_ledger.list_unabandoned_exhausted(
         stale_threshold_seconds=300, max_attempts=5, batch_size=10, ch=ch
     )
+    # A page after the first: the handler case reads the first page, which has no bound.
+    await erasure_ledger.list_requests(
+        ORG, status=None, limit=20, scope_where="", scope_params={}, after=(cut, _ID), ch=ch
+    )
     await erasure_health.orphan_graph_namespaces(org=ORG, ch=ch)
     await erasure_health.orphan_graph_namespaces(ch=ch)
     await erasure_health.integrity_counts(ch=ch)

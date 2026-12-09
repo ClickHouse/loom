@@ -310,6 +310,44 @@ describe("SourcesList", () => {
     expect(screen.getByText("Sync state is not shown for worker sources")).toBeInTheDocument();
   });
 
+  it("a worker source shows its mode and interval", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["viewer"] } });
+    const registered = {
+      ...LISTED.sources[0]!,
+      kind: "mcp",
+      credential_mode: "worker",
+      access: "mirrored",
+      sync: { ...LISTED.sources[0]!.sync, status: "", last_synced_at: "" },
+    };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...registered,
+          name: "wiki",
+          worker: { mode: "selected_refresh", interval_seconds: 900, resource_count: 2 },
+          access_rule: { reader_policy: "owner_only", stores_copy: true, later_matches: false },
+        },
+        {
+          ...registered,
+          name: "handbook",
+          worker: { mode: "live", interval_seconds: null, resource_count: 1 },
+          access_rule: { reader_policy: "owner_only", stores_copy: false, later_matches: false },
+        },
+        // A registration the server could not read answers no block: the kind alone.
+        { ...registered, name: "unread", worker: null, access_rule: { reader_policy: "not_stated" } },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const row = (name: string) => screen.getByRole("button", { name }).closest("li")!;
+    await screen.findByRole("button", { name: "wiki" });
+    expect(within(row("wiki")).getByText("refreshed every 15 minutes, copy stored")).toBeInTheDocument();
+    expect(within(row("handbook")).getByText("read live")).toBeInTheDocument();
+    expect(within(row("unread")).queryByText(/refreshed|read live|snapshot/)).toBeNull();
+    // The mode is its freshness statement; its sync state stays unshown.
+    expect(screen.getAllByText("Sync state is not shown for worker sources")).toHaveLength(3);
+  });
+
   it("names a worker source's kind in words", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
