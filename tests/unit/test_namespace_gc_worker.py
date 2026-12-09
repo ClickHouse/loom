@@ -44,7 +44,7 @@ async def test_a_pass_binds_the_bench_names_and_skips_memory_without_one() -> No
         assert "retention_days" not in text, "a bench namespace is never on a TTL"
         assert "LIKE" not in text, "the registry, not a prefix, names the candidates"
     assert names_params == {"idle": 24, "org": "clickhouse", "nss": ["lme-a"]}
-    assert params == {"idle": 24, "names": [("clickhouse", "lme-a")], "lim": 5}
+    assert params == {"idle": 24, "names": [("clickhouse", "lme-a")]}
     # no bench name, no memory read
     ch = _CH()
     assert await census.bench_gc_candidates(idle_hours=24, ch=ch) == []
@@ -279,8 +279,8 @@ async def test_sagas_per_pass_bounds_the_work(monkeypatch: pytest.MonkeyPatch) -
     ch = _CH([_cand("dev", f"lme-{i}") for i in range(5)])
     res = await gc.run_pass(gc.GcConfig(batch=2, sagas_per_pass=1), ch=ch)
     assert len(submitted) == 1 and res.sagas == 1 and res.erased == 2
-    # the candidate read is bounded to what the pass can erase
-    assert ch.calls[-1][1]["lim"] == 2
+    # the pass keeps only the candidates it can erase
+    assert res.candidates == 2
 
 
 @pytest.mark.asyncio

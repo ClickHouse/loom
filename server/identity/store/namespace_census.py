@@ -30,10 +30,8 @@ WHERE m.tombstoned_at IS NULL
 GROUP BY m.org, m.namespace
 """
 
-# Registered `kind = 'bench'` namespaces whose registry row is older than
-# {idle:UInt32} hours, so a namespace registered ahead of its first write is never a
-# candidate. An empty {org:String} or {nss:Array(String)} narrows nothing. The registry
-# is read in its own statement so a pass opens its per-org partitions once.
+# Registered bench names older than {idle:UInt32} hours, narrowed by {org} and {nss}.
+# Its own statement, so a pass opens the registry's per-org partitions once.
 BENCH_NAMES_SQL = """
 SELECT org, namespace, owner_email
 FROM loom.namespaces FINAL
@@ -45,7 +43,7 @@ WHERE kind = 'bench' AND created_at < now() - INTERVAL {idle:UInt32} HOUR
 # written to for {idle:UInt32} hours: both the newest write mark and the newest live
 # memory row must be older than the window. `quiet` drops the names with a recent
 # write mark first, so the memory read covers only names that can still qualify.
-# ClickHouse evaluates `quiet` twice per slice: one slice of names and their marks.
+# ClickHouse inlines `quiet` at both references, so a slice reads its write marks twice.
 BENCH_GC_CANDIDATES_SQL = """
 WITH quiet AS (
     SELECT b.org AS org, b.namespace AS namespace,
@@ -170,16 +168,11 @@ async def bench_gc_candidates(
         BENCH_NAMES_SQL, {"idle": idle_hours, "org": org or "", "nss": list(namespaces)}
     )
     owners = {(r["org"], r["namespace"]): r["owner_email"] for r in bench}
-    sql = f"{BENCH_GC_CANDIDATES_SQL} ORDER BY last_write ASC, namespace"
-    params: dict[str, Any] = {"idle": idle_hours}
-    if limit > 0:
-        sql += " LIMIT {lim:UInt32}"
-        params["lim"] = limit
     # The registry keeps every bench name a pass has purged, so the names bind in slices
     # that each fit one parameter; the answers merge oldest write first.
     rows: list[dict[str, Any]] = []
     for names in chunks(list(owners)):
-        rows += await ch.query_all(sql, {**params, "names": names})
+        rows += await ch.query_all(BENCH_GC_CANDIDATES_SQL, {"idle": idle_hours, "names": names})
     rows.sort(key=lambda r: (r["last_write"], r["namespace"]))
     if limit > 0:
         del rows[limit:]
