@@ -229,6 +229,7 @@ APPLIES = frozenset(
         "knowledge.app.tune._chunking",
         "knowledge.app.tune._routes",
         "knowledge.app.vector_index_read.plan",
+        "knowledge.app.worklist.open_reports",
     }
 )
 

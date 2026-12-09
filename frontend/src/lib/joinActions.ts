@@ -16,9 +16,10 @@ import { invalidateShared } from "./sharedReads";
  *
  * `JoinState` is where the caller stands on one namespace, derived from the
  * server's standing fields and nothing else:
- *   member   — a live grant (`my_status = member` / `member_role` set), or on a code
- *              branch a role read through an inheriting account's creator
- *              (`my_role` with no grant of its own)
+ *   member   — a live grant (`my_status = member` / `member_role` set), or a role
+ *              read through a creator (an inheriting account's, or a delegated
+ *              token's) where it holds no grant of its own (`my_role` on a code
+ *              branch, `inherited_role` on a tracker namespace)
  *   pending  — a request on file
  *   open     — not joined; the rule admits a reader at once
  *   approval — not joined; a maintainer approves

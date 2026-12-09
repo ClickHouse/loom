@@ -25,7 +25,7 @@ from server.core.errors import AuthInsufficientError, ValidationError, caller_te
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
 from server.observability import degradations
-from server.operations.base import Role
+from server.operations.base import Role, rank_role
 from server.settings import settings
 from server.tracker.api.models import (
     TrackerContractInput,
@@ -52,6 +52,7 @@ from server.tracker.store.source import contract_reports
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
+    from server.core.grant_cache import GrantMap
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +122,25 @@ async def _caller_grants(org: str, subject: str, names: list[str]) -> dict[str, 
         else:
             out[ns] = {"role": role, "pending_role": pending}
     return out
+
+
+async def _creator_grants(org: str) -> GrantMap | None:
+    """The live grants of the creator the caller reads through: a delegated token's
+    `creator`, whose grant its gate checks (`authz._check_delegated`), else an inheriting
+    service account's (`service_accounts.inheriting_creator`); None for any other caller or
+    a failed read, which reads as no inheritance, as the gate's own does."""
+    from server.auth.service_accounts import inheriting_creator
+    from server.core import grant_cache
+
+    auth = current_auth()
+    if auth is None:
+        return None
+    try:
+        creator = auth.creator or await inheriting_creator(org, auth.subject)
+        return await grant_cache.grant_map(org, creator) if creator else None
+    except Exception as e:  # noqa: BLE001 — the listing must not fail on the creator's grants
+        degradations.partial("tracker", "inherited_roles_unread", e)
+        return None
 
 
 CONTRACT_SNAPSHOT_KEY = "qa_contract_snapshot"  # storage key
@@ -276,7 +296,11 @@ async def _freshness(org: str, namespace: str) -> dict[str, Any]:
 
 
 def _namespace_view(
-    entry: Any, row: dict[str, Any] | None, grant: dict[str, str] | None
+    org: str,
+    entry: Any,
+    row: dict[str, Any] | None,
+    grant: dict[str, str] | None,
+    creator_grants: GrantMap | None,
 ) -> dict[str, Any]:
     from server.identity.domain.join_policy import effective_join_policy
 
@@ -302,7 +326,37 @@ def _namespace_view(
         "registered": registered,
         "member_role": (grant or {}).get("role", ""),
         "pending_role": (grant or {}).get("pending_role", ""),
+        "inherited_role": _inherited(org, entry.namespace, classification, grant, creator_grants),
     }
+
+
+def _inherited(
+    org: str,
+    namespace: str,
+    classification: str,
+    grant: dict[str, str] | None,
+    creator_grants: GrantMap | None,
+) -> str:
+    """`_namespace_view`'s `inherited_role`: "" without a creator, beside an active grant
+    of the caller's own, or on a restricted namespace. A delegated token's own claim caps
+    it as its gate does (`authz._check_delegated`): a read at the claim's read ceiling,
+    writer and admin also at its write ceiling (`delegation.ceiling_role`)."""
+    from server.auth.delegation import ceiling_role
+    from server.identity.app.namespace_classification import is_restricted_cached
+
+    if creator_grants is None or (grant or {}).get("role"):
+        return ""
+    if classification == "restricted" or is_restricted_cached(org, namespace):
+        return ""
+    role = rank_role(creator_grants.rank(namespace) or 0)
+    auth = current_auth()
+    if role is not None and auth is not None and auth.creator:
+        read = ceiling_role(auth, org, namespace)
+        write = ceiling_role(auth, org, namespace, write=True)
+        role = None if read is None else min(role, read)
+        if role is not None and role > Role.VIEWER:
+            role = Role.VIEWER if write is None else min(role, write)
+    return "" if role is None else role.name.lower()
 
 
 async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSourceListOutput:
@@ -323,8 +377,10 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     eps = sources.endpoints()
     entries = sources.namespace_entries()
     names = sorted(entries)
-    rows, grants = await asyncio.gather(
-        _directory_rows(input.org, names), _caller_grants(input.org, subject, names)
+    rows, grants, creator_grants = await asyncio.gather(
+        _directory_rows(input.org, names),
+        _caller_grants(input.org, subject, names),
+        _creator_grants(input.org),
     )
     source_names = sorted(set(eps) | {e.source for e in entries.values()})
     out: list[dict[str, Any]] = []
@@ -332,7 +388,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
         ep = eps.get(name)
         configured = ep is not None and sources.credential_configured(name)
         ns_views = [
-            _namespace_view(e, rows.get(ns), grants.get(ns))
+            _namespace_view(input.org, e, rows.get(ns), grants.get(ns), creator_grants)
             for ns, e in sorted(entries.items())
             if e.source == name
         ]
