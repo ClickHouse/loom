@@ -17,7 +17,7 @@ import pytest
 from server.core import provider_process as pp
 from server.insights.app import provider_barrier as barrier
 
-pytestmark = pytest.mark.skipif(not pp.host_proof(), reason="needs /proc")
+pytestmark = pytest.mark.skipif(not pp.host_proof(), reason="this host gives no process identity")
 
 
 _KEYS = ("host", "boot", "container", "pidns", "pid", "start", "namespace", "pod")

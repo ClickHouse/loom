@@ -103,9 +103,9 @@ and the old probed width before rebuilding serving calibration.
 
 `loom participant retire` verifies a stopped process only from the participant's
 recorded verification context: the same host name, kernel boot and PID namespace.
-On macOS the boot session id alone names the boot, since a Mac's host name follows
-its network. It does not compare container identities, so the context lasts as long as the
-recorded PID namespace and kernel boot do.
+It does not compare container identities, so the context lasts as long as the
+recorded PID namespace and kernel boot do. On macOS the boot session id alone names
+the boot, since a Mac's host name follows its network.
 
 | The recorded context                                                                                                                      | Where the command can verify the process                                                                            |
 | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |

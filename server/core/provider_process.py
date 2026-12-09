@@ -133,8 +133,9 @@ def host_proof() -> str:
 
 def proves_stopped(proof: str) -> bool:
     """Whether the process `proof` names has stopped, judged from this one: same host
-    name (not on macOS, whose boot session id names the boot) and kernel boot, and its pid is free, runs a different birth, or is a
-    single-thread zombie of that birth (same pid namespace). Another namespace or API
+    name (not on macOS: its boot session id alone names the boot) and kernel boot, and
+    its pid is free, runs a different birth, or is a single-thread zombie of that birth
+    (same pid namespace). Another namespace or API
     object proves nothing. Sharing a host name or container identity alone does
     not prove death; an uninspectable process is not proven stopped."""
     parts = proof.split("|")
