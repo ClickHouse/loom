@@ -615,9 +615,8 @@ def merge_legs(
     return out[:limit]
 
 
-# The blame errors with a cause of their own: git's answer that the lines are not there,
-# and a blame past its time limit; any other blame error is `blame_failed`.
-_BLAME_ANSWERS = {
+# A blame error's own cause; any other is `blame_failed`.
+_BLAME_CAUSES = {
     "no_such_path": "path_not_indexed",
     "range_past_end": "range_past_end",
     "timeout": "blame_timed_out",
@@ -642,7 +641,7 @@ def verdict_of(
         return UNKNOWN, ["window_unresolved"]
     causes: list[str] = []
     if not blame_ok:
-        causes.append(_BLAME_ANSWERS.get(blame_error, "blame_failed"))
+        causes.append(_BLAME_CAUSES.get(blame_error, "blame_failed"))
     if not ledger_ok:
         causes.append("ledger_failed")
     if candidates:
