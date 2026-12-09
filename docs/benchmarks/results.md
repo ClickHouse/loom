@@ -1448,16 +1448,16 @@ included), then 30 seconds after the inserts (1-minute load 33, 58 and 62 at the
 | 5          | 20                       | 15.4                  | 15.37                          | 19 (`memory_embeddings`)         | 12               |
 | 17         | 68                       | 21.4                  | 21.36                          | 58 (`memory_embeddings`)         | 9                |
 
-Merges brought every partition back to 12 active parts or fewer by the end of the settle,
+Merges brought every partition down to 12 active parts or fewer by the end of the settle,
 and none came near `parts_to_delay_insert` (1,000). A run keeps only the peak and the parts
-after the settle, not each sample, so it shows a two-minute burst drained, not whether the
-peak was still climbing when the inserts stopped: a load held longer is not measured. A
-publisher waits for its two inserts a tick, so their latency held every run below the pace
-offered, the 2-publisher run by its slowest inserts (a publisher behind its pace sends its
-missed ticks back to back, where a process sends at most a second's worth, until it catches
-up): the inserts took 100, 151 and 383 ms on average (90th percentile 188, 347 and 983 ms;
-`system.query_log`'s finished inserts that name the run's org) at 2, 5 and 17 publishers, on
-a host at a 1-minute load of 33 to 62.
+after the settle, not each sample, so it shows a two-minute burst's peak brought down, not
+where each partition started or whether the peak was still climbing when the inserts
+stopped: a load held longer is not measured. A publisher waits for its two inserts a tick,
+so their latency held every run below the pace offered, the 2-publisher run by its slowest
+inserts (a publisher behind its pace sends its missed ticks back to back, where a process
+sends at most a second's worth, until it catches up): the inserts took 100, 151 and 383 ms
+on average (90th percentile 188, 347 and 983 ms; `system.query_log`'s finished inserts that
+name the run's org) at 2, 5 and 17 publishers, on a host at a 1-minute load of 33 to 62.
 
 **Extrapolated, and the ceiling hit first.** Each figure grows linearly with what it
 reads:

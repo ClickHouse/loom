@@ -625,6 +625,8 @@ def test_the_fleet_writes_under_its_org_and_measures_the_writes_window_alone(
     fleet(args)
     assert len(bodies) == 4 and {b["org"] for b in bodies} == {"scale-fleet-t"}
     assert [b["namespace"] for b in bodies] == ["ns0", "ns1", "ns0", "ns1"]
+    # a key of its own each, so `published` counts the run's writes
+    assert len({b["memory_key"] for b in bodies}) == len(bodies)
     # the org is checked for keys, then the parts sampled, before the sampling thread
     assert events[:2] == [("published", "scale-fleet-t"), "parts"] and "watching" in events
     assert ("watcher_daemon", True) in events  # an interrupted run takes it down

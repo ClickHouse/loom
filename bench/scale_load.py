@@ -1039,11 +1039,11 @@ def publish_parts(args: argparse.Namespace) -> None:
     `loom.memory_embeddings`, for `--seconds`; then each `loom` table's `part_rates` and
     `backlog` as `fleet` reports them, sampled about once a second through `--settle`
     seconds after the last insert ends. The keys are the single shape's under `--org`, new
-    keys created now with 1 to 4 versions each, where a new key's flush writes one (the
-    versions, in `loom.memory` and so `memory_versions`, and the vector stamped 1 to 4
-    minutes after), so each insert lands in each table's current
-    partition, as a new key's publication does (`memory_code_link_queue`'s is the day's,
-    and a run in a month's last minutes reaches the next in the other three). No `audit_log`
+    keys created now with 1 to 4 versions each, where a new key's flush writes one (each
+    version, in `loom.memory` and so `memory_versions`, and the vector stamped with a
+    `created_at` 1 to 4 minutes after now), so each insert lands in each table's current
+    partition, as a new key's publication does (`memory_code_link_queue`'s is the day's, and
+    a run in a month's last minutes reaches the next in the other three). No `audit_log`
     insert: a flush's audit rows are not sent.
     """
     env = _env(args.env)
