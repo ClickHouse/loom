@@ -426,8 +426,8 @@ Fetch a single document by source_uri.
 | `source_modified_at` | `str \| None` | When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds it under `source_modified_at`; None when it holds none, or no such time. |
 | `as_recorded` | `Literal['', 'exact', 'identified']` | With `known_as_of` or `revision`: `exact` when the answer is the document's current row, unchanged since the time asked; `identified` when it is the passages an earlier ingestion wrote, with today's title, tags and metadata. '' otherwise. |
 | `passages` | `list[DocumentPassage] \| None` | On an `identified` answer: the passages in document order. |
-| `doc_version` | `int \| None` | With `known_as_of` or `revision`: the stamp of the newest ingestion answered and that stamp as a time. |
-| `recorded_at` | `datetime \| None` |  |
+| `doc_version` | `int \| None` | With `known_as_of` or `revision`: the stamp of the newest ingestion answered. |
+| `recorded_at` | `datetime \| None` | With `known_as_of` or `revision`: that stamp as a time. |
 | `since` | `Literal['current', 'changed', 'deleted'] \| None` | With `known_as_of` or `revision`: `current` when what is answered is what the document holds now, `changed` when it was written again since, `deleted` when it is deleted now. |
 | `superseded_at` | `datetime \| None` | With `known_as_of` or `revision`: when the answered ingestion was retired; null while it is live. |
 | `restored_since` | `bool \| None` | With `known_as_of`: true when a restore recorded without the delete's time followed the time asked, so the document may have been deleted then. |

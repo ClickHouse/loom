@@ -49,8 +49,8 @@ const OLD = {
   revision: 1,
   as_recorded: "identified",
   passages: [
-    { chunk_idx: 0, content: "Roll back with the last tag.", section_path: ["Deploys"] },
-    { chunk_idx: 1, content: "Then page the owner." },
+    { chunk_idx: 0, doc_version: 7, content: "Roll back with the last tag.", section_path: ["Deploys"] },
+    { chunk_idx: 1, doc_version: 7, content: "Then page the owner." },
   ],
   recorded_at: "2029-12-30T10:00:00Z",
   superseded_at: "2030-01-02T08:00:00Z",
@@ -121,6 +121,28 @@ describe("The Library at a record time", () => {
     expect(edit).toHaveAttribute("aria-disabled", "true");
     expect(edit).toHaveAccessibleDescription(PAST_READ_ONLY);
     expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  // Fails if two ingestions live at the time, whose passages share an index, are drawn
+  // as rows React cannot tell apart.
+  it("draws the passages of two live ingestions as rows of their own", async () => {
+    api.getKnowledge.mockResolvedValue({
+      ...OLD,
+      passages: [
+        { chunk_idx: 0, doc_version: 5, content: "Roll back with the last tag." },
+        { chunk_idx: 0, doc_version: 7, content: "Roll back with the tag before." },
+      ],
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const dialog = await openHandbook(`/library?known_as_of=${THEN}`);
+      const passages = within(dialog).getByRole("list", { name: "Passages recorded then" });
+      expect(within(passages).getAllByRole("listitem")).toHaveLength(2);
+      const sameKey = logged.mock.calls.filter((call) => String(call[0]).includes("same key"));
+      expect(sameKey).toEqual([]);
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   // Fails if the list is not read for the one document, if a retired ingestion reads as

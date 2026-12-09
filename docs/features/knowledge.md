@@ -2613,8 +2613,8 @@ erasures, other writes and the sweep, and the cases it cannot take back: [failur
 recovery](../architecture/failure-and-recovery.md#knowledge-restore).
 
 A restore removes the delete's retirement rows, so after it the chunks alone no longer
-say the document was ever deleted. Each call therefore writes one `knowledge.restore`
-audit row itself. For a restore it holds `source_uri`, `revision`, `deleted_at` (when
+say the document was ever deleted. Each call that answers therefore writes one
+`knowledge.restore` audit row itself. For a restore it holds `source_uri`, `revision`, `deleted_at` (when
 the delete was stamped) and `restored_version` (the version the restore wrote), and it
 is written before the first write of the restore: when the row cannot be written the
 call answers 503 `BACKEND_UNAVAILABLE`, nothing is restored, and calling it again is

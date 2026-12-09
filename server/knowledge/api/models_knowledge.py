@@ -253,9 +253,9 @@ class _SearchHit(BaseModel):
     # most and who uploaded it (no one for an MCP worker copy). None for every other
     # chunk.
     synced_from: _SyncedFrom | None = None
-    # On a search with `known_as_of` only: the stamp of the ingestion that wrote this
-    # chunk and that stamp as a time.
+    # With `known_as_of`: the stamp of the ingestion that wrote this chunk.
     doc_version: int | None = None
+    # With `known_as_of`: that stamp as a time.
     recorded_at: datetime | None = None
     # With `known_as_of`: `current` when the ingestion is live now and is of the
     # document's current revision, else `changed`.
@@ -789,9 +789,9 @@ class KnowledgeGetOutput(BaseModel):
     # `parser`, `coverage` and `content_sha256` are then null: the full text of an
     # earlier ingestion is not stored.
     passages: list[DocumentPassage] | None = None
-    # With `known_as_of` or `revision`: the stamp of the newest ingestion answered and
-    # that stamp as a time.
+    # With `known_as_of` or `revision`: the stamp of the newest ingestion answered.
     doc_version: int | None = None
+    # With `known_as_of` or `revision`: that stamp as a time.
     recorded_at: datetime | None = None
     # With `known_as_of` or `revision`: `current` when what is answered is what the
     # document holds now, `changed` when it was written again since, `deleted` when it

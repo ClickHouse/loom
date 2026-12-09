@@ -36,10 +36,12 @@ async def restores_after(
 ) -> list[dict[str, Any]]:
     """The restores recorded at or after the second `k_s`, one row a document: `absent`
     when one of them undid a delete made by `k_s` with a version written after the stamp
-    `k`, so the document was deleted at `k`; `unrecorded` when one names no delete time
-    and is no refusal, as a build that keeps none writes it. `records` is the number of
-    rows read, the same on every row; above `RESTORES_BOUND` the read was cut. The table
-    is ordered by (org, namespace, event_type, ts)."""
+    `k`, so the document was deleted at `k`; `in_second` when that delete was made in
+    the second `k_s` itself, where the restore left no retirement row to count;
+    `unrecorded` when one names no delete time and is no refusal, as a build that keeps
+    none writes it. `records` is the number of rows read, the same on every row; above
+    `RESTORES_BOUND` the read was cut. The table is ordered by
+    (org, namespace, event_type, ts)."""
     return await (ch or _default_client()).query_all(
         """
         SELECT JSONExtractString(subject, 'source_uri') AS source_uri,
@@ -47,6 +49,10 @@ async def restores_after(
                    AND parseDateTimeBestEffortOrZero(JSONExtractString(subject, 'deleted_at'))
                        <= {k_s:DateTime}
                    AND JSONExtractUInt(subject, 'restored_version') > {k:UInt64}) AS absent,
+               max(JSONHas(subject, 'deleted_at')
+                   AND parseDateTimeBestEffortOrZero(JSONExtractString(subject, 'deleted_at'))
+                       = {k_s:DateTime}
+                   AND JSONExtractUInt(subject, 'restored_version') > {k:UInt64}) AS in_second,
                max(NOT JSONHas(subject, 'deleted_at')
                    AND NOT (JSONHas(subject, 'restored')
                             AND NOT JSONExtractBool(subject, 'restored'))) AS unrecorded,
@@ -195,16 +201,30 @@ async def retirements(
 
 
 async def retired_in_second(
-    org: str, namespace: str, k_s: datetime, *, source_uri: str = "", ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    k_s: datetime,
+    *,
+    source_uri: str = "",
+    besides: list[str] | None = None,
+    ch: _CHClient | None = None,
 ) -> int:
     """How many documents of the namespace (or whether `source_uri`) have an ingestion
     retired in the second `k_s`: a retirement is recorded to the second, so one made
-    later in that second than the time asked counts as made by it."""
+    later in that second than the time asked counts as made by it. The documents in
+    `besides` are left out: the caller counted them."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
+    rest = " AND source_uri NOT IN {besides:Array(String)}" if besides else ""
     row = await (ch or _default_client()).query_one(
         f"SELECT uniqExact(source_uri) AS n FROM {SUPERSESSIONS_TABLE}"
-        f" WHERE {_NS}{one} AND superseded_at = {{k_s:DateTime}}",
-        params={"org": org, "ns": namespace, "uri": source_uri, "k_s": k_s},
+        f" WHERE {_NS}{one}{rest} AND superseded_at = {{k_s:DateTime}}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "uri": source_uri,
+            "besides": besides or [],
+            "k_s": k_s,
+        },
     )
     return int(row["n"]) if row else 0
 

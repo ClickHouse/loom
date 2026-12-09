@@ -520,7 +520,8 @@ ingestion by its number and is not combined with a time
   ingestion. `retention_window`: the time is older than the chunk retention window or
   the audit log's, so a chunk or a restore's record of then may be gone.
   `below_precision`: a retirement is stamped in the second asked, the precision a
-  retirement is recorded to. `not_recorded`: a document in the answer was restored
+  retirement is recorded to; a delete a restore undid since counts by the restore's
+  record. `not_recorded`: a document in the answer was restored
   after the time asked with no recorded delete time (`restored_since` on the document
   or the hit), so it may have been deleted then. `cut`: more restore records follow the
   time asked than one read takes. `pending`: the time is inside the settle window.

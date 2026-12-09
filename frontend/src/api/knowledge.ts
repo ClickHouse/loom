@@ -244,6 +244,8 @@ export interface KnowledgeDocument {
 /** One passage of a document as an earlier ingestion wrote it. */
 export interface DocumentPassage {
   chunk_idx: number;
+  /** The stamp of the ingestion that wrote the passage. */
+  doc_version: number;
   content: string;
   section_path?: string[];
 }

@@ -210,6 +210,57 @@ def test_past_time_documents_across_checks_what_each_build_answers(
     )
 
 
+_RESTORED_SINCE = {
+    "found": True,
+    "restored_since": True,
+    "history_coverage": {"gaps": [{"kind": "documents", "reason": "not_recorded", "count": 1}]},
+}
+
+
+@pytest.mark.parametrize(
+    ("old", "read", "failures"),
+    [
+        # A base build whose record keeps no delete time: N marks the document.
+        (_Build({"restored": True}), _RESTORED_SINCE, 0),
+        # A base build whose record keeps it: N reads the document as deleted then.
+        (_Build({"restored": True}), {"found": False, "history_coverage": {"gaps": []}}, 0),
+        # The document served as live then, with nothing that says it may not have been.
+        (_Build({"restored": True}), {"found": True, "history_coverage": {"gaps": []}}, 1),
+        # The mark without the gap, and the gap without the mark.
+        (_Build({"restored": True}), {**_RESTORED_SINCE, "history_coverage": {"gaps": []}}, 1),
+        (_Build({"restored": True}), {**_RESTORED_SINCE, "restored_since": False}, 1),
+        # A base build that restores nothing leaves nothing to read.
+        (_Build({"restored": False, "reason": "not_restorable"}), _RESTORED_SINCE, 1),
+        (_Refusing({"code": "BACKEND_UNAVAILABLE"}), _RESTORED_SINCE, 1),
+        # A base build with no such op answers 404: no restore, no record.
+        (_Absent({"detail": "Not Found"}), _RESTORED_SINCE, 0),
+    ],
+)
+def test_a_restore_by_the_base_build_is_read_on_n_at_a_time_before_it(
+    monkeypatch: pytest.MonkeyPatch, old: _Build, read: dict, failures: int
+) -> None:
+    """Fails when the gate passes N serving, at a time between a delete and the base
+    build's restore, the document as live with no mark and no gap, or passes a base
+    build that did not restore it."""
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    monkeypatch.setattr(mixed_version.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(mixed_version, "LINK_WAIT_S", 0.0)
+    old.calls.clear()
+    new = _Build(read)
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.base_restore_read_at_a_time()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert [op for op, _ in old.calls] == ["knowledge.restore"]
+    written, reads = new.calls[:2], new.calls[2:]
+    assert [op for op, _ in written] == ["knowledge.add", "knowledge.delete"]
+    restored = isinstance(old.reply.get("restored"), bool) and old.reply["restored"]
+    assert bool(reads) is restored
+    for op, body in reads:
+        assert op == "knowledge.get" and body["source_uri"] == old.calls[0][1]["source_uri"]
+        # The time asked lies between the delete and the restore.
+        assert body["known_as_of"] and "known_as_of" not in old.calls[0][1]
+
+
 def _time_field(body: dict) -> str:
     return "known_as_of" if "known_as_of" in body else "as_of"
 

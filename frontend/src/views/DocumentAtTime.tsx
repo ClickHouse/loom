@@ -61,7 +61,7 @@ export function DocumentAtTime({ doc }: { doc: KnowledgeDocument }) {
         ) : (
           <ol className="space-y-3" aria-label="Passages recorded then">
             {passages.map((p) => (
-              <li key={p.chunk_idx}>
+              <li key={`${p.doc_version}:${p.chunk_idx}`}>
                 <div className="text-xs text-text-muted">
                   Passage {p.chunk_idx + 1}
                   {p.section_path?.length ? ` · ${p.section_path.join(" › ")}` : ""}

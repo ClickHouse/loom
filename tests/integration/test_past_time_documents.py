@@ -21,14 +21,26 @@ from typing import Any
 import httpx
 import pytest
 
+from server.auth.context import current_auth_var
+from server.auth.jwt import AuthInfo
+from server.core import pg, request_work
 from server.core.ch import get_client
 from server.core.past_time import record_bound_ns
-from server.knowledge.api.models_knowledge import KnowledgeRestoreInput
+from server.knowledge.api.models_knowledge import (
+    KnowledgeGetInput,
+    KnowledgeRestoreInput,
+    KnowledgeSearchInput,
+)
 from server.knowledge.app import chunk_writes, past_time
 from server.knowledge.app import restore as restore_app
+from server.knowledge.app.document_reads import handle_knowledge_get
+from server.knowledge.app.knowledge_search import handle_knowledge_search
+from server.knowledge.domain.access_list import AccessList
 from server.knowledge.store import documents as documents_repo
 from server.observability import audit
+from server.operations.base import Role
 from server.settings import settings
+from tests.integration import _mirrored_copy
 from tests.integration._resources import past_rate_limit, unique_org
 
 # Only an answer for a past time carries these.
@@ -324,6 +336,78 @@ async def test_mirrored_copy_level_none(control_plane_url: str) -> None:
         "none",
         "mirrored copies keep no history",
     )
+
+
+async def test_access_list_checked_now(
+    control_plane_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a read at a past time serves a mirrored copy, which keeps no history:
+    # to a caller the copy's access list admits today, or to one it no longer admits.
+    # The handlers run here as the transport runs them for a person's session, on a
+    # server that requires auth, which is where a mirrored copy is served at all.
+    space = _Space(control_plane_url)
+    text = f"copper lanterns {uuid.uuid4().hex} hang in the east arcade"
+    reader = AuthInfo(
+        subject="source-owner",
+        org=space.org,
+        namespaces=(space.ns,),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+        session_id=str(uuid.uuid4()),
+    )
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    at = {"org": space.org, "namespace": space.ns}
+
+    async def get(uri: str, **asked: Any) -> dict[str, Any]:
+        with request_work.bind(request_work.RequestWork()):
+            out = await handle_knowledge_get(KnowledgeGetInput(**at, source_uri=uri, **asked))
+        return out.model_dump(mode="json")
+
+    async def search(**asked: Any) -> list[dict[str, Any]]:
+        with request_work.bind(request_work.RequestWork()):
+            out = await handle_knowledge_search(
+                KnowledgeSearchInput(**at, query=text, namespace_scope="this", **asked)
+            )
+        return [hit.model_dump(mode="json") for hit in out.results]
+
+    async def absent_then(copy: _mirrored_copy.MirroredCopy, then: datetime) -> None:
+        got = await get(copy.public_uri, known_as_of=then)
+        never = await get("gdrive:never-written", known_as_of=then)
+        assert got["found"] is False and got["content"] is None and got["passages"] is None
+        kind = got["history_coverage"]["kinds"][0]
+        assert (kind["kind"], kind["level"], kind["reason"]) == (
+            "documents",
+            "none",
+            "mirrored copies keep no history",
+        )
+        # The answer of an address nothing was ever written at.
+        assert {**got, "source_uri": ""} == {**never, "source_uri": ""}
+        assert await search(known_as_of=then) == []
+
+    client = get_client()
+    await client.connect()
+    held = current_auth_var.set(reader)
+    try:
+        copy = await _mirrored_copy.install(
+            space.org, space.ns, text, AccessList(owner="source-owner")
+        )
+        then = datetime.now(UTC)
+        # The list admits the caller today: the copy is read and found at the present.
+        today = await get(copy.public_uri)
+        assert (today["found"], today["content"]) == (True, text)
+        assert [hit["source_uri"] for hit in await search()] == [copy.public_uri]
+        await absent_then(copy, then)
+        # The list no longer admits the caller.
+        await _mirrored_copy.set_access(copy, AccessList())
+        assert (await get(copy.public_uri))["found"] is False
+        assert await search() == []
+        await absent_then(copy, then)
+    finally:
+        current_auth_var.reset(held)
+        try:
+            await client.disconnect()
+        finally:
+            await pg.close_pool()
 
 
 async def test_get_by_revision(control_plane_url: str) -> None:
@@ -669,6 +753,32 @@ async def test_restore_record_precedes_the_write(
     assert restored["found"] is True and restored["superseded"] is False
     # One row for the call.
     assert _restore_rows(ch_client, space) == [record]
+
+
+async def test_restored_delete_in_the_second_asked_is_flagged(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    # Fails when a read in the very second of a delete that a restore undid since
+    # answers the document absent without flagging the second: the restore removed the
+    # retirement rows that second is counted from.
+    space = _Space(control_plane_url)
+    uri = "doc://restored-in-second"
+    before, _after = await _deleted(space, uri)
+    assert (await space.call("knowledge.restore", source_uri=uri))["restored"] is True
+    (record,) = _restore_rows(ch_client, space)
+    deleted_at = datetime.fromisoformat(record["deleted_at"]).replace(tzinfo=UTC)
+    in_second = deleted_at + timedelta(milliseconds=1)
+    got = await space.get(uri, known_as_of=_iso(in_second))
+    assert got["found"] is False and got.get("passages") is None
+    assert _gaps(got["history_coverage"])["below_precision"] == 1
+    found = await space.search("teal giraffes north ridge", known_as_of=_iso(in_second))
+    assert found["results"] == []
+    assert _gaps(found["coverage"])["below_precision"] == 1
+    # A second the delete is not in is not flagged.
+    earlier = await space.get(uri, known_as_of=_iso(before))
+    assert earlier["found"] is True
+    assert "below_precision" not in _gaps(earlier["history_coverage"])
+    assert uri in await space.found("teal giraffes north ridge", before)
 
 
 class _Killed(BaseException):

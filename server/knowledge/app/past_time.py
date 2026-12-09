@@ -120,8 +120,7 @@ async def _retention_days(org: str, namespace: str) -> int:
 async def _coverage(org: str, namespace: str, asked: _Asked, found: _Found) -> Coverage:
     """The block of a document read at `asked`: the level of the kind, where the
     namespace's stored ingestions start, and every reason the answer may be incomplete."""
-    first_ns = await store.retained_from(org, namespace)
-    first = bound_time(first_ns) if first_ns else None
+    first = await history_start(org, namespace)
     at = bound_time(asked.k)
     now = utc_now()
     reasons: list[tuple[GapReason, int | None]] = []
@@ -182,6 +181,9 @@ class _Restores:
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.absent = {str(r["source_uri"]) for r in rows if int(r["absent"])}
+        # Absent by a delete stamped in the very second asked: the restore removed the
+        # retirement rows that second is counted from.
+        self.in_second = {str(r["source_uri"]) for r in rows if int(r["in_second"])}
         self.unrecorded = {str(r["source_uri"]) for r in rows if int(r["unrecorded"])}
         self.cut = any(int(r["records"]) > store.RESTORES_BOUND for r in rows)
 
@@ -270,7 +272,7 @@ async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput
         return await _exact(input, head, asked)
     # The head row was written after the time asked: the passages of then answer.
     restores = await _Restores.after(org, ns, asked)
-    found = _Found(cut=restores.cut)
+    found = _Found(cut=restores.cut, in_second=int(uri in restores.in_second))
     if uri in restores.absent:
         return await _missing(input, asked, found)
     model = get_embedder().model_name
@@ -438,7 +440,10 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             if input.narrow_spans and top:
                 await live._narrow_spans(embedder, query_vec, top)
             await _mark(org, ns, top, restores, heads, found)
-            found.in_second = await store.retired_in_second(org, ns, asked.k_s)
+            undone = sorted(restores.in_second)
+            found.in_second = len(undone) + await store.retired_in_second(
+                org, ns, asked.k_s, besides=undone
+            )
             return KnowledgeSearchOutput(
                 results=top,
                 embedding_model=embedder.model_name,

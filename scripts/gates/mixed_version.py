@@ -14,6 +14,9 @@ Then it writes from each build and reads from the other, and checks:
   build with no such search refuses a time field it has no argument for or names it
   in `ignored_args`, answers `as_of` on `memory.search` and `memory.ask` with a date
   filter on today's rows, and returns no coverage block for any of them;
+- a document N deleted and the base build restored reads on N, at a time between the
+  two, as deleted then, or, when the base build's record of the restore keeps no
+  delete time, as restored since with the gap `not_recorded`;
 - `memory.changes` on N lists, with a coverage block, the keys both builds wrote,
   and a base build that has no such op answers 404; `memory.history` with `since`
   and `until` lists the period's revisions on N, and a base build that does not
@@ -461,6 +464,7 @@ class Scenario:
         self.past_time_search_across()
         self.past_time_skills_across()
         self.past_time_documents_across()
+        self.base_restore_read_at_a_time()
         self.memory_changes_across()
         self.schema_checks_wait_for_the_fleet()
         self.check_evidence_across()
@@ -593,6 +597,58 @@ class Scenario:
                 "known_as_of" in (old.get("ignored_args") or []),
                 f"N-1 answers {op} with known_as_of with no {block} and names the field",
             )
+
+    def base_restore_read_at_a_time(self) -> None:
+        """A document N deleted and N-1 restored, read on N at a time between the two. A
+        restore removes the delete's retirement rows, so only the restore's record says
+        the document was deleted then. A base build whose record keeps no delete time
+        leaves N unable to tell: N serves the document marked `restored_since` and lists
+        the gap `not_recorded`. A base build whose record keeps it is read as N's own
+        restore is: the document was deleted then. A base build with no such op restores
+        nothing."""
+        named = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "source_uri": "gate://restored-by-base",
+        }
+        text = "The lock keeper logs each vessel that passes the upper gate."
+        what = "N reads a document N-1 restored, at a time before the restore"
+        try:
+            self.call("N", "knowledge.add", {**named, "content": text})
+            self.call("N", "knowledge.delete", named)
+            time.sleep(1.1)  # the delete is recorded to the second: ask in a later one
+            asked = datetime.now(UTC).isoformat()
+            time.sleep(1.1)
+            restored = self.call("N-1", "knowledge.restore", named)
+        except AssertionError as e:
+            if not _no_such_op(e, "knowledge.restore"):
+                print(f"  {e}")
+                self.check(False, "N deletes a document and N-1 restores it")
+            return
+        if not restored.get("restored"):
+            self.check(False, f"N-1 restores a document N deleted: {restored.get('reason')}")
+            return
+        # The base build writes its record after it answers.
+        deadline = time.monotonic() + LINK_WAIT_S
+        while True:
+            try:
+                out = self.call("N", "knowledge.get", {**named, "known_as_of": asked})
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"{what}: N answers knowledge.get")
+                return
+            gaps = (out.get("history_coverage") or {}).get("gaps") or []
+            unrecorded = out.get("restored_since") is True and any(
+                gap.get("kind") == "documents" and gap.get("reason") == "not_recorded"
+                for gap in gaps
+            )
+            if out.get("found") is False or unrecorded or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)
+        self.check(
+            out.get("found") is False or unrecorded,
+            f"{what}, as deleted then or as restored since with the gap not_recorded",
+        )
 
     def past_time_list_across(self) -> None:
         """A list at another time on each build. N answers from the version history with
