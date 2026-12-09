@@ -15,6 +15,7 @@ from server.code.app import blame as hc
 from server.code.app.index import gitrepo
 from server.code.app.index import merge_shas as ms
 from server.code.domain.index import blame_range as br
+from server.observability import degradations
 from server.tracker.domain import bisect as bi
 
 T0 = 1_700_000_000
@@ -118,8 +119,24 @@ async def test_since_bounds_the_search(mirror) -> None:
 
 
 @pytest.mark.asyncio
-async def test_git_failure_is_empty_not_raised(tmp_path: Path) -> None:
-    got = await ms.resolve(str(tmp_path / "none.git"), "refs/heads/master", [10], {})
+async def test_git_failure_is_empty_not_raised_and_noted(tmp_path: Path) -> None:
+    with degradations.unit():
+        got = await ms.resolve(str(tmp_path / "none.git"), "refs/heads/master", [10], {})
+        assert degradations.current() == ["git_mirror: merge_shas_unread (GitError)"]
+    assert got == {10: ("", "")}
+
+
+@pytest.mark.asyncio
+async def test_a_timed_out_search_is_empty_and_not_noted(monkeypatch) -> None:
+    """A timeout is a limit: the same search runs out again."""
+
+    async def slow(git_dir: str, *args: str, **_kw: Any) -> str:
+        raise gitrepo.GitError("git log timed out after 5.0s")
+
+    monkeypatch.setattr(gitrepo, "run", slow)
+    with degradations.unit():
+        got = await ms.resolve("/g", "refs/heads/master", [10], {})
+        assert degradations.current() == []
     assert got == {10: ("", "")}
 
 

@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from server.core.datetimes import naive_utc_now
+from server.core.errors import caller_text
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import log_pass_errors, record_pass
@@ -535,12 +536,14 @@ async def _fill_from_mirror(
     git_dir: str,
     rows: list[dict[str, Any]],
     local: dict[int, str],
+    errors: list[str],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(rewritten rows, rows the mirror cannot serve). A row is rewritten
     only when the mirror's tip differs from its `head_sha`: base = the
     merge-base with the entry's branch (none when the mirror lacks the
     branch), files = the range's paths. A row whose read fails is one the
-    mirror cannot serve."""
+    mirror cannot serve; a failed read of the branch tip is one of the
+    pass's `errors` and leaves every row."""
     from server.code.app.index import gitrepo
 
     out: list[dict[str, Any]] = []
@@ -549,6 +552,7 @@ async def _fill_from_mirror(
         branch_tip = await gitrepo.branch_tip(git_dir, cfg.git_branch)
     except gitrepo.GitError as e:
         logger.info("code_gh_items: %s branch tip not read from the mirror: %s", cfg.label, e)
+        errors.append(f"{cfg.label} branch tip: {caller_text(e)}")
         return [], rows
     for it in rows:
         n = int(it["number"])
@@ -635,7 +639,9 @@ async def _fill_pr_heads(cfg: Any, repo: Any, result: CodePrHistoryResult) -> No
             local = await gitrepo.local_pull_heads(git_dir)
         except gitrepo.GitError as e:
             result.errors.append(f"{cfg.label} pr heads: {e}")
-    filled, missing = await _fill_from_mirror(cfg, git_dir, rows, local) if local else ([], rows)
+    filled, missing = (
+        await _fill_from_mirror(cfg, git_dir, rows, local, result.errors) if local else ([], rows)
+    )
     if cfg.github_token and missing:
         filled.extend(
             await _fill_from_github(cfg, missing, limit=settings.code_gh_items_head_github_batch)

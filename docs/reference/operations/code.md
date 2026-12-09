@@ -1471,7 +1471,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `overlay` | `bool` | On the wire only for `open: true`. |
 | `overlay_head_sha` | `str` | The open PR's head the brief was read or built at; '' when the mirror lacks it. |
 | `overlay_added` | `int` | Functions the open PR adds (the symbols section's `via: added` rows). |
-| `overlay_note` | `str` | Why no open brief exists (`head_not_in_mirror` \| `no_merge_base` \| `no_repo_entry`, or `error` when the head read failed, which `degraded` names; '' when the head was read and no brief was built from it: no merge base, or one `degraded`… |
+| `overlay_note` | `str` | Why no open brief exists (`head_not_in_mirror` \| `no_repo_entry`, or `error` when the head read failed, which `degraded` names; '' when the head was read and no brief was built from it: no merge base, or one `degraded` names as unread)… |
 | `tier` | `str` | The tier served. |
 | `built_at` | `str` | When the brief was built (ISO-8601 UTC); '' when `source` is missing. |
 | `indexed_commit` | `str` | The fast-tier watermark the brief was built against; '' when it was unread. |

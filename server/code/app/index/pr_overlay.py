@@ -432,7 +432,8 @@ async def load_pr_overlay(
     """The overlay of one PR from the mirror. Never raises: a head the
     mirror lacks, a PR merged after the indexed head (`history_bound.pull_tips`: the
     same answer), or a range with no merge-base, returns an overlay whose
-    `reason` says so and whose `ok` is False. Cached for
+    `reason` says so and whose `ok` is False; a failed head, merge-base or diff read
+    returns one whose `reason` is `error` (`LOAD_FAILED`), noted and not cached. Cached for
     `code_pr_overlay_cache_ttl_s` under everything the result depends on (`_CACHE`), so
     the brief's impact read parses once, unless it left changed files unreached. The
     branches of one repository share the mirror, so the key carries the namespace the

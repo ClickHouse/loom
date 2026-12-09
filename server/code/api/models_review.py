@@ -163,22 +163,22 @@ class CodeReviewBriefOutput(BaseModel):
     provenance: dict[str, Any] = Field(default_factory=dict)
     # On the wire only for `open: true`. `overlay` true = the brief is of the PR's head
     # (`overlay_head_sha`) against its merge-base (`overlay_base_sha` in the payload's
-    # `base_sha`); `overlay_note` names why it could not be (`head_not_in_mirror` |
-    # `no_merge_base` | `no_repo_entry`) or what its overlay did not fully read.
+    # `base_sha`); `overlay_note` names why it could not be or what its overlay did not
+    # fully read.
     # `merge_sha` is '' on an open brief.
     overlay: bool = False
     # The open PR's head the brief was read or built at; '' when the mirror lacks it.
     overlay_head_sha: str = ""
     # Functions the open PR adds (the symbols section's `via: added` rows).
     overlay_added: int = 0
-    # Why no open brief exists (`head_not_in_mirror` | `no_merge_base` | `no_repo_entry`, or
-    # `error` when the head read failed, which `degraded` names; '' when the head was read
-    # and no brief was built from it: no merge base, or one `degraded` names as unread);
-    # when one was served, '', why its overlay was off (the same reasons), or how many
-    # changed files its overlay did not fully read (a brief whose overlay was off, left
-    # files unreached or parsed another head is not stored; one that left unparsed a file
-    # over `code_ingest_max_file_bytes` whose added lines it would place, or whose parse of
-    # a file raised or ran past its limits, which every build repeats, is).
+    # Why no open brief exists (`head_not_in_mirror` | `no_repo_entry`, or `error` when the
+    # head read failed, which `degraded` names; '' when the head was read and no brief was
+    # built from it: no merge base, or one `degraded` names as unread); when one was
+    # served, '', why its overlay was off (the same reasons or `no_merge_base`), or how
+    # many changed files its overlay did not fully read (a brief whose overlay was off,
+    # left files unreached or parsed another head is not stored; one that left unparsed a
+    # file over `code_ingest_max_file_bytes` whose added lines it would place, or whose
+    # parse of a file raised or ran past its limits, which every build repeats, is).
     overlay_note: str = ""
     # The tier served.
     tier: str = "standard"

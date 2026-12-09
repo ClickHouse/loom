@@ -749,6 +749,69 @@ async def test_a_failed_git_read_is_noted_and_an_answer_of_absence_is_not(
 
 
 @pytest.mark.asyncio
+async def test_a_failed_release_cut_read_after_the_window_resolved_is_not_a_window_note(
+    wired,
+) -> None:
+    """Both ends are shas, so the window reads no release cut; the legs' read of the cuts
+    for first-release labels fails and is named as that read, not as the window's."""
+    _repo, git, _ = wired
+    git.fail["for-each-ref"] = _BAD
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                from_sha=BASE,
+                to_sha=TO,
+            )
+        )
+        assert degradations.current() == ["git_mirror: release_points_unread (GitError)"]
+    assert not out.window.get("error") and out.legs["blame"]["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_range_past_the_end_of_the_file_is_not_noted(wired) -> None:
+    """git's answer that the file is shorter than the range is an absence, not a failure."""
+    _repo, git, _ = wired
+    git.blame_error = "git blame rc=128: fatal: file src/a.cpp has only 1 line"
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                to_version="26.3",
+            )
+        )
+        assert degradations.current() == []
+    assert out.causes == ["blame_failed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "notes"),
+    [
+        (_BAD, ["git_mirror: change_diff_unread (GitError)"]),
+        (GitError("git diff timed out after 5.0s"), []),  # a limit
+    ],
+)
+async def test_a_failed_change_diff_is_noted_unless_it_timed_out(wired, error, notes) -> None:
+    _repo, git, _ = wired
+    git.fail["diff"] = error
+    with degradations.unit():
+        got = await h.diff_kind(GIT, C1, PATH, ["f"])
+        assert degradations.current() == notes
+    assert got == ("", None, True)
+
+
+@pytest.mark.asyncio
 async def test_a_failed_ref_read_of_the_window_end_is_noted(wired) -> None:
     """The end's tag read alone fails: the start is a sha, so no release cut is read."""
     _repo, git, _ = wired
@@ -789,6 +852,7 @@ async def test_a_mirror_without_the_branch_and_nothing_indexed_notes_nothing(wir
         )
         assert degradations.current() == []
     assert out.window["error"] == "to did not resolve: (namespace head)"
+    assert out.window["sources"]["to"] == "namespace_head"  # no tip, so not `mirror_ref`
     assert [c for c in git.calls if c[0] == "for-each-ref"]  # the tip was read
 
 

@@ -40,6 +40,12 @@ class GitError(RuntimeError):
         self.returncode = returncode
 
 
+def timed_out(e: GitError) -> bool:
+    """Whether `e` is a git call that ran past its time limit: a limit the same call
+    meets again, not a failed read."""
+    return "timed out" in str(e)
+
+
 class ArgumentsTooLong(GitError):
     """A git command whose arguments are past the system's limit (E2BIG)."""
 

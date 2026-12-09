@@ -302,12 +302,15 @@ def _mirror_reads(monkeypatch: pytest.MonkeyPatch, *, tip: Any, failing: str = "
     monkeypatch.setattr(gitrepo, "diff_name_only", names)
 
 
-async def _fill() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+async def _fill(
+    errors: list[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     from datetime import datetime
 
     now = datetime.now(UTC).replace(tzinfo=None)
     rows = [{"number": n, "updated_at": now, "opened_at": now} for n in (1, 2)]
-    return await w._fill_from_mirror(_Cfg(), "/g", rows, {1: "1" * 40, 2: "2" * 40})
+    heads = {1: "1" * 40, 2: "2" * 40}
+    return await w._fill_from_mirror(_Cfg(), "/g", rows, heads, [] if errors is None else errors)
 
 
 @pytest.mark.asyncio
@@ -319,9 +322,10 @@ async def test_a_pr_the_mirror_cannot_read_is_left_out_and_the_others_fill(
     has no head yet, and fills the rest from the mirror; it never writes a row with no
     base."""
     _mirror_reads(monkeypatch, tip="c" * 40, failing=failing)
-    filled, missing = await _fill()
+    errors: list[str] = []
+    filled, missing = await _fill(errors)
     assert [r["number"] for r in filled] == [2] and filled[0]["base_sha"] == "b" * 40
-    assert [r["number"] for r in missing] == [1]
+    assert [r["number"] for r in missing] == [1] and errors == []
 
 
 @pytest.mark.asyncio
@@ -330,9 +334,10 @@ async def test_a_mirror_without_the_branch_fills_heads_with_no_base(
 ) -> None:
     """No branch is no failed read: the heads are filled, with no base and no files."""
     _mirror_reads(monkeypatch, tip="")
-    filled, missing = await _fill()
+    errors: list[str] = []
+    filled, missing = await _fill(errors)
     assert [(r["number"], r["base_sha"], r["files"]) for r in filled] == [(1, "", []), (2, "", [])]
-    assert missing == []
+    assert missing == [] and errors == []
 
 
 @pytest.mark.asyncio
@@ -342,5 +347,7 @@ async def test_a_failed_branch_tip_read_leaves_every_row_out(
     from server.code.app.index import gitrepo
 
     _mirror_reads(monkeypatch, tip=gitrepo.GitError("bad pack", 128))
-    filled, missing = await _fill()
+    errors: list[str] = []
+    filled, missing = await _fill(errors)
     assert filled == [] and [r["number"] for r in missing] == [1, 2]
+    assert errors == [f"{_Cfg().label} branch tip: GitError"]

@@ -236,7 +236,8 @@ async def _resolve_ref(
     return "", ""
 
 
-async def _branch_points(git_dir: str) -> list[tuple[str, int, str]]:
+async def _branch_points(git_dir: str, unread: str) -> list[tuple[str, int, str]]:
+    """The release cuts, oldest first; a failed read notes `git_mirror: <unread>`."""
     key = (git_dir, "branch_points")
     hit = _CACHE.get(key)
     if hit is not None:
@@ -250,7 +251,7 @@ async def _branch_points(git_dir: str) -> list[tuple[str, int, str]]:
         )
     except gitrepo.GitError as e:
         logger.info("blame_range: branch points unread: %s", e)
-        degradations.partial("git_mirror", "window_unread", e)
+        degradations.partial("git_mirror", unread, e)
         return []
     points = br.parse_branch_points(text)
     _CACHE.put(key, points)
@@ -291,7 +292,7 @@ async def _resolve_window(
         w.from_sha, src = await _resolve_ref(repo, org, git_dir, siblings, w.from_ref, view)
         w.sources["from"] = src
     else:
-        points = await _branch_points(git_dir)
+        points = await _branch_points(git_dir, "window_unread")
         # The default start is a cut of this namespace's own history: one later than
         # its head is no start for a window that ends at the head.
         if points and not await history_bound.contains(git_dir, await view.head(), points[0][2]):
@@ -435,7 +436,8 @@ async def _blame_leg(git_dir: str, path: str, w: Window, start: int, end: int) -
             leg.error = "timeout"
         else:
             leg.error = "git_error"
-            degradations.partial("git_mirror", "blame_unread", e)
+            if "has only" not in msg:  # git's answer: the range starts past the file's end
+                degradations.partial("git_mirror", "blame_unread", e)
         logger.info("blame_range: blame leg failed (%s): %s", leg.error, msg[:200])
     leg.ms = int((time.monotonic() - t0) * 1000)
     return leg
@@ -624,7 +626,7 @@ async def diff_kind(
     """(classify_diff of the PR's change to `path` (one path, or the tuple of paths a bisect
     candidate is judged on), whether its hunks land in the function named by `frames`,
     whether a git call ran): one `git diff -w -U0 <sha>^1 <sha> -- <paths>`, cached; a
-    failing call marks nothing."""
+    failing call marks nothing, and a failed read that is not a timeout is noted."""
     paths = (path,) if isinstance(path, str) else tuple(path)
     key = (git_dir, "diff", sha, paths)
     text: str | None = _CACHE.get(key)
@@ -644,6 +646,8 @@ async def diff_kind(
                 timeout_s=settings.code_blame_introduced_diff_timeout_s,
             )
         except gitrepo.GitError as e:
+            if not gitrepo.timed_out(e):
+                degradations.partial("git_mirror", "change_diff_unread", e)
             logger.info("blame_range: diff of %s failed: %s", sha[:12], str(e)[:160])
             return "", None, True
         _CACHE.put(key, text)
@@ -811,7 +815,7 @@ async def handle_code_blame_range(input: Any) -> Any:
             _ledger_leg(repo, org, ns, siblings, path, w),
             _blame_leg(git_dir, path, w, start, end),
             _indexed(repo, org, ns, path),
-            _branch_points(git_dir),
+            _branch_points(git_dir, "release_points_unread"),
             _symbol_and_comments(repo, org, ns, path, start, end) if introduced else _no_symbol(),
         )
     stage_leg.comments = comments
