@@ -46,7 +46,6 @@ def _runner(monkeypatch, tmp_path: Path, *, applied_reads: list[dict[str, str]],
     monkeypatch.setattr(mig, "_nlp_available", lambda ch: True)
     monkeypatch.setattr(mig, "_codec_settings", lambda ch: mig.NO_CODEC)
     monkeypatch.setattr(mig, "_acquire_lease", lambda ch: lease)
-    monkeypatch.setattr(mig, "ensure_journal", lambda ch: None)  # tested beside the journal
     return d, applied, recorded
 
 

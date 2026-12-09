@@ -16,8 +16,8 @@ Invariants:
 - Every ALTER waits on the replicas (`alter_sync`) where this user may send the
   setting: level 3 (active replicas, so a replica restarting mid-deploy does not
   fail the file) where the server accepts it, else 2. A statement that mutates a
-  loom table is journaled with its mutation ids and polled until they are done
-  (`mutation_journal`), so a rerun waits on a mutation an earlier run started
+  loom table is polled in system.mutations until its mutation is done
+  (`migrate_mutations`), so a rerun waits on a mutation an earlier run started
   instead of issuing the statement again. A mutation that fails, or outlives
   `LOOM_MIGRATE_MUTATION_WAIT_S`, fails the file unrecorded.
 - A baseline (`-- loom: baseline covers N`) is recorded without running for a
@@ -63,9 +63,8 @@ from server.core.schema.migrate_lease import (
     KeeperUnavailable,
     LeaseConfig,
     bootstrap_keeper_lock,
-    ensure_journal,
 )
-from server.core.schema.mutation_journal import FileMutations
+from server.core.schema.migrate_mutations import FileMutations
 from server.core.schema.prechecks import PRECHECKS
 from server.core.schema.vector_codec_ddl import CODEC_SETTINGS_SQL, NO_CODEC, CodecSettings
 
@@ -173,22 +172,32 @@ _MUTATING_ALTER = re.compile(
 )
 
 
+def _upper(stmt: str) -> str:
+    return " ".join(stmt.upper().split())
+
+
+def _mutates(up: str) -> bool:
+    """Whether a statement, as `_upper` gives it, starts a mutation: a mutating
+    ALTER or a `DELETE FROM`."""
+    return up.startswith("DELETE FROM ") or (
+        up.startswith("ALTER ") and bool(_MUTATING_ALTER.search(up))
+    )
+
+
 def _sync_settings(
-    stmt: str, accepted: frozenset[str], level: int = 2, *, journaled: bool = False
+    stmt: str, accepted: frozenset[str], level: int = 2, *, polled: bool = False
 ) -> dict[str, int]:
     """The wait settings for one statement, by its kind: an ALTER waits on
-    the replicas, a mutating one for its mutation too unless the runner
-    journals it and polls (`journaled`); OPTIMIZE waits and a no-op merge is
-    not an error."""
-    up = " ".join(stmt.upper().split())
+    the replicas, a mutation is waited for too unless the runner polls it
+    (`polled`); OPTIMIZE waits and a no-op merge is not an error."""
+    up = _upper(stmt)
     want: dict[str, int] = {}
     if up.startswith("ALTER "):
         want["alter_sync"] = level
-        if _MUTATING_ALTER.search(up):
-            want["mutations_sync"] = 0 if journaled else level
-    elif up.startswith("DELETE FROM "):
-        want["lightweight_deletes_sync"] = 0 if journaled else level
-    elif up.startswith("OPTIMIZE "):
+    if _mutates(up):
+        key = "lightweight_deletes_sync" if up.startswith("DELETE FROM ") else "mutations_sync"
+        want[key] = 0 if polled else level
+    if up.startswith("OPTIMIZE "):
         want["alter_sync"] = level
         want["optimize_throw_if_noop"] = 0
     return {k: v for k, v in want.items() if k in accepted}
@@ -202,8 +211,8 @@ class SyncPolicy:
     accepted: frozenset[str] = frozenset()
     level: int = 2
 
-    def settings_for(self, stmt: str, *, journaled: bool = False) -> dict[str, int]:
-        return _sync_settings(stmt, self.accepted, self.level, journaled=journaled)
+    def settings_for(self, stmt: str, *, polled: bool = False) -> dict[str, int]:
+        return _sync_settings(stmt, self.accepted, self.level, polled=polled)
 
 
 NO_SYNC = SyncPolicy()
@@ -245,15 +254,11 @@ def _sync_settings_accepted(ch: Client) -> frozenset[str]:
 _MUTATED_TABLE = re.compile(r"^\s*(?:ALTER\s+TABLE|DELETE\s+FROM)\s+loom\.(\w+)", re.I)
 
 
-def journaled_table(stmt: str) -> str | None:
-    """The loom table whose mutation the runner journals for `stmt`: a mutating
-    ALTER or a `DELETE FROM` on a loom table. None for any other statement."""
-    up = " ".join(stmt.upper().split())
-    mutates = up.startswith("DELETE FROM ") or (
-        up.startswith("ALTER ") and bool(_MUTATING_ALTER.search(up))
-    )
+def polled_table(stmt: str) -> str | None:
+    """The loom table whose mutation the runner polls for `stmt`, which mutates a
+    loom table; None for any other statement."""
     m = _MUTATED_TABLE.match(stmt)
-    return m.group(1) if mutates and m else None
+    return m.group(1) if m and _mutates(_upper(stmt)) else None
 
 
 # The ledger read fails with one of these on a fresh cluster (no `loom` database
@@ -585,7 +590,7 @@ def _apply_file(
     mutations: FileMutations | None = None,
 ) -> None:
     """Run the file's statements in order. With `mutations`, a statement that
-    mutates a loom table is journaled and waited on there."""
+    mutates a loom table is issued and waited on there."""
     sql = path.read_text()
     stmts = split_statements(sql)
     tolerated = _tolerated_errors(sql)
@@ -619,10 +624,10 @@ def _apply_file(
         stmt = definer_rewrite(stmt)
         if dims:
             stmt = dimensions_rewrite(stmt)
-        table = journaled_table(stmt) if mutations is not None else None
+        table = polled_table(stmt) if mutations is not None else None
         settings = _stmt_experimental_settings(stmt) or {}
         settings.update(_consistency_settings(stmt))
-        settings.update(sync.settings_for(stmt, journaled=table is not None))
+        settings.update(sync.settings_for(stmt, polled=table is not None))
         settings.update(codec_settings)
         if not nlp_ok:
             # The server forbids enabling NLP functions (ClickHouse Cloud),
@@ -913,22 +918,9 @@ def _check_server(args: argparse.Namespace) -> None:
         print(f"  ! {warning}", file=sys.stderr)
 
 
-def _journal_ready(ch: Client) -> bool:
-    """Create the runner's mutation journal where it is absent, before any file runs
-    whatever the target or the directory, and on a database with nothing pending."""
-    try:
-        ensure_journal(ch)
-    except Exception as e:  # noqa: BLE001 — any failure exits with a message
-        print(
-            f"  ✗ could not create the mutation journal: {type(e).__name__} "
-            f"(code {_error_code(e)})",
-            file=sys.stderr,
-        )
-        return False
-    return True
-
-
-def _parser() -> argparse.ArgumentParser:
+def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
+    """The `loom migrate` command. `check_server=False` for the server's boot,
+    which ran the ClickHouse preflight before its first connect."""
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -958,13 +950,7 @@ def _parser() -> argparse.ArgumentParser:
         default=str(MIGRATIONS_DIR),
         help="Directory containing NNN_*.sql files (default: this checkout's journal)",
     )
-    return p
-
-
-def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
-    """The `loom migrate` command. `check_server=False` for the server's boot,
-    which ran the ClickHouse preflight before its first connect."""
-    args = _parser().parse_args(argv)
+    args = p.parse_args(argv)
 
     mig_dir = Path(args.migrations_dir)
     if not mig_dir.is_dir():
@@ -1008,9 +994,6 @@ def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
     if report.stranded:
         # Fail closed: running the baseline would skip the replaced files this
         # database lacks, and recording it would claim their schema.
-        return 1
-
-    if not args.dry_run and not _journal_ready(ch):
         return 1
 
     # The ledger is classified against every file; the target limits only what runs.

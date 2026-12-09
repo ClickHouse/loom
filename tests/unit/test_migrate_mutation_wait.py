@@ -1,21 +1,20 @@
 """A migration waits for its ALTERs and mutations: the wait settings each
-statement kind carries, and the journal of mutation ids (`loom._migration_mutations`)
-that keeps a file whose mutation failed or never finished out of the ledger and
-makes a rerun wait on that mutation instead of issuing the statement again."""
+statement kind carries, and the polling of system.mutations that keeps a file whose
+mutation failed or never finished out of the ledger and makes a rerun wait on that
+mutation instead of issuing the statement again."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from server.core.ch_names import qualify
 from server.core.schema import migrate as mig
-from server.core.schema import mutation_journal as mj
-from server.core.schema.migrate_lease import JOURNAL_DDL
+from server.core.schema import migrate_mutations as mm
 
 ALL = frozenset(mig._SYNC_SETTINGS)
 
@@ -52,11 +51,9 @@ def test_wait_settings_by_statement_kind(stmt: str, want: dict[str, int]) -> Non
         ("DELETE FROM loom.t WHERE c = 0", {"lightweight_deletes_sync": 0}),
     ],
 )
-def test_a_journaled_statement_does_not_wait_for_its_mutation(
-    stmt: str, want: dict[str, int]
-) -> None:
-    assert mig.journaled_table(stmt) == "t"
-    assert mig.SyncPolicy(ALL, 3).settings_for(stmt, journaled=True) == want
+def test_a_polled_statement_does_not_wait_for_its_mutation(stmt: str, want: dict[str, int]) -> None:
+    assert mig.polled_table(stmt) == "t"
+    assert mig.SyncPolicy(ALL, 3).settings_for(stmt, polled=True) == want
 
 
 @pytest.mark.parametrize(
@@ -68,8 +65,8 @@ def test_a_journaled_statement_does_not_wait_for_its_mutation(
         "OPTIMIZE TABLE loom.t FINAL",
     ],
 )
-def test_other_statements_are_not_journaled(stmt: str) -> None:
-    assert mig.journaled_table(stmt) is None
+def test_other_statements_are_not_polled(stmt: str) -> None:
+    assert mig.polled_table(stmt) is None
 
 
 def test_only_accepted_settings_are_sent() -> None:
@@ -133,6 +130,12 @@ def test_apply_file_attaches_wait_settings_next_to_the_others(tmp_path: Path) ->
         ("MATERIALIZE INDEX idx", "ALTER TABLE loom.t (MATERIALIZE INDEX idx)", True),
         ("(UPDATE _row_exists = 0 WHERE c = 0)", "DELETE FROM loom.t WHERE c = 0", True),
         ("(UPDATE _row_exists = 0 WHERE c = 1)", "DELETE FROM loom.t WHERE c = 0", False),
+        # An erasure lightweight delete holds the predicate, and more.
+        (
+            "(UPDATE _row_exists = 0 WHERE (c = 0) AND ('erasure:ab' = 'erasure:ab'))",
+            "DELETE FROM loom.t WHERE c = 0",
+            False,
+        ),
         (
             "(DELETE WHERE (org = 'o') AND ('erasure:ab' = 'erasure:ab'))",
             "ALTER TABLE loom.t (DELETE WHERE org = 'o')",
@@ -141,10 +144,10 @@ def test_apply_file_attaches_wait_settings_next_to_the_others(tmp_path: Path) ->
     ],
 )
 def test_a_command_matches_its_formatted_statement(command, formatted, want) -> None:
-    assert mj.matches(command, formatted) is want
+    assert mm.matches(command, formatted) is want
 
 
-# -- a fake ClickHouse with system.mutations, the journal and a clock -----------------
+# -- a fake ClickHouse with system.mutations and a clock ------------------------------
 
 
 class _Clock:
@@ -174,34 +177,34 @@ class _Mutation:
 def _command_of(stmt: str) -> str | None:
     """system.mutations.command for a statement, spaced as the server spaces it."""
     one = " ".join(stmt.split())
-    if m := re.match(r"DELETE FROM loom\.\w+ WHERE (.*)", one, re.I):
+    if m := re.match(r"DELETE FROM \w+\.\w+ WHERE (.*)", one, re.I):
         return f"(UPDATE _row_exists = 0 WHERE {m.group(1)})"
-    if m := re.match(r"ALTER TABLE loom\.\w+ ((?:UPDATE|DELETE|MATERIALIZE) .*)", one, re.I):
+    if m := re.match(r"ALTER TABLE \w+\.\w+ ((?:UPDATE|DELETE|MATERIALIZE) .*)", one, re.I):
         return f"({m.group(1)})"
     return None  # MODIFY COLUMN … DEFAULT and the like start no mutation
 
 
 def _formatted(stmt: str) -> str:
     one = " ".join(stmt.split())
-    if m := re.match(r"(ALTER TABLE loom\.\w+) (.*)", one):
+    if m := re.match(r"(ALTER TABLE \w+\.\w+) (.*)", one):
         return f"{m.group(1)} ({m.group(2).replace('UPDATE ', 'UPDATE  ')})"
     return one
 
 
 class _CH:
-    """Statements by text: the mutations they start, the journal, the ledger."""
+    """Statements by text and the mutations they start, the ledger, and the ids the
+    runner waited on."""
 
     def __init__(self, clock: _Clock, *, runs_for: float | None = 0.0) -> None:
         self.clock, self.runs_for = clock, runs_for
         self.mutations: list[_Mutation] = []
-        self.journal: list[list] = []
         self.recorded: list[str] = []
         self.commands: list[tuple[str, dict | None]] = []
         self.reads: list[tuple[float, str, dict | None]] = []
+        self.waited: list[tuple[str, list[str]]] = []
         self.replicas = ["r1"]
         self.down: set[str] = set()
         self.cluster_known = True
-        self.journal_exists = True
         self.next_id = 1
         self.shows_after = 0.0
 
@@ -213,17 +216,13 @@ class _CH:
 
     def command(self, sql: str, settings=None):
         self.commands.append((sql, settings))
-        if sql == JOURNAL_DDL:
-            self.journal_exists = True
-            return
-        table = mig.journaled_table(sql)
-        if table and (command := _command_of(sql)):
+        table = mig.polled_table(sql)
+        # The real client names the configured database, and the server keeps it so.
+        if table and (command := _command_of(qualify(sql))):
             self.start(table, command, runs_for=self.runs_for, shows_after=self.shows_after)
 
     def insert(self, table: str, rows, column_names=None):
-        if table == "loom._migration_mutations":
-            self.journal.extend(rows)
-        elif table == "loom._migrations":
+        if table == "loom._migrations":
             self.recorded.append(rows[0][0])
 
     def _rows(self, sql: str, params: dict, settings: dict | None) -> list[tuple]:
@@ -242,47 +241,26 @@ class _CH:
             for r in replicas:
                 runs = m.on_replica.get(r, m.runs_for)
                 done = runs is not None and self.clock.t >= m.created + runs and not m.reason
-                out.append((m.id, m.command, done, m.reason))
+                out.append((m.id, m.command, done, m.reason, 0 if done else 1))
         return out
 
     def query(self, sql: str, parameters=None, settings=None):
         params = parameters or {}
         if "formatQuerySingleLine" in sql:
             return SimpleNamespace(result_rows=[(_formatted(params["q"]),)])
-        if "system.tables" in sql:
-            return SimpleNamespace(
-                result_rows=[("ReplacingMergeTree",)] if self.journal_exists else []
-            )
-        if "_migration_mutations" in sql:
-            assert settings == {"select_sequential_consistency": 1}
-            key = (params["f"], params["i"])
-            return SimpleNamespace(
-                result_rows=[(r[2], r[3], r[4]) for r in self.journal if (r[0], r[1]) == key]
-            )
         if "system.mutations" in sql:
             self.reads.append((self.clock.t, sql, settings))
-            rows = self._rows(sql, params, settings)
-            if "command FROM" in sql:
-                return SimpleNamespace(result_rows=sorted({(r[0], r[1]) for r in rows}))
-            ids = set(params["ids"])
-            return SimpleNamespace(
-                result_rows=[(r[0], r[2], r[3], 0 if r[2] else 1) for r in rows if r[0] in ids]
-            )
+            return SimpleNamespace(result_rows=self._rows(sql, params, settings))
         return SimpleNamespace(result_rows=[])  # probes, the ledger belt
-
-    # -- what the tests read back --
 
     def issued(self, needle: str) -> int:
         return sum(1 for sql, _ in self.commands if needle in sql)
-
-    def journaled(self) -> list[tuple]:
-        return [(r[0], r[1], r[2], r[3]) for r in self.journal]
 
 
 @pytest.fixture
 def clock(monkeypatch) -> _Clock:
     c = _Clock()
-    monkeypatch.setattr(mj, "time", SimpleNamespace(monotonic=c.monotonic, sleep=c.sleep))
+    monkeypatch.setattr(mm, "time", SimpleNamespace(monotonic=c.monotonic, sleep=c.sleep))
     return c
 
 
@@ -294,6 +272,13 @@ def run(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(mig, "_nlp_available", lambda ch: True)
     monkeypatch.setattr(mig, "_codec_settings", lambda ch: mig.NO_CODEC)
     monkeypatch.setattr(mig, "_sync_settings_accepted", lambda ch: ALL)
+    wait = mm.FileMutations._wait
+
+    def recorded_wait(self, table, ids):
+        self.ch.waited.append((table, list(ids)))
+        wait(self, table, ids)
+
+    monkeypatch.setattr(mm.FileMutations, "_wait", recorded_wait)
 
     def go(ch: _CH, text: str, *, wait_s: float = 30, level: int = 2, cluster: str = "") -> int:
         monkeypatch.setattr(settings, "migrate_mutation_wait_s", wait_s)
@@ -306,45 +291,70 @@ def run(monkeypatch, tmp_path: Path):
     return go
 
 
-# When an earlier run journaled a row: any time before this run.
-_EARLIER = datetime(2000, 1, 1, tzinfo=UTC)
 UPDATE = "ALTER TABLE loom.t UPDATE v = 'x' WHERE id IN (1, 2);\n"
 
 
-def test_the_new_mutation_is_journaled_before_the_first_status_poll(clock, run) -> None:
+def _also_starts(ch: _CH, *commands: str) -> None:
+    """Have `ch` start each of `commands` on loom.t just before the statement's own
+    mutation: another writer's, after the runner's read before issuing."""
+    own = ch.command
+
+    def command(sql, settings=None):
+        for c in commands:
+            ch.start("t", c, runs_for=None, reason="Code: 241.")
+        own(sql, settings)
+
+    ch.command = command
+
+
+def test_the_statements_mutation_is_waited_on(clock, run) -> None:
     ch = _CH(clock, runs_for=3.0)
     assert run(ch, UPDATE) == 0
-    assert ch.journaled() == [("1999_mut.sql", 1, "t", "0000000001")]
+    assert ch.waited == [("t", ["0000000001"])]
     assert ch.commands[0][1] == {"alter_sync": 2, "mutations_sync": 0}
     assert ch.recorded == ["1999_mut.sql"] and clock.t >= 3.0
 
 
+def test_a_named_database_and_a_subquery_still_match(clock, run, monkeypatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_database", "acme")
+    ch = _CH(clock, runs_for=3.0)
+    text = "ALTER TABLE loom.t UPDATE v = 'x' WHERE id IN (SELECT id FROM loom.x);\n"
+    assert run(ch, text) == 0
+    assert "acme.x" in ch.mutations[0].command
+    assert ch.waited == [("t", ["0000000001"])] and clock.t >= 3.0
+
+
 def test_another_writers_mutation_on_the_table_is_not_the_statements(clock, run) -> None:
-    """An erasure mutation that shows first, and has failed, is neither journaled nor
-    waited on; the statement's own mutation, seen a little later, is."""
+    """An erasure mutation that shows first, and has failed, is not waited on; the
+    statement's own mutation, seen a little later, is."""
     ch = _CH(clock, runs_for=0.0)
-    ch.start(
-        "t", "(DELETE WHERE ('erasure:ab' = 'erasure:ab'))", runs_for=None, reason="Code: 241."
-    )
+    _also_starts(ch, "(DELETE WHERE ('erasure:ab' = 'erasure:ab'))")
     ch.shows_after = 0.5
     assert run(ch, UPDATE) == 0
-    assert ch.journaled() == [("1999_mut.sql", 1, "t", "0000000002")]
+    assert ch.waited == [("t", ["0000000002"])]
     assert ch.recorded == ["1999_mut.sql"]
 
 
-def test_a_delete_from_journals_the_mutation_holding_its_predicate(clock, run) -> None:
+def test_a_delete_from_waits_on_the_mutation_of_its_predicate(clock, run) -> None:
     ch = _CH(clock)
-    ch.start("t", "(UPDATE _row_exists = 0 WHERE c = 1)", runs_for=None)
+    _also_starts(
+        ch,
+        "(UPDATE _row_exists = 0 WHERE c = 1)",
+        "(UPDATE _row_exists = 0 WHERE (c = 0) AND ('erasure:ab' = 'erasure:ab'))",
+    )
+    ch.shows_after = 0.5
     assert run(ch, "DELETE FROM loom.t WHERE c = 0;\n") == 0
     assert ch.commands[0][1] == {"lightweight_deletes_sync": 0}
-    assert [r[3] for r in ch.journaled()] == ["0000000002"]
+    assert ch.waited == [("t", ["0000000003"])]
 
 
 def test_a_rerun_waits_on_the_mutation_the_timed_out_run_started(clock, run, capsys) -> None:
     text = UPDATE + "\nALTER TABLE loom.t ADD COLUMN w UInt8;\n"
     ch = _CH(clock, runs_for=50.0)
     assert run(ch, text, wait_s=20) == 1
-    assert ch.recorded == [] and [r[3] for r in ch.journaled()] == ["0000000001"]
+    assert ch.recorded == [] and ch.waited == [("t", ["0000000001"])]
     assert "the next run waits on them" in capsys.readouterr().err
     assert run(ch, text, wait_s=20) == 1  # still running: nothing issued again
     assert ch.issued("UPDATE") == 1 and len(ch.mutations) == 1
@@ -353,33 +363,23 @@ def test_a_rerun_waits_on_the_mutation_the_timed_out_run_started(clock, run, cap
     assert ch.issued("ADD COLUMN w") == 1 and ch.recorded == ["1999_mut.sql"]
 
 
-def test_a_done_journaled_mutation_skips_the_statement(clock, run) -> None:
+def test_a_done_mutation_of_the_statement_does_not_stop_it(clock, run) -> None:
     ch = _CH(clock)
-    m = ch.start("t", "(UPDATE v = 'x' WHERE id IN (1, 2))")
-    ch.journal.append(["1999_mut.sql", 1, "t", m.id, _EARLIER])
+    ch.start("t", "(UPDATE v = 'x' WHERE id IN (1, 2))")
     assert run(ch, UPDATE) == 0
-    assert ch.issued("UPDATE") == 0 and ch.recorded == ["1999_mut.sql"]
+    assert ch.issued("UPDATE") == 1 and ch.waited == [("t", ["0000000002"])]
 
 
-def test_a_failed_journaled_mutation_stops_the_file_unissued(clock, run, capsys) -> None:
+def test_a_failed_mutation_of_the_statement_stops_the_file_unissued(clock, run, capsys) -> None:
     ch = _CH(clock)
-    m = ch.start(
+    ch.start(
         "t", "(UPDATE v = 'x' WHERE id IN (1, 2))", runs_for=None, reason="Code: 6. Cannot parse"
     )
-    ch.journal.append(["1999_mut.sql", 1, "t", m.id, _EARLIER])
     assert run(ch, UPDATE) == 1
     assert ch.issued("UPDATE") == 0 and ch.recorded == []
     err = capsys.readouterr().err
     assert "✗ 1999_mut.sql: MutationError" in err and "Cannot parse" in err
-
-
-def test_a_journaled_mutation_no_replica_lists_is_issued_once_more(clock, run) -> None:
-    ch = _CH(clock)
-    ch.journal.append(["1999_mut.sql", 1, "t", "0000000077", _EARLIER])  # killed, or pruned
-    clock.t = 10.0
-    assert run(ch, UPDATE) == 0
-    assert ch.issued("UPDATE") == 1
-    assert ch.journal[-1][3] == "0000000001" and ch.journal[-1][4] > ch.journal[0][4]
+    assert "KILL MUTATION" in err
 
 
 def test_a_mutation_that_vanishes_while_waited_on_fails_the_file(clock, run, capsys) -> None:
@@ -409,24 +409,40 @@ def test_the_second_mutating_statement_waits_for_the_first(clock, run) -> None:
     text = UPDATE + "\nALTER TABLE loom.t MATERIALIZE INDEX idx;\n"
     assert run(ch, text) == 0
     assert issued_at[1] >= issued_at[0] + 5.0
-    assert [r[1] for r in ch.journaled()] == [1, 2]
+    assert ch.waited == [("t", ["0000000001"]), ("t", ["0000000002"])]
+
+
+def test_the_wait_starts_at_the_files_first_wait(clock, run) -> None:
+    """Time the statements before the first mutation took is not taken off the wait."""
+    ch = _CH(clock, runs_for=8.0)
+    orig = ch.command
+
+    def slow_insert(sql, settings=None):
+        if sql.startswith("INSERT"):
+            clock.t += 25.0
+        orig(sql, settings)
+
+    ch.command = slow_insert
+    text = "INSERT INTO loom.t SELECT 1;\n\n" + UPDATE
+    assert run(ch, text, wait_s=10) == 0
+    assert ch.recorded == ["1999_mut.sql"]
 
 
 def test_a_statement_with_no_mutation_reads_for_the_grace_and_goes_on(clock, run) -> None:
     ch = _CH(clock)
     ch.start("t", "(UPDATE v = 'old' WHERE 1)", runs_for=None)  # pending before the file
     assert run(ch, "ALTER TABLE loom.t MODIFY COLUMN version UInt64 DEFAULT 0;\n") == 0
-    reads = [t for t, sql, _ in ch.reads if "command FROM" in sql]
+    reads = [t for t, _, _ in ch.reads]
     # before issuing, the four looks, then the read before the record
     assert reads == [0.0, 0.0, 0.25, 0.75, 1.75, 2.0]
-    assert ch.journal == [] and ch.recorded == ["1999_mut.sql"]
+    assert ch.waited == [] and ch.recorded == ["1999_mut.sql"]
 
 
 def test_a_mutation_shown_after_the_grace_is_waited_on_before_the_record(clock, run) -> None:
     ch = _CH(clock, runs_for=6.0)
     ch.shows_after = 1.9  # a replica slower than the looks
     assert run(ch, UPDATE) == 0
-    assert [r[3] for r in ch.journaled()] == ["0000000001"]
+    assert ch.waited == [("t", ["0000000001"])]
     assert clock.t >= 6.0 and ch.recorded == ["1999_mut.sql"]
 
 
@@ -464,12 +480,24 @@ def test_level_2_fails_the_file_while_a_replica_does_not_answer(clock, run, caps
     assert "system.mutations unreadable" in capsys.readouterr().err
 
 
+def test_a_read_error_a_retry_cannot_clear_fails_the_file_at_once(clock, run, capsys) -> None:
+    ch = _CH(clock)
+
+    def refused(sql, params, settings):
+        raise RuntimeError("Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)")
+
+    ch._rows = refused
+    assert run(ch, UPDATE) == 1
+    assert len(ch.reads) == 1 and clock.t == 0.0
+    assert "ACCESS_DENIED" in capsys.readouterr().err
+
+
 def test_an_unknown_cluster_reads_the_local_table(clock, run) -> None:
     ch = _CH(clock, runs_for=1.0)
     ch.cluster_known = False
     assert run(ch, UPDATE, level=3, cluster="c") == 0
     assert any("FROM system.mutations" in sql for _, sql, _ in ch.reads)
-    assert [r[3] for r in ch.journaled()] == ["0000000001"]
+    assert ch.waited == [("t", ["0000000001"])]
 
 
 def test_tolerate_error_still_skips_and_the_file_records(clock, run) -> None:
@@ -504,41 +532,3 @@ def test_the_level_is_3_where_the_server_takes_it_and_2_otherwise() -> None:
         "mutations_sync": 3,
     }
     assert mig.NO_SYNC.settings_for("ALTER TABLE loom.t ADD COLUMN c Int8") == {}
-
-
-# -- main creates the journal ----------------------------------------------------------
-
-
-class _Unleased:
-    outcome, held, waited_s = "unleased", False, 0.0
-
-    def renew_if_due(self) -> None: ...
-
-    def release(self) -> None: ...
-
-
-@pytest.mark.parametrize(
-    ("args", "created"),
-    [
-        ([], True),
-        (["--target", "1"], True),  # below every pending file
-        (["--status"], False),
-        (["--dry-run"], False),
-    ],
-)
-def test_main_creates_the_journal_before_it_looks_for_pending_files(
-    monkeypatch, tmp_path: Path, clock, args, created
-) -> None:
-    d = tmp_path / "own_dir"
-    d.mkdir()
-    (d / "1999_x.sql").write_text("ALTER TABLE loom.t ADD COLUMN c UInt8;\n")
-    ch = _CH(clock)
-    ch.journal_exists = False
-    monkeypatch.setattr(mig, "client", lambda: ch)
-    monkeypatch.setattr(mig, "_nlp_available", lambda ch: True)
-    monkeypatch.setattr(mig, "_codec_settings", lambda ch: mig.NO_CODEC)
-    monkeypatch.setattr(mig, "_acquire_lease", lambda ch: _Unleased())
-    assert mig.main(["--migrations-dir", str(d), *args]) == 0
-    assert (JOURNAL_DDL in [sql for sql, _ in ch.commands]) is created
-    if created:
-        assert ch.commands[0][0] == JOURNAL_DDL

@@ -34,8 +34,6 @@ class _CH:
             return _Result([(name, cs) for name, cs in self.ledger.items()])
         if sql == CODEC_SETTINGS_SQL:
             return _Result([])  # no codec settings: the plain layout
-        if "system.tables" in sql:  # the runner's mutation journal is there
-            return _Result([("ReplacingMergeTree",)])
         return _Result([])
 
     def command(self, stmt: str, settings=None):

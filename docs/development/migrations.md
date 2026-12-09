@@ -116,13 +116,14 @@ creates every view under the user running the migration
 recording it (`LOOM_MIGRATE_MUTATION_WAIT_S`).
 
 **Long mutations.** A statement that mutates a loom table (`ALTER TABLE … UPDATE`,
-`DELETE`, `MATERIALIZE …`, a `DELETE FROM`) goes out without waiting; the runner writes
-the id of the mutation it started to `loom._migration_mutations` and polls
-`system.mutations` until it is done, before the next statement. A run that times out
-leaves the mutation running and the file unrecorded, and the next run waits on that
-mutation instead of issuing the statement again. A failed mutation stops every run until
-its cause is fixed and it is removed with `KILL MUTATION`; the next run then issues the
-statement again. `parts_to_do` in `system.mutations` shows how far a mutation has got.
+`DELETE`, `MATERIALIZE …`, a `DELETE FROM`) goes out without waiting; the runner finds
+the mutation it started in `system.mutations` by its command and polls it until it is
+done, before the next statement. A run that times out leaves the mutation running and
+the file unrecorded, and the next run waits on that mutation instead of issuing the
+statement again; a statement whose earlier mutation is done is issued again. A failed
+mutation stops every run until its cause is fixed and it is removed with `KILL MUTATION`;
+the next run then issues the statement again. `parts_to_do` in `system.mutations` shows
+how far a mutation has got.
 
 **Pre-checks.** A file that must not run while the data holds something the file alone
 cannot see registers a check in `server/core/schema/prechecks.py`, keyed by its name

@@ -1841,11 +1841,10 @@ single Keeper node, as in `deploy/clickhouse-config/keeper.xml`, needs nothing.
   lock `loom._migration_lock`; a server without a Keeper is refused.
 - Every `ALTER` is sent with `alter_sync` where the user may change it. A statement that
   mutates a loom table goes out with `mutations_sync = 0` (a `DELETE FROM` with
-  `lightweight_deletes_sync = 0`); the runner journals its mutation id in
-  `loom._migration_mutations` and polls `system.mutations` on every replica until it is
-  done, before the next statement. A failed mutation, or one still running after
-  `LOOM_MIGRATE_MUTATION_WAIT_S`, fails the file, and the next run waits on the journaled
-  mutation instead of issuing the statement again.
+  `lightweight_deletes_sync = 0`); the runner finds its mutation in `system.mutations` by
+  its command and polls it on every replica until it is done, before the next statement.
+  A failed mutation, or one still running after `LOOM_MIGRATE_MUTATION_WAIT_S`, fails the
+  file, and the next run waits on that mutation instead of issuing the statement again.
 - `-- loom: tolerate-error <code>` lets a statement that only some servers accept fail with
   that code (for example `MODIFY SETTING index_granularity` on OSS `ReplacingMergeTree`,
   code 472).
