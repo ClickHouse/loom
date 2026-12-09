@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from server.memory.app import for_file as mff
-from tests.unit.test_file_rules_shared import _ME, _fan_out, _OwnCH, _request, _row
+from tests.unit.test_file_rules_shared import _ME, _allow, _fan_out, _OwnCH, _request, _row
 from tests.unit.test_file_rules_shared import fixed_now as fixed_now  # the fixture
 
 _IDENT = {"agent": "a", "user_id": "-", "session_id": "-", "version": 1, "content_sha256": "h"}
@@ -117,6 +117,31 @@ async def test_own_namespace_drops_are_added_to_the_merged_reads(
     # the wider read off: the request's own drop alone
     monkeypatch.setattr(mff.settings, "memory_search_default_namespace_scope", "this")
     assert (await mff.handle_memory_for_file(_request())).stale_dropped == 1
+
+
+@pytest.mark.asyncio
+async def test_drops_of_an_extra_namespace_are_counted(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """The merged read of the request's namespace and a team namespace counts the rows
+    of both that are behind their heads."""
+    from server.auth import authz
+
+    ch = _OwnCH(
+        {
+            "session": [_row("mine", "v", **_IDENT), _row("mine-behind", "old", **_IDENT)],
+            "team": [_row("rule", "v", **_IDENT), _row("rule-gone", "old", **_IDENT)],
+        }
+    )
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    monkeypatch.setattr(authz, "row_in_scope", _allow({"team"}))
+    _authority(monkeypatch, later={"mine-behind"}, gone={"rule-gone"})
+    out = await mff.handle_memory_for_file(_request(tags=[], extra_namespaces=["team"]))
+    assert sorted((h.namespace, h.memory_key) for h in out.hits) == [
+        ("session", "mine"),
+        ("team", "rule"),
+    ]
+    assert out.stale_dropped == 2
 
 
 @pytest.mark.asyncio

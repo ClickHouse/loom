@@ -904,9 +904,9 @@ async def _own_rows(
     `all_mine` (`memory_search_default_namespace_scope`), they are the namespaces a search
     with no named scope reads (`server.auth.fanout`: its kinds, its cap), so a lesson
     prompt recall serves is also served for the file it is about. Only for a request that
-    names its repository:
-    those namespaces hold the rows of every repository the caller works in, and a path
-    alone is in each of them, so the rows are asked for by the request's `repo:` tags.
+    names its repository: those namespaces hold the rows of every repository the caller
+    works in, and a path alone is in each of them, so the rows are asked for by the
+    request's `repo:` tags.
     Only the caller's own writes: another person's row in a shared namespace is a team's,
     and a team's rows are read from the namespaces the request names. None when no such
     namespace is read; no rows and no drop also when the read fails or takes longer than
