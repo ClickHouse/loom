@@ -6,8 +6,9 @@ turn ends without an error.
 Each process of the server keeps a namespace's stamps for `STAMP_CACHE_SECONDS`, a test
 back-dates a stamp behind their backs, and a worker's commit drops the stamp of the one
 process that took it. So a case waits for the condition it expects, withheld or served
-again, for at most that long (`within_cache_life`): no wait when no process holds a
-stamp of the namespace yet.
+again, for at most that long (`within_cache_life`), and a case that reads a withheld
+copy again afterwards first waits out the life of a kept stamp (`_withhold`): one answer
+shows one process.
 """
 
 from __future__ import annotations
