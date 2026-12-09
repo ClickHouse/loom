@@ -47,6 +47,13 @@ STORED_ORDERS = [
 RUNS = [{"database": "ops", "table": "runs", "column": "id", "type": "UUID"}]
 # What knowledge.schema_checks.get answers for a target with no attached check.
 _NOT_FOUND = {"found": False, "item": None, "results": [], "next_before": None}
+_LETTERS = str.maketrans("0123456789", "ghijklmnop")
+
+
+def _note() -> str:
+    """A random note of letters alone: a run of digits in a hex note now and then reads as
+    a card number, and a memory graded sensitive has no hash for a check to bind."""
+    return uuid.uuid4().hex.translate(_LETTERS)
 
 
 def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
@@ -119,7 +126,7 @@ class _Team:
     def remember(self, key: str) -> str:
         """A shared memory whose text no other row shares, and the hash memory.get
         serves with it."""
-        value = f"{key} reads sales.orders; note {uuid.uuid4().hex}."
+        value = f"{key} reads sales.orders; note {_note()}."
         self.call("memory.set", agent=AGENT, memory_key=key, value=value)
         return str(self.call("memory.get", agent=AGENT, memory_key=key)["content_sha256"])
 
@@ -704,7 +711,7 @@ def test_a_list_at_the_designed_size_answers_inside_its_budget(
     keys = [f"checks/term-{n:03d}" for n in range(MAX_CHECKS)]
     for at in range(0, len(keys), 100):
         entries = [
-            {"memory_key": key, "value": f"{key} reads sales.orders; note {uuid.uuid4().hex}."}
+            {"memory_key": key, "value": f"{key} reads sales.orders; note {_note()}."}
             for key in keys[at : at + 100]
         ]
         team.call("memory.bulk_set", agent=AGENT, entries=entries)
@@ -795,13 +802,7 @@ async def test_a_namespace_with_500_checks_stays_inside_the_pass_budget(
     )
     inbox = await asyncio.to_thread(reminded, team)
     keys = [f"checks/term-{n:03d}" for n in range(MAX_CHECKS)]
-    # A note of letters alone: a run of digits in a random hex note now and then reads as
-    # a card number, and a memory graded sensitive has no hash for a check to bind.
-    letters = str.maketrans("0123456789", "ghijklmnop")
-    values = {
-        key: f"{key} reads sales.orders; note {uuid.uuid4().hex.translate(letters)}."
-        for key in keys
-    }
+    values = {key: f"{key} reads sales.orders; note {_note()}." for key in keys}
     for at in range(0, len(keys), 100):
         entries = [{"memory_key": key, "value": values[key]} for key in keys[at : at + 100]]
         await asyncio.to_thread(team.call, "memory.bulk_set", agent=AGENT, entries=entries)
