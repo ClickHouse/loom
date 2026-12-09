@@ -184,6 +184,29 @@ describe("Recall at another time", () => {
     expect(screen.queryByText(/more versions than one read counts/)).not.toBeInTheDocument();
   });
 
+  it("says which kind a search cut short may miss, the private rows or the shared copies", async () => {
+    // A search lists `cut` for each kind whose candidates may be missing.
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: HITS,
+      embedding_model: "m",
+      coverage: {
+        ...COVERAGE,
+        complete: false,
+        gaps: [
+          { kind: "memory", reason: "cut" },
+          { kind: "shared", reason: "cut" },
+        ],
+      },
+    });
+    at("?known_as_of=2030-01-01T09:00:00Z");
+    render(<RecallLab />);
+    await score();
+    await userEvent.setup().click(screen.getByRole("button", { name: "2 gaps" }));
+    const gaps = within(await screen.findByRole("list", { name: "What the answer may leave out" }));
+    expect(gaps.getByText("The answer stopped at a bound of one read, so more may exist.")).toBeInTheDocument();
+    expect(gaps.getByText("The shared copies stopped at a bound of one read, so more may exist.")).toBeInTheDocument();
+  });
+
   it("labels a shared copy, says what happened to it since, and counts the copies left out", async () => {
     vi.mocked(searchMemory).mockResolvedValue({
       results: [
