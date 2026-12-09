@@ -109,3 +109,32 @@ export async function runSchemaCheck(id: Scope, target: ItemTarget): Promise<Sch
     AbortSignal.timeout(RUN_TIMEOUT_MS),
   );
 }
+
+/** The answer of a set. `changed` is false when the stored check already says what was sent
+ *  or a detach found no check; `item` is null after a detach. */
+export interface SchemaCheckSet {
+  changed: boolean;
+  item?: SchemaCheckItem | null;
+}
+
+/** POST /v1/knowledge.schema_checks.set (admin): attach a check to the content whose hash
+ *  the caller read, or replace the one attached. A hash that is not the content's any more
+ *  answers 409 and writes nothing. */
+export async function setSchemaCheck(
+  id: Scope,
+  target: ItemTarget,
+  check: { ifMatchSha256: string; source: string; objects: Required<SchemaCheckObject>[] },
+): Promise<SchemaCheckSet> {
+  return post<SchemaCheckSet>("/v1/knowledge.schema_checks.set", {
+    ...address(id, target),
+    if_match_sha256: check.ifMatchSha256,
+    source: check.source,
+    objects: check.objects,
+  });
+}
+
+/** POST /v1/knowledge.schema_checks.set (admin) with no object: detach the target's check.
+ *  A detach binds no content, so it carries no hash and no source. */
+export async function detachSchemaCheck(id: Scope, target: ItemTarget): Promise<SchemaCheckSet> {
+  return post<SchemaCheckSet>("/v1/knowledge.schema_checks.set", { ...address(id, target), objects: [] });
+}

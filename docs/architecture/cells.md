@@ -1358,7 +1358,8 @@ under the ClickHouse authority, there is no registry: an org is a claim its toke
   remembers the placement; placed here or nowhere, 404. Requests for one org share one read.
   Before a 404 the process reads the cell state once more, shared by the calls waiting and
   at most once a second, waiting for the next permitted read rather than answering from the
-  map, so an org created a moment ago serves; a read that fails answers 503. An org that
+  map, so an org created a moment ago serves; a read that fails answers 503, as does one a
+  call has waited for past that second and three of its own connection waits. An org that
   read finds with no row, a deleted one included, answers 404 with no early read and no
   placement read for one `LOOM_TENANCY_MODE_CACHE_S`, so a deleted org's callers cost one
   read a window; the map keeps no tombstones, as they only grow.

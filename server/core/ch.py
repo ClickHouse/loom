@@ -1989,7 +1989,6 @@ class CHClient:
         token = (settings or {}).get("insert_deduplication_token") or insert_dedup_token(
             table, list(rows[0].keys()), rows, uuid.uuid4().hex
         )
-        settings = dedup_settings(token, settings)
         from server.core import rmt_carry
 
         send_clock = None
@@ -1999,14 +1998,18 @@ class CHClient:
             send_clock = await rmt_carry.measure_send_clock(self)
 
         async def _q() -> None:
-            attempt = query_settings(settings)
             # A carried batch is guarded by the lists it was built against: one
             # that arrives after an ALTER added a column it lacks lands nothing.
             stored = rmt_carry.fence_columns(table) if rmt_carry.carries(table) else None
             # One sent under a lease starts by the lease's end and runs no longer than an
             # erasure waits for it (`pg.insert_bound_s`), carried or not.
             leased = rmt_carry.sent_under_lease()
-            if stored is None and not leased:
+            guarded = stored is not None or leased
+            # A guarded batch is one synchronous statement whatever mode its caller
+            # asked for, and the token's switch follows the mode the batch is sent in.
+            mode = {**(settings or {}), "async_insert": 0} if guarded else settings
+            attempt = query_settings(dedup_settings(token, mode))
+            if not guarded:
                 res = await self.client.insert(
                     table,
                     data,
@@ -2015,7 +2018,7 @@ class CHClient:
                     settings=_with_request_query_id(_apply_class_timeout(attempt, "write")),
                 )
             else:
-                fenced = _apply_class_timeout({**attempt, "async_insert": 0}, "write")
+                fenced = _apply_class_timeout(attempt, "write")
                 if leased or "max_execution_time" not in fenced:
                     fenced["max_execution_time"] = write_limit_s()
                 fenced = _with_request_query_id(fenced)

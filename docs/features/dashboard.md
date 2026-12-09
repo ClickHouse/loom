@@ -134,10 +134,11 @@ reason, or the drawer moves to another memory. See
 [requiring passing results](regression-suites.md#require-passing-results).
 
 The drawer of a memory the whole namespace shares has **Schema check** under its other
-sections, with the state, the findings, **Run check** and **History** that a document's
-preview shows in the Library. It reads when it is opened, so opening a memory reads no
-check, and one user's or one session's memory and a sensitive memory have no such
-section. See [schema checks](../architecture/schema-checks.md#in-the-dashboard).
+sections, with the state, the findings, **Run check**, **History** and the admin's
+controls that a document's preview shows in the Library. It reads when it is opened, so
+opening a memory reads no check, and one user's or one session's memory and a sensitive
+memory have no such section. See
+[schema checks](../architecture/schema-checks.md#in-the-dashboard).
 
 In the Library, the list is sorted by **Latest upload** (newest write first) or **Newest
 at the source** (newest first by the date of each document at its source, or its write
@@ -174,7 +175,12 @@ the check's state in words (passed, drift, could not check and why, never run, a
 to earlier content, target missing), the source's name, when and by whom it was last
 checked, each object that is not as declared and how many are. A writer runs the check
 again with **Run check**, which a role below writer sees unavailable with the role it
-needs; **History** lists the earlier results. See
+needs; **History** lists the earlier results. A namespace admin declares the check there:
+**Attach check** and **Change check** open a dialog that takes a registered source and
+the tables and columns the content depends on, **Keep these objects for the current
+content** attaches the same declaration after the content changed, and **Detach** removes
+the check after a confirmation. A role below admin sees each of them unavailable with the
+role it needs, and the source's name is shown to everyone who reads the item. See
 [schema checks](../architecture/schema-checks.md#in-the-dashboard).
 
 The Library's **Sources** section adds a source to a destination picked in the dialog:
@@ -1438,6 +1444,26 @@ namespace whose curator mode uses a model, an admin also sees the
 has one: a line **Model opinion** under the advice, apart from it, and the same with its
 reason in the review, which says that an opinion is not evidence. An opinion given under
 an earlier revision of the guide says so. Below admin the tab shows no opinion.
+
+A proposal that [cites documents](memory/writing.md#citing-a-document-on-a-proposal)
+has a line **Citations** under its advice: how many of its citations the server found in
+the cited text for this reader, how many are not in the cited revision and how many it
+did not check, each with the reason in words ("2 found, 1 unchecked (the document changed
+since)"). A verdict with no citation is left out. Under the counts the tab says that
+found means the words are in the cited text, not that they support the claim. One check
+covers a page of the list, so a proposal past the citations that check takes reads
+**not checked on this page**. The review reads its proposal alone, by its key, and shows
+that proposal's own counts as **Citations**, below the advice, with each cited document
+the reader can read: its key, its namespace when that is another than the one shown, the
+revision cited, how its checked quotes read now and how many of its quotes were not found
+when the proposal was written ("found, 1 not in the cited revision"). A document the
+reader cannot read is counted and not named, and the review says so. While that read is
+out the line says so, and it shows no count when the read fails or when the pending
+proposals under its key together hold more citations than one check takes. The counts
+change no advice, no order and no
+decision: **Accept reviewed fact** and **Reject** stay as they are while the counts are
+read and when they cannot be. A proposal that cites nothing has no such line and its
+review makes no added read.
 
 The review of a proposal that the run of a
 [copy rule](namespaces-and-sharing.md#run-a-rule) wrote has a line **Copied from** under

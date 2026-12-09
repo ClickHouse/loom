@@ -6136,6 +6136,123 @@ def test_past_time_search_revoked_grant(control_plane_url, shared, ch_client, op
     )
 
 
+def _shared_then(ch_client, org: str, namespace: str, key: str, text: str) -> str:
+    """Hold a shared copy of `namespace` where a read of another time looks for it, and
+    return a record time after it. The row goes straight into `loom.shared`, stamped
+    three hours ago, as a promote of a row of no user writes it; the insert-time view
+    copies it into the history of shared copies. The time is an hour ago."""
+    at = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=3)
+    since_epoch = at - datetime(1970, 1, 1, tzinfo=UTC)
+    row = {
+        "org": org,
+        "namespace": namespace,
+        "memory_key": key,
+        "value": json.dumps(text),
+        "memory_type": "semantic",
+        "confidence": 1.0,
+        "promoted_from": [f"{org}/{namespace}/a/-/-/{key}"],
+        "promotion_event": str(uuid.uuid4()),
+        "promoted_by": "explicit",
+        "promoted_at": at,
+        "reversible_until": at + timedelta(days=7),
+        "version": (since_epoch.days * 86_400 + since_epoch.seconds) * 1_000_000_000,
+    }
+    ch_client.insert("loom.shared", [list(row.values())], column_names=list(row))
+    return (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+
+def _shared_scopes(op: str) -> list[dict[str, str]]:
+    """The scopes of `op` that return a namespace's shared copies at another time: the
+    default one, which adds them to the private rows, and for memory.search the shared
+    copies alone."""
+    return [{}, {"scope": "shared"}] if op == "memory.search" else [{}]
+
+
+def _reader_token(org: str, namespaces: list[str], role: str, subject: str = "") -> str:
+    from server.auth.jwt import mint_token
+
+    return mint_token(
+        subject=subject or f"sa:past-{uuid.uuid4().hex[:6]}",
+        org=org,
+        namespaces=namespaces,
+        roles=[role],
+        ttl_seconds=900,
+        is_service_account=True,
+    )
+
+
+@pytest.mark.parametrize("op", _PAST_SEARCH_OPS)
+def test_past_time_shared_search_other_namespace(control_plane_url, ch_client, op: str) -> None:
+    """A reader of a namespace finds its shared copy at another time, with the shared
+    scope and with the default one; a caller of another namespace of the org, or of
+    another org, is answered as its search with no time field is, and finds none of
+    it."""
+    org, ns = unique_org("leak-past-shared"), "past"
+    nonce = _canary()
+    query = f"{nonce} renewal date"
+    asked = _shared_then(ch_client, org, ns, "note", f"the renewal date of lease {nonce}")
+    callers = (
+        _reader_token(org, ["elsewhere"], "writer"),
+        _reader_token(org, ["elsewhere"], "viewer"),
+        _reader_token(org, ["elsewhere"], "admin"),
+        _reader_token(unique_org("leak-past-other"), ["*"], "admin"),
+    )
+    for scope in _shared_scopes(op):
+        body = _past_search_body(op, org, ns, query) | scope
+        own = _post(
+            control_plane_url, _reader_token(org, [ns], "viewer"), op, body | {"known_as_of": asked}
+        )
+        assert own.status_code == 200, own.text
+        assert nonce in own.text.replace(query, ""), f"the reader finds no copy: {scope}"
+        assert [h["memory_key"] for h in _past_hits(own.json())] == ["note"], own.text
+        for theirs in callers:
+            _searches_as_today(
+                lambda time, theirs=theirs, body=body: _post(
+                    control_plane_url, theirs, op, {**body, **time}
+                ),
+                asked,
+                lambda text: nonce in text.replace(query, ""),
+            )
+
+
+@pytest.mark.parametrize("op", _PAST_SEARCH_OPS)
+def test_past_time_shared_search_revoked_grant(
+    control_plane_url, shared, ch_client, op: str
+) -> None:
+    """A service account granted a collection finds the collection's shared copy at
+    another time. Once its grant is revoked it finds none of it, with the shared scope
+    or the default one: the answer is the one its search with no time field gets."""
+    nonce = _canary()
+    # Words no other row of the collection holds: the canaries the other cases leave
+    # there match a query they share words with, and fill a short page before the copy.
+    query = f"{nonce} mooring fee"
+    key = f"past-shared-{uuid.uuid4().hex[:8]}"
+    asked = _shared_then(
+        ch_client, shared.org, shared.parent, key, f"the mooring fee of berth {nonce}"
+    )
+    subject = f"sa:past-shared-{uuid.uuid4().hex[:6]}"
+    token = _reader_token(shared.org, [shared.parent], "viewer", subject)
+    bodies = [
+        _past_search_body(op, shared.org, shared.parent, query) | s for s in _shared_scopes(op)
+    ]
+    grant = {"namespace": shared.parent, "subject": subject}
+    shared.ok("owner", "grants.create", {**grant, "role": "viewer"})
+    try:
+        for body in bodies:
+            granted = _post(control_plane_url, token, op, body | {"known_as_of": asked})
+            assert granted.status_code == 200, granted.text
+            assert key in [h["memory_key"] for h in _past_hits(granted.json())], granted.text
+            assert nonce in granted.text.replace(query, ""), granted.text
+    finally:
+        shared.ok("owner", "grants.revoke", grant)
+    for body in bodies:
+        _searches_as_today(
+            lambda time, body=body: _post(control_plane_url, token, op, {**body, **time}),
+            asked,
+            lambda text: nonce in text.replace(query, ""),
+        )
+
+
 @pytest.mark.parametrize("op", _PAST_SEARCH_OPS)
 def test_past_time_search_revoked_token(
     control_plane_url, shared, ch_client, mint_test_token, op: str

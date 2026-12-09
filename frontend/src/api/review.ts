@@ -269,6 +269,32 @@ export interface MemoryProposal {
   /** `<rule_id>@<revision>` of the copy rule whose run wrote the text; set and empty with
    *  `copied_from`. */
   copy_rule?: string;
+  /** The proposal's citations as the server checked them for this caller on this read.
+   *  Null for a proposal that cites nothing; absent from a server a release behind. */
+  citation_check?: ProposalCitationCheck | null;
+}
+
+/** The fields of `server/memory/api/models_proposals.py::ProposalCitationCheck` the tab
+ *  reads. A proposal no check read answers `checked: false` with no count: `reason` is
+ *  `over_budget` for one past the citations a page's check takes. */
+export interface ProposalCitationCheck {
+  checked: boolean;
+  reason?: string;
+  /** The citations by verdict: `found`, `not_in_cited_revision`, `unchecked`. */
+  verdict_counts?: Record<string, number>;
+  /** The citations by each reason that occurred. */
+  reason_counts?: Record<string, number>;
+  /** One entry per cited document the caller can read; any other is counted, not named.
+   *  `verdict` is that of the quotes checked on this read; `missed` counts the quotes not
+   *  found when the proposal was written, which are counted as not in the cited revision. */
+  documents?: {
+    namespace?: string;
+    key: string;
+    revision: number;
+    verdict: string;
+    reason?: string;
+    missed?: number;
+  }[];
 }
 
 /** `server/memory/api/models_proposals.py::ProposalChecks`: the covering suite, its current

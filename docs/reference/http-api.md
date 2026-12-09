@@ -396,9 +396,9 @@ error's kind only; the full text is in the server log.
   - `LOOM_CODE_PR_OVERLAY_FILE_TTL_S`: the PR overlay's per-file parse and edge results,
     including a parse or call extraction that failed, which each overlay built from them
     names;
-  - 5 seconds: `ops.incidents`' worker streaks and the org's request counts; 60
-    seconds: its failing sources per collection reach. A read that failed is cached as
-    long.
+  - 5 seconds: `ops.incidents`' ClickHouse ping, worker streaks and the org's request
+    counts; 60 seconds: its failing sources per collection reach. A read that failed is
+    cached as long.
 - A later page of `code.search`, `code.grep` or `memory.search` names the entries of the
   run that ranked its pool. What each page reads for itself (the risk block, context
   lines, definitions, tags, bodies) it notes on its own.

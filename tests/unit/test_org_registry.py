@@ -30,6 +30,7 @@ from server.core.schema import journal, migrate
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
+from tests.unit.pg_pool_fake import FakePool
 
 _read_row = org_registry._read_row  # conftest stubs it for every other test
 
@@ -699,6 +700,50 @@ async def test_a_failed_early_read_answers_503_not_org_not_found(
     with pytest.raises(BackendUnavailableError, match="org registry") as refused:
         await tenancy.ensure_held("gone", _auth("gone"))
     assert refused.value.extra["operation"] == "org_registry"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_request_on_a_full_pool_stops_waiting_for_the_early_read(
+    held_cell: _Orgs, monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock
+) -> None:
+    """The early read waits for connections as background work does. Fails when a request
+    waits with it, a statement timeout per connection, instead of answering 503 within its
+    own bound."""
+    held_cell.required = True
+    assert await cell.refresh()
+    monkeypatch.setattr(settings, "pg_pool_max_size", 2)
+    monkeypatch.setattr(settings, "pg_acquire_wait_ms", 250)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5_000)
+    pool = FakePool()
+    real_transaction = pg.transaction
+
+    @contextlib.asynccontextmanager
+    async def _pooled() -> AsyncIterator[_Orgs]:
+        async with pg._acquire(pool), real_transaction() as conn:
+            yield conn
+
+    monkeypatch.setattr(pg, "transaction", _pooled)
+    leave = asyncio.Event()
+
+    async def _hold() -> None:
+        async with pg.transaction():
+            await leave.wait()
+
+    holders = [asyncio.create_task(_hold()) for _ in range(2)]
+    await asyncio.sleep(0)
+
+    async def _call() -> None:
+        pg.answer_request()
+        await tenancy.ensure_held("new", _auth("new"))
+
+    started = pg_clock()
+    with pytest.raises(BackendUnavailableError, match="org registry"):
+        await asyncio.create_task(_call())
+    assert pg_clock() - started == pytest.approx(cell.EARLY_READ_EVERY_S + 3 * 0.25)
+    [early] = [t for t in asyncio.all_tasks() if t.get_name() == "cell-early-read"]
+    leave.set()
+    await asyncio.gather(*holders)
+    assert await early  # the read went on, and lands once a connection frees
 
 
 @pytest.mark.asyncio
