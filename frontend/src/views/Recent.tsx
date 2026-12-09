@@ -345,7 +345,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // are still the last read's, and count for nothing.
   const mine = useStore((s) => s.myNamespaces);
   const authOff = isAuthDisabled();
-  const onboarding = useOnboarding(whoami?.subject ?? (authOff ? "local" : ""), namespaceKey);
+  const onboarding = useOnboarding(whoami?.subject ?? "", namespaceKey);
   const plainRead =
     entries !== null &&
     listedIn === namespaceKey &&

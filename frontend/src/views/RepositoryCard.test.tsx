@@ -1009,7 +1009,8 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
     vi.mocked(storedToken).mockReturnValue("a.b.c");
     const local = token(["PLATFORM_ADMIN"], ["local"]);
     expect(await verbs({ my_role: "" }, local, true)).toEqual(none);
-    expect(await verbs({ my_role: "writer" }, local, true)).toEqual(writer);
+    // A writer's own Add a source is a connected source, which needs a person signed in.
+    expect(await verbs({ my_role: "writer" }, local, true)).toEqual({ ...writer, addSource: false });
     expect(await verbs({ my_role: "admin" }, local, true)).toEqual(all);
   });
 

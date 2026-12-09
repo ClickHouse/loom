@@ -6,6 +6,7 @@ import { SkeletonCard } from "./components/Skeleton";
 import { Loading, LoadingSkeleton } from "./components/ui";
 import {
   getSavedNamespace,
+  authOffWhoami,
   defaultNamespace,
   isProxyMode,
   isAuthDisabled,
@@ -15,6 +16,7 @@ import {
   onSignInRejected,
   onTokenStored,
   setPageOwner,
+  signOut,
   signedOut,
   storedToken,
   type MyNamespaceEntry,
@@ -22,6 +24,7 @@ import {
 } from "./api";
 import { hasPlatformAdminClaim } from "./lib/role";
 import {
+  authOffLanding,
   canReadNamespace,
   deepLinkNamespace,
   isCollectionName,
@@ -370,34 +373,39 @@ export default function App() {
         // A link that names a collection as its namespace opens it in the Library instead.
         const initial = collectionLinkView(pathnameView());
 
-        // Auth-disabled mode (LOOM_AUTH_REQUIRED=false): skip TokenGate, synthesise
-        // a local identity. The server accepts every /v1/* call without a bearer.
-        // The namespace is the one the server serves (LOOM_DEFAULT_NAMESPACE,
-        // injected via the boot snippet; "local" when unset) — the saved pick is
-        // deliberately NOT consulted. The auth-on path below validates a saved
-        // pick against the reachable set; this mode has no JWT claim and no grants
-        // to build that set from, and the server bootstraps a loom.namespaces row
-        // for the configured namespace alone. Honouring a stale pick (left by
-        // auth-on mode, or by a previous default) would point the dashboard at a
-        // namespace with no backing row and land writes there — the orphaned-data
-        // case the bootstrap exists to prevent. Equivalently: the reachable set
-        // here is exactly one name, so validating a pick can only ever return it.
+        // Auth-disabled mode (LOOM_AUTH_REQUIRED=false): no TokenGate, and no whoami (it
+        // answers unauthenticated without a token). The page acts as the server's single
+        // user, the subject and org every no-token call acts as (`authOffWhoami`). Its
+        // namespaces are the ones list_mine grants that user (the default's bootstrap
+        // grant, and each namespace it registered or indexed): a link's or the saved pick
+        // opens only when that list names it, so a stale pick (left by auth-on mode or an
+        // earlier default) never points the page at a namespace with no registry row.
+        // A token left from a sign-in while auth was on would make every call act as its
+        // owner (the server honours a token it is sent), not as the single user the page
+        // names: it is signed out before any call, as the menu's Sign out would.
         if (isAuthDisabled()) {
-          const authOffNs = defaultNamespace();
+          if (storedToken()) signOut();
+          const w = authOffWhoami();
+          const org = w.org ?? "";
           setAuthed(true);
-          setWhoami({
-            authenticated: true,
-            subject: "local",
-            org: "dev",
-            namespaces: [authOffNs],
-            roles: ["PLATFORM_ADMIN"],
-            wielded_roles: ["PLATFORM_ADMIN"],
-            is_service_account: false,
-          });
-          bootIdentity({ org: "dev", namespace: authOffNs, agent: "loom-ui" });
-          // Local mode uses one namespace, but explicit links still choose the
-          // view: model onboarding and refreshes must not land on Memories.
-          bootView(initial ?? "memories");
+          setWhoami(w);
+          let mine: MyNamespaceEntry[] | null = null;
+          try {
+            mine = await sharedMine(org);
+            useStore.getState().setMyNamespaces(mine);
+            rememberKinds(mine);
+          } catch {
+            /* fail-quiet: the default namespace alone */
+          }
+          const land = authOffLanding(
+            linkedNamespace(),
+            getSavedNamespace(),
+            w.namespaces ?? [],
+            mine,
+            defaultNamespace(),
+          );
+          bootIdentity({ org, namespace: land.namespace, agent: "loom-ui" });
+          bootView(initial ?? land.view ?? "memories");
           return;
         }
 

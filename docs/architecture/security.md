@@ -736,6 +736,11 @@ nor is any call in another mode, so tenant isolation and failing closed are unch
 wherever a token decides who the caller is. Caller identity and token-management routes
 use the deliberate dev identity only when no credential is supplied. A malformed bearer
 or another authorization scheme is refused; auth off does not turn it into `you`.
+The dashboard with auth off is that single user too: the page names its subject and org
+(`window.__LOOM_AUTH_OFF_SUBJECT`, `window.__LOOM_AUTH_OFF_ORG`), signs out a token a past
+sign-in left in the browser before its first call, so no call acts as that token's owner,
+and lists the namespaces the user's grants name (`namespace.list_mine`,
+`/v1/me/sharing-summary`), not every namespace of the org.
 MCP's `open` mode retains its separate [authentication rules](../reference/mcp.md#authentication).
 In `trust-network`, passwords are argon2id and there is no email verification or password
 reset. In `gateway`, Loom never sees a

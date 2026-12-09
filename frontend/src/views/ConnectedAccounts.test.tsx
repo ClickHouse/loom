@@ -17,6 +17,11 @@ vi.mock("../api/connections", async (original) => ({
   startConnection: vi.fn(),
   disconnectConnection: vi.fn(),
 }));
+const { authOff } = vi.hoisted(() => ({ authOff: { value: false } }));
+vi.mock("../api", async (original) => ({
+  ...(await original<typeof import("../api")>()),
+  isAuthDisabled: () => authOff.value,
+}));
 vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn() }));
 vi.mock("../lib/navigation", () => ({ goToConnectionConsent: vi.fn() }));
@@ -67,6 +72,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  authOff.value = false;
   useStore.setState({ whoami: null, identity: null, authed: false });
 });
 
@@ -385,6 +391,28 @@ describe("Connected accounts", () => {
     await act(async () => stop.reject(new Error("old owner's failure")));
     expect(toastError).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  // The server refuses a connection without a signed-in person: with auth off the page
+  // says sign-in is off and how to turn it on, and asks nothing.
+  it("makes no connection request with auth off, and says connected accounts need sign-in", () => {
+    authOff.value = true;
+    useStore.setState({
+      whoami: { authenticated: true, subject: "you", org: "acme", roles: ["PLATFORM_ADMIN"], namespaces: ["local"] },
+    });
+    expect(canCallOwnConnections(useStore.getState().whoami)).toBe(false);
+    render(<ConnectedAccounts />);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Sign-in is off on this server. Connected accounts need it (LOOM_AUTH_REQUIRED=true).",
+    );
+    expect(api.listConnections).not.toHaveBeenCalled();
+    // Boot signs out a stored token with auth off, so none counts here either.
+    localStorage.setItem("loom_token_v1", "leftover.token.sig");
+    try {
+      expect(canCallOwnConnections(useStore.getState().whoami)).toBe(false);
+    } finally {
+      localStorage.removeItem("loom_token_v1");
+    }
   });
 
   it("makes no connection request for a service account", () => {
