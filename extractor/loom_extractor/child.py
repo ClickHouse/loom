@@ -138,8 +138,9 @@ def read_roots(private: str = "") -> list[str]:
 
 # What a macOS child is refused (Seatbelt; the kernel applies the last rule that
 # matches): any network use, a new process, a Mach service (the user directory,
-# DNS), writing a file, signalling another process, and reading another process's
-# arguments and environment (sysctl kern.procargs2). A rule filtered to
+# DNS), writing a file, another process's POSIX or System V shared memory, opening
+# a device driver (IOKit), signalling another process, and reading another
+# process's arguments and environment (sysctl kern.procargs2). A rule filtered to
 # `(target others)` refuses nothing, and the sysctl's deny holds only beside a
 # process-info deny, so both are refused outright and allowed for the child itself.
 # It reads only the system's files (`MACOS_READS`) and the directories Python loads
@@ -152,6 +153,7 @@ _SEATBELT = """(version 1)
 (deny process-exec)
 (deny mach-lookup)
 (deny file-write*)
+(deny ipc-posix-shm* ipc-sysv* iokit-open*)
 (deny signal)
 (allow signal (target self))
 (deny process-info*)
@@ -161,21 +163,29 @@ _SEATBELT = """(version 1)
 (allow file-read* {reads})
 (allow file-read-metadata (literal "/") (literal "/etc") (literal "/var") (literal "/tmp"))
 """
-# What a confined macOS child may read beside `read_roots`: the system's libraries
-# and frameworks (the dyld cache among them), its configuration and time zones, a
-# few devices, and Homebrew's installed software (Tesseract, its models and the
-# libraries they link), not Homebrew's var or etc.
+# What a confined macOS child may read beside `read_roots`: the system's libraries,
+# frameworks and shared data, its configuration and time zones, a few devices, and
+# Homebrew's installed software (Tesseract, its models and the libraries they link)
+# under /opt/homebrew and /usr/local, not Homebrew's var or etc, nor the rest of
+# /usr/local or of the volumes under /System/Volumes.
 MACOS_READS = (
-    "/System",
-    "/usr",
+    "/System/Library",
+    "/usr/lib",
+    "/usr/share",
     "/private/etc",
     "/private/var/db/timezone",
     "/opt/homebrew/Cellar",
     "/opt/homebrew/opt",
     "/opt/homebrew/lib",
     "/opt/homebrew/share",
+    "/usr/local/Cellar",
+    "/usr/local/opt",
+    "/usr/local/lib",
+    "/usr/local/share",
 )
-_MACOS_DEVICES = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom")
+# The devices a child reads on either system, each a file rule, not /dev: there a
+# child would read the user's POSIX shared memory (/dev/shm on Linux) and terminals.
+DEVICES = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom")
 
 
 def _quoted(path: str) -> str:
@@ -186,7 +196,7 @@ def seatbelt_profile(private: str = "") -> str:
     """The Seatbelt profile `sandbox` applies; the private directory's deny comes
     last, so a root that holds it does not open it."""
     reads = [f"(subpath {_quoted(r)})" for r in (*MACOS_READS, *read_roots(private))]
-    reads += [f"(literal {_quoted(d)})" for d in _MACOS_DEVICES]
+    reads += [f"(literal {_quoted(d)})" for d in DEVICES]
     profile = _SEATBELT.format(reads=" ".join(reads))
     if private:
         profile += f"(deny file-read* (subpath {_quoted(os.path.realpath(private))}))\n"
@@ -221,15 +231,15 @@ if sys.platform == "linux":
     _O_PATH = os.O_PATH  # a rule's directory, opened to be named, not read
 else:
     _O_PATH = 0
-# What a confined Linux child may read beside `read_roots`: the system's libraries,
-# its configuration (the loader's cache, the locale, Tesseract's models under /usr),
-# devices (/dev/null, /dev/urandom), itself, and the CPU layout numpy and BLAS read.
+# What a confined Linux child may read beside `read_roots` and `DEVICES`: the
+# system's libraries, its configuration (the loader's cache, the locale, Tesseract's
+# models under /usr), itself, and the CPU layout numpy and BLAS read. Landlock has
+# no deny rule, so the service refuses a private directory at, above or under one.
 LINUX_READS = (
     "/usr",
     "/lib",
     "/lib64",
     "/etc",
-    "/dev",
     "/proc/self",
     "/sys/devices/system/cpu",
 )
@@ -253,8 +263,9 @@ def landlock_abi() -> int:
 
 def restrict_reads(roots: list[str]) -> None:
     """Linux: a Landlock ruleset on this process and all it starts, under which it
-    reads only under `roots`, writes only to /dev/null, and creates, removes or
-    executes nothing. Needs no-new-privileges (set first) and no privilege."""
+    reads only under `roots` and the `DEVICES`, writes only to /dev/null, and
+    creates, removes or executes nothing. Needs no-new-privileges (set first) and no
+    privilege."""
     abi = landlock_abi()
     if abi < 1:
         raise OSError("Landlock is not available: the kernel cannot confine reads")
@@ -265,7 +276,8 @@ def restrict_reads(roots: list[str]) -> None:
         raise OSError(ctypes.get_errno(), "landlock_create_ruleset failed")
     try:
         rules = [(r, _FS_READ_FILE | _FS_READ_DIR) for r in roots]
-        rules.append(("/dev/null", _FS_READ_FILE | _FS_WRITE_FILE))
+        # A file's rule takes file rights only: READ_DIR on one is EINVAL.
+        rules += [(d, _FS_READ_FILE | (_FS_WRITE_FILE if d == "/dev/null" else 0)) for d in DEVICES]
         for path, access in rules:
             try:
                 fd = os.open(path, _O_PATH | os.O_CLOEXEC)

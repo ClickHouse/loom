@@ -2,8 +2,9 @@
 
 The service the Loom server sends an original to and gets its extraction
 artifact back from. Loom parses no original in its own process; this service
-does, one extraction per non-dumpable child process under memory, CPU and time
-limits, and holds no Loom or database credential. It runs on Linux and macOS.
+does, one extraction per child process under memory, CPU and time limits (on
+Linux a non-dumpable one, on macOS one under a Seatbelt profile), and holds no
+Loom or database credential. It runs on Linux and macOS.
 
 It parses Markdown, HTML, plain text, SQL, TOML, CSV, PDF, DOCX, PPTX, XLSX
 and, when pyarrow is installed, Parquet.
@@ -31,13 +32,25 @@ sudo sh -c 'export LOOM_EXTRACTOR_TOKEN="$(cat /etc/loom-extractor.token)" LOOM_
   exec setpriv --reuid=loom-extractor --regid=loom-extractor --init-groups /usr/local/lib/loom-extractor/bin/loom-extractor'
 ```
 
+On macOS, with a Python 3.12 or later as `python3` (Homebrew's), the user is a
+role account (a name starting with `_`, a free UID from 450 to 499) and `sudo`
+starts the service as it:
+
+```bash
+sudo sysadminctl -addUser _loomextractor -UID 471 -shell /usr/bin/false -home /var/empty -roleAccount
+sudo python3 -m venv /usr/local/lib/loom-extractor && sudo /usr/local/lib/loom-extractor/bin/pip install ./extractor
+sudo sh -c 'umask 077 && openssl rand -hex 24 > /etc/loom-extractor.token'
+sudo sh -c 'export LOOM_EXTRACTOR_TOKEN="$(cat /etc/loom-extractor.token)" LOOM_EXTRACTOR_HOST=0.0.0.0 &&
+  exec sudo --preserve-env=LOOM_EXTRACTOR_TOKEN,LOOM_EXTRACTOR_HOST -u _loomextractor /usr/local/lib/loom-extractor/bin/loom-extractor'
+```
+
 | Variable                            | Default     | Meaning                                                         |
 | ----------------------------------- | ----------- | --------------------------------------------------------------- |
 | `LOOM_EXTRACTOR_TOKEN`              | (required)  | the bearer token every `/v1` call must carry, 16+ chars         |
 | `LOOM_EXTRACTOR_HOST`               | `127.0.0.1` | the address to listen on                                        |
 | `LOOM_EXTRACTOR_PORT`               | `8790`      | the port to listen on                                           |
 | `LOOM_EXTRACTOR_TIMEOUT_S`          | `120`       | wall-clock and CPU seconds one extraction may take              |
-| `LOOM_EXTRACTOR_MEMORY_MB`          | `1024`      | the address space one extraction's process may use              |
+| `LOOM_EXTRACTOR_MEMORY_MB`          | `1024`      | one extraction's address space (macOS: physical footprint)      |
 | `LOOM_EXTRACTOR_CONCURRENCY`        | `1`         | sources read and extracted at once, the rest waiting; see below |
 | `LOOM_EXTRACTOR_MAX_BYTES`          | `67108864`  | the largest original accepted                                   |
 | `LOOM_EXTRACTOR_MAX_ARTIFACT_BYTES` | `67108864`  | the largest artifact an extraction may write                    |

@@ -206,13 +206,13 @@ def footprint(pid: int) -> int:
     return int(struct.unpack_from("=Q", info, 72)[0])  # ri_phys_footprint
 
 
-async def _watch_memory(pid: int, limit: int, stop: Callable[[], None]) -> bool:
-    """macOS, where a child cannot limit its own address space: True once the
-    child's footprint passes `limit`, when it is stopped; runs until cancelled."""
+async def _watch_memory(pid: int, limit: int, stop: Callable[[], None]) -> None:
+    """macOS, where a child cannot limit its own address space: returns once the
+    child's footprint passes `limit`, when it is stopped; else runs until cancelled."""
     while True:
         if footprint(pid) > limit:
             stop()
-            return True
+            return
         await asyncio.sleep(_MEMORY_POLL_S)
 
 
@@ -290,7 +290,7 @@ async def run_child(config: Config, data: bytes, request: dict[str, object]) -> 
             except TimeoutError:
                 # The child is killed. Logging this request would reveal its existence.
                 pass
-    if memory is not None and memory.done() and not memory.cancelled() and memory.result():
+    if memory is not None and memory.done() and not memory.cancelled():
         raise _Refused("resource_limit", "the extraction ran out of its memory limit")
     if out is None:
         raise _Refused("resource_limit", f"the artifact is over {config.max_artifact_bytes} bytes")

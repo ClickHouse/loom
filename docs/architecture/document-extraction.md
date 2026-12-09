@@ -87,22 +87,27 @@ in holds no file of anyone's. Where a supervisor runs it as a user with files of
 `LOOM_EXTRACTOR_PRIVATE_DIR` names the directory that holds their data, and each child applies a Landlock ruleset
 to itself before it reads the source: it reads only under the directories Python loads it from (the interpreter's and
 the environment's prefixes, the standard library, site-packages and the package's own directory, never a directory at or
-above the home directory or the private one, or inside the private one), `/usr`, `/lib`, `/lib64`, `/etc`, `/dev`,
-`/proc/self` and `/sys/devices/system/cpu`, writes only to `/dev/null`, and creates, removes or executes nothing. With
-that setting the service refuses to start on a kernel without Landlock (Linux 5.13 or later, with it in the kernel's
-`lsm=` list). The service refuses to start on an architecture its socket filter does not cover. A refused start writes
+above the home directory or the private one, or inside the private one), `/usr`, `/lib`, `/lib64`, `/etc`,
+`/proc/self`, `/sys/devices/system/cpu`, `/dev/null`, `/dev/zero` and the random devices (not the rest of `/dev`, where
+the user's POSIX shared memory and terminals are), writes only to `/dev/null`, and creates, removes or executes
+nothing. With that setting the service refuses to start on a kernel without Landlock (Linux 5.13 or later, with it in
+the kernel's `lsm=` list), and with a private directory at, above or under one of those system directories, which a
+Landlock ruleset cannot close. The service refuses to start on an architecture its socket filter does not cover. A refused start writes
 why to stderr and exits 78 (`EX_CONFIG`), which a supervisor reads as a start that would refuse again. The settings are in
 [`extractor/README.md`](../../extractor/README.md).
 
 macOS has no seccomp, no-new-privileges or non-dumpable flag, and its kernel takes no address-space limit. There each
 child applies a Seatbelt profile to itself (`sandbox_init`) before it reads the source, with or without
 `LOOM_EXTRACTOR_PRIVATE_DIR`: it refuses any network use, a new process (fork and exec), a Mach service lookup (DNS and
-the user directory among them), any file write, a signal to another process, and another process's arguments and
-environment (`kern.procargs2`, where the service's token is). It reads files only under the directories Python loads it
-from (chosen as on Linux, so not every `sys.path` entry: an editable install puts its checkout there), `/System`,
-`/usr`, `/private/etc`, the time zone database, `/dev/null` and the random devices, and Homebrew's installed software
-(its `Cellar`, `opt`, `lib` and `share`, where Tesseract is), and none under `LOOM_EXTRACTOR_PRIVATE_DIR`, wherever it
-is: the user's home directory, temporary files, the shared user folder and other volumes stay closed to it. The CPU,
+the user directory among them), any file write, another process's POSIX or System V shared memory, opening a device
+driver (IOKit), a signal to another process, and another process's arguments and environment (`kern.procargs2`, where
+the service's token is). It reads files only under the directories Python loads it from (chosen as on Linux, so not
+every `sys.path` entry: an editable install puts its checkout there), `/System/Library`, `/usr/lib`, `/usr/share`,
+`/private/etc`, the time zone database, `/dev/null`, `/dev/zero` and the random devices, and Homebrew's installed
+software under `/opt/homebrew` and `/usr/local` (its `Cellar`, `opt`, `lib` and `share`, where Tesseract is, not its
+`var` or `etc`), and none under `LOOM_EXTRACTOR_PRIVATE_DIR`, wherever it is: the user's home directory, temporary
+files, the shared user folder, the volumes under `/System/Volumes` and other volumes stay closed to it. The service
+applies the profile in a throwaway child at start and refuses to start where it does not apply. The CPU,
 file-size and core-dump limits hold as on Linux; the process limit stops a new process but not a thread, which macOS
 does not count there. The service reads each child's physical footprint every 10 ms and kills one past
 `LOOM_EXTRACTOR_MEMORY_MB`.

@@ -6,14 +6,21 @@ from __future__ import annotations
 import logging
 import os
 import platform
+import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
 
 import uvicorn
 
-from loom_extractor import ocr
-from loom_extractor.child import landlock_abi, no_dump, no_new_privileges, socket_filter
+from loom_extractor import ocr, service
+from loom_extractor.child import (
+    LINUX_READS,
+    landlock_abi,
+    no_dump,
+    no_new_privileges,
+    socket_filter,
+)
 from loom_extractor.service import Config, create_app, number
 
 # CAP_SYS_ADMIN and CAP_SYS_RESOURCE: either lifts the limit on new processes.
@@ -59,15 +66,57 @@ def refuse_unfiltered_machine() -> None:
         raise SystemExit(str(e)) from e
 
 
+# sandbox_init's error runs over several lines; its first says why.
+_SANDBOXED = """import sys
+from loom_extractor.child import sandbox
+try:
+    sandbox(sys.argv[1])
+except OSError as e:
+    sys.exit(str(e).splitlines()[0])
+"""
+
+
+def refuse_unsandboxed(private: str) -> None:
+    """macOS: a throwaway child applies the Seatbelt profile as each extraction's
+    does (`child.sandbox`). A system that refuses it (a rule its macOS does not
+    know, a service already in a sandbox) would refuse every extraction, so the
+    service does not start."""
+    probe = subprocess.run(
+        [sys.executable, "-B", "-s", "-P", "-c", _SANDBOXED, private],
+        cwd="/",
+        env={"PYTHONPATH": service._PACKAGE_ROOT, "PATH": os.defpath, "LC_ALL": "C.UTF-8"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        why = (probe.stderr.strip().splitlines() or ["no reason given"])[-1]
+        raise SystemExit(f"a child cannot apply the Seatbelt profile, so none could extract: {why}")
+
+
 def refuse_unconfinable(config: Config) -> None:
-    """A private directory (a supervisor's data) needs a kernel that can confine a
-    child's reads on Linux (`child.restrict_reads`); without one each child would
-    refuse, so the service does not start."""
-    if config.private_dir and sys.platform == "linux" and landlock_abi() < 1:
+    """On macOS each child's Seatbelt profile must apply (`refuse_unsandboxed`). On
+    Linux a private directory (a supervisor's data) needs a kernel that can confine
+    a child's reads (`child.restrict_reads`), and as Landlock only allows, it may not
+    be at, above or under a directory every child reads (`child.LINUX_READS`)."""
+    if sys.platform == "darwin":
+        refuse_unsandboxed(config.private_dir)
+        return
+    if not config.private_dir or sys.platform != "linux":
+        return
+    if landlock_abi() < 1:
         raise SystemExit(
             "LOOM_EXTRACTOR_PRIVATE_DIR needs Landlock (Linux 5.13 or later, with landlock "
             "in the kernel's lsm= list) to keep a parser from reading your files"
         )
+    private = os.path.realpath(config.private_dir)
+    for read in LINUX_READS:
+        held = os.path.realpath(read)
+        if os.path.commonpath([private, held]) in (private, held):
+            raise SystemExit(
+                f"LOOM_EXTRACTOR_PRIVATE_DIR ({config.private_dir}) overlaps {read}, which "
+                "every extraction reads; put the private data in a directory of its own"
+            )
 
 
 def check_ocr(config: Config, env: Mapping[str, str]) -> None:

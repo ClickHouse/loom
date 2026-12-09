@@ -638,10 +638,21 @@ async def test_a_macos_child_reaches_no_address_runs_no_program_and_reads_no_hom
     hold on Linux: a taken-over extraction connects to nothing (the Loom server
     on 127.0.0.1 included), runs no program, reads none of the user's files (in
     the home directory or not), signals no other process and reads no other
-    process's environment (the service's, which holds its token)."""
+    process's environment (the service's, which holds its token). The same holds
+    through the data volume's own path to the home directory, on the other volumes
+    under /System/Volumes, in /usr/local outside Homebrew's software, and for
+    another process's POSIX or System V shared memory."""
+    import _posixshmem  # type: ignore[import-not-found]
+    import ctypes
     import socket
     import tempfile
 
+    libc = ctypes.CDLL(None, use_errno=True)
+    shm = f"/loom-test-{os.getpid()}"
+    os.close(_posixshmem.shm_open(shm, os.O_CREAT | os.O_RDWR, 0o600))
+    sysv_key = 0x10C00000 | os.getpid() & 0xFFFF
+    sysv = libc.shmget(sysv_key, 4096, 0o1000 | 0o600)  # IPC_CREAT
+    assert sysv >= 0
     with (
         socket.create_server(("127.0.0.1", 0)) as tcp,
         tempfile.TemporaryDirectory(dir="/tmp") as short,  # a socket path's length limit
@@ -681,10 +692,29 @@ async def test_a_macos_child_reaches_no_address_runs_no_program_and_reads_no_hom
                 if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
                     raise OSError(ctypes.get_errno(), "kern.procargs2")
             attempt("environment", environment)
+            home = pwd.getpwuid(os.getuid()).pw_dir
+            attempt("data-volume", lambda: os.listdir("/System/Volumes/Data" + home))
+            attempt("volumes", lambda: os.listdir("/System/Volumes"))
+            if os.path.isdir("/usr/local"):
+                attempt("usr-local", lambda: os.listdir("/usr/local"))
+            else:
+                refused.append("usr-local")
+            import _posixshmem
+            attempt("posix-shm", lambda: os.close(_posixshmem.shm_open({shm!r}, os.O_RDONLY, 0)))
+            def system_v():
+                import ctypes
+                libc = ctypes.CDLL(None, use_errno=True)
+                if libc.shmget({sysv_key}, 0, 0) < 0:
+                    raise OSError(ctypes.get_errno(), "shmget")
+            attempt("sysv-shm", system_v)
             raise ExtractionError("corrupt", " ".join(refused))
             """,
         )
-        r = await _extract()
+        try:
+            r = await _extract()
+        finally:
+            _posixshmem.shm_unlink(shm)
+            libc.shmctl(sysv, 0, None)  # IPC_RMID
     assert r.json()["error"]["message"].split() == [
         "tcp",
         "unix",
@@ -695,6 +725,11 @@ async def test_a_macos_child_reaches_no_address_runs_no_program_and_reads_no_hom
         "exec",
         "signal",
         "environment",
+        "data-volume",
+        "volumes",
+        "usr-local",
+        "posix-shm",
+        "sysv-shm",
     ], r.text
 
 
@@ -753,6 +788,109 @@ async def test_a_child_reads_no_file_in_the_private_directory(
     ], r.text
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="the Seatbelt profile is macOS's")
+async def test_a_macos_child_reads_no_file_in_a_private_directory_inside_a_root_it_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The private directory's deny comes last in the profile, so a root the child
+    may read that holds it (here a directory added to the system's) leaves it closed
+    while the rest of that root stays readable."""
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as root:  # /tmp, resolved
+        private = f"{root}/data"
+        os.mkdir(private)
+        _key_in(private)
+        _key_in(root)
+        (tmp_path / "test_child.py").write_text(
+            textwrap.dedent(
+                f"""
+                import os, sys
+                from loom_extractor import child
+                from loom_extractor.source import ExtractionError
+
+                child.MACOS_READS = (*child.MACOS_READS, {root!r})
+
+                def extract(data, name, options):
+                    found = []
+                    for name, call in (
+                        ("open", lambda: open({root!r} + "/loom.key").read()),
+                        ("key", lambda: open({private!r} + "/loom.key").read()),
+                        ("listing", lambda: os.listdir({private!r})),
+                    ):
+                        try:
+                            call()
+                            found.append(name + ":read")
+                        except PermissionError:
+                            found.append(name + ":refused")
+                    raise ExtractionError("corrupt", " ".join(found))
+
+                child.extract = extract
+                sys.exit(child.main(sys.argv))
+                """
+            )
+        )
+        monkeypatch.setattr(service, "_CHILD_MODULE", "test_child")
+        monkeypatch.setattr(
+            service, "_PACKAGE_ROOT", f"{tmp_path}{os.pathsep}{service._PACKAGE_ROOT}"
+        )
+        r = await _extract(private_dir=private)
+    assert r.json()["error"]["message"].split() == [
+        "open:read",
+        "key:refused",
+        "listing:refused",
+    ], r.text
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Landlock is Linux's")
+async def test_a_linux_child_with_a_private_directory_reads_no_shared_memory_or_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Landlock allowlist names the devices a child reads, not /dev: another
+    process's POSIX shared memory under /dev/shm and the user's terminals stay
+    closed, while /dev/null and the random devices read."""
+    from loom_extractor import child
+
+    if child.landlock_abi() < 1:
+        pytest.skip("this kernel has no Landlock, which the service then refuses to run without")
+    leader, follower = os.openpty()  # a terminal of this user's
+    terminal = os.ttyname(follower)
+    shm = f"/dev/shm/loom-test-{os.getpid()}"
+    os.close(os.open(shm, os.O_CREAT | os.O_WRONLY, 0o600))
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as private:
+            _child(
+                tmp_path,
+                monkeypatch,
+                f"""
+                found = []
+                for name, call in (
+                    ("shm", lambda: open({shm!r}).read()),
+                    ("shm-listing", lambda: os.listdir("/dev/shm")),
+                    ("terminal", lambda: os.close(os.open({terminal!r}, os.O_RDONLY | os.O_NOCTTY))),
+                    ("null", lambda: open("/dev/null", "wb").write(b"x")),
+                    ("urandom", lambda: open("/dev/urandom", "rb").read(1)),
+                ):
+                    try:
+                        call()
+                        found.append(name + ":read")
+                    except PermissionError:
+                        found.append(name + ":refused")
+                raise ExtractionError("corrupt", " ".join(found))
+                """,
+            )
+            r = await _extract(private_dir=private)
+    finally:
+        os.unlink(shm)
+        os.close(leader)
+        os.close(follower)
+    assert r.json()["error"]["message"].split() == [
+        "shm:refused",
+        "shm-listing:refused",
+        "terminal:refused",
+        "null:read",
+        "urandom:read",
+    ], r.text
+
+
 def test_the_roots_a_child_reads_leave_out_a_checkout_and_what_holds_the_private_directory(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -788,7 +926,30 @@ def test_a_macos_child_with_no_root_of_its_own_still_reads_only_the_system(
     profile = child.seatbelt_profile(str(tmp_path))
     allows = [line for line in profile.splitlines() if line.startswith("(allow file-read")]
     assert allows and all("(subpath " in a or "(literal " in a for a in allows), allows
-    assert '(allow file-read* (subpath "/System")' in profile
+    assert '(allow file-read* (subpath "/System/Library")' in profile
+
+
+def test_the_macos_profile_opens_no_data_under_usr_local_or_the_system_volumes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """/usr/local holds an Intel Mac's Homebrew data (var, etc) beside its software,
+    and /System holds the other volumes: the profile allows only the system's
+    libraries and data and Homebrew's installed software there."""
+    import re
+
+    from loom_extractor import child
+
+    monkeypatch.setattr(child, "read_roots", lambda private="": [])
+    subpaths = re.findall(r'\(subpath "([^"]+)"\)', child.seatbelt_profile(str(tmp_path)))
+    assert "/usr" not in subpaths and "/System" not in subpaths, subpaths
+    for data in (
+        "/usr/local/var/postgres",
+        "/usr/local/etc",
+        "/opt/homebrew/var",
+        "/System/Volumes",
+    ):
+        assert not any(os.path.commonpath([s, data]) == s for s in subpaths), (data, subpaths)
+    assert "/usr/local/Cellar" in subpaths and "/usr/local/opt" in subpaths
 
 
 def test_a_private_directory_needs_a_kernel_that_confines_reads(
@@ -797,12 +958,12 @@ def test_a_private_directory_needs_a_kernel_that_confines_reads(
     from loom_extractor import __main__ as entry
 
     config = service.Config.from_env(
-        {"LOOM_EXTRACTOR_TOKEN": TOKEN, "LOOM_EXTRACTOR_PRIVATE_DIR": "/data/lite"}
+        {"LOOM_EXTRACTOR_TOKEN": TOKEN, "LOOM_EXTRACTOR_PRIVATE_DIR": "/data/loom"}
     )
-    assert config.private_dir == "/data/lite"
+    assert config.private_dir == "/data/loom"
     with pytest.raises(SystemExit, match="must be an absolute path"):
         service.Config.from_env(
-            {"LOOM_EXTRACTOR_TOKEN": TOKEN, "LOOM_EXTRACTOR_PRIVATE_DIR": "data/lite"}
+            {"LOOM_EXTRACTOR_TOKEN": TOKEN, "LOOM_EXTRACTOR_PRIVATE_DIR": "data/loom"}
         )
     monkeypatch.setattr(entry.sys, "platform", "linux")
     monkeypatch.setattr(entry, "landlock_abi", lambda: 0)
@@ -811,6 +972,45 @@ def test_a_private_directory_needs_a_kernel_that_confines_reads(
     entry.refuse_unconfinable(service.Config(token=TOKEN))  # the image sets none
     monkeypatch.setattr(entry, "landlock_abi", lambda: 1)
     entry.refuse_unconfinable(config)
+
+
+@pytest.mark.parametrize("private", ["/etc/loom", "/usr/share/loom", "/usr", "/"])
+def test_a_private_directory_that_overlaps_what_every_linux_child_reads_refuses_the_start(
+    monkeypatch: pytest.MonkeyPatch, private: str
+) -> None:
+    """Landlock only allows, so a private directory under a directory every child
+    reads (or holding one) would stay readable: the service does not start."""
+    from loom_extractor import __main__ as entry
+
+    monkeypatch.setattr(entry.sys, "platform", "linux")
+    monkeypatch.setattr(entry, "landlock_abi", lambda: 1)
+    with pytest.raises(SystemExit, match="LOOM_EXTRACTOR_PRIVATE_DIR .* overlaps /"):
+        entry.refuse_unconfinable(service.Config(token=TOKEN, private_dir=private))
+    entry.refuse_unconfinable(service.Config(token=TOKEN, private_dir="/srv/loom"))
+
+
+def test_a_macos_service_whose_children_cannot_apply_the_profile_does_not_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The start applies the profile in a throwaway child: one that fails (here a
+    `child.sandbox` that refuses, as sandbox_init does on a rule the system does
+    not know) refuses the start with why."""
+    from loom_extractor import __main__ as entry
+
+    package = tmp_path / "loom_extractor"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "child.py").write_text(
+        "def sandbox(private):\n    raise OSError('sandbox_init failed: unbound variable')\n"
+    )
+    on_macos, real = sys.platform == "darwin", service._PACKAGE_ROOT
+    monkeypatch.setattr(entry.sys, "platform", "darwin")
+    monkeypatch.setattr(service, "_PACKAGE_ROOT", str(tmp_path))
+    with pytest.raises(SystemExit, match="cannot apply the Seatbelt profile.*unbound variable"):
+        entry.refuse_unconfinable(service.Config(token=TOKEN))
+    if on_macos:
+        monkeypatch.setattr(service, "_PACKAGE_ROOT", real)
+        entry.refuse_unconfinable(service.Config(token=TOKEN, private_dir=str(tmp_path)))
 
 
 _SCOPE = {
