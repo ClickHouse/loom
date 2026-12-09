@@ -2228,6 +2228,14 @@ class MemoryOps:
             await self._agent.call("memory.aggregate", body, **options),
         )
 
+    async def amend(
+        self, body: _ops.MemoryAmendBody | None = None, /, **options: Any
+    ) -> _ops.MemoryAmendOutput:
+        """`memory.amend`."""
+        return cast(
+            "_ops.MemoryAmendOutput", await self._agent.call("memory.amend", body, **options)
+        )
+
     async def append_batch(
         self, body: _ops.MemoryAppendBatchBody | None = None, /, **options: Any
     ) -> _ops.MemoryBulkSetOutput:

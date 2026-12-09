@@ -117,6 +117,44 @@ def test_query_log_cross_check() -> None:
     assert compare(agreeing)["comparison"]["verdicts"][SLOT]["verdict"] == "pass"
 
 
+def test_an_op_the_base_does_not_serve_takes_no_bar() -> None:
+    # Fails when a slot only build B answered is compared, fails the run, or is left
+    # out of the report: its figures are B's, however slow, and no verdict.
+    new = "memory.amend/sequential"
+    with_new = {**_round(10.0), new: _round(500.0, p95=900.0)[SLOT]}
+    rounds = _Rounds([_round(10.0)] * 12, [with_new] * 6)
+    report = compare(rounds)
+    part = report["comparison"]
+    assert report["exit_code"] == 0 and list(part["verdicts"]) == [SLOT]
+    assert part["unbarred"] == {new: {"p50": 500.0, "p95": 900.0}}
+    assert new not in part["ratios"] and new not in report["noise"]["spread"]
+    lines = write_parity.verdict_lines(report, "clickhouse")
+    assert any(
+        line.startswith(f"comparison {new} clickhouse: no bar") and "p50 500.000 ms" in line
+        for line in lines
+    )
+    # Once the base serves the op it is held to the hot-path bar like any other.
+    both = _Rounds([with_new] * 12, [with_new] * 6)
+    report = compare(both)
+    assert report["comparison"]["unbarred"] == {}
+    assert report["comparison"]["verdicts"][new]["bar"] == "hot path"
+
+
+def test_the_plan_sends_the_new_op_last_on_keys_of_its_own() -> None:
+    # Fails when adding memory.amend changes a call of the slots before it, or an amend
+    # names a key another call deleted or revised.
+    steps = write_parity.plan(5000, 10)
+    slots = [slot for slot, _c, _calls in steps]
+    assert slots[-2:] == ["memory.amend/sequential", "memory.amend/concurrent"]
+    assert slots[-3] == "knowledge.add/sequential"
+    amended = [c["n"] for _s, _c, calls in steps[-2:] for c in calls]
+    earlier = {c["n"] for _s, _c, calls in steps[:-2] for c in calls if "n" in c}
+    assert len(amended) == len(set(amended)) == 200 and not earlier & set(amended)
+    body = write_parity.request_body(steps[-1][2][0], {})
+    assert body["memory_key"] == f"k/{amended[100]}" and body["valid_from"] < body["valid_to"]
+    assert steps == write_parity.plan(5000, 10), "the plan is not the same in every round"
+
+
 def _statement(shape: str, **settings: str) -> dict[str, Any]:
     return {
         "query_kind": "Insert",
