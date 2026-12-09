@@ -7,6 +7,9 @@ Docker, no database to run, and no API key needed to start.
 
 ## Run it
 
+It installs once the chdb-core release it pins is on PyPI, the release that publishes
+this package.
+
 ```bash
 uvx --python 3.13 clickhouse-loom-lite
 ```
@@ -62,5 +65,5 @@ later and Landlock (which the document extractor's sandbox needs), with Python 3
 3.13. On Windows, run it in WSL 2. Scanned pages are read once Tesseract is installed
 (`apt install libtesseract5 tesseract-ocr-eng`, or `brew install tesseract`).
 
-The [Loom Lite guide](https://github.com/ClickHouse/loom/blob/main/docs/getting-started/lite.md)
-covers settings, the document extractor, sign-in, backups and telemetry.
+[Loom Lite](https://github.com/ClickHouse/loom/blob/main/docs/architecture/loom-lite.md)
+covers its settings, the document extractor, sign-in and telemetry.

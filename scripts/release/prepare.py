@@ -95,6 +95,7 @@ FOLLOWERS = [
     Pin(_FRAMEWORKS, r"clickhouse-loom(?:\[[a-z0-9,-]+\])?==(?P<v>\d+\.\d+\.\d+)", every=True),
     Pin(_FRAMEWORKS, r"@clickhouse/loom@(?P<v>\d+\.\d+\.\d+)", every=True),
     Pin("docs/features/integrations/mcp-clients.md", r"--ref v(?P<v>\d+\.\d+\.\d+)$", every=True),
+    Pin("docs/features/integrations/gemini-cli.md", r"--ref v(?P<v>\d+\.\d+\.\d+)$", every=True),
 ]
 PINS = [SERVER, *FOLLOWERS]
 CHART = Pin("deploy/helm/loom/Chart.yaml", r"^version: (?P<v>\S+)$")

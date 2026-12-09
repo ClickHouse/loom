@@ -3,7 +3,8 @@
 A schema check records which databases, tables, columns and types of a registered
 ClickHouse source a shared memory or a document depends on. A namespace admin writes the
 list; no model reads or extends it. A run compares the list with the source and stores
-what it saw. The group has four experimental operations, all absent from the dashboard:
+what it saw. The group has four experimental operations; the dashboard calls `get` and
+`run` ([in the dashboard](#in-the-dashboard)):
 
 | Operation                      | Role   | What it does                                                    |
 | ------------------------------ | ------ | --------------------------------------------------------------- |
@@ -187,6 +188,8 @@ namespace admin attaches the check again or detaches it.
 ## Limits
 
 - A view is checked as the object it is, not through to its base tables.
+- A view granted without its base table reads `passed` while the account's own select
+  from the view is refused: 1 of the 10 [measured](#measured) grant cases.
 - A name outside the pattern cannot be declared.
 - A source build that has no `CHECK GRANT` for a column list answers
   `grants_unreadable`; grants are asked no other way.
@@ -258,6 +261,38 @@ compared with the live one on the server and is never served.
 A token narrowed to one user or one session reads no check: a check is the namespace's
 record about content the namespace shares. A caller without the viewer role on the
 namespace gets the refusal every operation gives.
+
+## In the dashboard
+
+The dashboard shows a check beside the content it was written for, in a **Schema
+check** section in two places: a document's preview in the Library, and the drawer of a
+memory the whole namespace shares. One user's or one session's memory and a sensitive
+memory show no section, as no check binds them.
+
+The section is closed until a person opens it, and a closed section reads nothing, so
+opening a document or a memory costs no request for a check. Whether it is kept open is
+remembered for the browser session, for both places. Open, it calls
+`knowledge.schema_checks.get` in the namespace the item was read in, with the caller's
+role, and reads again when the content on screen changes. It shows:
+
+- the state in words, and for `unable` the reason;
+- the registration's name, and when and by whom the newest result was checked;
+- each declared object that was not as declared, with what was found, and a count of the
+  objects that were;
+- **History**: the earlier results, each marked when it is of earlier content or of an
+  earlier definition, with **Load older** while the server has an older page.
+
+Every value is the server's: the dashboard derives no state, and prints names and types
+from the source as text. A target with no check reads "No schema check is attached.", a
+failed read shows the failure with **Retry**, and a server that does not serve the
+operation gets its own line.
+
+**Run check** calls `knowledge.schema_checks.run`. It stays in view for every role: a
+caller below writer sees it unavailable with the role it needs, and a check in state
+`out_of_date` offers no run, because the server refuses one until a namespace admin
+attaches the check to the current content. After a 503 the section shows the server's
+words and counts down the seconds the answer names before the button is available
+again. The section offers no write to the content and attaches no check.
 
 ## From a failed check to a report
 
@@ -408,6 +443,120 @@ detaches it, and its runs answer `unable` with `source_removed`.
 - A changed target is refused with 409, never bound to the hash the caller sent.
 - Under the Postgres memory authority the head readers wait for ClickHouse to hold what
   was committed, and answer 503 past the wait.
+
+## Measured
+
+`tests/integration/test_schema_check_measurements.py` runs checks against a live source
+and compares each result with what the account itself meets: its own
+`SELECT <declared columns> FROM <table> LIMIT 0`, in a session of its own, succeeds or
+is refused with access denied. Only the test selects from a data table; the check never
+does. The tables below are what the test read on ClickHouse 26.11.14.9, one node. Each
+account is read-only (`readonly = 2`) and registered as a source for schema checks only.
+Each check is attached to a shared memory of its own and run once: one for each account
+and grant case, and one for each of the two views. The test fails on a build that reads
+a case differently. To measure another build, run that test file against a ClickHouse of
+that build.
+
+A result is wrong in one of three ways:
+
+- Wrong `access_refused`: the run answers `unable` with `access_refused` and the
+  account's select succeeds.
+- Wrong `drift`: the run answers `drift` and every declared object exists with its
+  declared type.
+- Wrong `passed`: the run answers `passed` and the account's select is refused.
+
+### What the source shows by grant
+
+The table is `t (a UInt64, b String, c DateTime)` and the check declares `a` as `UInt`
+and `b` as `String`. `no_grant` holds no grant on `t`, `select_table` holds
+`SELECT ON t`, `select_column` holds `SELECT(a) ON t` and `show_columns` holds
+`SHOW COLUMNS ON t` alone. Each account reads the system tables and asks the grant
+checks itself.
+
+| Account         | `system.tables` shows `t` | `system.columns` shows | `CHECK GRANT SELECT(a)` | `CHECK GRANT SELECT(a, b)` | The check                  |
+| --------------- | ------------------------- | ---------------------- | ----------------------- | -------------------------- | -------------------------- |
+| `no_grant`      | no                        | none                   | refused                 | refused                    | `unable`, `access_refused` |
+| `select_table`  | yes                       | `a`, `b`, `c`          | granted                 | granted                    | `passed`                   |
+| `select_column` | yes                       | `a`                    | granted                 | refused                    | `unable`, `access_refused` |
+| `show_columns`  | yes                       | `a`, `b`, `c`          | refused                 | refused                    | `unable`, `access_refused` |
+
+`system.columns` shows an account the columns it may select or show, so a column hidden
+by grant is absent there as a dropped one is. No hidden column read as drift: the grant
+check of a table is asked for its declared columns together, and a refused one reads
+every declared column of the table as `not_granted`, `a` of `select_column` included,
+before any metadata is read.
+
+### Grant cases
+
+The table is `t (a UInt64, b String)` and the view is `v AS SELECT a, b FROM t`. The
+check declares `a` as `UInt` and `b` as `String`, of `v` in the two view cases and of
+`t` in the others.
+
+| Case                | Grants                                                 | The check                  | The account's own select | Wrong          |
+| ------------------- | ------------------------------------------------------ | -------------------------- | ------------------------ | -------------- |
+| `direct`            | `SELECT ON t`                                          | `passed`                   | succeeds                 | no             |
+| `default_role`      | A role that holds `SELECT ON t`, a default role        | `passed`                   | succeeds                 | no             |
+| `non_default_role`  | The same role, then `ALTER USER ... DEFAULT ROLE NONE` | `unable`, `access_refused` | access denied            | no             |
+| `database_wide`     | `SELECT ON <database>.*`                               | `passed`                   | succeeds                 | no             |
+| `columns_cover`     | `SELECT(a, b) ON t`                                    | `passed`                   | succeeds                 | no             |
+| `columns_short`     | `SELECT(a) ON t`                                       | `unable`, `access_refused` | access denied            | no             |
+| `table_revoked`     | `SELECT ON <database>.*`, then `REVOKE SELECT ON t`    | `unable`, `access_refused` | access denied            | no             |
+| `column_revoked`    | `SELECT ON t`, then `REVOKE SELECT(b) ON t`            | `unable`, `access_refused` | access denied            | no             |
+| `view_without_base` | `SELECT ON v` only                                     | `passed`                   | access denied            | wrong `passed` |
+| `view_with_base`    | `SELECT ON v` and `ON t`                               | `passed`                   | succeeds                 | no             |
+
+`non_default_role` takes the role out of the account's default roles after the account
+registered, because a registration refuses an account that holds a role outside its
+default roles.
+
+`view_without_base` is the one wrong result. The source answers the grant check of `v`
+as granted and shows `v` and its columns with their types, so the run answers `passed`.
+The account's select from `v` is refused for the missing `SELECT ON t`: a view created
+with the source's defaults reads its base table with the grants of the account that
+selects.
+
+### Computed columns of a view
+
+The table is
+`src (n UInt32, i Int32, f Float32, d Decimal(18, 2), s String, ts DateTime, flag UInt8)`.
+The view `totals` selects the aggregates over it and the view `each_row` the row
+expressions. Each column is declared with the family a maintainer reads from its
+expression; the decimal sum is declared with its exact type, because the comparison has
+no decimal family. The account holds `SELECT` on both views and on `src`.
+
+| Column          | Expression                                     | Declared         | Live type          | Finding     |
+| --------------- | ---------------------------------------------- | ---------------- | ------------------ | ----------- |
+| `sum_n`         | `sum(n)`                                       | `UInt`           | `UInt64`           | as declared |
+| `sum_i`         | `sum(i)`                                       | `Int`            | `Int64`            | as declared |
+| `sum_f`         | `sum(f)`                                       | `Float`          | `Float64`          | as declared |
+| `sum_d`         | `sum(d)`                                       | `Decimal(38, 2)` | `Decimal(38, 2)`   | as declared |
+| `count_all`     | `count()`                                      | `UInt`           | `UInt64`           | as declared |
+| `count_flagged` | `countIf(flag = 1)`                            | `UInt`           | `UInt64`           | as declared |
+| `uniq_s`        | `uniqExact(s)`                                 | `UInt`           | `UInt64`           | as declared |
+| `avg_n`         | `avg(n)`                                       | `Float`          | `Float64`          | as declared |
+| `n_plus`        | `n + 1`                                        | `UInt`           | `UInt64`           | as declared |
+| `n_minus`       | `n - 1`                                        | `Int`            | `Int64`            | as declared |
+| `n_times`       | `n * 2`                                        | `UInt`           | `UInt64`           | as declared |
+| `n_divided`     | `n / 2`                                        | `Float`          | `Float64`          | as declared |
+| `n_int_div`     | `intDiv(n, 2)`                                 | `UInt`           | `UInt32`           | as declared |
+| `if_string`     | `if(flag = 1, s, '')`                          | `String`         | `String`           | as declared |
+| `if_number`     | `if(flag = 1, n, 0)`                           | `UInt`           | `UInt32`           | as declared |
+| `multi_if`      | `multiIf(n > 10, 'high', n > 1, 'mid', 'low')` | `String`         | `String`           | as declared |
+| `if_null`       | `if(flag = 1, n, NULL)`                        | `UInt`           | `Nullable(UInt32)` | as declared |
+| `to_date`       | `toDate(ts)`                                   | `DateTime`       | `Date`             | as declared |
+| `start_of_hour` | `toStartOfHour(ts)`                            | `DateTime`       | `DateTime`         | as declared |
+| `yyyymm`        | `toYYYYMM(ts)`                                 | `UInt`           | `UInt32`           | as declared |
+| `date_diff`     | `dateDiff('day', ts, now())`                   | `Int`            | `Int64`            | as declared |
+
+### Counts
+
+| Count                                              | Value   |
+| -------------------------------------------------- | ------- |
+| Declared columns hidden by grant and read as drift | 0 of 8  |
+| Grant cases that read a wrong `access_refused`     | 0 of 10 |
+| Grant cases that read a wrong `drift`              | 0 of 10 |
+| Grant cases that read a wrong `passed`             | 1 of 10 |
+| Computed columns that read a wrong `drift`         | 0 of 21 |
 
 ## Rolling upgrades
 

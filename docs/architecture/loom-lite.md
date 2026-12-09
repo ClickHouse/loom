@@ -274,11 +274,12 @@ release with trusted publishing once the release is out. It runs on a pull reque
 touches anything the server wheel ships or the Python SDK the smoke drives, on every
 cell when Lite's own files change and on one cell (Linux x86_64, Python 3.12) otherwise,
 and on every cell on main and nightly. In the release workflow the preflight reports the
-same engine check as a warning, and the job that publishes a final's Python SDK waits
-until `pypi-lite` published that Lite, so no tag publishes an SDK whose `uvx` fallback
-names a Lite that is not on PyPI, while the images and the other packages do not wait on
-it. A candidate publishes no Lite, so an SDK at a candidate version runs the newest
-(`@latest`, `loom.lite.command`) and does not wait on it.
+same engine check as a warning, and once that chdb-core release is on PyPI the job that
+publishes a final's Python SDK waits until `pypi-lite` published that Lite, so no tag
+then publishes an SDK whose `uvx` fallback names a Lite that is not on PyPI, while the
+images and the other packages do not wait on it. A candidate publishes no Lite, so an
+SDK at a candidate version runs the newest (`@latest`, `loom.lite.command`) and does not
+wait on it.
 
 ## The one user
 

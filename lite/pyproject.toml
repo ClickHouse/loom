@@ -28,7 +28,7 @@ dynamic = ["dependencies"]
 
 [project.urls]
 Homepage = "https://github.com/ClickHouse/loom"
-Documentation = "https://github.com/ClickHouse/loom/blob/main/docs/getting-started/lite.md"
+Documentation = "https://github.com/ClickHouse/loom/blob/main/docs/architecture/loom-lite.md"
 Issues = "https://github.com/ClickHouse/loom/issues"
 
 [project.scripts]
