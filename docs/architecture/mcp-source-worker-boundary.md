@@ -912,9 +912,10 @@ refreshes, and a resource that waits to be tried again included. The turn record
 request's stamp on each resource it asked for text (`refreshed_for` on the resource's
 entry), whatever the resource's answer, so a turn the pass bound cuts keeps the request
 and the next turn reads only the resources not yet stamped. A refusal that ends the turn
-(no worker connected, authority that changed) stamps nothing: the request still owes
-that resource its read. The first complete turn clears the request. The reads spend the
-pass's document bound and time bound as scheduled reads do.
+(no worker connected, authority that changed), or one answered after another request
+ended it, stamps nothing: the request still owes that resource its read. The first
+complete turn clears the request. The reads spend the pass's document bound and time
+bound as scheduled reads do.
 
 Each answer that changes a worker source says what the call does to the stored copies,
 in `copies`:

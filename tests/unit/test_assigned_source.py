@@ -600,13 +600,12 @@ def test_a_resume_needs_the_role_a_re_sent_assignment_needs(
     assert _set_paused(True, lowered).copies == "none"
     assert decode_assigned_source(registry.rows["notes"])[0].paused is True
     written = len(registry.written)
-    for flag in (False, False):
-        with pytest.raises(LoomServerError) as refused:
-            _set_paused(flag, lowered)
-        assert (refused.value.status_code, refused.value.to_detail()["code"]) == (
-            403,
-            "AUTH_INSUFFICIENT",
-        )
+    with pytest.raises(LoomServerError) as refused:
+        _set_paused(False, lowered)
+    assert (refused.value.status_code, refused.value.to_detail()["code"]) == (
+        403,
+        "AUTH_INSUFFICIENT",
+    )
     assert len(registry.written) == written
     # Another subject is still answered that the source is managed elsewhere, whatever
     # its role, and the registrant with admin resumes it.

@@ -34,9 +34,10 @@ copy of the source being served until it is confirmed or retired.
 While the source's sync state holds a refresh request (`knowledge.source.sync_now`), every
 selected resource is due for one read of its text, a `snapshot` one and one that waits to
 be tried again included. The turn records the request's stamp on each resource it asked
-for text (`refreshed_for`), whatever the answer, so a turn the bound cuts keeps the request
-and the next one reads only the resources not yet stamped; the first complete turn clears
-it. The reads spend the pass's document bound and time bound as scheduled reads do.
+for text (`refreshed_for`), whatever the resource's answer, and not for a refusal in a turn
+a refusal ended, so a turn the bound cuts keeps the request and the next one reads only the
+resources not yet stamped; the first complete turn clears it. The reads spend the pass's
+document bound and time bound as scheduled reads do.
 
 A turn needs the owner's standing (an active directory account, no revocation since the
 registration, a writer grant in the namespace), the collection's current approval of the
@@ -415,8 +416,8 @@ class _Turn:
             answer = await self._ask(copy.item, content=content)
         except WorkerReadRefused as refusal:
             await self._refused(copy, refusal, asked, content=content)
-            # A refusal that ended the turn is not the resource's answer: the request still
-            # owes it a read.
+            # A refusal in a turn a refusal ended is not taken as the resource's answer: the
+            # request still owes it a read.
             self._refreshed(copy, content=content and self.result.status == "ok")
             return
         if isinstance(answer, WorkerReading):

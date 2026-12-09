@@ -475,7 +475,8 @@ restarts the worker subject's writes, so it needs namespace administration, the 
 (403). Nothing verifies a paused source, so the copies it holds
 [expire](#copies-of-a-connection-nobody-verified): the pause answers `copies: expiring`
 with `copies_withheld_at` and `copies_delete_at`, the two times the source's list entry
-shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`. `inspect` answers the assignment's `ref`, `generation`,
+shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
+`inspect` answers the assignment's `ref`, `generation`,
 `profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
 `assignment`.
 
