@@ -146,7 +146,7 @@ def test_key_match_statement_filters_keys_in_prewhere_before_the_wide_read() -> 
         f"                              {KEY_PARTS})" in inner
     )
     assert "\n            WHERE" not in inner and "SELECT *" in sql  # no version rule
-    assert sql.count("FROM loom.memory_embeddings FINAL") == 3  # two statistics scans + wide pass
+    assert sql.count("FROM loom.memory_embeddings FINAL") == 2  # the statistics scan + wide pass
     assert "WHERE e.org = {org:String} AND e.tombstoned_at IS NULL" in sql
 
 
@@ -313,6 +313,15 @@ async def test_gated_pool_reads_when_the_pool_is_thin_and_always_reads(monkeypat
     assert len(calls) == 1 and "key_match_gate" not in ctx.actual_work
     ctx, calls = await _ctx_for(monkeypatch, mode="off", pool_keys=["k1"])
     assert calls == [] and ctx.actual_work == {}
+
+
+def test_both_statements_take_the_key_statistics_from_one_pass() -> None:
+    from server.memory.app.search.sql import _KEY_STATS
+
+    # one narrow FINAL pass for the key count and the stem frequencies, one for the rows
+    assert _KEY_STATS.count("FINAL") == 1
+    for sql in (key_match_sql("TRUE"), key_match_component_sql("TRUE")):
+        assert _KEY_STATS in sql and sql.count("FINAL") == 2
 
 
 def test_component_statement_reads_no_wide_column_and_is_keyed_to_the_pool() -> None:

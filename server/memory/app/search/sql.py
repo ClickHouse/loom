@@ -136,11 +136,32 @@ def key_match_precheck_sql() -> str:
     """
 
 
+# The idf weights of both key-match statements, from one narrow FINAL pass over the
+# namespace's live keys: the key count, and for each query stem the keys that carry it
+# (`sumMap` over each row's distinct matching stems).
+_KEY_STATS = f"""
+            (SELECT (toFloat64(count()),
+                     sumMap(arrayFilter(s -> has({{stems:Array(String)}}, s),
+                                        arrayDistinct(arrayMap(
+                                            t -> stem(t, 'en'),
+                                            {KEY_PARTS}))) AS ks,
+                            arrayResize([toUInt64(1)], length(ks), toUInt64(1))))
+               FROM loom.memory_embeddings FINAL
+              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                AND tombstoned_at IS NULL) AS stats,
+            assumeNotNull(tupleElement(assumeNotNull(stats), 1)) AS n_keys,
+            mapFromArrays(tupleElement(tupleElement(assumeNotNull(stats), 2), 1),
+                          arrayMap(c -> toFloat64(c),
+                                   tupleElement(tupleElement(assumeNotNull(stats), 2), 2))) AS df,
+            arraySum(arrayMap(q -> log(1.0 + n_keys / greatest(1.0, df[q])),
+                              {{stems:Array(String)}})) AS q_weight"""
+
+
 def key_match_sql(where_sql: str) -> str:
     """The key-match arm's statement.
 
-    Three passes over the namespace's keys: `n_keys` and the per-stem
-    document frequencies are narrow FINAL scans (memory_key and the key
+    Two passes over the namespace's keys: `n_keys` and the per-stem document
+    frequencies come from one narrow FINAL scan (`_KEY_STATS`: memory_key and the key
     columns only); the wide pass carries every column, the vectors included.
     The wide pass filters on the key in PREWHERE — a row whose key shares no stem with the query
     is dropped before its 6 KB of vectors are read. `memory_key` is in the table's ORDER BY, so
@@ -148,26 +169,7 @@ def key_match_sql(where_sql: str) -> str:
     it, a mid-size namespace read 239 MB and 110k rows per call to return 0–5 rows.
     """
     return f"""
-        WITH
-            (SELECT toFloat64(count()) FROM loom.memory_embeddings FINAL
-              WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                AND tombstoned_at IS NULL) AS n_keys,
-            (SELECT mapFromArrays(groupArray(s), groupArray(toFloat64(c)))
-               FROM (
-                 SELECT s, count() AS c
-                 FROM (
-                   SELECT arrayJoin(arrayDistinct(arrayMap(t -> stem(t, 'en'),
-                          {KEY_PARTS}))) AS s
-                   FROM loom.memory_embeddings FINAL
-                   WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                     AND tombstoned_at IS NULL
-                 )
-                 WHERE has({{stems:Array(String)}}, s)
-                 GROUP BY s
-               )) AS df,
-            arraySum(arrayMap(q -> log(1.0 + assumeNotNull(n_keys)
-                                            / greatest(1.0, assumeNotNull(df)[q])),
-                              {{stems:Array(String)}})) AS q_weight
+        WITH{_KEY_STATS}
         SELECT e.memory_key AS memory_key,
                e.memory_type AS memory_type,
                e.content_excerpt AS content_excerpt,
@@ -185,8 +187,7 @@ def key_match_sql(where_sql: str) -> str:
                toString(e.created_at) AS created_at,
                e.tags AS tags,
                matched, key_parts,
-               arraySum(arrayMap(q -> log(1.0 + assumeNotNull(n_keys)
-                                               / greatest(1.0, assumeNotNull(df)[q])),
+               arraySum(arrayMap(q -> log(1.0 + n_keys / greatest(1.0, df[q])),
                         arrayFilter(k -> has({{stems:Array(String)}}, k),
                                     arrayDistinct(key_stems)))) / q_weight AS strength
         FROM (
@@ -214,32 +215,15 @@ def key_match_sql(where_sql: str) -> str:
 
 def key_match_component_sql(where_sql: str) -> str:
     """The key-match arm's component-only statement: the strength of the keys already in the
-    pool, and nothing else. The same idf weights as `key_match_sql` — `n_keys` and the per-stem
-    document frequencies over the namespace's live keys, here folded into one narrow pass
-    (`sumMap` over each row's distinct matching stems; measured identical to the two-pass form,
-    163 → 130 ms server, 14 → 10 MiB) — and the same predicate and floor, but the candidate
+    pool, and nothing else. The same idf weights as `key_match_sql` (`_KEY_STATS`) and the
+    same predicate and floor, but the candidate
     read is restricted to `{pool_keys}` and touches no vector or text column: the wide FINAL
     pass that costs 289 of the full statement's 304 MiB on a 30k-row namespace is not issued.
     Used when the gate says only a pooled row can be affected (`pool_key`), so a row the pool
     missed would not have been served.
     """
     return f"""
-        WITH
-            (SELECT (toFloat64(count()),
-                     sumMap(arrayFilter(s -> has({{stems:Array(String)}}, s),
-                                        arrayDistinct(arrayMap(
-                                            t -> stem(t, 'en'),
-                                            {KEY_PARTS}))) AS ks,
-                            arrayResize([toUInt64(1)], length(ks), toUInt64(1))))
-               FROM loom.memory_embeddings FINAL
-              WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                AND tombstoned_at IS NULL) AS stats,
-            assumeNotNull(tupleElement(assumeNotNull(stats), 1)) AS n_keys,
-            mapFromArrays(tupleElement(tupleElement(assumeNotNull(stats), 2), 1),
-                          arrayMap(c -> toFloat64(c),
-                                   tupleElement(tupleElement(assumeNotNull(stats), 2), 2))) AS df,
-            arraySum(arrayMap(q -> log(1.0 + n_keys / greatest(1.0, df[q])),
-                              {{stems:Array(String)}})) AS q_weight
+        WITH{_KEY_STATS}
         SELECT e.memory_key AS memory_key,
                arraySum(arrayMap(q -> log(1.0 + n_keys / greatest(1.0, df[q])),
                         arrayFilter(k -> has({{stems:Array(String)}}, k),

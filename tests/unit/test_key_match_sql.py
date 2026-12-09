@@ -139,3 +139,14 @@ def test_a_key_without_whitespace_reads_as_it_did_at_the_underscore_split(
         assert before != sql
         assert run([], sql, p, path=tmp_path) == run([], before, p, path=tmp_path)
     assert [r["memory_key"] for r in run([], _SQL, params, path=tmp_path)] == keys
+
+
+def test_the_wide_and_the_component_statement_give_a_key_one_strength(tmp_path) -> None:
+    """Both weigh a stem by the key count and the stem frequencies of one shared pass."""
+    run(_setup(*(_row(f"s{i % 3}", key) for i, key in enumerate(_KEYS))), "SELECT 1", path=tmp_path)
+    params = {**_params(per_key=1, limit=10), "stems": key_match_query_stems("task worktree path")}
+    wide = {r["memory_key"]: r["strength"] for r in run([], _SQL, params, path=tmp_path)}
+    component = key_match_component_sql("e.org = {org:String} AND e.tombstoned_at IS NULL")
+    pooled = run([], component, {**params, "pool_keys": list(_KEYS)}, path=tmp_path)
+    assert set(wide) == {"worktree_path", "user_task_worktree"}
+    assert wide == {r["memory_key"]: r["strength"] for r in pooled}
