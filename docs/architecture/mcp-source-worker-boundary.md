@@ -875,3 +875,76 @@ copies for the `knowledge_source_retire` worker before its row goes inactive or 
 deleted; that worker deletes them as it deletes a mirrored folder source's copies, and
 an active row of the same source ID stops it. A namespace erasure purges the mirror with
 every copy in it.
+
+### Pause, resume and refresh on request
+
+`knowledge.source.update` with `paused` alone pauses or resumes a registration, for its
+owner with the writer role or a namespace administrator, in a request that declares
+session protection: the rule its removal has. A person who is neither is answered
+`CONNECTION_UNAVAILABLE`, a caller with no personal sign-in (a service account)
+`AUTH_INSUFFICIENT` (403), and `paused` beside any other change answers
+`SOURCE_WORKER_OWNED`. Under the namespace's source lease the handler reads the
+registration again and writes one new version of its row with the flag changed and its
+id, owner, selection and creation kept (`sources.insert_worker_registration`); a value
+the registration already holds writes nothing. The write takes no account fence: it
+changes no authority, generation or selection.
+
+A paused registration takes no turn and no access check and sends the worker no
+request; a live read of it answers `denied`, and a team source's link is denied. Its
+stored copies stay stored and are not served. A pause is honoured from the row version
+that holds it: a turn in flight reads the registration before each request and each
+write (`require_current`, `CurrentRead`), so the requests already sent finish, no other
+starts, and nothing is written or retired after it. After a resume the copies are
+served once access is confirmed inside `knowledge_source_acl_stale_seconds`: at once
+when the last confirmation is still inside that window, otherwise after the first turn
+that follows.
+
+`knowledge.source.sync_now` on a registration that keeps copies records a refresh
+request in the source's sync state, under the same caller rule, one request waiting at a
+time; `full` is ignored, since a registration has no listing. A `live` registration
+answers `BAD_CONFIG` (it stores nothing to refresh) and a paused one `SOURCE_PAUSED`
+(409), whose message names the resume. The request waits for the source's turn in the
+pass and does not move it ahead of the others, so `starts_after` is empty; `enabled` is
+true while both `knowledge_source_sync_enabled` and
+`LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` are on. While the request waits, every
+selected resource is due for one read of its text: a `snapshot` copy, which no interval
+refreshes, and a resource that waits to be tried again included. The turn records the
+request's stamp on each resource it asked for text (`refreshed_for` on the resource's
+entry), whatever the resource's answer, so a turn the pass bound cuts keeps the request
+and the next turn reads only the resources not yet stamped. A refusal that ends the turn
+(no worker connected, authority that changed), or one answered after another request
+ended it, stamps nothing: the request still owes that resource its read. The first
+complete turn clears the request. The reads spend the pass's document bound and time
+bound as scheduled reads do.
+
+Each answer that changes a worker source says what the call does to the stored copies,
+in `copies`:
+
+| Action                                               | `copies`   | The stored copies                                                        |
+| ---------------------------------------------------- | ---------- | ------------------------------------------------------------------------ |
+| Pause or resume of a registration                    | `kept`     | Stay stored; not served while it is paused                               |
+| Pause or resume of a `live` registration             | `none`     | It stores none                                                           |
+| Refresh (`sync_now`) of either kind                  | `kept`     | Stay stored; each is written again only when its text changed            |
+| Pause of an assigned source that holds a copy        | `expiring` | Withheld after `copies_withheld_at` and deleted after `copies_delete_at` |
+| Pause of an assigned source that holds none          | `none`     | It holds none                                                            |
+| Resume of an assigned source                         | `kept`     | Stay stored                                                              |
+| Removal of a source that holds a copy                | `retiring` | Queued for retirement                                                    |
+| Removal of a `live` registration or one with no copy | `none`     | It holds none                                                            |
+
+`knowledge.source.list` and `inspect` answer `paused` to every reader of the namespace.
+To the registration's owner and a namespace administrator, in a request that declares
+session protection, the `worker` block also answers the source's `status`,
+`last_synced_at` and `requested_at` (`null` to anyone else, `""` when nothing is
+recorded yet), and `inspect` answers the selected resource ids (`worker.resources`) to
+the owner alone. The state is the registration's own: registering resets the sync state
+row of its name before the row goes active, so nothing a removed source of that name
+recorded is answered for it.
+
+During a rolling upgrade a replica one release behind honours a stored pause on every
+read path. Asked to pause or resume a worker source of either kind, or to refresh a
+registration, it writes nothing and answers `SOURCE_WORKER_OWNED`, which the command
+line words as not changed; asked to refresh a paused assigned source it answers
+`SOURCE_NOT_FOUND`. Its turn clears a waiting refresh request at its first complete turn
+without the extra reads, so the request is asked again; it drops `refreshed_for` for a
+resource without a copy and keeps it otherwise, which costs at most one more read of
+that resource.

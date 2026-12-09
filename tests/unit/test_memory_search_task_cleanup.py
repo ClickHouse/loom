@@ -410,3 +410,91 @@ async def test_successful_search_inside_except_propagates_cleanup_cancellation(
             if not child.done():
                 child.cancel()
         await asyncio.gather(request, *children, return_exceptions=True)
+
+
+_KEY_QUESTION = "what is the user's task worktree path"
+
+
+def _key_match_reads(monkeypatch: pytest.MonkeyPatch, *, block: bool) -> Any:
+    """A client that counts the key-match pre-check, which never answers under `block`."""
+    import server.core.ch as ch_mod
+    from server.memory.app.search.sql import key_match_precheck_sql
+    from tests.unit.memory_search_fakes import _FakeCH, install_search_fakes
+
+    state = install_search_fakes(monkeypatch)
+    state.reads, state.reading, state.cancelled = 0, asyncio.Event(), asyncio.Event()
+
+    class _CH(_FakeCH):
+        async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
+            if sql != key_match_precheck_sql():
+                return []
+            state.reads += 1
+            state.reading.set()
+            try:
+                if block:
+                    await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                state.cancelled.set()
+                raise
+            return []
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    return state
+
+
+async def test_failing_legs_cancel_the_key_match_read_started_beside_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import server.memory.app.retrieval as retrieval
+
+    state = _key_match_reads(monkeypatch, block=True)
+
+    async def failing_legs(q: Any, *, ch: Any = None) -> Any:
+        await state.reading.wait()  # the read runs beside the legs
+        raise RuntimeError("legs failed")
+
+    monkeypatch.setattr(retrieval, "vector_search", failing_legs)
+    async with asyncio.timeout(2):
+        with pytest.raises(RuntimeError, match="legs failed"):
+            await search_handler.handle_memory_search(
+                MemorySearchInput(
+                    org="o", namespace="n", agent="a", query=_KEY_QUESTION, recipe="balanced"
+                )
+            )
+    assert state.cancelled.is_set()
+
+
+async def test_the_key_match_read_started_beside_the_legs_is_the_stages_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import server.memory.app.retrieval as retrieval
+    from server.memory.domain.search_types import SearchHit
+
+    state = _key_match_reads(monkeypatch, block=False)
+
+    async def legs(q: Any, *, ch: Any = None) -> list[SearchHit]:
+        await state.reading.wait()  # the read runs beside the legs
+        return [
+            SearchHit(
+                memory_key="color",
+                memory_type="semantic",
+                content_excerpt="favorite color is blue",
+                distance=0.1,
+                rank_score=0.9,
+            )
+        ]
+
+    monkeypatch.setattr(retrieval, "vector_search", legs)
+    async with asyncio.timeout(2):
+        out = await search_handler.handle_memory_search(
+            MemorySearchInput(
+                org="o",
+                namespace="n",
+                agent="a",
+                query=_KEY_QUESTION,
+                recipe="balanced",
+                auto_touch=False,
+            )
+        )
+    assert [h.memory_key for h in out.results] == ["color"]
+    assert state.reads == 1, "the stage read again"
