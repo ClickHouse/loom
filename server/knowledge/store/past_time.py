@@ -20,8 +20,10 @@ from server.knowledge.domain.live_chunks import SUPERSESSIONS_TABLE, live_chunk_
 
 _NS = "org = {org:String} AND namespace = {ns:String}"
 _DOC = f"{_NS} AND source_uri = {{uri:String}}"
-_LIVE_AT = live_chunk_at_sql(namespace="ns")
-_LIVE_AT_MODEL = live_chunk_at_sql(namespace="ns", model="em")
+# Live at the stamp asked, under any embedding model: the chunks of the one document
+# bound as `uri`, and those of the documents bound as `uris`.
+_LIVE_AT_DOC = live_chunk_at_sql(namespace="ns", source_uri="uri")
+_LIVE_AT_DOCS = live_chunk_at_sql(namespace="ns", source_uris="uris")
 _REVISION = "JSONExtractUInt(chunk_metadata, 'revision')"
 _PASSAGE = "chunk_idx, content, chunk_metadata, doc_version, ingested_at, user_id"
 
@@ -87,7 +89,8 @@ async def passages_at(
 ) -> list[dict[str, Any]]:
     """The document's chunks that were live at the stamp `k`, in document order. Each
     ingestion live then is read once: under `model` when it has chunks of it, else under
-    one model it has, so one written under another embedding model is not left out. Two
+    the model whose name sorts last, so one written under another embedding model is not
+    left out. Two
     ingestions live then are both returned, as the live read returns two live
     ingestions; `newest_only` returns the newest alone, as the Postgres authority serves
     a document's current ingestion alone."""
@@ -100,7 +103,7 @@ async def passages_at(
                        embedding_model, (embedding_model = {{em:String}}, embedding_model)
                    ) OVER (PARTITION BY doc_version) AS served,
                    max(doc_version) OVER () AS newest
-            FROM loom.chunks WHERE {_DOC} AND {_LIVE_AT}
+            FROM loom.chunks WHERE {_DOC} AND {_LIVE_AT_DOC}
         )
         WHERE served{newest}
         ORDER BY chunk_idx, doc_version
@@ -142,37 +145,27 @@ async def passages_of_revision(
 async def ingestions_at(
     org: str,
     namespace: str,
-    model: str,
     source_uris: list[str],
     k: int,
     k_s: datetime,
     *,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The ingestions of these documents under `model` (under any model when it is '')
-    that were live at the stamp `k`: each one's stamp, the user it was written for, the
-    oldest write time of its chunks, and `newest`, the newest such stamp of its
-    document."""
+    """The ingestions of these documents that were live at the stamp `k`, under any
+    embedding model: each one's stamp, the user it was written for, the oldest write
+    time of its chunks, and `newest`, the newest such stamp of its document."""
     if not source_uris:
         return []
-    scope = f"embedding_model = {{em:String}} AND {_LIVE_AT_MODEL}" if model else _LIVE_AT
     return await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, doc_version, any(user_id) AS user_id,
                min(ingested_at) AS ingested_at,
                max(doc_version) OVER (PARTITION BY source_uri) AS newest
         FROM loom.chunks
-        WHERE {_NS} AND source_uri IN {{uris:Array(String)}} AND {scope}
+        WHERE {_NS} AND source_uri IN {{uris:Array(String)}} AND {_LIVE_AT_DOCS}
         GROUP BY source_uri, doc_version
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "em": model,
-            "uris": source_uris,
-            "k": k,
-            "k_s": k_s,
-        },
+        params={"org": org, "ns": namespace, "uris": source_uris, "k": k, "k_s": k_s},
     )
 
 

@@ -28,6 +28,7 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import document_reads, past_time, writes
 from server.knowledge.app import knowledge_search as live
+from server.knowledge.app.search import ChunkHit
 from server.knowledge.store import chunks as chunks_store
 from server.knowledge.store import datasets as datasets_store
 from server.knowledge.store import documents as documents_store
@@ -187,7 +188,7 @@ class _Search:
         self.unread: list[tuple[str, int]] = []
         self.deleted: set[str] = set()
         self.asked: list[tuple[list[str], dict[str, Any], int]] = []
-        self.judged: list[tuple[str, list[str]]] = []
+        self.judged: list[list[str]] = []
         self.heads_read: list[list[str]] = []
         embedder = SimpleNamespace(model_name=TODAYS, embed=AsyncMock(return_value=[0.0]))
 
@@ -216,9 +217,9 @@ class _Search:
         return self.unread[:limit]
 
     async def ingestions_at(
-        self, org: str, namespace: str, model: str, uris: list[str], *_: Any
+        self, org: str, namespace: str, uris: list[str], *_: Any
     ) -> list[dict[str, Any]]:
-        self.judged.append((model, uris))
+        self.judged.append(uris)
         return [
             {"source_uri": u, "doc_version": v, "user_id": "-", "ingested_at": self.at, "newest": v}
             for u, v in self.unread
@@ -259,13 +260,13 @@ async def test_a_search_lists_cut_for_a_document_it_could_return_under_another_m
     assert out.coverage is not None and out.coverage.complete is False
     assert URI not in out.model_dump_json()
     # The statement is asked for the chunks the legs do not read, inside the request's
-    # filters, and the candidates are judged under any model.
+    # filters, and the candidates are judged.
     ((where, params, limit),) = world.asked
     assert "embedding_model != {model:String}" in where
     assert "(startsWith(source_uri, {pfx0:String}))" in where
     assert (params["model"], params["pfx0"], params["k"]) == (TODAYS, "notes/", world.k)
     assert limit == past_store.UNREAD_BOUND + 1
-    assert world.judged == [("", [URI])]
+    assert world.judged == [[URI]]
 
 
 async def test_a_search_with_nothing_under_another_model_reads_no_more(
@@ -333,7 +334,7 @@ async def test_a_kept_ingestion_ends_the_judging_at_its_step(
     first_step = [uri for uri, _version in world.unread[: past_store.UNREAD_STEP]]
     assert _block(await world.run()) == ([("cut", None)], _UNSEARCHED)
     assert world.heads_read == [first_step]
-    assert world.judged == [("", first_step)]
+    assert world.judged == [first_step]
     # A kept one in the second step ends the judging there.
     world.heads_read.clear()
     world.deleted = set(first_step)
@@ -428,6 +429,7 @@ async def test_a_filter_that_excludes_the_document_under_another_model_lists_no_
         ([(10, TODAYS, "old"), (5, TODAYS, "new")], ["old", "new"], ["new"]),
         ([(5, EARLIER, "new")], ["new"], ["new"]),
         ([(5, TODAYS, "new"), (5, EARLIER, "copy")], ["new"], ["new"]),
+        # With no chunk under today's model, the model whose name sorts last is read.
         ([(5, "model-third", "new"), (5, EARLIER, "copy")], ["new"], ["new"]),
     ],
     ids=[
@@ -448,12 +450,13 @@ async def test_a_document_read_serves_each_ingestion_live_then_whatever_its_mode
     newest: list[str],
 ) -> None:
     """The statement on the real tables, for a document written again since the time
-    asked. Each ingestion is written `ago` stamps before that time and is live then; an
-    ingestion retired by then and one written after it sit beside them. Fails when
-    `knowledge.get` at that time leaves out an ingestion live then because its passages
-    are stored under another embedding model than today's, serves an ingestion twice
-    that has chunks under two models, or, under the Postgres authority, serves an older
-    ingestion than the newest live then."""
+    asked. Each ingestion is written `ago` stamps before that time and is live then.
+    Beside them sit an ingestion retired by then, one written after it, and one an
+    erasure stamped, which is under another model and newer than those served. Fails
+    when `knowledge.get` at that time returns anything of the stamped ingestion, leaves
+    out an ingestion live then because its passages are stored under another embedding
+    model than today's, serves an ingestion twice that has chunks under two models, or,
+    under the Postgres authority, serves an older ingestion than the newest live then."""
     at = now - timedelta(days=1)
     k = record_bound_ns(at)
     tables = LocalCH(
@@ -467,6 +470,11 @@ async def test_a_document_read_serves_each_ingestion_live_then_whatever_its_mode
         _retired(URI, k - 20, TODAYS, at - timedelta(hours=1)),
         _chunk(URI, k + 10, TODAYS, content="written after"),
         _chunk("notes/other.md", k - 1, EARLIER, content="another document"),
+        # Newer than every ingestion served, and stamped as an erasure stamps a chunk.
+        _chunk(URI, k - 1, EARLIER, content="erased"),
+        "ALTER TABLE loom.chunks UPDATE doc_superseded_at = now() "
+        f"WHERE doc_version = {k - 1} AND source_uri = '{URI}' "
+        "SETTINGS mutations_sync = 2",
     )
     monkeypatch.setattr(past_store, "_default_client", lambda: tables)
     monkeypatch.setattr(past_time.pg, "enabled", lambda: authority == "postgres")
@@ -486,3 +494,53 @@ async def test_a_document_read_serves_each_ingestion_live_then_whatever_its_mode
     assert got.history_coverage is not None and got.history_coverage.gaps == [
         g for g in got.history_coverage.gaps if g.reason == "todays"
     ]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_search_and_a_document_read_agree_on_the_ingestions_live_then(
+    now: datetime, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """The statements on the real tables, for a document with two ingestions live at the
+    time asked: the older under today's embedding model, which the search legs read, and
+    the newer under another. Fails when the search keeps a hit of an ingestion the
+    document read at the same time does not serve: under the Postgres authority the
+    newest ingestion stands for the document whatever its model, so the hit of the older
+    one leaves and the newer one is what the search left out."""
+    at = now - timedelta(days=1)
+    k = record_bound_ns(at)
+    old, new = k - 10, k - 5
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _chunk(URI, old, TODAYS, content="old"),
+        _chunk(URI, new, EARLIER, content="new"),
+        *[_retired(URI, v, m, at + timedelta(hours=1)) for v, m in ((old, TODAYS), (new, EARLIER))],
+    )
+    monkeypatch.setattr(past_store, "_default_client", lambda: tables)
+    monkeypatch.setattr(past_time.pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(past_time, "get_embedder", lambda: SimpleNamespace(model_name=TODAYS))
+    # clickhouse-local answers a write time as text, which the fence does not read.
+    monkeypatch.setattr(past_time, "_fenced", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        documents_store, "get_one", AsyncMock(return_value=_head(now, k + 10, revision=3))
+    )
+    monkeypatch.setattr(
+        documents_store,
+        "revision_heads",
+        AsyncMock(return_value={URI: RevisionHead(3, k + 10, 10)}),
+    )
+    asked = past_time._Asked.at(at)
+    got = await past_time._get_at(
+        KnowledgeGetInput(org=ORG, namespace=NS, source_uri=URI, known_as_of=at), asked
+    )
+    assert got.passages is not None
+    read = sorted({p.doc_version for p in got.passages})
+    assert read == ([new] if authority == "postgres" else [old, new])
+    # The hit the legs rank, of the older ingestion, and the newer one as `_left_out`
+    # judges it.
+    hits = [ChunkHit(NS, URI, 0, "", [], 1.0, doc_version=version) for version in (old, new)]
+    search = KnowledgeSearchInput(org=ORG, namespace=NS, query="tide tables", known_as_of=at)
+    kept, _heads = await past_time._kept(search, asked, hits, past_time._Restores([]))
+    assert [h.doc_version for h in kept] == read

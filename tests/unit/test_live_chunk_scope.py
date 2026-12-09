@@ -314,3 +314,12 @@ def test_the_predicate_at_a_time_bounds_the_stamp_and_the_retirement() -> None:
         " AND embedding_model = {model:String} AND superseded_at <= {k_s:DateTime})"
     )
     assert "embedding_model = " not in live_chunk_at_sql(namespace="ns")
+    # A read of named documents reads their retirements, not the namespace's.
+    assert live_chunk_at_sql(namespace="ns", source_uri="uri").endswith(
+        " AND namespace = {ns:String} AND source_uri = {uri:String}"
+        " AND superseded_at <= {k_s:DateTime})"
+    )
+    assert live_chunk_at_sql(namespace="ns", source_uris="uris").endswith(
+        " AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}"
+        " AND superseded_at <= {k_s:DateTime})"
+    )

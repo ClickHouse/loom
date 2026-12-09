@@ -45,7 +45,14 @@ def live_chunk_sql(
     return _live_chunk_sql(scope, alias)
 
 
-def live_chunk_at_sql(*, namespace: str, model: str = "", alias: str = "") -> str:
+def live_chunk_at_sql(
+    *,
+    namespace: str,
+    model: str = "",
+    source_uri: str = "",
+    source_uris: str = "",
+    alias: str = "",
+) -> str:
     """`live_chunk_sql` read at a record time: the chunks of the ingestions written by
     the stamp bound as `{k:UInt64}` and not retired by the second bound as
     `{k_s:DateTime}`, which holds that stamp.
@@ -54,11 +61,18 @@ def live_chunk_at_sql(*, namespace: str, model: str = "", alias: str = "") -> st
     `doc_superseded_at IS NULL` holds at every time: an erasure is its only writer, and
     what an erasure stamped is never read back. A retirement is recorded to the second,
     so one stamped in the second asked counts as retired. `namespace` and `model` name
-    the statement's bound scope, as for `live_chunk_sql`."""
+    the statement's bound scope, as for `live_chunk_sql`. A statement that reads the
+    chunks of named documents alone says so, and the subquery then reads those
+    documents' retirements, not the namespace's: `source_uri` names the bound address
+    (a String) and `source_uris` the bound addresses (an Array(String))."""
     p = f"{alias}." if alias else ""
     scope = f"org = {{org:String}} AND namespace = {{{namespace}:String}}"
     if model:
         scope += f" AND embedding_model = {{{model}:String}}"
+    if source_uri:
+        scope += f" AND source_uri = {{{source_uri}:String}}"
+    if source_uris:
+        scope += f" AND source_uri IN {{{source_uris}:Array(String)}}"
     return f"{p}doc_version <= {{k:UInt64}} AND " + _live_chunk_sql(
         f"{scope} AND superseded_at <= {{k_s:DateTime}}", alias
     )

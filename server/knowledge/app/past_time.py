@@ -454,7 +454,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 hits = await _ranked_at(input, query)
             restores = await _Restores.after(org, ns, asked)
             found = _Found(todays=list(_TODAYS_SEARCH), searched=True, cut=restores.cut)
-            kept, heads = await _kept(input, asked, embedder.model_name, hits, restores)
+            kept, heads = await _kept(input, asked, hits, restores)
             results = live._as_search_hits([(ns, kept)])
             results.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
             reranked_by = ""
@@ -547,9 +547,7 @@ async def _left_out(
     ]
     kept: list[Any] = []
     for start in range(0, len(keys), store.UNREAD_STEP):
-        kept, _heads = await _kept(
-            input, asked, "", keys[start : start + store.UNREAD_STEP], restores
-        )
+        kept, _heads = await _kept(input, asked, keys[start : start + store.UNREAD_STEP], restores)
         if kept:
             break
     found.unsearched = bool(kept)
@@ -557,11 +555,10 @@ async def _left_out(
 
 
 async def _kept(
-    input: KnowledgeSearchInput, asked: _Asked, model: str, hits: list[Any], restores: _Restores
+    input: KnowledgeSearchInput, asked: _Asked, hits: list[Any], restores: _Restores
 ) -> tuple[list[Any], dict[str, RevisionHead]]:
     """`hits` without the documents absent at the time asked (`restores`), deleted now,
-    withheld or fenced, and the live heads of the hits' documents. `model` is the
-    embedding model the hits' chunks are stored under; '' for any."""
+    withheld or fenced, and the live heads of the hits' documents."""
     org, ns = input.org, input.namespace
     # A source can pass the bound after the legs ranked its copies: such a hit has no
     # head here, so it leaves with the documents that have no row.
@@ -569,7 +566,7 @@ async def _kept(
     if not uris:
         return [], {}
     heads = await documents_repo.revision_heads(org, ns, uris)
-    ingestions = await store.ingestions_at(org, ns, model, uris, asked.k, asked.k_s)
+    ingestions = await store.ingestions_at(org, ns, uris, asked.k, asked.k_s)
     writer = {(str(r["source_uri"]), int(r["doc_version"])): r for r in ingestions}
     kept = []
     for h in hits:
@@ -577,7 +574,8 @@ async def _kept(
         if row is None or h.source_uri in restores.absent or h.source_uri not in heads:
             continue
         # Under the Postgres authority the newest ingestion at the time asked stands for
-        # a document, as the present-time search serves the current one alone.
+        # a document whatever its embedding model, as the present-time search serves the
+        # current one alone and as the document read at that time does (`passages_at`).
         if pg.enabled() and int(row["newest"]) != h.doc_version:
             continue
         kept.append(h)
