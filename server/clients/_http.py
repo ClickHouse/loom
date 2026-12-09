@@ -107,6 +107,10 @@ async def _on_response(response: httpx.Response) -> None:
     from server.llm import gateway
 
     await gateway.answered(response)
+    if response.is_redirect:
+        from server.observability import provider_budget
+
+        provider_budget.redirected()
 
 
 def _build(**extra: Any) -> httpx.AsyncClient:

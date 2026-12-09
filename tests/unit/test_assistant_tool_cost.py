@@ -482,9 +482,10 @@ _LOCAL = "http://localhost:11434/v1"
 
 
 def _hooked(answer: Any) -> httpx.AsyncClient:
-    """A model client with Loom's request hook (and so the tool budget) over `answer`."""
+    """A model client with Loom's hooks (and so the tool budget) over `answer`."""
     return _http._build(
-        transport=httpx.MockTransport(answer), event_hooks={"request": [_http._on_request]}
+        transport=httpx.MockTransport(answer),
+        event_hooks={"request": [_http._on_request], "response": [_http._on_response]},
     )
 
 
@@ -510,19 +511,21 @@ def test_a_tool_call_to_the_operators_own_model_server_costs_nothing(
         }
         return httpx.Response(200, json=body)
 
-    async def check() -> provider_budget.Budget:
+    async def check():
         async with _hooked(answer) as client:
             monkeypatch.setattr(oa, "_http_client", lambda: client)
-            with cost_accumulator.isolated_op(), provider_budget.limited(1) as budget:
-                await LocalLLMClient("qwen3:8b").complete("s", "u", max_tokens=9)
-        return budget
+            with cost_accumulator.isolated_op() as acc:
+                with provider_budget.limited(1) as budget:
+                    await LocalLLMClient("qwen3:8b").complete("s", "u", max_tokens=9)
+        return budget, acc
 
-    budget = asyncio.run(check())
-    assert {(sent.model, sent.reserved) for sent in budget.sends} == {
-        (cost_accumulator.LOCAL_MODEL_PRICE, 0.0)
-    }
-    assert budget.sends[-1].reported
+    budget, acc = asyncio.run(check())
+    assert [(sent.model, sent.reserved, sent.reported) for sent in budget.sends] == [
+        (cost_accumulator.LOCAL_MODEL_PRICE, 0.0, True)
+    ]
     assert not budget.refused and budget.cost_usd == 0
+    # One call, booked once and known: a redirect hop bills nothing.
+    assert acc.llm_calls == 1 and not acc.cost_estimated
 
 
 @pytest.mark.parametrize(
@@ -771,3 +774,19 @@ def test_responses_refuses_work_without_a_text_and_output_bound(overrides: dict)
                 httpx.Request("POST", "https://provider.invalid/responses", json=payload)
             )
     assert budget.sends == []
+
+
+def test_a_redirected_priced_send_releases_its_reservation() -> None:
+    from server.observability import provider_budget
+
+    with cost_accumulator.isolated_op() as acc:
+        with provider_budget.limited(1) as budget:
+            budget.reserve("gpt-4o-mini", 0.4)
+            provider_budget.redirected()
+            budget.reserve("gpt-4o-mini", 0.4)
+            provider_budget.observed("gpt-4o-mini", 0.1)
+    assert [(sent.reserved, sent.actual, sent.reported) for sent in budget.sends] == [
+        (0.4, 0.1, True)
+    ]
+    assert budget.reserved == pytest.approx(0.4) and budget.cost_usd == pytest.approx(0.4)
+    assert not budget.refused and not acc.cost_estimated

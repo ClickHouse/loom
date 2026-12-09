@@ -111,6 +111,18 @@ def observed(model: str, dollars: float) -> None:
         budget.observed(model, dollars)
 
 
+def redirected() -> None:
+    """A redirect bills nothing: release the reservation its hop made, so the call the
+    client follows it to is the one send booked."""
+    budget, sent = _current.get(), _last_send.get()
+    if budget is None or sent is None or sent.reported:
+        return
+    if any(item is sent for item in budget.sends):
+        budget.sends = [item for item in budget.sends if item is not sent]
+        budget.reserved -= sent.reserved
+    _last_send.set(None)
+
+
 def _text(value: object) -> bool:
     if isinstance(value, str):
         return True
