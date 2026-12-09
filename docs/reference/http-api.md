@@ -293,7 +293,8 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
   write it would have made is not the one asked for.
 - The nested objects of `memory.apply` (`target`, `target.filter`,
-  `target.search` and the `expire`, `lock`, `label` and `demote` blocks) refuse
+  `target.search`, each entry of `target.rows` and the `expire`, `lock`, `label`
+  and `demote` blocks) refuse
   a key they have no field for with `422 VALIDATION_FAILED`: a filter the
   caller did not write must not select rows. The key's entry in
   `detail.errors` has the type `extra_forbidden` and the key's path as `loc`

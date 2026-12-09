@@ -345,6 +345,9 @@ export interface MemoryListResponse {
 export interface MemoryApplyRow {
   memory_key: string;
   status: "would_apply" | "applied" | "refused" | "noop" | "failed";
+  /** The row's version as decimal text: the number is above 2^53, which a JSON number
+   *  rounds. A write names a previewed row by it; a server one release behind sends none. */
+  version_text?: string;
   /** Why a row was refused or failed, in the server's words. */
   detail: string;
   pinned?: boolean;
@@ -381,7 +384,8 @@ export interface MemoryApplyFilter {
   has_files?: false;
 }
 
-/** A bulk expire of one agent's memories filed under no user and no session. */
+/** The preview of a bulk expire of one agent's memories filed under no user and no
+ *  session: what a filter selects, with nothing written. */
 export interface MemoryApplyBody {
   agent: string;
   target: { filter: MemoryApplyFilter };
@@ -389,7 +393,14 @@ export interface MemoryApplyBody {
   expire: { ttl_seconds: number };
   reason: string;
   limit: number;
-  dry_run: boolean;
+  dry_run: true;
+}
+
+/** The write of a previewed bulk expire: the previewed rows to change, each at the
+ *  version the preview showed. A row written since is refused, not written over. */
+export interface MemoryApplyWrite extends Omit<MemoryApplyBody, "target" | "limit" | "dry_run"> {
+  target: { rows: Array<{ memory_key: string; version: string }> };
+  dry_run: false;
 }
 
 export interface Identity {

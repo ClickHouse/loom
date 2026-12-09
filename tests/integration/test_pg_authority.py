@@ -3345,6 +3345,76 @@ async def test_a_summary_only_the_authority_holds_goes_with_its_last_source(
     assert head.get("tombstoned_at") is not None
 
 
+async def test_an_enforcing_apply_refuses_a_row_the_authority_moved_past(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """The authority holds a newer head of a key than ClickHouse does. An enforcing
+    `memory.apply` reads the authority's heads: rows named at the version ClickHouse
+    holds are refused, and rows built from a preview, which shows the authority's
+    version, apply. Read from ClickHouse, the first call would write over the newer head."""
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    made = await call("memory.set", _set(ns, "k", "a fact k", tags=["old"]))
+    assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+    in_clickhouse = int((await _head_row(pg_conn, org, ns, "k"))["version"])
+    label = {
+        "namespace": ns,
+        "agent": "a",
+        "action": "label",
+        "label": {"tags": ["reviewed"]},
+        "reason": "reviewed",
+    }
+
+    async def apply(target: dict[str, Any], **more: Any) -> dict[str, Any]:
+        answer = await call("memory.apply", {**label, "target": target, **more})
+        assert answer.status_code == 200, answer.text
+        return dict(answer.json())
+
+    async with contextlib.AsyncExitStack() as cleanup:
+        # The hour-leased delivery must not outlive the test.
+        cleanup.push_async_callback(
+            pg_conn.execute,
+            "DELETE FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+        )
+        # An edit is committed and is the head; its delivery is owed and leased for an
+        # hour, so ClickHouse keeps the version before it during the test.
+        await _unpublished(
+            pg_conn,
+            org,
+            ns,
+            "k",
+            {"tags": ["old", "edited"]},
+            pg_memory.MEMORY_ROW,
+            timedelta(hours=1),
+        )
+        stale = {"rows": [{"memory_key": "k", "version": str(in_clickhouse)}]}
+        refused = await apply(stale, dry_run=False)
+        (row,) = refused["rows"]
+        assert (row["status"], row["detail"]) == (
+            "refused",
+            "PRECONDITION_FAILED: the row changed since the preview",
+        )
+        assert row["version_text"] == str(in_clickhouse + 1) and refused["applied"] == 0
+        assert (await _head_row(pg_conn, org, ns, "k"))["tags"] == ["old", "edited"]
+
+        preview = await apply({"keys": ["k"]})
+        rows = [
+            {"memory_key": r["memory_key"], "version": r["version_text"]}
+            for r in preview["rows"]
+            if r["status"] == "would_apply"
+        ]
+        assert rows == [{"memory_key": "k", "version": str(in_clickhouse + 1)}]
+        done = await apply({"rows": rows}, dry_run=False)
+        assert [r["status"] for r in done["rows"]] == ["applied"], done
+        head = await _head_row(pg_conn, org, ns, "k")
+        assert head["tags"] == ["old", "edited", "reviewed"]
+        assert str(head["version"]) == done["rows"][0]["version_text"]
+
+
 async def test_a_row_pinned_in_postgres_ahead_of_clickhouse_is_left_out(
     call: Any, pg_conn: Any, org: str
 ) -> None:

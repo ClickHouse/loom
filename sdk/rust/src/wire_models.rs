@@ -320,7 +320,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     (
         "memory.apply",
-        false,
+        true,
         false,
         &["namespace", "org"],
         &["agent", "run_id", "session_id", "user_id"],
@@ -12458,6 +12458,8 @@ pub struct CodeImpactOutput {
     pub blast_radius_score: f64,
     #[serde(default = "default_code_impact_output_touched_symbols")]
     pub touched_symbols: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_code_impact_output_touched_source_left_out")]
+    pub touched_source_left_out: Integer,
     #[serde(default = "default_code_impact_output_co_change_missing")]
     pub co_change_missing: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_impact_output_owners")]
@@ -12631,6 +12633,12 @@ pub struct CodeImpactInput {
         deserialize_with = "present_value"
     )]
     pub new_side_sha: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub touched_ids: Option<bool>,
 }
 impl Default for CodeImpactInput {
     fn default() -> Self {
@@ -12662,6 +12670,7 @@ impl CodeImpactInput {
             offset: None,
             pr_number: None,
             new_side_sha: None,
+            touched_ids: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -12756,6 +12765,10 @@ impl CodeImpactInput {
     }
     pub fn new_side_sha(mut self, new_side_sha: impl Into<String>) -> Self {
         self.new_side_sha = Some(new_side_sha.into());
+        self
+    }
+    pub fn touched_ids(mut self, touched_ids: bool) -> Self {
+        self.touched_ids = Some(touched_ids);
         self
     }
     pub async fn send(
@@ -38880,6 +38893,8 @@ pub struct ApplyRow {
     pub status: ApplyRowStatus,
     #[serde(default = "default_apply_row_version")]
     pub version: Option<Integer>,
+    #[serde(default = "default_apply_row_version_text")]
+    pub version_text: String,
     #[serde(default = "default_apply_row_detail")]
     pub detail: String,
     #[serde(default = "default_apply_row_pinned")]
@@ -39117,6 +39132,42 @@ impl ApplySearch {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ApplyRowRefVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for ApplyRowRefVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for ApplyRowRefVersion",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ApplyRowRef {
+    pub memory_key: String,
+    pub version: ApplyRowRefVersion,
+}
+impl ApplyRowRef {
+    pub fn new(memory_key: impl Into<String>, version: ApplyRowRefVersion) -> Self {
+        Self {
+            memory_key: memory_key.into(),
+            version,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ApplyTarget {
@@ -39138,6 +39189,12 @@ pub struct ApplyTarget {
         deserialize_with = "present_nullable"
     )]
     pub search: Option<Option<ApplySearch>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub rows: Option<Option<Vec<ApplyRowRef>>>,
 }
 impl Default for ApplyTarget {
     fn default() -> Self {
@@ -39150,6 +39207,7 @@ impl ApplyTarget {
             keys: None,
             filter: None,
             search: None,
+            rows: None,
         }
     }
     pub fn keys(mut self, keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -39174,6 +39232,14 @@ impl ApplyTarget {
     }
     pub fn search_null(mut self) -> Self {
         self.search = Some(None);
+        self
+    }
+    pub fn rows(mut self, rows: Vec<ApplyRowRef>) -> Self {
+        self.rows = Some(Some(rows));
+        self
+    }
+    pub fn rows_null(mut self) -> Self {
+        self.rows = Some(None);
         self
     }
 }
@@ -76902,6 +76968,9 @@ fn default_code_impact_output_blast_radius_score() -> f64 {
 fn default_code_impact_output_touched_symbols() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_code_impact_output_touched_source_left_out() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_code_impact_output_co_change_missing() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -80438,6 +80507,9 @@ fn default_apply_row_session_id() -> String {
 }
 fn default_apply_row_version() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_apply_row_version_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_apply_row_detail() -> String {
     serde_json::from_str("\"\"").expect("schema default")

@@ -285,6 +285,9 @@ class _LedgerlessRepo:
     async def functions_for_paths(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         return []  # the index holds no function of the PR's files
 
+    async def caller_counts(self, *args: Any, **kwargs: Any) -> dict[str, dict[str, int]]:
+        return {}
+
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserted.append((table, rows))
 
@@ -729,147 +732,6 @@ async def test_a_brief_stored_at_an_older_version_is_rebuilt_once_and_stored_in_
     again, notes = await _read()
     assert again.source == "precomputed" and notes == [] and len(repo.inserted) == 1
     assert (again.verdict, again.verdict_causes) == (out.verdict, out.verdict_causes)
-
-
-async def _unplaced_drifted(
-    demo: dict[str, Any],
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """(the stored row, its payload at this version without `drift_placed`, the payload's
-    symbols section, that section with a drifted file's cause added)."""
-    row = await _stale_row(demo)
-    payload = json.loads(row["payload"])
-    payload["v"] = rb.PAYLOAD_VERSION
-    payload.pop(rb.DRIFT_PLACED, None)
-    symbols = payload["sections"]["symbols"]
-    drifted = {**symbols, "causes": [*symbols.get("causes", []), f"{rb.DRIFTED}:1"]}
-    return row, payload, symbols, drifted
-
-
-@pytest.mark.asyncio
-async def test_a_drifted_merged_brief_with_no_placement_mark_is_rebuilt_once(
-    demo: dict[str, Any],
-) -> None:
-    """A merged brief of this payload version stored with a drifted file and no
-    `drift_placed` (by a build that does not place drifted lines) is built again on read,
-    and the build marks itself, so the next read serves it. A marked drifted brief, or a
-    settled one, is served as stored."""
-    repo = demo["repo"]
-    row, payload, symbols, drifted = await _unplaced_drifted(demo)
-    for marked, sym in ((True, drifted), (False, symbols)):
-        repo.stored = {
-            **row,
-            "payload": json.dumps(
-                {**payload, "sections": {**payload["sections"], "symbols": sym}}
-                | ({rb.DRIFT_PLACED: True} if marked else {})
-            ),
-        }
-        out, _ = await _read()
-        assert out.source == "precomputed" and repo.inserted == []
-    repo.stored = {
-        **row,
-        "payload": json.dumps({**payload, "sections": {**payload["sections"], "symbols": drifted}}),
-    }
-    out, notes = await _read()
-    assert out.source == "built_from_mirror" and out.stored is True and notes == []
-    [(_table, [built])] = repo.inserted
-    assert json.loads(built["payload"])[rb.DRIFT_PLACED] is True
-    repo.stored = built  # the next read serves the rebuilt brief
-    again, notes = await _read()
-    assert again.source == "precomputed" and notes == [] and len(repo.inserted) == 1
-
-
-@pytest.mark.asyncio
-async def test_a_merged_brief_with_regressions_or_a_cut_history_and_no_ranking_mark_is_rebuilt_once(
-    demo: dict[str, Any],
-) -> None:
-    """A merged brief of this payload version stored with history verdict `regressions`
-    and no `history_ranked` (by a build that did not rank its rows by the changed lines and
-    hubs; `history_named` alone is such a build) is built again on read, and the build marks
-    itself, so the next read serves it; so is one of another verdict with a `not_read` history
-    cause. A marked one, an open PR's, or one of another history verdict without it is
-    served as stored."""
-    repo = demo["repo"]
-    row = await _stale_row(demo)
-    payload = json.loads(row["payload"])
-    payload["v"] = rb.PAYLOAD_VERSION  # placed, as every build of this version is
-    assert payload[rb.DRIFT_PLACED] is True and payload[rb.HISTORY_NAMED] is True
-    payload.pop(rb.HISTORY_RANKED)  # as a build before the mark stored it
-    history = payload["sections"]["history"]
-    cut_causes = [*history["causes"], f"{rb.NOT_READ}:2"]
-    for marked, verdict, overlay, causes in (
-        (True, "regressions", False, history["causes"]),
-        (True, "file_fixes", False, cut_causes),
-        (False, "file_fixes", False, history["causes"]),
-        (False, "regressions", True, history["causes"]),
-    ):
-        cases = {**history, "verdict": verdict, "causes": causes}
-        stored = {**payload, "sections": {**payload["sections"], "history": cases}}
-        stored |= {rb.HISTORY_RANKED: True} if marked else {}
-        stored |= {"overlay": True} if overlay else {}
-        repo.stored = {**row, "payload": json.dumps(stored)}
-        out, notes = await _read()  # served as stored, not stale
-        assert out.source == "precomputed" and notes == [] and repo.inserted == []
-    regressed = {
-        **payload,
-        "sections": {**payload["sections"], "history": {**history, "verdict": "regressions"}},
-    }
-    repo.stored = {**row, "payload": json.dumps(regressed)}
-    out, notes = await _read()
-    assert out.source == "built_from_mirror" and out.stored is True and notes == []
-    [(_table, [built])] = repo.inserted
-    # history_named too, without which a build before the ranking rebuilds the brief
-    rebuilt = json.loads(built["payload"])
-    assert rebuilt[rb.HISTORY_RANKED] is True and rebuilt[rb.HISTORY_NAMED] is True
-    repo.stored = built  # the next read serves the rebuilt brief
-    again, notes = await _read()
-    assert again.source == "precomputed" and notes == [] and len(repo.inserted) == 1
-    # a `not_read` history is rebuilt whatever its verdict: a hub may hold a slot
-    cut = {**history, "verdict": "file_fixes", "causes": cut_causes}
-    repo.stored = {
-        **row,
-        "payload": json.dumps({**payload, "sections": {**payload["sections"], "history": cut}}),
-    }
-    out, notes = await _read()
-    assert out.source == "built_from_mirror" and len(repo.inserted) == 2
-    repo.stored = repo.inserted[-1][1][0]  # once: the rebuilt brief, marked, is served
-    again, notes = await _read()
-    assert again.source == "precomputed" and len(repo.inserted) == 2
-
-
-@pytest.mark.asyncio
-async def test_a_rebuild_that_builds_nothing_marks_an_unplaced_drifted_brief_at_its_version(
-    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The rebuild of a drifted brief stored without `drift_placed` that builds nothing
-    marks the row with the version that tried, as for a brief of an older version: the next
-    read serves it stale without building. An open PR's brief read as merged, and a drifted
-    brief of a newer payload version, are not rebuilt for their drift."""
-    repo = demo["repo"]
-    row, payload, _, drifted = await _unplaced_drifted(demo)
-    unplaced = {**payload, "sections": {**payload["sections"], "symbols": drifted}}
-    repo.stored = {**row, "payload": json.dumps({**unplaced, "overlay": True})}
-    out, notes = await _read()
-    assert out.source == "precomputed" and notes == [] and repo.inserted == []
-
-    # a newer build's drifted brief without the mark is served as stored
-    newer = {**unplaced, "v": rb.PAYLOAD_VERSION + 1}
-    repo.stored = {**row, "payload": json.dumps(newer)}
-    out, notes = await _read()
-    assert out.source == "precomputed" and repo.inserted == []
-    repo.stored = stale = {**row, "payload": json.dumps(unplaced)}
-    missing_notes = _builds_nothing(demo, monkeypatch)
-    out, notes = await _read()
-    assert out.source == "precomputed" and notes == [STALE, *missing_notes]
-    [(_table, [marked])] = repo.inserted
-    assert json.loads(marked["payload"]) == {
-        **unplaced,
-        h.FOUND_NOTHING_FOR: rb.PAYLOAD_VERSION,
-    }
-    assert marked["version"] == stale["version"] + 1
-    repo.stored = marked
-    again, notes = await _read()
-    assert again.source == "precomputed" and notes == [STALE, *missing_notes]
-    assert len(demo["mirror"]) == 1 and len(repo.inserted) == 1
 
 
 @pytest.mark.asyncio

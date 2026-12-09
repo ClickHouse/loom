@@ -129,7 +129,6 @@ server/code/app/index/review_brief.py::MAX_COVERAGE_SYMBOLS
 server/code/app/index/review_brief.py::MAX_DIFF_CHARS
 server/code/app/index/review_brief.py::MAX_HISTORY_SYMBOLS
 server/code/app/index/review_brief.py::MAX_SETTINGS
-server/code/app/index/review_brief.py::MAX_SYMBOL_ROWS
 server/code/app/index/review_brief_sources.py::_MIRROR_CACHE_MAX
 server/code/app/index/sandbox.py::_REAP_GRACE_S
 server/code/app/index/sql_names.py::GREP_LIMIT

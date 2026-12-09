@@ -3,10 +3,11 @@ many of the selected rows are pinned, verified or carry file rules, the three na
 flags, and the write with `--apply`.
 
 These tests fail when the totals are not the first line, a narrowing flag is sent as
-anything but its boolean or sent when it was not given, `--apply` selects with another
-filter than the preview, a command with no selecting flag sends a request, a server
-that does not mark rows is printed as one whose rows carry no mark, a failed row or a
-refusal exits 0, and `--help` says the dry run sends nothing.
+anything but its boolean or sent when it was not given, `--apply` writes by anything
+but the rows its dry run showed at their versions, a command with no selecting flag
+sends a request, a server that does not mark rows is printed as one whose rows carry no
+mark, a failed row or a refusal exits 0, a dry run without versions is written from,
+and `--help` says the dry run sends nothing.
 """
 
 from __future__ import annotations
@@ -23,12 +24,14 @@ from server.cli.login import SDK_COMMANDS
 from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
 from tests.unit.test_cli_curator import _wired
 
+_BIG = 2**53 + 1  # a version a JSON number in JavaScript rounds
 _ROWS = [
-    {"memory_key": "note/a", "status": "would_apply"},
-    {"memory_key": "note/pinned", "status": "would_apply", "pinned": True},
+    {"memory_key": "note/a", "status": "would_apply", "version": _BIG},
+    {"memory_key": "note/pinned", "status": "would_apply", "pinned": True, "version": 12},
     {
         "memory_key": "note/every\nmark",
         "status": "refused",
+        "version": 13,
         "detail": "locked no_delete: audit",
         "pinned": True,
         "verified": True,
@@ -49,11 +52,12 @@ HINT = "dry run: nothing was written; re-run with --apply to write it"
 
 
 class _Wire:
-    """A server that answers every `memory.apply` with one reply and keeps the bodies it
-    was sent, each one a body the op's input model accepts."""
+    """A server that answers every `memory.apply` with one reply, or a dry run with
+    `reply` and a writing call with `write`, and keeps the bodies it was sent, each one
+    a body the op's input model accepts."""
 
-    def __init__(self, reply: Any, status: int = 200) -> None:
-        self.reply, self.status = reply, status
+    def __init__(self, reply: Any, status: int = 200, write: Any = None) -> None:
+        self.reply, self.status, self.write = reply, status, write
         self.bodies: list[dict[str, Any]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -61,7 +65,8 @@ class _Wire:
         body = json.loads(request.content)
         MemoryApplyInput.model_validate(body)
         self.bodies.append(body)
-        return httpx.Response(self.status, json=self.reply)
+        writing = self.write is not None and body["dry_run"] is False
+        return httpx.Response(self.status, json=self.write if writing else self.reply)
 
 
 _EXPIRE = ("--action", "expire", "--expire-ttl-seconds", "86400", "--reason", "cleanup")
@@ -194,30 +199,50 @@ def test_no_flag_sends_no_predicate(
     assert (body["user_id"], body["session_id"]) == ("u1", "s1")
 
 
-def test_apply_sends_dry_run_false(
+def _write_answer(rows: list[dict[str, Any]], **counts: int) -> dict[str, Any]:
+    """A writing call's answer over `rows`."""
+    return MemoryApplyOutput(
+        action="expire", dry_run=False, target="rows", matched=len(rows), rows=rows, **counts
+    ).model_dump()
+
+
+def test_apply_previews_and_sends_the_previewed_rows(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    applied = {
-        **ANSWER,
-        "dry_run": False,
-        "would_apply": 0,
-        "applied": 1,
-        "noop": 1,
-        "rows": [
-            {**ANSWER["rows"][0], "status": "applied", "version": 7},
-            {**ANSWER["rows"][1], "status": "noop"},
-            ANSWER["rows"][2],
+    """`--apply` sends the dry run, then one writing call that names the rows the dry run
+    answered as `would_apply`, each with its version as text, with no `limit`. A write
+    sent by filter, a refused row sent, or a version sent as a rounded number fails."""
+    write = _write_answer(
+        [
+            {**_ROWS[0], "status": "applied", "version": _BIG + 5},
+            {**_ROWS[1], "status": "noop"},
         ],
-    }
-    wire = _wired(monkeypatch, tmp_path, _Wire(applied))
+        applied=1,
+        noop=1,
+    )
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=write))
     flags = ("--tag", "old", "--pinned", "no", *_EXPIRE)
     assert _run(capsys, *flags)[0] == 0
     code, out, err = _run(capsys, *flags, "--apply")
     assert (code, err) == (0, "")
-    preview, write = wire.bodies
-    # The same body as the dry run, with the one field that says to write.
-    assert preview["dry_run"] is True and write == {**preview, "dry_run": False}
-    assert out.split("\n")[-3:] == [
+    dry_run, preview, sent = wire.bodies
+    # The dry run of `--apply` is the request a plain dry run sends.
+    assert preview == dry_run and preview["dry_run"] is True
+    assert sent == {
+        **{name: value for name, value in preview.items() if name != "limit"},
+        "target": {
+            "rows": [
+                {"memory_key": "note/a", "version": str(_BIG)},
+                {"memory_key": "note/pinned", "version": "12"},
+            ]
+        },
+        "dry_run": False,
+    }
+    # Each row once, with what the write did; the row the dry run refused was not sent.
+    assert out.split("\n") == [
+        "3 match: 2 pinned, 1 verified, 1 with file rules",
+        "  applied note/a",
+        "  noop note/pinned [pinned]",
         "  refused note/every\\nmark [pinned, verified, files]: locked no_delete: audit",
         "applied 1, refused 1, unchanged 1, failed 0",
         "",
@@ -225,20 +250,73 @@ def test_apply_sends_dry_run_false(
     assert HINT not in out
 
 
+def test_apply_prints_a_row_that_changed_since_the_dry_run_as_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    changed = "PRECONDITION_FAILED: the row changed since the preview"
+    write = _write_answer(
+        [
+            {**_ROWS[0], "status": "refused", "detail": changed},
+            {**_ROWS[1], "status": "applied", "version": 14},
+        ],
+        applied=1,
+        refused=1,
+    )
+    _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=write))
+    code, out, _ = _run(capsys, "--tag", "old", *_EXPIRE, "--apply", "--json")
+    assert code == 0
+    answer = json.loads(out)
+    assert [(r["memory_key"], r["status"]) for r in answer["rows"]] == [
+        ("note/a", "refused"),
+        ("note/pinned", "applied"),
+        ("note/every\nmark", "refused"),
+    ]
+    assert answer["rows"][0]["detail"] == changed
+    counts = {name: answer[name] for name in ("applied", "would_apply", "refused", "noop")}
+    assert counts == {"applied": 1, "would_apply": 0, "refused": 2, "noop": 0}
+    assert (answer["dry_run"], answer["matched"], answer["protected"]["pinned"]) == (False, 3, 2)
+
+
+def test_apply_with_nothing_to_change_sends_no_second_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refused = {**ANSWER, "matched": 1, "would_apply": 0, "rows": [ANSWER["rows"][2]]}
+    wire = _wired(monkeypatch, tmp_path, _Wire(refused))
+    code, out, _ = _run(capsys, "--tag", "old", *_EXPIRE, "--apply")
+    assert code == 0 and [body["dry_run"] for body in wire.bodies] == [True]
+    assert out.split("\n")[-2] == "applied 0, refused 1, unchanged 0, failed 0"
+
+
+def test_apply_refuses_a_preview_without_versions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server one release behind answers a dry run with no `version_text`: `--apply`
+    says so and exits 1 after the dry run alone, so nothing is written."""
+    versionless = {
+        **ANSWER,
+        "rows": [
+            {name: value for name, value in row.items() if name != "version_text"}
+            for row in ANSWER["rows"]
+        ],
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(versionless))
+    code, out, err = _run(capsys, "--tag", "old", *_EXPIRE, "--apply")
+    assert (code, out) == (1, "")
+    assert "this server cannot apply a reviewed preview" in err
+    assert [body["dry_run"] for body in wire.bodies] == [True]
+
+
 def test_a_failed_row_exits_1_after_printing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    failed = {
-        **ANSWER,
-        "dry_run": False,
-        "matched": 1,
-        "would_apply": 0,
-        "refused": 0,
-        "failed": 1,
-        "protected": {"pinned": 0, "verified": 0, "has_files": 0},
-        "rows": [{"memory_key": "note/a", "status": "failed", "detail": "TimeoutError: see log"}],
-    }
-    _wired(monkeypatch, tmp_path, _Wire(failed))
+    plain = {"pinned": 0, "verified": 0, "has_files": 0}
+    preview = {**ANSWER, "matched": 1, "would_apply": 1, "refused": 0, "protected": plain}
+    preview["rows"] = [ANSWER["rows"][0]]
+    failed = _write_answer(
+        [{"memory_key": "note/a", "status": "failed", "detail": "TimeoutError: see log"}],
+        failed=1,
+    )
+    _wired(monkeypatch, tmp_path, _Wire(preview, write=failed))
     code, out, _ = _run(capsys, "--tag", "old", *_EXPIRE, "--apply")
     assert code == 1
     assert out.split("\n") == [
