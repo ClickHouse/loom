@@ -1074,6 +1074,33 @@ async def test_a_refused_rebuild_serves_what_the_row_holds_after_it(
 
 
 @pytest.mark.asyncio
+async def test_a_refused_rebuild_whose_row_cannot_be_read_again_is_held(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hold is set before the row is read again: a refused re-read still serves the
+    old brief, and the next read builds nothing."""
+    from server.core.errors import OverloadedError
+
+    repo = demo["repo"]
+    stale = await _stale_row(demo)
+    busy = OverloadedError(_BUSY, retry_after_s=1)
+    reads = iter([stale, busy, stale])
+
+    async def _point_read(org: str, ns: str, **kw: Any) -> dict[str, Any] | None:
+        row = next(reads)
+        if isinstance(row, Exception):
+            raise row
+        return row
+
+    monkeypatch.setattr(repo, "review_brief", _point_read)
+    _impact_refused(monkeypatch, counted=False, error=busy)
+    _out, notes = await _read()
+    assert notes[:2] == [STALE, _REFUSED] and repo.inserted == []
+    _out, held = await _read()
+    assert held == notes and len(demo["mirror"]) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_rebuild_with_an_overloaded_note_and_no_refusal_of_its_own_writes_no_marker(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
