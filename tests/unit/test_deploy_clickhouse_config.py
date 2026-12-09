@@ -77,26 +77,42 @@ def test_the_reader_profile_caps_equal_the_caller_shaped_defaults(
     assert float(profile.findtext(f"constraints/{ch_setting}/min") or "nan") == min_
 
 
-SYSTEM_LOGS = ("query_log", "text_log")
+# Logs the image keeps with no TTL: two that can quote a statement's values, and the
+# trace, part, metric and error logs, which grow while the server runs.
+SYSTEM_LOGS = (
+    "query_log",
+    "text_log",
+    "trace_log",
+    "part_log",
+    "metric_log",
+    "asynchronous_metric_log",
+    "error_log",
+)
 
 
-def _log_ttls(root: ET.Element) -> dict[str, str | None]:
-    return {log: root.findtext(f"{log}/ttl") for log in SYSTEM_LOGS}
-
-
-def test_query_and_text_logs_keep_30_days() -> None:
+def test_every_log_without_its_own_ttl_keeps_30_days() -> None:
     """A refused statement's error can quote a metadata value, and erasure reaches
-    neither log, so the bundled server bounds both."""
-    ttls = _log_ttls(ET.parse(CFG / "system_logs.xml").getroot())
+    neither query_log nor text_log; the others grow by the second or by the part.
+    A block turns its log on where it was off, so the file names no other log."""
+    root = ET.parse(CFG / "system_logs.xml").getroot()
+    ttls = {log.tag: log.findtext("ttl") for log in root}
     assert ttls == dict.fromkeys(SYSTEM_LOGS, "event_date + INTERVAL 30 DAY DELETE")
 
 
-def test_the_helm_dev_clickhouse_keeps_the_same_log_retention() -> None:
+def test_the_text_log_keeps_information_and_above() -> None:
+    """At the image's trace level nearly every row is Trace or Debug; the server's
+    log file still keeps them."""
+    root = ET.parse(CFG / "system_logs.xml").getroot()
+    assert root.findtext("text_log/level") == "information"
+
+
+def test_the_helm_dev_clickhouse_keeps_the_same_system_logs() -> None:
     template = CFG.parent / "helm" / "loom" / "templates" / "dev-clickhouse.yaml"
     text = template.read_text(encoding="utf-8")
     block = re.search(r"^  system_logs\.xml: \|\n((?:    .*\n)+)", text, re.M)
     assert block, "the dev ClickHouse ConfigMap has no system_logs.xml"
     assert "mountPath: /etc/clickhouse-server/config.d/system_logs.xml" in text
     assert "subPath: system_logs.xml" in text
-    helm = ET.fromstring(block.group(1))
-    assert _log_ttls(helm) == _log_ttls(ET.parse(CFG / "system_logs.xml").getroot())
+    assert ET.canonicalize(block.group(1), strip_text=True) == ET.canonicalize(
+        from_file=CFG / "system_logs.xml", strip_text=True
+    )
