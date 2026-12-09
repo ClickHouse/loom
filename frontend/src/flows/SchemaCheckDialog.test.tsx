@@ -110,10 +110,15 @@ let registered: QueryHistorySource[];
 let saves: Array<unknown | (() => Promise<unknown>)>;
 /** Thrown by the read of the registrations while set. */
 let sourcesFailure: Error | null;
+/** Thrown by the read of the check while set. */
+let readFailure: Error | null;
 
 function serve() {
   vi.mocked(post).mockImplementation(async (path: string) => {
-    if (path === GET) return { found: attached !== null, item: attached, results: [], next_before: null };
+    if (path === GET) {
+      if (readFailure) throw readFailure;
+      return { found: attached !== null, item: attached, results: [], next_before: null };
+    }
     if (path === SOURCES) {
       if (sourcesFailure) throw sourcesFailure;
       return { enabled: true, sources: registered };
@@ -183,6 +188,7 @@ describe("the schema check controls and dialog", () => {
     registered = [registration("warehouse")];
     saves = [];
     sourcesFailure = null;
+    readFailure = null;
     serve();
     vi.mocked(confirmAction).mockResolvedValue(true);
     seed("admin");
@@ -483,6 +489,20 @@ describe("the schema check controls and dialog", () => {
     expect(bodies(GET)).toHaveLength(2);
     // Keep went with the state it was offered in: a control of the section takes the focus.
     await waitFor(() => expect(button("Run check")).toHaveFocus());
+  });
+
+  // Fails when a read that fails after a write leaves the focus on the page: Keep went with
+  // the list, and Retry is the section's first control.
+  it("a read that fails after a write puts the focus on Retry", async () => {
+    const user = userEvent.setup();
+    attached = item("out_of_date", { of_current_content: false });
+    await show();
+    readFailure = refusal(503, "BACKEND_UNAVAILABLE", "the store is busy; retry");
+    await user.click(button("Keep these objects for the current content"));
+
+    await waitFor(() => expect(button("Retry")).toHaveFocus());
+    expect(bodies(SET)).toHaveLength(1);
+    expect(bodies(GET)).toHaveLength(2);
   });
 
   // Fails when a refused Keep reads as done or hides why.
