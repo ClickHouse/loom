@@ -105,7 +105,8 @@ const specOf = (kind: string): KindSpec | null => (Object.hasOwn(KINDS, kind) ? 
 /** A wire name as words; a name of underscores alone shows as it is. */
 const kindWords = (kind: string) => sentenceCase(kind.replace(/_/g, " ").trim()) || kind;
 
-const kindLabel = (kind: string) => specOf(kind)?.label ?? kindWords(kind);
+/** A kind's heading: the card's label for a kind it knows, else the kind's words. */
+export const worklistKindLabel = (kind: string) => specOf(kind)?.label ?? kindWords(kind);
 
 const openQueue = (query: Record<string, string>) => useStore.getState().navigate("admin:review_queue", { query });
 
@@ -205,7 +206,7 @@ export function WorklistBody({ result, namespace }: { result: NamespaceWorklist;
 function NotListedLine({ kind: k }: { kind: WorklistNotListed }) {
   return (
     <p className="text-xs text-text-muted" data-not-listed={k.kind}>
-      {kindLabel(k.kind)}:{" "}
+      {worklistKindLabel(k.kind)}:{" "}
       {k.cause === "role" ? `not shown to your role (needs ${k.listing_role}).` : "could not be read."}
     </p>
   );
@@ -231,7 +232,7 @@ function KindSection({
 }) {
   const { prefix, level } = useCardSection();
   const spec = specOf(k.kind);
-  const label = kindLabel(k.kind);
+  const label = worklistKindLabel(k.kind);
   const id = `${prefix}-worklist-${k.kind}`;
   const { shown, list, moreLabel, showMore } = useShowMore(rows, FIRST_ROWS, ROWS);
   return (

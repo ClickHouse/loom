@@ -30,6 +30,7 @@ import { AuditBody } from "./AuditBody";
 import { ROLE_LOADING } from "../../../lib/callReason";
 import { isFresh, readCard, startStarter, useCardGate } from "./cardStore";
 import { MentorBody } from "./MentorBody";
+import type { AuditOverTime } from "./overTime";
 import { askNow, asks, useStarterPrefs } from "./prefs";
 import { AUDIT_WINDOWS, MENTOR_WINDOWS, DEFAULT_WINDOW, starterOf } from "./starterCatalog";
 import { TuneBody } from "./TuneBody";
@@ -176,28 +177,29 @@ function Body({
   // With the chat off a stored conversation opens read-only (cardStore's startStarter).
   const readOnly = useChat((s) => chatOff() && s.id !== null);
   const asking = useStarterPrefs(asks);
+  // A starter run from a card is off as the starter itself is: while an answer comes in,
+  // and when its read is refused and nothing would be asked (asking, the card shows the
+  // refusal).
+  const blockedFor = (op: CardOp) =>
+    answering
+      ? "An answer is still coming in."
+      : readOnly
+        ? "A conversation stored before opens read-only."
+        : asking
+          ? null
+          : gate(op);
+  // The starter for `op`, asked as the checkbox says; with the box on and nothing to ask
+  // now, its card says why, as a starter's does.
+  const start = (op: CardOp, args: CardArgs) => {
+    const now = askNow();
+    startStarter(op, args, { alsoAsk: now.asks, gate: gate(op), namespace, unanswered: now.unanswered });
+  };
   switch (card.op) {
     case "namespace.inventory": {
       const inv = card.data as NamespaceInventory;
-      // A pick is the subject starter for that id, asked as the checkbox says; with the box on
-      // and nothing to ask now, its card says why, as a starter's does.
-      const pick = (subject: InspectSubject, id: string) => {
-        const now = askNow();
-        startStarter(
-          "memory.inspect",
-          { subject, id },
-          { alsoAsk: now.asks, gate: gate("memory.inspect"), namespace, unanswered: now.unanswered },
-        );
-      };
-      // A pick is off as the subject starter is: while an answer comes in, and when its read
-      // is refused and nothing would be asked (asking, the card shows the refusal).
-      const blocked = answering
-        ? "An answer is still coming in."
-        : readOnly
-          ? "A conversation stored before opens read-only."
-          : asking
-            ? null
-            : gate("memory.inspect");
+      // A pick is the subject starter for that id.
+      const pick = (subject: InspectSubject, id: string) => start("memory.inspect", { subject, id });
+      const blocked = blockedFor("memory.inspect");
       // Only users and agents are picked; authors and members are listed, not inspected.
       const pickable = inv.populations.some((p) => INSPECTED_AS[p.population] && p.top.length > 0);
       return (
@@ -220,7 +222,12 @@ function Body({
       );
     }
     case "namespace.audit":
-      return <AuditBody result={card.data as NamespaceAuditResult} />;
+      return (
+        <AuditBody
+          result={card.data as NamespaceAuditResult & AuditOverTime}
+          worklist={{ open: () => start("namespace.worklist", {}), blocked: blockedFor("namespace.worklist") }}
+        />
+      );
     case "mentor.brief":
       return <MentorBody result={card.data as MentorBriefResult} namespace={namespace} />;
     case "memory.inspect":
