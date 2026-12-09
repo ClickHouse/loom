@@ -42,6 +42,7 @@ from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryAmendInput, MemoryAmendOutput
 from server.memory.app.provenance import writer_actor
+from server.memory.app.set_entities import revision_entities, stored_entities
 from server.memory.app.update import (
     ambiguous_key,
     check_update_precondition,
@@ -122,6 +123,13 @@ async def _correction_row(
     import server.memory.store as memory_repo
 
     sensitivity, tags = await update_sensitivity(head, serialized, list(head.tags or []))
+    # The head's entities the corrected text still names, as a revision keeps them.
+    entities = revision_entities(
+        None,
+        head.entities,
+        input.value if sha != head.content_sha256 else None,
+        high=sensitivity == "high",
+    )
     row = memory_repo.build_revision_row(
         head,
         {
@@ -136,6 +144,7 @@ async def _correction_row(
             "source_class": source_class_for(default="asserted", source_trace=input.source_trace),
             "sensitivity": sensitivity,
             "tags": tags,
+            **({} if entities is None else {"entities": stored_entities(entities, declared=False)}),
         },
     )
     # On the built row: the builder's carry rule drops the marker.

@@ -3,13 +3,19 @@ it, how its trace is classed, and the two stamps memory.amend draws."""
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from server.core.hashing import sha256_value
+from server.memory.api.models_crud import MemoryAmendInput
+from server.memory.app import amend
 from server.memory.domain import delete_marks, provenance
 from server.memory.domain.past_time import is_correction
-from server.memory.store import rows
+from server.memory.store import MemoryRow, rows
 
 
 def test_class_is_read_through_the_prefix() -> None:
@@ -64,3 +70,51 @@ def test_amend_versions_outrank_a_head_stamped_ahead(monkeypatch: pytest.MonkeyP
     correction, head = rows.amend_versions(SimpleNamespace(version=ahead))
     assert ahead < correction < head == correction + 2
     assert correction // 1000 == head // 1000
+
+
+_START = datetime.now(UTC) - timedelta(days=30)
+
+
+async def _correction(head_text: str, text: str, **cols: Any) -> dict[str, Any]:
+    """The correction row memory.amend builds for `text` over a head holding `head_text`."""
+    head = MemoryRow(
+        memory_id="11111111-1111-1111-1111-111111111111",
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="k",
+        memory_type="semantic",
+        value=head_text,
+        content_sha256=sha256_value(head_text),
+        version=1,
+        confidence=1.0,
+        pinned=False,
+        expires_at=None,
+        created_at=(_START - timedelta(days=30)).replace(tzinfo=None),
+        actor="human:first",
+        **cols,
+    )
+    end = _START + timedelta(days=10)
+    sent = MemoryAmendInput(
+        org="o", namespace="n", memory_key="k", value=text, valid_from=_START, valid_to=end
+    )
+    return await amend._correction_row(
+        sent, head, json.dumps(text), sha256_value(text), version=5, start=_START, end=end
+    )
+
+
+async def test_a_correction_keeps_only_the_entities_its_text_names() -> None:
+    """As a revision does: an entity only the head's text names would describe the
+    corrected text on a read inside the span."""
+    row = await _correction(
+        "Alice owns the Berlin rota", "Bob covered for Alice", entities=["Alice", "Berlin"]
+    )
+    assert row["entities"] == ["Alice"]
+
+
+async def test_a_correction_with_the_heads_text_keeps_its_entities() -> None:
+    text = "Alice owns the Berlin rota"
+    row = await _correction(text, text, entities=["Alice", "Berlin"])
+    assert row["entities"] == ["Alice", "Berlin"]

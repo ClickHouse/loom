@@ -1615,7 +1615,8 @@ nothing written.
 - **The correction** holds the corrected text with `valid_at` and `valid_to` set to the
   span. Its `source_trace` is the caller's trace behind the `amend:` prefix
   (`memory/domain/delete_marks.py`), its `actor` the caller and its `source_class` the
-  class of the caller's trace. No caller may store the prefix on a plain write, and a
+  class of the caller's trace. It keeps the head's entities that its own text names,
+  as a revision does. No caller may store the prefix on a plain write, and a
   later version that carries the trace forward drops it, so only the row `memory.amend`
   wrote reads as a correction. `past_time.decide` lets such a row decide only for a
   world time inside its span.

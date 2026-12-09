@@ -7566,9 +7566,6 @@ func (s MemoryService) Aggregate(ctx context.Context, opts ...Option[MemoryAggre
 
 // Amend calls memory.amend.
 func (s MemoryService) Amend(ctx context.Context, in MemoryAmendInput) (*MemoryAmendOutput, error) {
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
-	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
