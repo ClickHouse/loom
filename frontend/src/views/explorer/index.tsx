@@ -213,7 +213,8 @@ export function Explorer() {
   const [typed, setTyped] = useState(false);
   const [labels, setLabels] = useState<LabelMode>("key");
   const [asOf, setAsOf] = useState("");
-  // The coverage block of the walk or path shown, which the server sends with a date.
+  // The coverage block of the walk or path shown, which the server sends with a date;
+  // null from the start of a read, so the sentence of one date never stands under another.
   const [dateCoverage, setDateCoverage] = useState<Coverage | null>(null);
   const [filters, setFilters] = useState<EdgeFilters>(emptyFilters);
   const [memoryTypes, setMemoryTypes] = useState<Set<string>>(new Set());
@@ -371,9 +372,11 @@ export function Explorer() {
       if (!seed) {
         replaceModel(null);
         setWalkedAs(null);
+        setDateCoverage(null);
         return;
       }
       setLoading(true);
+      setDateCoverage(null);
       setError(null);
       const f = filtersRef.current;
       try {
@@ -421,6 +424,7 @@ export function Explorer() {
         return;
       }
       setLoading(true);
+      setDateCoverage(null);
       setError(null);
       const f = filtersRef.current;
       try {

@@ -676,9 +676,9 @@ Each row is the version row chosen and carries `version`, `recorded_at`, `since`
 `exact`, lists `before_retained_history` for a record time before the namespace's first
 record version and `pending` inside the settle window, and under `as_of` counts the rows
 that state no date under `date_not_stated`. An answer that holds a record is never before
-the retained history, so the read asks where the record history starts only for an empty
-answer, and reports it as `retained_from` only with `LOOM_PAST_TIME_RETAINED_FROM=true`
-([coverage](#coverage)). A record an erasure removed is not
+the retained history, so by default the read asks where the record history starts only
+for an empty answer. With `LOOM_PAST_TIME_RETAINED_FROM=true` every read asks and reports
+it as `retained_from` ([coverage](#coverage)). A record an erasure removed is not
 returned at any time: the erasure deletes its version history, a read that runs during
 the erasure drops the records it may reach, and a record whose current row is gone or
 was tombstoned in place is dropped. A redaction of a decision deletes its record, and no
@@ -688,7 +688,8 @@ other record stands in for it.
 shared at that record time, from the history of shared copies, and grades each against
 its source as the memory history held it then, with the rules that grade today's list.
 The coverage block names shared copies and memory at `exact`; a time before the first
-shared version lists nothing and names `before_retained_history`. A copy an erasure
+shared version of a definition lists nothing and names `before_retained_history`. A copy
+an erasure
 removed or a redaction scrubbed is not listed or counted, nothing is listed while an
 erasure that may reach the namespace is unfinished, and a copy whose text its writer
 deleted since is listed by its key with no term and no verdict.
