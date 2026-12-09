@@ -12817,6 +12817,7 @@ export interface SkillDecideOutput {
   state: "published" | "unpublished" | "archived";
   revision_state?: "" | "draft" | "published" | "rejected" | "superseded" | "withdrawn";
   published_revision?: number;
+  operations?: SkillOperation[];
 }
 
 export interface SkillDeleteInput {

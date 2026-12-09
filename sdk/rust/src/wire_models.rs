@@ -68173,6 +68173,8 @@ pub struct SkillDecideOutput {
     pub revision_state: SkillDecideOutputRevisionState,
     #[serde(default = "default_skill_decide_output_published_revision")]
     pub published_revision: Integer,
+    #[serde(default = "default_skill_decide_output_operations")]
+    pub operations: Vec<SkillOperation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84161,6 +84163,9 @@ fn default_skill_decide_output_revision_state() -> SkillDecideOutputRevisionStat
 }
 fn default_skill_decide_output_published_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_skill_decide_output_operations() -> Vec<SkillOperation> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_skill_fork_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")

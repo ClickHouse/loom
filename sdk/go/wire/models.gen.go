@@ -14463,6 +14463,7 @@ type SkillDecideOutput struct {
 	State             string             `json:"state"`
 	RevisionState     *string            `json:"revision_state,omitempty"`
 	PublishedRevision *int64             `json:"published_revision,omitempty"`
+	Operations        *[]SkillOperation  `json:"operations,omitempty"`
 }
 
 // SkillDeleteInput is the request to skill.delete.

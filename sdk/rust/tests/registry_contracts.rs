@@ -15031,6 +15031,11 @@ fn skill_decide() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "skill.decide:published_revision"
     );
+    assert_eq!(
+        encoded["operations"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.decide:operations"
+    );
 }
 #[test]
 fn skill_usage() {

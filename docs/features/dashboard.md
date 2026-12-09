@@ -497,6 +497,11 @@ Under the tabs, **Decision** holds the review of a draft:
   publishing it replaces text that was edited in Loom. A draft that declares none, over a
   published revision that declares one, is marked too: publishing it makes the skill
   Loom-managed, and the declared repository no longer matches it.
+- A revision that names an operation or a tool this server does not serve says so above
+  **Publish**, with the names: a session that follows the skill is told to call them.
+  **Publish** stays available, because a skill may name an operation of another server
+  version or a tool of its host, and **Checks** lists every operation the revision names.
+  The confirmation of a publish says how many such names the published revision holds.
 
 **Archive…**, in a row's menu and on a skill's page, stops a published skill being served;
 its revisions stay. The confirmation lists who can read the namespace and says what

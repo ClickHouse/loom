@@ -9,8 +9,10 @@ import {
   listGrants,
   type MyNamespaceEntry,
   type SkillDetail,
+  type SkillOperation,
   type WhoAmI,
 } from "../../api";
+import { ToastViewport } from "../../components/Toast";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
@@ -75,6 +77,14 @@ const PUBLISHED: SkillDetail = {
   origin: { source: { repo: "https://example.test/team/skills", path: "deploy-notes", commit: "0123456789abcdef" } },
   history: [],
 };
+
+/** What a revision's text names: one operation the server serves, one it does not, and a
+ *  tool no listing holds. A stored name has no place in the text. */
+const NAMED: SkillOperation[] = [
+  { name: "memory.set", kind: "op", known: true, path: "", line: 0 },
+  { name: "tracker.no_such", kind: "op", known: false, path: "", line: 0 },
+  { name: "loom_missing_tool", kind: "tool", known: false, path: "", line: 0 },
+];
 
 /** The same skill once revision 4 was saved over the draft. */
 const MOVED: SkillDetail = {
@@ -567,6 +577,84 @@ describe("The decision bar", () => {
     await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: "Decision" })).toHaveFocus());
     expect(publishButton(await bar())).not.toBeNull();
     expect(pageReads()).toBe(before);
+  });
+
+  // Fails if the sentence is missing when the revision drawn names an operation the server
+  // does not serve, is shown when it names none, or keeps a person from publishing.
+  it("names the unknown operations above Publish", async () => {
+    reads(() => ({ ...DRAFT, operations: NAMED }));
+    const { container, unmount } = render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    const sentence = within(decision).getByText(/^Names 2 operations this server does not serve:/);
+    expect(sentence).toHaveTextContent(
+      "Names 2 operations this server does not serve: tracker.no_such, loom_missing_tool. " +
+        "A session that follows this skill is told to call them. The Checks tab lists every operation it names.",
+    );
+    // Under the reach panel and above Publish.
+    const reach = within(decision).getByRole("region", { name: "Who can read this namespace" });
+    expect(reach.compareDocumentPosition(sentence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const publish = publishButton(decision) as HTMLElement;
+    expect(sentence.compareDocumentPosition(publish) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeViolations(container)).toEqual([]);
+    await userEvent.click(publish);
+    await waitFor(() => expect(vi.mocked(decideSkill)).toHaveBeenCalledTimes(1));
+    unmount();
+
+    // One name reads as one.
+    reads(() => ({ ...DRAFT, operations: NAMED.slice(0, 2) }));
+    const one = render(<Skills />);
+    expect(await within(await bar()).findByText(/^Names 1 operation this server does not serve:/)).toHaveTextContent(
+      "Names 1 operation this server does not serve: tracker.no_such. A session that follows this skill is told to call it.",
+    );
+    one.unmount();
+
+    // A revision whose every name the server serves, and one that names none.
+    for (const operations of [NAMED.slice(0, 1), []]) {
+      reads(() => ({ ...DRAFT, operations }));
+      const none = render(<Skills />);
+      const drawn = await bar();
+      await waitFor(() => expect(live(publishButton(drawn))).toBe(true));
+      expect(within(drawn).queryByText(/does not serve/)).toBeNull();
+      none.unmount();
+    }
+  });
+
+  // Fails if a publish whose answer names an operation the server does not serve says
+  // only that it published, or if one whose answer names none says more than that.
+  it.each<{ answered: string; operations?: SkillOperation[]; said: string }>([
+    {
+      answered: "two names it does not serve",
+      operations: NAMED,
+      said: "Published revision 3 of deploy-notes. It names 2 operations this server does not serve.",
+    },
+    {
+      answered: "one name it does not serve",
+      operations: NAMED.slice(0, 2),
+      said: "Published revision 3 of deploy-notes. It names 1 operation this server does not serve.",
+    },
+    { answered: "only names it serves", operations: NAMED.slice(0, 1), said: "Published revision 3 of deploy-notes" },
+    // A server one release behind answers no `operations`.
+    { answered: "no operations field", said: "Published revision 3 of deploy-notes" },
+  ])("says so in the toast of a publish: $answered", async ({ operations, said }) => {
+    vi.mocked(decideSkill).mockResolvedValueOnce({
+      revision: 3,
+      state: "published",
+      revision_state: "published",
+      published_revision: 3,
+      ...(operations ? { operations } : {}),
+    });
+    render(
+      <>
+        <Skills />
+        <ToastViewport />
+      </>,
+    );
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    await userEvent.click(publishButton(decision) as HTMLElement);
+    const toasts = document.querySelector("[data-toast-viewport]") as HTMLElement;
+    expect((await within(toasts).findByText(/^Published revision 3/)).textContent).toBe(said);
   });
 
   // Fails if the reach list in the Decision section and the one in the Archive
