@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from server.code.app.index.delta_file import open_delta
+from server.code.domain.index.compiler_tiers import SUFFIXES
 from server.code.domain.index.tier_health import classify
 
 _HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
@@ -204,6 +205,18 @@ def test_a_delete_only_window_tombstones_without_indexing(tmp_path: Path, tier: 
     delta = w.run(head, [w.path("a")])
     assert delta is not None and not w.indexed
     assert delta["files"] == [] and delta["deleted_files"] == [w.path("b")]
+
+
+@pytest.mark.parametrize(("tier", "suffix"), [(t, s) for t in sorted(_TIERS) for s in SUFFIXES[t]])
+def test_a_window_reads_every_file_its_tier_owns(tmp_path: Path, tier: str, suffix: str) -> None:
+    # the tier's watermark vouches for every file `SUFFIXES` gives it (`scip_stale_paths`)
+    w = _Window(tmp_path, tier)
+    path = f"src/c{suffix}"
+    (w.repo / path).write_text("x_c = 1\n")
+    head = _commit(w.repo, f"add {path}")
+    delta = w.run(head, [path])
+    assert delta is not None and w.indexed
+    assert [f["path"] for f in delta["files"]] == [path]
 
 
 @pytest.mark.parametrize("tier", sorted(_TIERS))
