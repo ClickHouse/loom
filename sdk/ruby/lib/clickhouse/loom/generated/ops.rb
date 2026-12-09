@@ -121,7 +121,7 @@ module ClickHouse
         "erasure.request" => OpSpec.new("erasure.request", "erasure", "request", true, false, "writer", "stable", %w[org scope_type scope_value requester urgency purge external].freeze, %w[org scope_type scope_value requester].freeze),
         "erasure.status" => OpSpec.new("erasure.status", "erasure", "status", true, true, "viewer", "experimental", %w[erasure_id].freeze, %w[erasure_id].freeze),
         "extraction_policy.clear" => OpSpec.new("extraction_policy.clear", "extraction_policy", "clear", true, false, "org_admin", "experimental", %w[org scope namespace].freeze, %w[org scope].freeze),
-        "extraction_policy.get" => OpSpec.new("extraction_policy.get", "extraction_policy", "get", true, false, "org_admin", "experimental", %w[org scope namespace].freeze, %w[org scope].freeze),
+        "extraction_policy.get" => OpSpec.new("extraction_policy.get", "extraction_policy", "get", true, true, "viewer", "experimental", %w[org scope namespace].freeze, %w[org scope].freeze),
         "extraction_policy.set" => OpSpec.new("extraction_policy.set", "extraction_policy", "set", true, false, "org_admin", "experimental", %w[org scope namespace policy].freeze, %w[org scope policy].freeze),
         "facts.expire_by_adapter" => OpSpec.new("facts.expire_by_adapter", "facts", "expire_by_adapter", false, false, "admin", "experimental", %w[org namespace adapter_name max_confidence].freeze, %w[org namespace adapter_name].freeze),
         "facts.list" => OpSpec.new("facts.list", "facts", "list", true, true, "viewer", "stable", %w[org namespace subject object relation entity limit sort_by include_sources include_source_status min_co_occur as_of provenance].freeze, %w[org namespace].freeze),
@@ -1222,7 +1222,7 @@ module ClickHouse
           call_op("extraction_policy.clear", body, fields, request_options)
         end
 
-        # `extraction_policy.get` (org_admin, writes, Idempotency-Key, experimental).
+        # `extraction_policy.get` (viewer, read-only, experimental).
         # Required: org, scope.
         def get(body = nil, request_options: nil, **fields)
           call_op("extraction_policy.get", body, fields, request_options)
