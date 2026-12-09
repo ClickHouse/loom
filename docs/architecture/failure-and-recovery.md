@@ -436,6 +436,50 @@ grows with namespace size. Quantized codes shrink the scan where the codec can b
 ([gated settings](clickhouse.md#gated-clickhouse-settings)).
 Details are in [ClickHouse](clickhouse.md#vector-storage).
 
+### Search cost per tenant
+
+With no vector index a search costs the size of the namespaces it reads, so one org can take
+the vector scans every other org waits on. Two bounds keep that cost per tenant
+(`server/core/tenant_slots.py`, `server/memory/app/scan_ceiling.py`):
+
+- **Vector-scan slots.** An org starts no new request scanning memory vectors while
+  `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` of its requests scan, across the deployment (default
+  128, half the in-flight cap; 0 = no cap); each process takes its share, divided by
+  replicas × web workers as `LOOM_TENANT_MAX_CONCURRENT_REQUESTS` is. A request holds one
+  slot while any of its scans runs, and only its first scan of each org can be refused, so a
+  wide search is not cut off halfway. Every read of `memory_embeddings` or `memory_chunks`
+  in distance order on a request's path counts (`tenant_slots.vector_scan`), the summary
+  legs and entity boosts aside; a search checks the share before its model calls, so a
+  refused one spends none. A refusal answers 429 `RATE_LIMITED` with `Retry-After: 1`,
+  unless the op drops the part that searched, as it does on any failure. An assistant answer
+  is admitted or refused when it opens, and its tool calls are not refused after that. A
+  write's checks against stored rows are not counted, as a refusal there would store a
+  duplicate or miss a forget, and a worker's search is not capped. A `code.ask` enrichment
+  from the deployment's bound memory namespace takes the asking org's slot, not the bound
+  org's, so other orgs' asks do not fill its share; it holds that slot for the whole search,
+  its query embed included. How a request's scans share the slot is in
+  `server/core/tenant_slots.py`.
+- **Scope-size flag.** Past `LOOM_NAMESPACE_SCAN_CEILING_ROWS` vector rows in one namespace
+  (default 1,000,000, the first ceiling the [scale
+  measurements](../benchmarks/results.md#memory-at-scale) extrapolate for one read scope,
+  where a search and every write's conflict check read about 0.6 GB), a `memory.set` or
+  `memory.bulk_set` that stores a row in it, or an op that writes through them, carries
+  `memory.search: namespace_over_scan_ceiling` on `degraded`, and `namespace.audit` reports
+  the finding `namespace_over_scan_ceiling` with the rows past the ceiling (at 0 the audit
+  neither runs the check nor lists it as skipped). The measurements count memories; the flag
+  counts the most the fact leg's scan of the namespace reads: every row of
+  `memory_embeddings`, both scopes, tombstones, unmerged versions and another model's rows
+  included. Chunk vectors, which the chunk leg scans beside it, are not counted. A delete
+  keeps its tombstone row, so it does not shrink the count; an org admin's `erasure.request`
+  over a `namespace_list` with `purge: true` removes every row of the namespaces it names,
+  for ones being retired (one namespace's erasure only tombstones). It is a flag, not a
+  bound: the write is stored, and one that stores nothing (a merge) is not flagged. The
+  write never waits for the count: each process counts in the background and judges a write
+  by its last count, so a write before the namespace's first count in the process, or after
+  a failed count, carries no flag. The count's lifetime and bounds are the
+  `LOOM_NAMESPACE_SCAN_SIZE_*` settings in the [configuration
+  reference](../reference/configuration.md).
+
 ### Measuring
 
 This page states no latency or throughput numbers; they depend on the ClickHouse
