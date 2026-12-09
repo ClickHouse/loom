@@ -12,12 +12,7 @@ import pytest
 
 from server.cli import restore as cli_restore
 from server.erasure.app import replay
-from server.erasure.app.saga_steps import (
-    CLICKHOUSE_AUTHORITY_SKIPS,
-    NAMESPACE_STEPS,
-    PG_ONLY_STEPS,
-    USER_STEPS,
-)
+from server.erasure.app.saga_steps import NAMESPACE_STEPS, PG_ONLY_STEPS, USER_STEPS
 from server.erasure.store.ledger import trusted_row as _trusted_row
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
 from server.knowledge.domain.restore import RestoreRefused
@@ -89,7 +84,7 @@ def test_a_clickhouse_restore_runs_every_step_but_the_postgres_ones(
     scope_type: str, steps: Any
 ) -> None:
     ran = _names(replay._replayed(scope_type, "clickhouse"))
-    assert ran == _names(steps) - CLICKHOUSE_AUTHORITY_SKIPS
+    assert ran == _names(steps) - replay.CLICKHOUSE_REPLAY_SKIPS
     # No census: Postgres holds the user's later writes, which a census would count.
     assert "verify.residue" not in ran
 
@@ -628,7 +623,7 @@ def test_a_clickhouse_replay_whose_step_fails_stays_pending_and_names_the_step(
     census runs: the reconcile reports the step and is run again."""
     from server.erasure.app.saga_steps import USER_STEPS, ErasureStepError
 
-    first = next(n for n, _ in USER_STEPS if n not in CLICKHOUSE_AUTHORITY_SKIPS)
+    first = next(n for n, _ in USER_STEPS if n not in replay.CLICKHOUSE_REPLAY_SKIPS)
     with pytest.raises(ErasureStepError) as e:
         _clickhouse_replay(monkeypatch, fail=True)
     assert e.value.step == first
@@ -788,7 +783,7 @@ def test_a_replay_skips_the_steps_the_restored_copy_shows_ran(
     from server.erasure.app.saga_steps import USER_STEPS
     from server.erasure.store import pg_ledger
 
-    ran = [n for n, _ in USER_STEPS if n not in CLICKHOUSE_AUTHORITY_SKIPS]
+    ran = [n for n, _ in USER_STEPS if n not in replay.CLICKHOUSE_REPLAY_SKIPS]
     done = ran[:3]
     order, checkpoints, _ = _clickhouse_replay(monkeypatch, fail=False, done=done)
     assert checkpoints[0]["steps_completed"] == sorted(done)  # kept for a run again

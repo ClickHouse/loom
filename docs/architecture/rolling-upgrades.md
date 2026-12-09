@@ -2781,7 +2781,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      runs it again too. N-1 does not know the step, so a saga N-1 resumes leaves it out,
      and one N resumes after N-1's `pg_memory.delete` runs it, past that step's wait. N
      still holds the `memory_refusal/` Keeper fence through a delivery's own send, since
-     N-1's refusal step waits only for those fences and N-1 does not run the new step.
+     N-1's refusal step waits only for those fences and N-1 does not run the capture.
      `tests/unit/test_pg_authority.py` checks the step's place,
      `tests/unit/test_memory_refusals.py` that it reads only those two tables, takes no
      Keeper drain and tags its statements apart, `tests/unit/test_restore_reconcile.py`

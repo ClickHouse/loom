@@ -7149,7 +7149,7 @@ async def test_an_erasure_refuses_what_a_delivery_landed_after_its_refusal_step(
 ) -> None:
     """A memory row or search document of the scope landed after the refusal step read
     history is refused once `pg_memory.delete` and `memory.refusals.delivered` have run.
-    The unit order test pins the new step's place after `pg_memory.delete`."""
+    The unit order test pins `memory.refusals.delivered` right after `pg_memory.delete`."""
     from server.core import pg
     from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS, authority_steps
 

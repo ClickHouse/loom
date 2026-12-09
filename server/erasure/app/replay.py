@@ -52,7 +52,6 @@ from server.erasure.app.saga import (
     request_row_template,
 )
 from server.erasure.app.saga_steps import (
-    CLICKHOUSE_AUTHORITY_SKIPS,
     NAMESPACE_STEPS,
     PG_ONLY_STEPS,
     USER_STEPS,
@@ -91,13 +90,18 @@ async def still_open(restored: Restored) -> list[dict[str, Any]]:
 # with a Postgres copy), which a Postgres restore undoes.
 PG_STEPS = PG_ONLY_STEPS | {"idempotency.delete"}
 
+# The steps a ClickHouse restore does not replay: the Postgres ones, which would delete what
+# the user wrote after the erasure, and the capture after `pg_memory.delete`'s wait, since
+# the replay's own `memory.refusals` reads the same tables.
+CLICKHOUSE_REPLAY_SKIPS = PG_ONLY_STEPS | {"memory.refusals.delivered"}
+
 
 def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     """The Loom steps a replay runs on the restored store, in saga order (the external
     backends and the census are never among them)."""
     steps = USER_STEPS if scope_type == "user_id" else NAMESPACE_STEPS
     if restored == "clickhouse":
-        return [(n, step) for n, step in steps if n not in CLICKHOUSE_AUTHORITY_SKIPS]
+        return [(n, step) for n, step in steps if n not in CLICKHOUSE_REPLAY_SKIPS]
     return [(n, step) for n, step in steps if n in PG_STEPS]
 
 
