@@ -262,6 +262,8 @@ adding its row.
 | `namespace_reminder` | The reminder worker: once an hour, one pass over the namespaces that named a reminder inbox (`server.memory.app.reminders`). | always on |  | fixed | 3600 |
 | `oauth_signin_state_sweep` | Sign-in state that changes once, kept in ClickHouse Keeper. | always on |  | `LOOM_OAUTH_SIGNIN_STATE_SWEEP_INTERVAL_SECONDS` | 300 |
 | `observe_extract` | Deferred-extraction worker for the ambient-capture (observe) plane. | `LOOM_OBSERVE_EXTRACT_ENABLED` | False | `LOOM_OBSERVE_EXTRACT_INTERVAL_SECONDS` | 300 |
+| `org_backfill` | org_backfill — registers in the router's org directory the orgs placed on this cell before it, and makes the cell's org registry required (docs/architecture/cells.md, "The org directory"). | always on |  | fixed | 60 |
+| `org_directory_sync` | org_directory_sync — a cell's copy of its orgs' rows in the router's org directory (docs/architecture/cells.md, "The org directory"). | always on |  | fixed | 2 |
 | `orphan_vector_reconcile` | Orphan-vector reconcile worker. | `LOOM_ORPHAN_VECTOR_RECONCILE_ENABLED` | True | `LOOM_ORPHAN_VECTOR_RECONCILE_INTERVAL_SECONDS` | 600 |
 | `pg_delivery` | Postgres delivery worker: publishes committed revisions a request did not. | `LOOM_PG_DELIVERY_ENABLED` | True | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `pg_payload_clear` | Postgres payload clearing: drops the payload (`row`) of a memory revision once every ClickHouse backup a restore may use holds it. | `LOOM_PG_PAYLOAD_CLEAR_ENABLED` | False | `LOOM_PG_PAYLOAD_CLEAR_INTERVAL_SECONDS` | 60 |

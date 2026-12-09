@@ -8521,6 +8521,47 @@ fn instance_bundle_get_part() {
     assert!(encoded.is_object());
 }
 #[test]
+fn org_create() {
+    let value: clickhouse_loom::OrgCreateInput =
+        serde_json::from_str("{\"name\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::Org = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_get() {
+    let value: clickhouse_loom::OrgGetInput =
+        serde_json::from_str("{\"name\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::Org = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_list() {
+    let value: clickhouse_loom::OrgListInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgListOutput =
+        serde_json::from_str("{\"orgs\":[],\"next_cursor\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_update() {
+    let value: clickhouse_loom::OrgUpdateInput =
+        serde_json::from_str("{\"name\":\"sample\",\"version\":1,\"display_name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::Org = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn org_set_model_calls() {
     let value: clickhouse_loom::OrgSetModelCallsInput =
         serde_json::from_str("{\"org\":\"sample\",\"enabled\":false}").unwrap();

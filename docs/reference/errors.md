@@ -405,6 +405,10 @@ Raised in `server/memory/app/session_brief.py`.
 
 Raised in `server/memory/app/ops.py`.
 
+#### `CELL_FULL`
+
+HTTP 409, raised as `server.core.errors.CellFullError`. 409 — `org.create` found the cell it places new orgs on closed, not attached, or at its placement limit (`loom cell limit`). Category `configuration`, retryable: no.
+
 #### `CELL_NOT_READY`
 
 Raised in `server/router/app.py`. Category `configuration`, retryable: no.
@@ -532,6 +536,10 @@ HTTP 409, raised as `server.core.errors.DefinitionNameTakenError`. 409 — anoth
 #### `DEFINITION_PROMOTION_REFUSED`
 
 HTTP 422, raised as `server.core.errors.DefinitionPromotionRefusedError`. 422 — a definition is promoted only from its live namespace-wide row under a `definition/` key, to that same key, and a row of another type is never promoted under a `definition/` key. Category `input`, retryable: no.
+
+#### `DIRECTORY_RECONCILING`
+
+HTTP 409, raised as `server.core.errors.DirectoryReconcilingError`. 409 — the cell an org is placed on has not read the router's org directory to its end since its last control claim or a directory restore, so the directory writes no row of its orgs yet; the message… Category `capacity`, retryable: yes.
 
 #### `DUPLICATE_FIELD`
 
@@ -797,6 +805,10 @@ HTTP 422, raised as `server.core.errors.OrderRecentNeedsLexicalError`. 422 — a
 
 HTTP 422, raised as `server.core.errors.OrderRecentNoRerankError`. 422 — a `knowledge.search` asks for `order: "recent"` with a reranker or with `narrow_spans`: leave both out, or send `order: "relevance"`. Category `input`, retryable: no.
 
+#### `ORG_EXISTS`
+
+HTTP 409, raised as `server.core.errors.OrgExistsError`. 409 — `org.create` names an org the router's org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name… Category `input`, retryable: no.
+
 #### `ORG_MISMATCH`
 
 Raised in `server/transport/mcp_auth.py`. Category `auth`, retryable: no.
@@ -804,6 +816,14 @@ Raised in `server/transport/mcp_auth.py`. Category `auth`, retryable: no.
 #### `ORG_NOT_FOUND`
 
 HTTP 404, raised as `server.core.errors.OrgNotFoundError`. 404 — the org a call acts in has no row in this cell's org registry, which is required here (docs/architecture/cells.md, "The org registry"). Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
+
+#### `ORG_NOT_PLACED`
+
+Raised in `server/router/orgs.py`.
+
+#### `ORG_REGISTRY_UNAVAILABLE`
+
+HTTP 503, raised as `server.core.errors.OrgRegistryUnavailableError`. 503 — the org ops need the router's org directory, which only the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority). Category `configuration`, retryable: no.
 
 #### `ORG_SUSPENDED`
 

@@ -819,6 +819,17 @@ settings:
   # [restart]
   # tenancy_mode_cache_s: 5.0
 
+  # Make this cell's org registry required: once every live process runs its gate and
+  # the router's org directory holds every org placed here, an org with no registry row
+  # answers 404 ORG_NOT_FOUND. Needs LOOM_CELL; never undone once set on the cell.
+  # [live]
+  # org_registry_required: false
+
+  # Comma-separated org names, beside the built-in list (www, api, admin, ...) and the
+  # cells' own host labels, that only a platform admin's org.create may take; read by
+  # the router. "" = the built-in list alone. [live]
+  # org_reserved_names: ""
+
   # Placement calls one cell may make in a minute, and apart from them its placement
   # reads, counted by each router replica. [restart]
   # router_placements_per_minute: 60

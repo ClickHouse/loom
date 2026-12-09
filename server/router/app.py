@@ -12,6 +12,8 @@
   `LOOM_ROUTER_PLACEMENTS_PER_MINUTE` per cell (429 past it); it places nothing;
 - `GET /cells/v1/cells/<cell>/capacity`: fresh placement limits, identity and database
   observation time for the named cell's own credential, with Cache-Control: no-store;
+- `/cells/v1/cells/<cell>/orgs/...`: the org directory, for the named cell's own credential
+  (`server/router/org_routes.py`);
 - `GET /cells/lookup?org=`: which cell, and at which host, an org lives in (unauthenticated,
   rate-limited per client address); a placed org's answer is cached and given while the
   directory cannot be read, and before any cell is registered the lookup answers 503 with
@@ -48,9 +50,11 @@
 Every refusal of a placement writes nothing. A malformed placement body answers 400; the
 directory's refusals answer 503, so the cell's request answers 503 and its retry is safe,
 except a new org longer than `cell.ORG_MAX_BYTES`, which answers 400 `ORG_TOO_LONG` and no
-retry places; a credential that names no cell, or not this one, answers 401. Operator
-placement refusals answer 409; the other operator routes answer a cell the directory does
-not hold 404 with `NO_SUCH_CELL`, so a 404 without it is a router of an earlier build.
+retry places. A new org that is another spelling of a placed one answers 503 like the other
+refusals, though no retry places it. A credential that names no cell, or not this one,
+answers 401. Operator placement refusals answer 409; the other operator routes answer a
+cell the directory does not hold 404 with `NO_SUCH_CELL`, so a 404 without it is a router
+of an earlier build.
 """
 
 from __future__ import annotations
@@ -91,6 +95,7 @@ from server.router.limits import (
     MAX_KEYS,
     Limiter,
 )
+from server.router.org_routes import OrgRoutes
 from server.settings import settings
 
 log = logging.getLogger("loom.router")
@@ -1883,6 +1888,8 @@ async def _not_found(_request: Request) -> JSONResponse:
 
 def build_app(router: Router | None = None) -> Starlette:
     router = router or Router()
+    org_routes = OrgRoutes(router, placement_refusal)
+    orgs_at = "/cells/v1/cells/{cell}/orgs"
 
     @asynccontextmanager
     async def _lifespan(_app: Starlette) -> AsyncIterator[None]:
@@ -1904,6 +1911,14 @@ def build_app(router: Router | None = None) -> Starlette:
             Route("/cells/v1/cells/{cell}", router.cell_state, methods=["GET"]),
             Route("/cells/v1/cells/{cell}/placement", router.placement, methods=["GET"]),
             Route("/cells/v1/cells/{cell}/capacity", router.capacity, methods=["GET"]),
+            Route(orgs_at, org_routes.list, methods=["GET"]),
+            Route(f"{orgs_at}/create", org_routes.create, methods=["POST"]),
+            Route(f"{orgs_at}/update", org_routes.update, methods=["POST"]),
+            Route(f"{orgs_at}/get", org_routes.get, methods=["GET"]),
+            Route(f"{orgs_at}/changes", org_routes.changes, methods=["GET"]),
+            Route(f"{orgs_at}/backfill", org_routes.backfill, methods=["POST"]),
+            Route(f"{orgs_at}/reconciled", org_routes.reconciled, methods=["POST"]),
+            Route(f"{orgs_at}/carry", org_routes.carry, methods=["POST"]),
             Route(
                 "/cells/v1/cells/{cell}/administration",
                 router.administration_identity,

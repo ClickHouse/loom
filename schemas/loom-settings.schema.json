@@ -6367,6 +6367,16 @@
           "type": "integer",
           "description": "Days the `procedure_plane` check of ops.health reads: it warns when ≥ `ops_procedure_plane_min_packs` packs flowed and none showed a procedure while procedures exist, or when success retention over ≥ `ops_procedure_plane_min_pairs` pairs is below `ops_procedure_plane_retention_warn`."
         },
+        "org_registry_required": {
+          "default": false,
+          "type": "boolean",
+          "description": "Make this cell's org registry required: once every live process runs its gate and the router's org directory holds every org placed here, an org with no registry row answers 404 ORG_NOT_FOUND. Needs LOOM_CELL; never undone once set on the cell."
+        },
+        "org_reserved_names": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated org names, beside the built-in list (www, api, admin, ...) and the cells' own host labels, that only a platform admin's org.create may take; read by the router. \"\" = the built-in list alone."
+        },
         "orphan_vector_reconcile_enabled": {
           "default": true,
           "type": "boolean",

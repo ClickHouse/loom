@@ -419,6 +419,14 @@ class AuthSettings(BaseModel):
     # LOOM_INSTANCE_HEARTBEAT_SECONDS) and the window of a process that reads it on demand.
     # LOOM_JWT_REVOCATION_MAX_STALE_SECONDS must be at least three times this.
     tenancy_mode_cache_s: float = Field(default=5.0, ge=1.0)
+    # Make this cell's org registry required: once every live process runs its gate and
+    # the router's org directory holds every org placed here, an org with no registry row
+    # answers 404 ORG_NOT_FOUND. Needs LOOM_CELL; never undone once set on the cell.
+    org_registry_required: Annotated[bool, LIVE] = False
+    # Comma-separated org names, beside the built-in list (www, api, admin, ...) and the
+    # cells' own host labels, that only a platform admin's org.create may take; read by
+    # the router. "" = the built-in list alone.
+    org_reserved_names: Annotated[str, LIVE] = ""
     # The router's directory, its own Postgres database (`loom router serve` and
     # `loom router migrate`); "" = none. Never a cell's memory authority database.
     router_pg_dsn: str = ""
@@ -7347,6 +7355,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "ops.projection_failures.list": 300,
     "ops.projection_failures.resolve": 500,
     "ops.projection_failures.retry": 3000,
+    # One router call: a create or an update is one directory transaction under the name
+    # lock, a get or a list one read.
+    "org.create": 300,
+    "org.get": 100,
+    "org.list": 200,
+    "org.update": 300,
     "org.model_calls": 50,
     "org.set_model_calls": 100,
     "policy.check": 500,

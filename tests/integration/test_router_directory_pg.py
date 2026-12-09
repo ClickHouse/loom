@@ -138,12 +138,13 @@ async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
                 directory.place(org, a, _never, actor="operator"),
                 directory.place(org, b, _never, actor="operator"),
             )
-            # Both placements wait on the org's lock before it is released.
+            # Both placements wait before it is released: the first on the org's lock, the
+            # second on the name lock the first holds.
             for _ in range(100):
                 waiting = await conn.fetchval(
                     "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
-                    "AND classid::bigint = $1 AND NOT granted",
-                    directory._PLACE_LOCK,
+                    "AND classid::bigint = ANY($1::bigint[]) AND NOT granted",
+                    [directory._PLACE_LOCK, directory._NAME_LOCK],
                 )
                 if waiting == 2:
                     break
@@ -210,14 +211,17 @@ async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
                 hashlib.sha256(a.encode()).hexdigest(),
                 f"dep-dup-{a}",
             )
-        # A placement is written once: no update, delete or truncate.
+        # A placement is written once: no update, delete or truncate. A plain truncate is
+        # refused first by the org directory's foreign key, a cascading one by the trigger.
         for sql, args in (
             ("UPDATE loom_router.placements SET cell = cell WHERE org = $1", (org,)),
             ("DELETE FROM loom_router.placements WHERE org = $1", (org,)),
-            ("TRUNCATE loom_router.placements", ()),
+            ("TRUNCATE loom_router.placements CASCADE", ()),
         ):
             with pytest.raises(asyncpg.RaiseError):
                 await conn.execute(sql, *args)
+        with pytest.raises(asyncpg.FeatureNotSupportedError, match="foreign key"):
+            await conn.execute("TRUNCATE loom_router.placements")
     finally:
         await conn.close()
         await directory.close()

@@ -482,9 +482,60 @@ class OrgNotFoundError(LoomServerError):
 
     def __init__(self, org: str) -> None:
         super().__init__(
-            f"this cell's org registry, which is required here, has no row for org {org!r}",
+            f"this cell's org registry, which is required here, has no row for org {org!r}: "
+            "a platform admin creates it with org.create",
             org=org,
         )
+
+
+class OrgExistsError(LoomServerError):
+    """409 — `org.create` names an org the router's org directory holds from another create
+    request, an org placed before the directory registered it, or another spelling of a
+    placed org's name (docs/architecture/cells.md, "The org directory"). Nothing was
+    written; `org.get` reads the org, or create it under another name."""
+
+    code = "ORG_EXISTS"
+    status_code = 409
+
+    def __init__(self, message: str, org: str) -> None:
+        super().__init__(message, org=org)
+
+
+class CellFullError(LoomServerError):
+    """409 — `org.create` found the cell it places new orgs on closed, not attached, or at
+    its placement limit (`loom cell limit`). Nothing was written; an operator raises the
+    limit or opens the cell."""
+
+    code = "CELL_FULL"
+    status_code = 409
+
+    def __init__(self, message: str, cell: str) -> None:
+        super().__init__(message, cell=cell)
+
+
+class DirectoryReconcilingError(LoomServerError):
+    """409 — the cell an org is placed on has not read the router's org directory to its end
+    since its last control claim or a directory restore, so the directory writes no row of
+    its orgs yet; the message names the cell. Nothing was written; the cell catches up within
+    seconds: retry after `retry_after_s`."""
+
+    code = "DIRECTORY_RECONCILING"
+    status_code = 409
+
+    def __init__(self, message: str, *, retry_after_s: int = 5) -> None:
+        super().__init__(message, retry_after_s=retry_after_s)
+
+
+class OrgRegistryUnavailableError(LoomServerError):
+    """503 — the org ops need the router's org directory, which only the first cell of a
+    router serves (`LOOM_CELL` set, under the Postgres authority). Here an org is the
+    claim its tokens carry. Not retried: only the deployment's configuration changes it."""
+
+    code = "ORG_REGISTRY_UNAVAILABLE"
+    status_code = 503
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
 
 
 class SourceReplacedError(LoomServerError):
@@ -949,6 +1000,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "IDEMPOTENT_TAKEN_OVER": ("capacity", True),
     "ADMISSION_CONTENDED": ("capacity", True),
     "PROJECTION_BEHIND": ("capacity", True),
+    "DIRECTORY_RECONCILING": ("capacity", True),
     # Passing results for the held text end it; resending the same write alone does not.
     "CHECKS_REQUIRED": ("input", False),
     # Committed already, and its message says not to make the write again.
@@ -960,6 +1012,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "OVERRIDE_NOT_STORED": ("configuration", False),
     "CODED_WIDTH_MISMATCH": ("configuration", False),
     "ANALYSIS_UNAVAILABLE": ("configuration", False),
+    "ORG_REGISTRY_UNAVAILABLE": ("configuration", False),
+    "CELL_FULL": ("configuration", False),
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),

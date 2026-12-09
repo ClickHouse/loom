@@ -3089,6 +3089,30 @@ type OpsProjectionFailuresRetryInput = wire.OpsProjectionFailuresRetryInput
 // OpsProjectionFailuresRetryOutput is the response from ops.projection_failures.retry.
 type OpsProjectionFailuresRetryOutput = wire.OpsProjectionFailuresRetryOutput
 
+// Org is a model used by Loom operations.
+type Org = wire.Org
+
+// OrgCreateInput is the request to org.create.
+type OrgCreateInput = wire.OrgCreateInput
+
+// OrgCreateOutput is the response from org.create.
+type OrgCreateOutput = wire.OrgCreateOutput
+
+// OrgGetInput is the request to org.get.
+type OrgGetInput = wire.OrgGetInput
+
+// OrgGetOutput is the response from org.get.
+type OrgGetOutput = wire.OrgGetOutput
+
+// OrgHTTPResponse is a model used by Loom operations.
+type OrgHTTPResponse = wire.OrgHTTPResponse
+
+// OrgListInput is the request to org.list.
+type OrgListInput = wire.OrgListInput
+
+// OrgListOutput is the response from org.list.
+type OrgListOutput = wire.OrgListOutput
+
 // OrgModelCallsInput is the request to org.model_calls.
 type OrgModelCallsInput = wire.OrgModelCallsInput
 
@@ -3100,6 +3124,12 @@ type OrgSetModelCallsInput = wire.OrgSetModelCallsInput
 
 // OrgSetModelCallsOutput is the response from org.set_model_calls.
 type OrgSetModelCallsOutput = wire.OrgSetModelCallsOutput
+
+// OrgUpdateInput is the request to org.update.
+type OrgUpdateInput = wire.OrgUpdateInput
+
+// OrgUpdateOutput is the response from org.update.
+type OrgUpdateOutput = wire.OrgUpdateOutput
 
 // OtherClaim is a model used by Loom operations.
 type OtherClaim = wire.OtherClaim
@@ -9422,6 +9452,29 @@ func (s OpsService) ProjectionFailuresRetry(ctx context.Context, opts ...Option[
 	return callOperation[OpsProjectionFailuresRetryOutput](s.client, ctx, "ops.projection_failures.retry", in)
 }
 
+// Create calls org.create.
+// Use WithInput to supply additional request fields.
+func (s OrgService) Create(ctx context.Context, name string, opts ...Option[OrgCreateInput]) (*OrgCreateOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	return callOperation[OrgCreateOutput](s.client, ctx, "org.create", in)
+}
+
+// Get calls org.get.
+// Use WithInput to supply additional request fields.
+func (s OrgService) Get(ctx context.Context, name string, opts ...Option[OrgGetInput]) (*OrgGetOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	return callOperation[OrgGetOutput](s.client, ctx, "org.get", in)
+}
+
+// List calls org.list.
+// Use WithInput to supply additional request fields.
+func (s OrgService) List(ctx context.Context, opts ...Option[OrgListInput]) (*OrgListOutput, error) {
+	in := applyOptions(opts)
+	return callOperation[OrgListOutput](s.client, ctx, "org.list", in)
+}
+
 // ModelCalls calls org.model_calls.
 // Use WithInput to supply additional request fields.
 func (s OrgService) ModelCalls(ctx context.Context, opts ...Option[OrgModelCallsInput]) (*OrgModelCallsOutput, error) {
@@ -9441,6 +9494,11 @@ func (s OrgService) SetModelCalls(ctx context.Context, enabled bool, opts ...Opt
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[OrgSetModelCallsOutput](s.client, ctx, "org.set_model_calls", in)
+}
+
+// Update calls org.update.
+func (s OrgService) Update(ctx context.Context, in OrgUpdateInput) (*OrgUpdateOutput, error) {
+	return callOperation[OrgUpdateOutput](s.client, ctx, "org.update", in)
 }
 
 // Check calls policy.check.
@@ -11202,8 +11260,12 @@ var operationPolicies = map[string]operationPolicy{
 	"ops.projection_failures.list":       {idempotent: true, readOnly: false},
 	"ops.projection_failures.resolve":    {idempotent: true, readOnly: false},
 	"ops.projection_failures.retry":      {idempotent: true, readOnly: false},
+	"org.create":                         {idempotent: true, readOnly: false},
+	"org.get":                            {idempotent: true, readOnly: false},
+	"org.list":                           {idempotent: true, readOnly: false},
 	"org.model_calls":                    {idempotent: true, readOnly: false},
 	"org.set_model_calls":                {idempotent: true, readOnly: false},
+	"org.update":                         {idempotent: true, readOnly: false},
 	"policy.check":                       {idempotent: true, readOnly: true},
 	"policy.decisions":                   {idempotent: true, readOnly: true},
 	"policy.delete":                      {idempotent: true, readOnly: false},

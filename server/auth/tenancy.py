@@ -48,8 +48,13 @@ from server.core import cell, cell_router, org_registry
 from server.core.cell import ORG_FREE
 from server.core.errors import (
     BackendUnavailableError,
+    CellFullError,
+    DirectoryReconcilingError,
+    NotFoundError,
+    OrgExistsError,
     OrgNotFoundError,
     OrgSuspendedError,
+    PreconditionFailedError,
     TenancyRefusedError,
     ValidationError,
     WrongCellError,
@@ -423,7 +428,7 @@ async def _place(org: str) -> tuple[str, str]:
     it. The router inserts the placement if absent and reads the winner back, so a
     retry is safe."""
     body = {"org": org, "cell": settings.cell, "fingerprint": cell.as_value(cell.mine())}
-    answer = await _ask_router(org, "placement", "POST", "/cells/v1/placements", json=body)
+    answer = await ask_router(org, "placement", "POST", "/cells/v1/placements", json=body)
     winner, deployment_id = answer.get("cell"), answer.get("deployment_id")
     if not isinstance(winner, str) or not winner or not isinstance(deployment_id, str):
         raise BackendUnavailableError(
@@ -436,7 +441,7 @@ async def _place(org: str) -> tuple[str, str]:
 async def _read_placement(org: str) -> str | None:
     """The cell the router's directory places `org` in, or None; it places nothing."""
     path = f"/cells/v1/cells/{settings.cell}/placement"
-    answer = await _ask_router(org, "placement read", "GET", path, params={"org": org})
+    answer = await ask_router(org, "placement read", "GET", path, params={"org": org})
     found = answer.get("cell")
     if found is not None and (not isinstance(found, str) or not found):
         raise BackendUnavailableError(
@@ -445,13 +450,14 @@ async def _read_placement(org: str) -> str | None:
     return found
 
 
-async def _ask_router(
+async def ask_router(
     org: str, what: str, method: str, path: str, **httpx_kwargs: Any
 ) -> dict[str, Any]:
     """The router's JSON object for one call about `org` with this cell's credential.
-    Raise `ValidationError` (422) for its refusal of a new org past the length limit, and
-    `BackendUnavailableError` (503) when the router is unset, does not answer, refuses
-    (carrying its Retry-After) or answers no JSON object."""
+    Raise the caller's error for a refusal no resend changes (`_raise_router_refusal`),
+    and `BackendUnavailableError` (503) when the router is unset, does not answer, refuses
+    otherwise (carrying its Retry-After; a router of an earlier build answers an org route
+    404 with no code) or answers no JSON object."""
     if missing := cell_router.unset():
         raise BackendUnavailableError(
             f"this cell has no router for the {what} of org {org!r} ({', '.join(missing)} unset)",
@@ -478,9 +484,8 @@ async def _ask_router(
         answer = r.json()
     except ValueError:
         answer = None
-    if r.status_code == 400 and isinstance(answer, dict) and answer.get("code") == "ORG_TOO_LONG":
-        # A new org name past the router's limit: the caller's to fix, never retried.
-        raise ValidationError(str(answer.get("error", "")))
+    if r.status_code != 200 and isinstance(answer, dict):
+        _raise_router_refusal(org, r.status_code, answer, r.headers.get("retry-after"))
     if r.status_code != 200:
         log.warning("%s of %s: router answered %s", what, log_value(org), r.status_code)
         raise BackendUnavailableError(
@@ -495,6 +500,28 @@ async def _ask_router(
             operation="placement",
         )
     return answer
+
+
+def _raise_router_refusal(
+    org: str, status: int, answer: dict[str, Any], retry_after: str | None
+) -> None:
+    """Raise the caller's error for a router refusal a resend does not change, matched by
+    its code: a new org past the length limit or outside the name rule, a name the org
+    directory holds, a full cell, a stale version, an org the directory has no row or
+    placement for, and a cell still reading its feed (retried after its Retry-After)."""
+    code, reason = answer.get("code"), str(answer.get("error", ""))
+    if status == 400 and code in ("ORG_TOO_LONG", "VALIDATION_FAILED"):
+        raise ValidationError(reason)
+    if status == 409 and code == "ORG_EXISTS":
+        raise OrgExistsError(reason, org)
+    if status == 409 and code == "CELL_FULL":
+        raise CellFullError(reason, settings.cell)
+    if status == 409 and code == "PRECONDITION_FAILED":
+        raise PreconditionFailedError(reason, reason="version")
+    if status == 409 and code == "DIRECTORY_RECONCILING":
+        raise DirectoryReconcilingError(reason, retry_after_s=_retry_after(retry_after))
+    if (status, code) in ((404, "ORG_NOT_FOUND"), (409, "ORG_NOT_PLACED")):
+        raise NotFoundError(reason)
 
 
 def _retry_after(value: str | None) -> int:

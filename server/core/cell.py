@@ -693,6 +693,11 @@ def settings_problem() -> str:
         # probe route would not answer attach's host check; a cell needs auth anyway.
         return "LOOM_CELL_PROBE_PORT needs authentication on (a cell needs it)"
     name = settings.cell
+    if settings.org_registry_required and not name:
+        return (
+            "LOOM_ORG_REGISTRY_REQUIRED needs the router's org directory: LOOM_CELL set, "
+            "with LOOM_STORAGE_AUTHORITY=postgres (a single-cell router is enough)"
+        )
     if not name:
         return ""
     if not NAME.fullmatch(name):
@@ -715,6 +720,15 @@ def settings_problem() -> str:
             "LOOM_CELL_ROUTER_URL is not an http(s) URL with a host, a port at most 65535 "
             "and no '?' or '#'"
         )
+    if settings.org_registry_required:
+        from server.core import org_names
+
+        # A required registry admits only orgs with a row, and only names the rule accepts
+        # get one: a pattern no such name can match would admit nobody.
+        for spec in settings.end_user_issuers().values():
+            for pattern in spec.orgs:
+                if pattern.endswith("*") and (reason := org_names.pattern_refusal(pattern)):
+                    return f"LOOM_ORG_REGISTRY_REQUIRED: {reason}"
     return ""
 
 

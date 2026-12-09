@@ -109,6 +109,8 @@ class _Conn:
         cells = self.s.cells
         if sql.startswith(("SELECT pg_advisory_xact_lock", "SELECT pg_logical_emit_message")):
             return ""
+        if "pg_advisory_xact_lock($1, key)" in sql:  # the name locks
+            return ""
         if "SET attach_started_at" in sql:
             row = cells[a[0]]
             row["attach_started_at"] = row["attach_started_at"] or NOW
@@ -163,6 +165,11 @@ class _Conn:
         if "SET placed = placed + $2" in sql:
             self.s.cells[a[0]]["placed"] += a[1]
             return self.s.cells[a[0]]["placed"]
+        if "WHERE lower(org) = lower($1)" in sql:  # the case-variant read
+            return next(
+                (o for o in sorted(self.s.placements) if o.lower() == a[0].lower() and o != a[0]),
+                None,
+            )
         if sql.startswith("INSERT INTO loom_router.placements"):
             if a[0] in self.s.placements:
                 return None

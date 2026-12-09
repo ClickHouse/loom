@@ -1,0 +1,515 @@
+"""The org directory against real Postgres (server/router/orgs.py, router migration 006,
+Postgres migration 027): the feed in commit order, whatever build writes a placement; the
+seed; the name lock; create, its replay and its refusals; backfill of case variants an
+attach placed; the per-cell credentials; and a cell's sync worker writing loom.orgs, which
+the gate reads, under the version guard. The first cell's org ops reach the router's
+routes in-process. Needs LOOM_ROUTER_PG_DSN (the router's) and LOOM_PG_DSN (a cell's)."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import shutil
+import tempfile
+import uuid
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from server.core import cell, org_registry, pg
+from server.core.errors import CellFullError, OrgExistsError, PreconditionFailedError
+from server.core.paths import ROUTER_MIGRATIONS_DIR
+from server.core.schema import pg_migrate
+from server.identity.api.models_org import (
+    OrgCreateInput,
+    OrgGetInput,
+    OrgListInput,
+    OrgUpdateInput,
+)
+from server.identity.app import orgs as handlers
+from server.identity.store import org_replica
+from server.identity.workers import org_directory_sync
+from server.operations.base import Role
+from server.router import directory, orgs
+from server.router.app import Router, build_app, placement_refusal
+from server.settings import settings
+from tests.integration._pg_database import create_database, drop_database, own_database
+from tests.unit.principals import acting_as, principal
+
+FIRST, LATER = "eu-1", "eu-2"
+TOKENS = {name: "lcr_" + hashlib.sha256(name.encode()).hexdigest() * 2 for name in (FIRST, LATER)}
+
+
+@pytest.fixture
+async def router_db(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
+    """A directory database of the test's own, not migrated yet."""
+    admin = os.environ.get("LOOM_ROUTER_PG_DSN") or pytest.skip("LOOM_ROUTER_PG_DSN not set")
+    name, dsn = await create_database(admin)
+    monkeypatch.setattr(settings, "router_pg_dsn", dsn)
+    monkeypatch.setattr(directory, "_pool", None)
+    try:
+        yield dsn
+    finally:
+        await directory.close()
+        await drop_database(admin, name)
+
+
+async def _connect(dsn: str) -> Any:
+    import asyncpg
+
+    return await asyncpg.connect(dsn)
+
+
+async def _cell_row(conn: Any, name: str, *, first: bool = False, limit: int | None = None) -> None:
+    await conn.execute(
+        "INSERT INTO loom_router.cells (cell, is_first, host, state, mode, placements_max, "
+        "credential_sha256, deployment_id) VALUES ($1, $2, $3, 'serving', 'enforced', $4, $5, $6)",
+        name,
+        first,
+        f"{name}.example.test",
+        limit,
+        hashlib.sha256(TOKENS[name].encode()).hexdigest(),
+        f"dep-{name}",
+    )
+
+
+async def _reconcile(conn: Any, name: str) -> None:
+    await conn.execute(
+        "UPDATE loom_router.cells SET reconciled_generation = mutation_generation WHERE cell = $1",
+        name,
+    )
+
+
+def _never(_row: directory.Cell) -> str:
+    return ""
+
+
+async def _feed(conn: Any) -> dict[str, int]:
+    return {
+        r["org"]: r["seq"] for r in await conn.fetch("SELECT org, seq FROM loom_router.org_feed")
+    }
+
+
+async def test_the_seed_feeds_every_placement_made_before_the_directory(router_db: str) -> None:
+    """Placements written by a build before 006 are fed by the migration, so a cursor of 0
+    is a full load."""
+    with tempfile.TemporaryDirectory() as before:
+        for f in sorted(ROUTER_MIGRATIONS_DIR.glob("00[1-5]_*.sql")):
+            shutil.copy(f, Path(before) / f.name)
+        await pg_migrate.migrate(
+            Path(before),
+            connect=directory._dedicated,
+            schema="loom_router",
+            lock_key=directory._LOCK_KEY,
+        )
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) VALUES ('zeta', $1), ('Acme', $1)",
+            FIRST,
+        )
+        assert await directory.migrate() == ["006_org_directory.sql"]
+        assert sorted(await _feed(conn)) == ["Acme", "zeta"]
+        answer = await orgs.changes(FIRST, hashlib.sha256(TOKENS[FIRST].encode()).hexdigest(), 0)
+        assert [c["org"] for c in answer["changes"]] == ["Acme", "zeta"]
+        assert all(c["row"] is None for c in answer["changes"])  # placed, no row yet
+    finally:
+        await conn.close()
+
+
+async def test_the_feed_is_in_commit_order_whatever_build_writes(router_db: str) -> None:
+    """Transaction A places and pauses before its commit, B places and commits: a reader
+    that saw B's seq still gets A's entry, at a higher seq, because the deferred trigger
+    took it at A's commit. The statements are an earlier build's raw insert, with no feed
+    code."""
+    await directory.migrate()
+    conn, a, b = [await _connect(router_db) for _ in range(3)]
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        tx = a.transaction()
+        await tx.start()
+        await a.execute("INSERT INTO loom_router.placements (org, cell) VALUES ('a', $1)", FIRST)
+        await b.execute("INSERT INTO loom_router.placements (org, cell) VALUES ('b', $1)", FIRST)
+        seen = await _feed(conn)
+        assert list(seen) == ["b"]
+        await tx.commit()
+        fed = await _feed(conn)
+        assert fed["a"] > seen["b"]
+        # An aborted transaction leaves a gap and no row.
+        tx = a.transaction()
+        await tx.start()
+        await a.execute("INSERT INTO loom_router.placements (org, cell) VALUES ('c', $1)", FIRST)
+        await tx.rollback()
+        assert "c" not in await _feed(conn)
+    finally:
+        for c in (conn, a, b):
+            await c.close()
+
+
+async def test_the_name_lock_lets_one_spelling_of_a_new_name_commit(router_db: str) -> None:
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await _reconcile(conn, FIRST)
+        presented = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+        for _ in range(5):
+            name = f"o{uuid.uuid4().hex[:8]}"
+            results = await asyncio.gather(
+                orgs.create(
+                    FIRST,
+                    presented,
+                    name=name,
+                    display_name=name,
+                    origin="admin",
+                    actor="admin@example.com",
+                    refusal=placement_refusal,
+                ),
+                directory.place(name.upper(), FIRST, _never, actor=f"cell:{FIRST}"),
+                return_exceptions=True,
+            )
+            placed = await conn.fetchval(
+                "SELECT count(*) FROM loom_router.placements WHERE lower(org) = $1", name
+            )
+            assert placed == 1, results
+            assert sum(not isinstance(r, Exception) for r in results) == 1
+    finally:
+        await conn.close()
+
+
+async def test_backfill_records_the_case_variants_an_attach_placed(router_db: str) -> None:
+    """An attach batch places every org the scan found, 'Acme' and 'acme' both; backfill
+    records each, the one outside the rule (and a reserved one) with legacy_name."""
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) "
+            "SELECT o, $1 FROM unnest($2::text[]) AS o",
+            FIRST,
+            ["Acme", "acme", "admin"],
+        )
+        presented = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+        # Not reconciled yet: a rewound directory is never backfilled over.
+        with pytest.raises(orgs.OrgRefused) as refused:
+            await orgs.backfill(FIRST, presented)
+        assert refused.value.code == "DIRECTORY_RECONCILING"
+        await _reconcile(conn, FIRST)
+        answer = await orgs.backfill(FIRST, presented)
+        assert answer["registered"] == 3 and not answer["more"]
+        assert answer["seq"] == max((await _feed(conn)).values())
+        rows = await conn.fetch(
+            "SELECT org, state, origin, legacy_name, version, request_hash "
+            "FROM loom_router.org_directory ORDER BY org"
+        )
+        assert [tuple(r) for r in rows] == [
+            ("Acme", "active", "backfill", True, 1, None),
+            ("acme", "active", "backfill", False, 1, None),
+            ("admin", "active", "backfill", True, 1, None),
+        ]
+        again = await orgs.backfill(FIRST, presented)
+        assert again["registered"] == 0  # nothing twice
+        audit = await conn.fetch(
+            "SELECT actor, (detail->>'registered')::int AS registered FROM loom_router.audit "
+            "WHERE action = 'org_backfill' ORDER BY id"
+        )
+        assert [(a["actor"], a["registered"]) for a in audit] == [
+            (f"cell:{FIRST}", 3),
+            (f"cell:{FIRST}", 0),
+        ]
+    finally:
+        await conn.close()
+
+
+async def test_each_route_takes_only_its_cells_credential(router_db: str) -> None:
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await _cell_row(conn, LATER)
+        await _reconcile(conn, FIRST)
+        await _reconcile(conn, LATER)
+    finally:
+        await conn.close()
+    client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=build_app(Router())), base_url="http://router.test"
+    )
+
+    def auth(name: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {TOKENS[name]}"}
+
+    async with client:
+        create = {"name": "acme", "display_name": "Acme", "origin": "admin", "actor": "a@x"}
+        # Another cell's credential on this cell's routes: 401.
+        for method, path in (
+            ("GET", f"/cells/v1/cells/{FIRST}/orgs/changes"),
+            ("POST", f"/cells/v1/cells/{FIRST}/orgs/backfill"),
+            ("POST", f"/cells/v1/cells/{FIRST}/orgs/reconciled"),
+        ):
+            r = await client.request(method, path, headers=auth(LATER), json={"generation": ""})
+            assert r.status_code == 401, path
+        # The administration is the first cell's alone.
+        r = await client.post(
+            f"/cells/v1/cells/{LATER}/orgs/create", headers=auth(LATER), json=create
+        )
+        assert r.status_code == 403
+        r = await client.get(f"/cells/v1/cells/{LATER}/orgs", headers=auth(LATER))
+        assert r.status_code == 403
+        r = await client.post(
+            f"/cells/v1/cells/{FIRST}/orgs/create", headers=auth(FIRST), json=create
+        )
+        assert r.status_code == 200 and r.json()["org"] == "acme"
+        # A later cell reads its own feed: no entry for the first cell's org.
+        r = await client.get(f"/cells/v1/cells/{LATER}/orgs/changes", headers=auth(LATER))
+        assert r.status_code == 200 and r.json()["changes"] == []
+
+
+@pytest.fixture
+async def first_cell(router_db: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """The first cell: its own migrated Postgres, its router credential and the router's
+    routes in-process; the router's connection is yielded."""
+    await directory.migrate()
+    conn = await _connect(router_db)
+    await _cell_row(conn, FIRST, first=True)
+    app = build_app(Router())
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: real(transport=httpx.ASGITransport(app=app), **kw)
+    )
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(settings, "cell", FIRST)
+    monkeypatch.setattr(settings, "cell_router_url", "http://router.test")
+    monkeypatch.setattr(settings, "cell_router_token", TOKENS[FIRST])
+    monkeypatch.setattr(cell, "is_first", lambda: True)
+    org_registry._reset_for_tests()
+    async with own_database() as dsn:
+        monkeypatch.setattr(settings, "pg_dsn", dsn)
+        monkeypatch.setattr(pg, "_expected", None)
+        await pg.close_pool()
+        try:
+            yield conn
+        finally:
+            await conn.close()
+            await pg.close_pool()
+            org_registry._reset_for_tests()
+
+
+async def _create(name: str, shown: str = "") -> Any:
+    with acting_as(principal(Role.PLATFORM_ADMIN)):
+        return await handlers.handle_create(OrgCreateInput(name=name, display_name=shown))
+
+
+async def test_a_created_org_reaches_its_cells_registry(first_cell: Any) -> None:
+    # Before its first reconcile the first cell is never chosen.
+    with pytest.raises(Exception, match="has not read the org directory"):
+        await _create("acme")
+    assert await org_directory_sync.sync(FIRST) == 0  # reads the empty feed, reconciles
+    made = await _create("acme", "Acme Inc")
+    assert (made.name, made.state, made.origin, made.version, made.cell) == (
+        "acme",
+        "active",
+        "admin",
+        1,
+        FIRST,
+    )
+    # The same request at any age answers the same org; another body, another spelling,
+    # or a name placed with no row answers ORG_EXISTS and writes nothing.
+    assert await _create("acme", "Acme Inc") == made
+    with pytest.raises(OrgExistsError):
+        await _create("acme", "Another")
+    await first_cell.execute(
+        "INSERT INTO loom_router.placements (org, cell) VALUES ('Beta', $1), ('gamma', $1)",
+        FIRST,
+    )
+    for name in ("beta", "gamma"):
+        with pytest.raises(OrgExistsError):
+            await _create(name)
+    placed = await first_cell.fetchval(
+        "SELECT placed FROM loom_router.cells WHERE cell = $1", FIRST
+    )
+    assert placed == 1  # create counted its one placement; the raw inserts did not count
+    # The feed carries it to loom.orgs with its tenancy row; the gate's read sees it.
+    await org_directory_sync.sync(FIRST)
+    row = await pg.fetchrow("SELECT * FROM loom.orgs WHERE org = 'acme'")
+    assert (row["state"], row["display_name"], row["origin"], row["version"]) == (
+        "active",
+        "Acme Inc",
+        "admin",
+        1,
+    )
+    assert await pg.fetchval("SELECT 1 FROM loom.tenancy WHERE org = 'acme'") == 1
+    assert await pg.fetchval("SELECT count(*) FROM loom.orgs WHERE org IN ('Beta', 'gamma')") == 0
+    # A rename reaches it at the next pass, at a new change_seq.
+    seq = row["change_seq"]
+    with acting_as(principal(Role.PLATFORM_ADMIN)):
+        renamed = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=1, display_name="Acme")
+        )
+        assert renamed.version == 2
+        with pytest.raises(PreconditionFailedError):
+            await handlers.handle_update(OrgUpdateInput(name="acme", version=1, display_name="X"))
+        assert (await handlers.handle_get(OrgGetInput(name="acme"))).display_name == "Acme"
+        listed = await handlers.handle_list(OrgListInput(origin="admin"))
+        assert [o.name for o in listed.orgs] == ["acme"] and listed.next_cursor == ""
+    await org_directory_sync.sync(FIRST)
+    row = await pg.fetchrow("SELECT * FROM loom.orgs WHERE org = 'acme'")
+    assert (row["display_name"], row["version"]) == ("Acme", 2) and row["change_seq"] > seq
+    audit = await first_cell.fetch(
+        "SELECT actor, action FROM loom_router.audit WHERE action LIKE 'org_%' ORDER BY id"
+    )
+    assert [a["action"] for a in audit] == ["org_reconciled", "org_create", "org_update"]
+    assert audit[0]["actor"] == f"cell:{FIRST}"
+    assert audit[1]["actor"] == audit[2]["actor"] and "platform_admin" in audit[1]["actor"]
+
+
+async def test_a_full_or_closed_cell_creates_nothing(first_cell: Any) -> None:
+    await org_directory_sync.sync(FIRST)
+    await first_cell.execute(
+        "UPDATE loom_router.cells SET placements_max = 2 WHERE cell = $1", FIRST
+    )
+    await _create("one")
+    await _create("two")
+    with pytest.raises(CellFullError):
+        await _create("three")
+    await first_cell.execute("UPDATE loom_router.cells SET placements_max = NULL, closed = true")
+    with pytest.raises(CellFullError):
+        await _create("four")
+    held = await first_cell.fetch("SELECT org FROM loom_router.org_directory ORDER BY org")
+    assert [r["org"] for r in held] == ["one", "two"]
+    assert await first_cell.fetchval("SELECT count(*) FROM loom_router.placements") == 2
+
+
+async def test_overlapping_sync_passes_keep_the_newer_version(
+    first_cell: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pass A read version 1, pass B applied version 2; A commits last. With the version
+    guard loom.orgs keeps version 2 and A takes no change_seq; without it, version 1."""
+    await org_directory_sync.sync(FIRST)
+    generation = str(await first_cell.fetchval("SELECT mutation_generation FROM loom_router.cells"))
+
+    def _at(version: int, shown: str) -> dict[str, Any]:
+        at = "2026-01-01T00:00:00+00:00"
+        return org_replica.stored(
+            {
+                "org": "acme",
+                "state": "active",
+                "display_name": shown,
+                "legacy_name": False,
+                "origin": "admin",
+                "version": version,
+                "created_at": at,
+                "updated_at": at,
+            }
+        )
+
+    await org_replica.apply(FIRST, generation, 8, [_at(2, "Two")])
+    seq = await pg.fetchval("SELECT change_seq FROM loom.orgs WHERE org = 'acme'")
+    await org_replica.apply(FIRST, generation, 7, [_at(1, "One")])
+    row = await pg.fetchrow("SELECT * FROM loom.orgs WHERE org = 'acme'")
+    assert (row["version"], row["display_name"], row["change_seq"]) == (2, "Two", seq)
+    assert await org_replica.sync_state(FIRST) == (generation, 8)
+    unguarded = org_replica._UPSERT.split(" WHERE loom.orgs.version")[0]
+    monkeypatch.setattr(org_replica, "_UPSERT", unguarded)
+    await org_replica.apply(FIRST, generation, 7, [_at(1, "One")])
+    assert await pg.fetchval("SELECT version FROM loom.orgs WHERE org = 'acme'") == 1
+
+
+async def test_a_restore_reloads_and_carries_a_rewound_rename(first_cell: Any) -> None:
+    await org_directory_sync.sync(FIRST)
+    await _create("acme", "Acme")
+    with acting_as(principal(Role.PLATFORM_ADMIN)):
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, display_name="New"))
+    await org_directory_sync.sync(FIRST)
+    # The restore: the directory's row is back at version 1, and every generation turns.
+    await first_cell.execute(
+        "UPDATE loom_router.org_directory SET display_name = 'Acme', version = 1"
+    )
+    await first_cell.execute("UPDATE loom_router.cells SET mutation_generation = gen_random_uuid()")
+    with acting_as(principal(Role.PLATFORM_ADMIN)), pytest.raises(Exception, match="has not read"):
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, display_name="X"))
+    await org_directory_sync.sync(FIRST)  # reload: the cell's version 2 is carried back
+    held = await first_cell.fetchrow("SELECT display_name, version FROM loom_router.org_directory")
+    assert tuple(held) == ("New", 3)
+    await org_directory_sync.sync(FIRST)
+    assert await pg.fetchval("SELECT version FROM loom.orgs WHERE org = 'acme'") == 3
+    reconciled = await first_cell.fetchval(
+        "SELECT reconciled_generation = mutation_generation FROM loom_router.cells"
+    )
+    assert reconciled
+
+
+async def test_backfill_requires_the_registry_and_closes_on_the_cells_clock(
+    first_cell: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Orgs placed before the directory get rows and loom.orgs rows; the required row is
+    written once the sync applied them; the closing pass waits one fence window on the cell
+    Postgres's clock, registers an org placed meanwhile and sets `backfilled_at`."""
+    from server.identity.workers import org_backfill
+
+    async def _gated() -> bool:
+        return True  # the heartbeats live in ClickHouse; the unit tests cover the read
+
+    monkeypatch.setattr(org_backfill, "_every_process_gated", _gated)
+    monkeypatch.setattr(org_registry, "fence_window", lambda: 1.0)
+    monkeypatch.setattr(settings, "org_registry_required", True)
+    org_backfill._reset_for_tests()
+    await first_cell.execute(
+        "INSERT INTO loom_router.placements (org, cell) VALUES ('old', $1)", FIRST
+    )
+    await org_directory_sync.sync(FIRST)  # reconciles; 'old' has no row yet
+    assert await org_backfill.run_pass() == "backfilled"  # registered, not applied yet
+    assert (await org_replica.registry_state()).required_at is None
+    await org_directory_sync.sync(FIRST)
+    assert await org_backfill.run_pass() == "required"
+    assert await pg.fetchval("SELECT origin FROM loom.orgs WHERE org = 'old'") == "backfill"
+    await first_cell.execute(
+        "INSERT INTO loom_router.placements (org, cell) VALUES ('late', $1)", FIRST
+    )
+    assert await org_backfill.run_pass() == "waiting"
+    await asyncio.sleep(1.2)
+    assert await org_backfill.run_pass() == "backfilled"  # 'late' registered, not applied
+    await org_directory_sync.sync(FIRST)
+    assert await org_backfill.run_pass() == "closed"
+    state = await org_replica.registry_state()
+    assert state.required_at is not None and state.backfilled_at is not None
+    assert await pg.fetchval("SELECT origin FROM loom.orgs WHERE org = 'late'") == "backfill"
+    assert await org_backfill.run_pass() == ""
+
+
+async def test_a_claim_during_reconciled_is_never_recorded_as_read(router_db: str) -> None:
+    """The cell read its feed under generation g; a claim turning it to g' holds the cell
+    row while `reconciled(g)` runs and commits after its read. The write finds g' and
+    records nothing: the cell reads again under g'."""
+    await directory.migrate()
+    conn, claim = [await _connect(router_db) for _ in range(2)]
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        read_under = str(await conn.fetchval("SELECT mutation_generation FROM loom_router.cells"))
+        tx = claim.transaction()
+        await tx.start()
+        await claim.execute("UPDATE loom_router.cells SET mutation_generation = gen_random_uuid()")
+        presented = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+        posted = asyncio.create_task(orgs.reconciled(FIRST, presented, read_under))
+        for _ in range(100):  # until the write waits on the claim's row lock
+            if await conn.fetchval(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted"
+            ):
+                break
+            await asyncio.sleep(0.05)
+        await tx.commit()
+        assert await posted is False
+        row = await conn.fetchrow(
+            "SELECT reconciled_generation, mutation_generation FROM loom_router.cells"
+        )
+        assert (
+            row["reconciled_generation"] is None and str(row["mutation_generation"]) != read_under
+        )
+    finally:
+        await conn.close()
+        await claim.close()

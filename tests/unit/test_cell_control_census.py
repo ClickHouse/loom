@@ -156,6 +156,17 @@ EXEMPT_WRITERS = {
         ("_place_one", "UPDATE", "loom_router.cells"): 1,
         ("place", "INSERT INTO", "loom_router.audit"): 1,
         ("_audit", "INSERT INTO", "loom_router.audit"): 1,
+        # A directory row for each placed org: the org directory, not a cell's control.
+        ("register_orgs", "INSERT INTO", "loom_router.org_directory"): 1,
+    },
+    # The org directory's rows and audit. `reconciled` writes only the generation a cell
+    # read its feed under, and only while that is still the cell's mutation generation.
+    "server/router/orgs.py": {
+        ("_audit", "INSERT INTO", "loom_router.audit"): 1,
+        ("create", "INSERT INTO", "loom_router.org_directory"): 1,
+        ("update", "UPDATE", "loom_router.org_directory"): 1,
+        ("reconciled", "UPDATE", "loom_router.cells"): 1,
+        ("carry", "INSERT INTO", "loom_router.org_directory"): 1,
     },
 }
 
@@ -329,6 +340,15 @@ MIGRATION_WRITERS = {
     },
     "schemas/router_migrations/005_control_generation.sql": {
         ("ALTER TABLE", "loom_router.cells"): 1
+    },
+    # The org directory and its feed; the feed's seed and its trigger function's upsert.
+    "schemas/router_migrations/006_org_directory.sql": {
+        ("CREATE TABLE IF NOT EXISTS", "loom_router.org_directory"): 1,
+        ("CREATE TABLE IF NOT EXISTS", "loom_router.org_feed"): 1,
+        ("INSERT INTO", "loom_router.org_feed"): 2,
+        ("DROP TRIGGER", "loom_router.placements"): 1,
+        ("DROP TRIGGER", "loom_router.org_directory"): 1,
+        ("ALTER TABLE", "loom_router.cells"): 1,
     },
 }
 
@@ -579,7 +599,8 @@ def function(path: str, name: str) -> ast.AST:
             [
                 "_control_transaction(locked, seconds=CONTROL_MAX_S)",
                 "control_refusal(found, expected)",
-                "_configuration_commit(conn, found, current, pending, new, action)",
+                "_configuration_commit(conn, found, current, pending, new, action, "
+                "registered=named, taken=taken)",
             ],
         ),
         *[

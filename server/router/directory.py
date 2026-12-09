@@ -27,11 +27,11 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mappin
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from server.core import cell as cell_state
-from server.core import pg
+from server.core import org_names, pg
 from server.core.cell_identity import IDENTITY_BYTES
 from server.core.paths import ROUTER_MIGRATIONS_DIR
 from server.router import cell_admin, fingerprints, restore
@@ -49,6 +49,17 @@ from server.settings import settings
 _LOCK_KEY = 0x6C6F6F6D_726F7574  # "loomrout"
 # The first key of the per-org placement lock (`pg_advisory_xact_lock(int, int)`).
 _PLACE_LOCK = 0x6C726F70  # "lrop"
+# The first key of the per-name lock, keyed by the lower-cased name's hash so that every
+# spelling of a name takes one lock. Every path that takes it takes it first, before
+# `_PLACE_LOCK`, `_DIRECTORY_LOCK` and any cell row's lock.
+_NAME_LOCK = 0x6C726F6E  # "lron"
+
+# The org states and origins this build writes. Only `active`: the release before this one
+# has no gate, so a state it would serve wrongly waits for a later release
+# (docs/architecture/rolling-upgrades.md, rule 3).
+OrgState = Literal["active"]
+OrgOrigin = Literal["admin", "backfill", "config"]
+ACTIVE: OrgState = "active"
 
 _pool: Any = None
 _opening = asyncio.Lock()
@@ -73,9 +84,10 @@ def _bound_s(statements: int) -> int:
     return STATEMENT_TIMEOUT_S + (statements + 1) * (STATEMENT_TIMEOUT_S + 1)
 
 
-# New placement: BEGIN, org lock, winner, cell lock, winner, insert, counter, winner,
-# audit, COMMIT. The audit also gives duplicate winners a synchronous durability fence.
-PLACE_STATEMENTS = 10
+# New placement: BEGIN, name lock, org lock, winner, cell lock, winner, case-variant read,
+# insert, counter, winner, audit, COMMIT. The audit also gives duplicate winners a
+# synchronous durability fence.
+PLACE_STATEMENTS = 12
 PLACE_MAX_S = _bound_s(PLACE_STATEMENTS)  # not a setting: derived
 # The longest limit/credential change has ten statements: begin, directory lock, row,
 # other row, WAL, credential check, update, audit, read-back and commit.
@@ -986,8 +998,11 @@ async def place(
     """The permanent winner of `org`, with every successful call audited and committed
     synchronously. `verify` judges the requested cell's locked identity even for a winner
     already there; `refusal` and quota judge new placements only. A winner elsewhere needs
-    neither check. The org lock and cell row lock serialize live and attach placements."""
+    neither check. The org lock and cell row lock serialize live and attach placements;
+    the name lock, taken first, serializes a new name with its other spellings, which a
+    new placement refuses."""
     async with _reading(), _connection() as conn, conn.transaction():
+        await lock_names(conn, [org])
         await conn.execute("SELECT pg_advisory_xact_lock($1, hashtext($2))", _PLACE_LOCK, org)
         row = await conn.fetchrow(_WINNER, org)
         if row is None or (verify is not None and row["cell"] == cell_name):
@@ -1003,6 +1018,8 @@ async def place(
                 if reason := verify(candidate):
                     raise PlacementRefused(reason)
             if row is None:
+                if taken := await case_variant(conn, org):
+                    raise PlacementRefused(f"org {org!r} is another spelling of org {taken!r}")
                 await _place_one(conn, org, cell_name, candidate, refusal)
                 row = await conn.fetchrow(_WINNER, org)
         winner = str(row["cell"]), str(row["deployment_id"])
@@ -1033,6 +1050,28 @@ async def _place_one(
     await conn.execute(
         "UPDATE loom_router.cells SET placed = placed + 1 WHERE cell = $1", cell_name
     )
+
+
+async def lock_names(conn: Any, orgs: Iterable[str]) -> None:
+    """Take the name lock of each of `orgs`, in numeric key order, as every holder does."""
+    await conn.execute(
+        "WITH keys AS MATERIALIZED (SELECT DISTINCT hashtext(lower(org)) AS key "
+        "FROM unnest($2::text[]) AS org ORDER BY key) "
+        "SELECT pg_advisory_xact_lock($1, key) FROM keys ORDER BY key",
+        _NAME_LOCK,
+        sorted(set(orgs)),
+    )
+
+
+async def case_variant(conn: Any, org: str) -> str | None:
+    """A placed org whose name is another spelling of `org` ('Acme' for 'acme'), read
+    under `org`'s name lock; None when there is none."""
+    taken = await conn.fetchval(
+        "SELECT org FROM loom_router.placements WHERE lower(org) = lower($1) AND org <> $1 "
+        "ORDER BY org LIMIT 1",
+        org,
+    )
+    return str(taken) if taken is not None else None
 
 
 def _quota_refusal(row: Cell, additional: int) -> str:
@@ -1549,6 +1588,30 @@ def _later_configuration_refusal(
     return fingerprints.org_change_refusal([*held, current, pending])
 
 
+def _configured_names(
+    accepted: list[dict[str, Any]], expected: Control
+) -> tuple[set[str], set[str], list[str]]:
+    """The configured orgs of the `accepted` pair, those of the pair `expected` holds, and
+    the exact names of the accepted end-user issuers' orgs that are neither. Those are
+    placed too, so that each has a directory row before anyone creates it; a trailing-star
+    pattern's orgs cannot be listed. Their placement is never missing after a restore: an
+    earlier build placed none."""
+    desired = {org for value in accepted for org in value["fields"].get("configured_orgs", [])}
+    prior = {
+        org
+        for value in (expected.values["current_fp"], expected.values["next_fp"])
+        if value is not None
+        for org in value["fields"].get("configured_orgs", [])
+    }
+    end_users = {
+        org
+        for value in accepted
+        for org in value["fields"].get("end_user_orgs", [])
+        if not org.endswith("*")
+    }
+    return desired, prior, sorted(end_users - desired - prior)
+
+
 async def update_configuration(
     cell_name: str,
     target: dict[str, Any],
@@ -1566,24 +1629,23 @@ async def update_configuration(
     except fingerprints.ConfigurationRefused as error:
         raise OperatorRefused(error.reason) from None
     accepted = [value for value in (current, pending) if value is not None]
-    desired_orgs = {org for value in accepted for org in value["fields"].get("configured_orgs", [])}
-    prior_orgs = {
-        org
-        for value in (expected.values["current_fp"], expected.values["next_fp"])
-        if value is not None
-        for org in value["fields"].get("configured_orgs", [])
-    }
-    orgs = sorted(desired_orgs | prior_orgs)
-    _refuse_long(orgs)
+    desired_orgs, prior_orgs, end_users = _configured_names(accepted, expected)
+    named = sorted({*desired_orgs, *prior_orgs, *end_users})
+    _refuse_long(named)
 
     async def locked(conn: Any) -> Attaching:
-        # Numeric hash order matches live placement locks, including hash collisions.
+        # The name locks, then the placement locks, the order every placer takes them in,
+        # each set in numeric hash order as `lock_names` and live placements take them,
+        # hash collisions included. One statement: the commit's statement budget.
         await conn.execute(
-            "WITH keys AS MATERIALIZED (SELECT DISTINCT hashtext(org) AS key "
-            "FROM unnest($2::text[]) AS org ORDER BY key) "
-            "SELECT pg_advisory_xact_lock($1, key) FROM keys ORDER BY key",
+            "WITH keys AS MATERIALIZED ("
+            "SELECT DISTINCT 0 AS step, $1::int AS lock, hashtext(lower(org)) AS key "
+            "FROM unnest($3::text[]) AS org "
+            "UNION SELECT DISTINCT 1, $2::int, hashtext(org) FROM unnest($3::text[]) AS org) "
+            "SELECT pg_advisory_xact_lock(lock, key) FROM keys ORDER BY step, key",
+            _NAME_LOCK,
             _PLACE_LOCK,
-            orgs,
+            named,
         )
         await conn.execute("SELECT pg_advisory_xact_lock($1)", _DIRECTORY_LOCK)
         raw = await conn.fetchrow(
@@ -1596,7 +1658,8 @@ async def update_configuration(
         row = dict(raw)
         recorded_keys = row.pop("keys_fp")
         others = await conn.fetch(
-            "SELECT cell, current_fp, next_fp FROM loom_router.cells WHERE cell<>$1 ORDER BY cell",
+            "SELECT cell, host, current_fp, next_fp FROM loom_router.cells WHERE cell<>$1 "
+            "ORDER BY cell",
             cell_name,
         )
         found = _attaching(row, str(others[0]["cell"]) if others else None)
@@ -1621,16 +1684,21 @@ async def update_configuration(
         if reason := _later_configuration_refusal(found.row, expected, current, pending):
             raise OperatorRefused(reason)
         await conn.execute("SELECT pg_logical_emit_message(true, 'loom.control', '')")
-        placed = await conn.fetch(
-            "SELECT org, cell FROM loom_router.placements WHERE org=ANY($1::text[]) ORDER BY org",
-            orgs,
+        # Every spelling of each name, read over the placements' lower(org) index: the
+        # exact holders, and the other spellings a new name may not take.
+        spelled = await conn.fetch(
+            "SELECT org, cell FROM loom_router.placements WHERE lower(org)=ANY($1::text[]) "
+            "ORDER BY org",
+            sorted({org.lower() for org in named}),
         )
+        placed = [row for row in spelled if row["org"] in named]
         elsewhere = next((row for row in placed if row["cell"] != cell_name), None)
         if elsewhere is not None:
             raise OperatorRefused(
                 f"org {elsewhere['org']!r} is placed in cell {elsewhere['cell']!r}"
             )
-        new = sorted(set(orgs) - {row["org"] for row in placed})
+        held = {row["org"] for row in placed}
+        new = sorted((desired_orgs | prior_orgs) - held)
         if set(new) & prior_orgs:
             if found.row.state != "attaching":
                 raise OperatorRefused(
@@ -1640,14 +1708,40 @@ async def update_configuration(
             # An attaching cell's original orgs stay unplaced: the first cell's attach
             # places its own.
             new = sorted(set(new) - prior_orgs)
+        if found.row.state == "serving":
+            # An attaching cell's attach places what its scan found; backfill registers it.
+            new = sorted({*new, *(set(end_users) - held)})
+        taken = reserved_for([found.row.host, *(str(other["host"]) for other in others)])
         if new:
-            if reason := refusal(found.row):
-                raise OperatorRefused(reason)
-            if reason := _quota_refusal(found.row, len(new)):
-                raise OperatorRefused(reason)
-        return await _configuration_commit(conn, found, current, pending, new, action)
+            _refuse_new_placements(found.row, new, refusal, taken, spelled)
+        return await _configuration_commit(
+            conn, found, current, pending, new, action, registered=named, taken=taken
+        )
 
     return await _control_transaction(locked, seconds=CONTROL_MAX_S)
+
+
+def _refuse_new_placements(
+    row: Cell,
+    new: list[str],
+    refusal: Callable[[Cell], str],
+    taken: frozenset[str],
+    spelled: list[Any],
+) -> None:
+    """Refuse a configuration update whose new placements the cell may not take now, or
+    whose new names break the name rule (`taken`: the reserved names) or spell an org
+    `spelled` holds another way."""
+    spellings = [str(row["org"]) for row in spelled]
+    if reason := refusal(row):
+        raise OperatorRefused(reason)
+    if reason := _quota_refusal(row, len(new)):
+        raise OperatorRefused(reason)
+    for org in new:
+        if reason := org_names.refusal(org, taken):
+            raise OperatorRefused(f"a configured org: {reason}")
+        variant = next((o for o in spellings if o.lower() == org.lower() and o != org), None)
+        if variant is not None:
+            raise OperatorRefused(f"configured org {org!r} is another spelling of org {variant!r}")
 
 
 async def _configuration_commit(
@@ -1657,7 +1751,13 @@ async def _configuration_commit(
     pending: dict[str, Any] | None,
     new_orgs: list[str],
     action: str,
+    *,
+    registered: list[str],
+    taken: frozenset[str],
 ) -> Attaching:
+    """Write the cell's accepted pair and its new placements, then a directory row (origin
+    `config`) for each of `registered` placed on the cell that has none, whether placed now
+    or earlier by attach; `taken` is the reserved names."""
     accepted_issuers = sorted(
         {
             issuer
@@ -1687,7 +1787,48 @@ async def _configuration_commit(
         accepted_issuers if found.row.state == "serving" else [],
         action,
     )
+    await register_orgs(conn, found.row.cell, registered, "config", taken)
     return _attaching(written, found.other)
+
+
+def reserved_for(hosts: Iterable[str]) -> frozenset[str]:
+    """`org_names.reserved()` with the first label of each of `hosts`, which are every
+    cell's, and of the shared host."""
+    labels = [*hosts, settings.router_shared_host]
+    return org_names.reserved(h.split(".", 1)[0] for h in labels if h)
+
+
+async def reserved_names(conn: Any) -> frozenset[str]:
+    """`reserved_for` every cell's host, read."""
+    return reserved_for(str(r["host"]) for r in await conn.fetch(_HOSTS))
+
+
+_HOSTS = "SELECT host FROM loom_router.cells"
+
+
+async def register_orgs(
+    conn: Any, cell_name: str, orgs: list[str], origin: OrgOrigin, taken: frozenset[str]
+) -> list[str]:
+    """Write a directory row (active, `origin`) for each of `orgs` placed on `cell_name`
+    that has none, under their name locks, which the caller holds; `legacy_name` for a name
+    outside the rule or in `taken`, the reserved names. One statement. The orgs written."""
+    names = sorted(set(orgs))
+    # The legacy names as text[], a type the connection knows: a bool[] parameter costs
+    # asyncpg's type introspection, three statements more in a bounded transaction.
+    written = await conn.fetch(
+        "INSERT INTO loom_router.org_directory (org, state, display_name, legacy_name, "
+        "origin, version) SELECT n.org, $5, n.shown, n.org = ANY($3::text[]), $6, 1 "
+        "FROM unnest($1::text[], $2::text[]) AS n (org, shown) "
+        "JOIN loom_router.placements p ON p.org = n.org AND p.cell = $4 "
+        "ORDER BY n.org ON CONFLICT (org) DO NOTHING RETURNING org",
+        names,
+        [org_names.display_for(o) for o in names],
+        [o for o in names if org_names.legacy(o, taken)],
+        cell_name,
+        ACTIVE,
+        origin,
+    )
+    return sorted(str(r["org"]) for r in written)
 
 
 async def _audit(conn: Any, action: str, detail: dict[str, Any]) -> None:
@@ -1929,11 +2070,16 @@ async def placement_read(cell_name: str, org: str) -> PlacementRead | None:
 
 
 async def ping() -> None:
-    """Read every cells column this build reads (placement, lookup and routing), so a
-    router rolled out before `loom router migrate` stays unready instead of failing them."""
+    """Read every cells column and org directory table this build reads (placement,
+    lookup, routing and the org routes), so a router rolled out before `loom router
+    migrate` stays unready instead of failing them."""
     async with _reading(), _connection() as conn:
         await conn.fetch(f"{_CELL} LIMIT 0")
         await conn.fetch(f"{_ROUTING} LIMIT 0")
+        await conn.fetch(
+            "SELECT c.reconciled_generation, d.version, f.seq FROM loom_router.cells c, "
+            "loom_router.org_directory d, loom_router.org_feed f LIMIT 0"
+        )
 
 
 @asynccontextmanager
