@@ -501,10 +501,10 @@ LEFT JOIN LATERAL (
 
 
 def _counted_pick(pick: str) -> str:
-    """The heads that `pick`, a `SELECT *` of `loom.memory_current`, keeps, with their
-    counters: joined after the pick, the counter table is probed once per head served,
-    not once for every copy of a key the pick passes over."""
-    return f"SELECT c.*, uc.* FROM ({pick}) c {_COUNTERS}"
+    """The key, id and counted row (`_COUNTED_ROW`) of each head that `pick`, a
+    `SELECT *` of `loom.memory_current`, keeps: joined after the pick, the counter table
+    is probed once per head served, not once for every copy of a key the pick passes over."""
+    return f"SELECT c.memory_key, c.memory_id, {_COUNTED_ROW} FROM ({pick}) c {_COUNTERS}"
 
 
 def _counted(record: Mapping[str, Any]) -> dict[str, Any]:
