@@ -88,7 +88,13 @@ def test_recent_write_registry_notes_memory_table_inserts_and_expires() -> None:
     for table in ("loom.agent_events", "loom.memory_exposures", "loom.memory_served_daily"):
         assert recent_writes.namespaces_of_rows(table, [{"org": "o", "namespace": "n"}]) == set()
     recent_writes.observe_insert("loom.memory_exposures", [{"org": "o", "namespace": "read"}])
+    # The recall credit of a search is its own too; a count a search shows is a write.
+    credit = {"org": "o", "namespace": "read", "event_type": "recall"}
+    recent_writes.observe_insert("loom.memory_usage_events", [credit])
     assert not recent_writes.written_recently("o", "read", 20.0)
+    recent_writes.observe_insert("loom.memory_usage_events", [credit | {"event_type": "used"}])
+    assert recent_writes.written_recently("o", "read", 20.0)
+    recent_writes._RECENT_WRITES.clear()
     recent_writes.observe_insert("loom.memory_embeddings", [{"org": "o", "namespace": "read"}])
     assert recent_writes.written_recently("o", "read", 20.0)
     assert recent_writes.namespaces_of_rows("loom.memory", [{"org": "o"}]) == set()

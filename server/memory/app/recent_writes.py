@@ -22,9 +22,12 @@ from typing import Any
 _RECENT_WRITES: dict[tuple[str, str], float] = {}
 _RECENT_WRITES_MAX = 4096
 _MEMORY_TABLES_PREFIX = "loom.memory"
-# The ledgers a read writes about itself. Their rows are nothing a search
-# serves, and marking them would send every search after a search to Keeper.
+# What a read writes about itself: the exposure and served ledgers, and the
+# `recall` credit among the usage events (a search shows the other kinds'
+# counts). None of it is served by a search, and marking it would make every
+# search after a search read with sequential consistency.
 _READ_LEDGERS = frozenset({"loom.memory_exposures", "loom.memory_served_daily"})
+_USAGE_EVENTS = "loom.memory_usage_events"
 
 
 def note_recent_write(org: str, namespace: str, *, now: float | None = None) -> None:
@@ -69,15 +72,17 @@ def namespaces_of_rows(
     table: str, rows: list[dict[str, Any]], *, graph: bool = False
 ) -> set[tuple[str, str]]:
     """(org, namespace) pairs a memory-table insert touches (a graph-table insert
-    with `graph`); empty for other tables, a read's own ledgers (`_READ_LEDGERS`)
-    or rows without both columns. Looks at the first rows only — a bulk insert
-    writes one namespace."""
+    with `graph`); empty for other tables, what a read writes about itself
+    (`_READ_LEDGERS`, a `recall` usage event) or rows without both columns.
+    Looks at the first rows only — a bulk insert writes one namespace."""
     memory_write = table.startswith(_MEMORY_TABLES_PREFIX) and table not in _READ_LEDGERS
     wanted = table in GRAPH_TABLES if graph else memory_write
     if not wanted or not rows:
         return set()
     out: set[tuple[str, str]] = set()
     for r in rows[:64]:
+        if table == _USAGE_EVENTS and r.get("event_type") == "recall":
+            continue
         org, ns = r.get("org"), r.get("namespace")
         if org and ns:
             out.add((str(org), str(ns)))
