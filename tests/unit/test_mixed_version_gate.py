@@ -646,6 +646,41 @@ def test_a_call_that_fails_in_the_build_carries_what_the_build_logged(
     assert str(failure.value).startswith("base memory.set: ")
 
 
+def test_shared_history_promotes_distinct_values_below_the_conflict_threshold() -> None:
+    from server.embedding.fake import FakeNGramEmbedder
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.builds = {"N-1": None, "N": None}  # type: ignore[dict-item]
+    values = {"facts/N-1": "by N-1", "facts/N": "by N"}
+    promoted: set[str] = set()
+    embedder = FakeNGramEmbedder()
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        if op == "memory.set":
+            values[str(body["memory_key"])] = str(body["value"])
+        elif op == "memory.promote":
+            key = str(body["memory_key"])
+            vector = embedder._embed_raw(values[key])
+            for other in promoted:
+                similarity = sum(
+                    a * b for a, b in zip(vector, embedder._embed_raw(values[other]), strict=True)
+                )
+                assert similarity < 0.5
+            promoted.add(key)
+        elif op == "namespace.history_coverage":
+            return {"coverage": {"kinds": [{"kind": "shared", "retained_from": "held"}]}}
+        elif op == "memory.demote":
+            return {"demoted": True}
+        return {}
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.shared_history_across()
+    assert promoted == {"facts/N-1", "facts/N"}
+    assert not scenario.failures
+
+
 def test_a_write_the_build_does_not_answer_fails_the_gate_though_it_landed() -> None:
     """N-1 answers neither `memory.set` in time and both writes land: fails when the
     links showing as expected lets the gate pass."""

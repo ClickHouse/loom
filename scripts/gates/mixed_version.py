@@ -537,6 +537,14 @@ class Scenario:
         counted as written before it, and a key whose demote it did not receive as
         still arriving."""
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        values = (
+            "The citrus orchard grows beside the southern river.",
+            "An engineer replaces a cracked transistor on the circuit board.",
+        )
+        for label, value in zip(self.builds, values, strict=True):
+            self.call(
+                label, "memory.set", {**self.ident, "memory_key": f"facts/{label}", "value": value}
+            )
 
         def held(what: str) -> None:
             block = self.call("N", "namespace.history_coverage", scope).get("coverage") or {}
