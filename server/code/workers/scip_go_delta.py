@@ -88,6 +88,7 @@ from server.code.domain.index.state import SCIP_STALE_PREFIX
 from server.code.domain.index.tier_health import (
     REFUSAL_HELD,
 )
+from server.core.ch import own_write_reads
 from server.core.datetimes import utc_now
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
@@ -543,7 +544,8 @@ async def _mark_unbuilt(
     else:
         rows = set(module_files(await repo.live_scip_paths(cfg.org, cfg.namespace), dirs, modules))
     if rows:
-        rows -= await repo.scip_stale_marks(cfg.org, cfg.namespace, PRODUCER)
+        with own_write_reads():  # this pass's applies may have just written a mark
+            rows -= await repo.scip_stale_marks(cfg.org, cfg.namespace, PRODUCER)
     if rows:
         mark = dict.fromkeys(
             (f"{SCIP_STALE_PREFIX}{PRODUCER}:{p}" for p in sorted(rows)), _UNBUILT + base
@@ -560,7 +562,12 @@ async def _end_unbuilt(
     to a module that would not build names none of its files."""
     if not built:
         return
-    marked = await repo.scip_stale_marks(cfg.org, cfg.namespace, PRODUCER, value=_UNBUILT + base)
+    # The run's apply may have just marked a file it skipped over one of these: a read
+    # that missed that write would end the skipped document's mark.
+    with own_write_reads():
+        marked = await repo.scip_stale_marks(
+            cfg.org, cfg.namespace, PRODUCER, value=_UNBUILT + base
+        )
     if marked and (ended := module_files(marked, await _module_dirs(checkout), built)):
         keys = (f"{SCIP_STALE_PREFIX}{PRODUCER}:{p}" for p in ended)
         await repo.set_states(cfg.org, cfg.namespace, dict.fromkeys(keys, ""))

@@ -121,10 +121,11 @@ _WINDOWS = {(C1, C2): [GO_A, GO_B], (C2, C3): [GO_A], (C1, C3): [GO_B]}
 
 async def _go_partial_run(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, org: str, ns: str
-) -> tuple[CodeRepo, Any, dict[str, bool]]:
+) -> tuple[CodeRepo, Any, dict[str, bool | str]]:
     """A namespace that runs only Go, built at `1`: the branch moves to `2`, changing a
     file in module `a` and one in module `b`, and a pass builds `b` while `a` fails. The
-    repository, the entry, and which modules the next harness runs build."""
+    repository, the entry, and which modules the next harness runs build (`skips`: the
+    module builds and its delta skips each document)."""
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(180))
     await apply_delta(
@@ -133,7 +134,7 @@ async def _go_partial_run(
     await _tiers_ran(repo, org, ns, _ago(120), ["scip_commit_go"], monkeypatch, commit=C1)
     _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(60))
     await repo.set_state(org, ns, "git_head", C2)
-    builds = {"a": False, "b": True}
+    builds: dict[str, bool | str] = {"a": False, "b": True}
 
     async def harness(co: Path, base: str, head: str, out: Path, modules: list[str], cfg: Any):
         log = ""
@@ -144,7 +145,11 @@ async def _go_partial_run(
             elif not builds[m]:
                 log += f"skip {m}: scip-go failed: x\n"
             else:
-                delta = {"delta_version": 1, "commit": head, "files": files}
+                delta: dict[str, Any] = {"delta_version": 1, "commit": head, "files": files}
+                if builds[m] == "skips":
+                    delta.update(
+                        delta_version=2, files=[], skipped_files=[f["path"] for f in files]
+                    )
                 (out / f"{m}.json").write_text(json.dumps(delta))
                 log += f"done {m}\n"
         return Unmasked(log.encode())
@@ -194,3 +199,19 @@ async def test_a_reverted_change_to_a_go_module_that_did_not_build_reads_fresh_a
     assert await repo.get_state(org, ns, "scip_commit_go_retry") == ""
     assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
     assert await repo.scip_stale_marks(org, ns, "go") == set()
+
+
+@pytest.mark.asyncio
+async def test_a_retry_that_skips_the_document_of_a_marked_file_keeps_it_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`a` builds from the base it failed at, but its delta skips `a/x.go`'s document: the
+    file's rows still describe its state at `1`, so the skipped document's mark replaces
+    the one the failed run wrote, and the end of that one leaves it."""
+    org, ns = unique_org("scip-go-skip"), "code-go-skip"
+    repo, cfg, builds = await _go_partial_run(ch_client, monkeypatch, tmp_path, org, ns)
+    builds["a"] = "skips"
+    assert await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
+    assert await repo.get_state(org, ns, "scip_commit_go_retry") == ""
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
+    assert await repo.scip_stale_marks(org, ns, "go", value=C2) == {GO_A}

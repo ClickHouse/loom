@@ -801,6 +801,9 @@ async def _marking_pass(
         return set(rows)
 
     async def marks(org, ns, tier, *, value=""):
+        from server.core.ch import sequential_reads_active
+
+        repo.consistent.append(sequential_reads_active())  # read after this pass's writes
         prefix = f"scip_stale:{tier}:"
         return {
             k.removeprefix(prefix)
@@ -819,6 +822,7 @@ async def _marking_pass(
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc", "svc/sub"]))
     monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=_CHANGED))
     repo = _stateful_repo(state)
+    repo.consistent = []
     repo.scip_covered_paths.side_effect = covered
     repo.live_scip_paths.side_effect = live
     repo.scip_stale_marks.side_effect = marks
@@ -849,7 +853,8 @@ async def test_a_module_the_pass_did_not_build_keeps_its_changed_files_stale(
     if svc == "held":
         state["scip_commit_go_retry"] = json.dumps({"svc": "a" * 40})
     rows = {"lib/a.go", "svc/old.go", "svc/kept.go", "svc/sub/x.go", "src/a.cpp"}
-    _, writes = await _marking_pass(monkeypatch, tmp_path, state, svc, rows)
+    repo, writes = await _marking_pass(monkeypatch, tmp_path, state, svc, rows)
+    assert repo.consistent and all(repo.consistent)
     base = "a" * 40 if svc == "held" else "b" * 40
     assert _marks(state) == {"scip_stale:go:svc/old.go": f"unbuilt:{base}"}
     assert writes.index("scip_stale:go:svc/old.go") < writes.index("scip_commit_go")
@@ -903,7 +908,8 @@ async def test_a_retry_that_builds_its_module_ends_the_marks_of_its_base(
         "scip_stale:go:svc/old.go": f"unbuilt:{'a' * 40}",
         **stands,
     }
-    await _marking_pass(monkeypatch, tmp_path, state, svc, {"svc/old.go"})
+    repo, _ = await _marking_pass(monkeypatch, tmp_path, state, svc, {"svc/old.go"})
+    assert repo.consistent and all(repo.consistent)
     assert _marks(state) == {"scip_stale:go:svc/old.go": "", **stands}
     assert state["scip_commit_go_retry"] == ""
 

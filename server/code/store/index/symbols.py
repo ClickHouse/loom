@@ -40,8 +40,10 @@ STALE_SAMPLE = STALE_SHOWN + 1
 def _marks_in_force(keys: str) -> str:
     """The paths of the non-empty `SCIP_STALE_PREFIX` rows whose `state_key` matches
     `keys`. Only a build that writes marks empties one, when its apply of the file has
-    landed every round (`_mark_stale`): a build that predates the marks leaves the mark
-    counting, and it ends when this build applies the file."""
+    landed every round (`_mark_stale`), or for a Go module it moved past without building,
+    when a later run from that base builds the module (`scip_go_delta._end_unbuilt`): a
+    build that predates the marks leaves the mark counting, and it ends when this build
+    applies the file."""
     return f"""
         -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
         SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path
@@ -615,7 +617,8 @@ class SymbolsMixin(CodeRepoBase):
         The fast tier writes a file row when the file's bytes change, so a row newer than
         the watermark is content the compiler tier has not seen; a deleted or unknown file
         is a tree the compiler tier's rows no longer describe; a marked file holds the rows
-        of its earlier state, until this build applies the file again (`_marks_in_force`).
+        of its earlier state, until this build applies the file again or builds its Go
+        module from the base it was marked at (`_marks_in_force`).
         The lists travel in statements that each fit one HTTP form field, `paths` with its
         watermark keys and its four marks a path cut together (`_stale_read_groups`)."""
         if not paths:
@@ -661,8 +664,8 @@ class SymbolsMixin(CodeRepoBase):
         """The paths `tier` (every tier when None) holds marked stale
         (`SCIP_STALE_PREFIX`): its last delta for each skipped the file's document, or the
         Go tier moved past a change to the file's module without building it, and this
-        build has not completed an apply of the file since (`_marks_in_force`). With
-        `value`, only the marks that hold it."""
+        build has not ended the mark since (`_marks_in_force`). With `value`, only the
+        marks that hold it."""
         prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
         keys = "startsWith(state_key, {mark:String})"
         if value:

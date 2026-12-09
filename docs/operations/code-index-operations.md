@@ -1635,10 +1635,11 @@ unreachable or held), so each changed Go file of that module that holds compiler
 (in a full run, each file of the module that does) is marked stale, as a skipped document
 is, and answers name it in `scip_stale_files`. The mark ends when a delta of the module
 applies the file, or when a later run from the same base builds the module (a retry,
-including one whose window reverted the change). An unreachable module is not retried,
-so once its dependency can be fetched, the files it left marked stay so until each
-changes again or a full run of the tier, which a cleared `scip_commit_go` starts, applies
-it. Every pass writes the record its own modules give, whatever record it finds: a
+including one whose window reverted the change). An unreachable module that no failed or
+held module keeps owed is not retried, so once its dependency can be fetched, the files
+it left marked stay so until each changes again or a full run of the tier, which a
+cleared `scip_commit_go` starts, applies it.
+Every pass writes the record its own modules give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in
 that pass's output; else a held run makes it `file_refused`, whose fix names the cap to
 raise; else an unreachable module makes it `unavailable`; else it is ok. The record
