@@ -243,7 +243,7 @@ def words_leg(as_of: AsOfSet, score: str, limit: int) -> tuple[str, dict[str, An
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND ({_KEY_COLS}, version) IN ({as_of.by_version()})
         ) AS e
-        WHERE score > 0
+        WHERE ({score}) > 0
         ORDER BY score DESC, {_KEY_COLS}
         LIMIT 1 BY {_KEY_COLS}
         LIMIT {{leg_limit:UInt32}}

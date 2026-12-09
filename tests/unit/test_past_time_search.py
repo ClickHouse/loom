@@ -239,5 +239,6 @@ def test_the_words_leg_reads_the_text_of_the_versions_of_the_set() -> None:
     sql, params = store.words_leg(as_of, "length(content_excerpt)", 60)
     assert "value_preview AS content_excerpt" in sql and "loom.memory_versions" in sql
     assert "loom.memory_embeddings" not in sql and "loom.memory " not in sql
-    assert "score > 0" in sql and "ORDER BY score DESC" in sql
+    # The filter is on the score itself, not the alias a same-named column would shadow.
+    assert "WHERE (length(content_excerpt)) > 0" in sql and "ORDER BY score DESC" in sql
     assert params["k"] == as_of.params["k"] and params["leg_limit"] == 60
