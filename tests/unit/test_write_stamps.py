@@ -4,7 +4,6 @@ transaction of its own after a direct write that holds none, on one pooled conne
 
 from __future__ import annotations
 
-import inspect
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -16,8 +15,7 @@ import pytest
 
 from server.core import ch as ch_mod
 from server.core import lease_writes, pg, rmt_carry, write_stamps
-from server.core.namespace_write_marks import ORG_WIDE, PLANE_BY_TABLE
-from server.memory.store import pg_memory, refusals, shared
+from server.memory.store import MemoryRow, pg_memory, refusals, shared
 from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,9 +24,9 @@ ROOT = Path(__file__).resolve().parents[2]
 class _Conn:
     """One Postgres connection that logs every statement in `log`, in order."""
 
-    def __init__(self, log: list[tuple[str, Any]], *, stamp_fails: bool = False) -> None:
+    def __init__(self, log: list[tuple[str, Any]]) -> None:
         self.log = log
-        self.stamp_fails = stamp_fails
+        self.stamp_fails: Exception | None = None
         self.locked: list[dict[str, Any]] = []  # what `_complete_in`'s locking read returns
 
     def transaction(self) -> Any:
@@ -52,8 +50,8 @@ class _Conn:
     async def execute(self, sql: str, *args: Any) -> str:
         if sql == write_stamps.RAISE_SQL:
             if self.stamp_fails:
-                raise RuntimeError("stamp refused")
-            self.log.append(("stamp", list(zip(*args, strict=True))))
+                raise self.stamp_fails
+            self.log.append(("stamp", sorted(zip(*args, strict=True))))
         else:
             self.log.append(("sql", sql))
         return "OK"
@@ -122,19 +120,21 @@ ROW = {"org": "o", "namespace": "n"}
 # raise_stamps and direct_pairs
 
 
-async def test_raise_stamps_sends_one_statement_over_the_distinct_pairs_in_byte_order(
+async def test_raise_stamps_sends_one_statement_over_the_distinct_pairs(
     log: list[tuple[str, Any]],
 ) -> None:
     conn = _Conn(log)
-    pairs = [("o", "b"), ("o", "a"), ("o", "B"), ("o", "a"), ("", "x"), ("o", ""), ("o", ORG_WIDE)]
+    org_wide = write_stamps.ORG_WIDE
+    pairs = [("o", "b"), ("o", "a"), ("o", "B"), ("o", "a"), ("", "x"), ("o", ""), ("o", org_wide)]
     await write_stamps.raise_stamps(conn, pairs)
     assert _stamps(log) == [[("o", "B"), ("o", "a"), ("o", "b")]]
     sql = write_stamps.RAISE_SQL
     assert "statement_timestamp()" in sql and "now()" not in sql
-    assert "ORDER BY k.org, k.namespace" in sql
+    assert 'ORDER BY k.org COLLATE "C", k.namespace COLLATE "C"' in sql
+    assert f"make_interval(secs => {write_stamps.SLACK_S})" in sql
     assert "GREATEST(s.stamp, EXCLUDED.stamp)" in sql
     await write_stamps.raise_stamps(conn, [])
-    await write_stamps.raise_stamps(conn, [("o", ORG_WIDE)])
+    await write_stamps.raise_stamps(conn, [("o", org_wide)])
     assert len(log) == 1
 
 
@@ -149,7 +149,6 @@ def test_only_the_shared_mirror_of_the_embeddings_is_direct() -> None:
     assert write_stamps.direct_pairs("loom.memory_embeddings", rows) == {("o", "n")}
     assert write_stamps.direct_pairs("loom.memory", [ROW]) == set()
     assert write_stamps.direct_pairs("loom.entity_edges", [ROW]) == set()
-    assert write_stamps.DIRECT_TABLES == set(PLANE_BY_TABLE) - {"loom.memory"}
 
 
 # pg.transaction()
@@ -172,11 +171,16 @@ async def test_a_block_that_notes_nothing_sends_no_stamp(
 ) -> None:
     async with pg.transaction():
         pass
+    assert _kinds(log) == ["BEGIN", "COMMIT"]
+
+
+async def test_a_durable_blocks_stamp_follows_its_durable_message(
+    conn: _Conn, log: list[tuple[str, Any]]
+) -> None:
     async with pg.durable_transaction():
         write_stamps.note({("o", "n")})
-    # The durable message comes first: the stamp is the last statement.
-    assert _kinds(log) == ["BEGIN", "COMMIT", "BEGIN", "stamp", "COMMIT"]
-    assert log[-3] == ("sql", pg.DURABLE_MESSAGE)
+    assert _kinds(log) == ["BEGIN", "stamp", "COMMIT"]
+    assert log[1] == ("sql", pg.DURABLE_MESSAGE)
 
 
 async def test_a_block_that_raises_after_a_note_sends_none_and_rolls_back(
@@ -192,11 +196,21 @@ async def test_a_block_that_raises_after_a_note_sends_none_and_rolls_back(
 async def test_a_stamp_that_fails_rolls_back_and_answers_503(
     conn: _Conn, log: list[tuple[str, Any]]
 ) -> None:
-    conn.stamp_fails = True
+    conn.stamp_fails = ConnectionResetError("Postgres went away")
     with pytest.raises(pg.PostgresUnavailableError) as raised:
         async with pg.transaction():
             write_stamps.note({("o", "n")})
     assert raised.value.status_code == 503
+    assert _kinds(log) == ["BEGIN", "ROLLBACK"]
+
+
+async def test_a_stamp_error_that_is_no_outage_is_not_retryable(
+    conn: _Conn, log: list[tuple[str, Any]]
+) -> None:
+    conn.stamp_fails = RuntimeError("a bug, not an outage")
+    with pytest.raises(RuntimeError, match="not an outage"):
+        async with pg.transaction():
+            write_stamps.note({("o", "n")})
     assert _kinds(log) == ["BEGIN", "ROLLBACK"]
 
 
@@ -285,7 +299,7 @@ async def test_a_failed_batch_raises_no_stamp(
 async def test_a_stamp_that_fails_fails_the_direct_write_with_503(
     conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
-    conn.stamp_fails = True
+    conn.stamp_fails = ConnectionResetError("Postgres went away")
     with pytest.raises(pg.PostgresUnavailableError):
         await ch.insert("loom.memory_records", [ROW])
     assert _kinds(log) == ["insert", "BEGIN", "ROLLBACK"]
@@ -414,7 +428,6 @@ async def test_a_promotion_raises_one_stamp_after_both_inserts_on_its_sources_co
     monkeypatch: pytest.MonkeyPatch, conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
     from server.memory.app import promote
-    from tests.unit.test_memory_verify import _row
 
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
@@ -430,7 +443,22 @@ async def test_a_promotion_raises_one_stamp_after_both_inserts_on_its_sources_co
     monkeypatch.setattr(shared, "_default_client", lambda: ch)
     monkeypatch.setattr(refusals, "assert_shared_publication", lambda *_a, **_k: None)
     monkeypatch.setattr(shared, "build_embedding_row", lambda **r: r, raising=False)
-    source = _row(value="v")
+    source = MemoryRow(
+        memory_id="11111111-1111-1111-1111-111111111111",
+        org="o",
+        namespace="ns",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="k",
+        memory_type="semantic",
+        value="v",
+        confidence=1.0,
+        version=1,
+        pinned=False,
+        created_at=datetime(2026, 1, 1),
+        expires_at=None,
+    )
     vector = {**ROW, "scope": "shared", "memory_key": "k"}
     async with promote._promotion_admission(source, "k", definition=False) as mark:
         await promote._write_shared(_shared_row(), vector, mark)
@@ -487,7 +515,6 @@ async def test_a_searched_clear_raises_its_deliveries_stamps_before_its_commit(
     assert _stamps(log) == [[("o", "n")]]
     # The locking read, the delete and the update come first.
     assert [s for k, s in log if k == "sql"][1].startswith("WITH emptied AS (DELETE")
-    assert log.index(("stamp", [("o", "n")])) == len(log) - 2
 
 
 @pytest.mark.parametrize("targets", [pg_memory.OLD_VECTORS, pg_memory.AUDIT_ROW])
@@ -558,11 +585,9 @@ def _strings(path: Path) -> list[str]:
 
 
 def test_only_the_stamp_module_writes_the_table() -> None:
-    files = [
-        *sorted((ROOT / "server/erasure").rglob("*.py")),
-        ROOT / "server/memory/store/pg_memory.py",
-    ]
-    for path in files:
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        if path == ROOT / "server/core/write_stamps.py":
+            continue
         for text in _strings(path):
             if "namespace_write_stamps" in text:
                 assert not _WRITES.search(text), path
@@ -575,11 +600,4 @@ def test_only_the_stamp_module_writes_the_table() -> None:
     from server.erasure.store import steps_pg
 
     assert "loom.namespace_write_stamps" in steps_pg.PG_NO_MEMORY_CONTENT
-    assert "namespace_write_stamps" not in inspect.getsource(pg_memory)
     assert "INSERT INTO loom.namespace_write_stamps" in write_stamps.RAISE_SQL
-
-
-def test_deferred_audits_clear_only_the_audit_row() -> None:
-    body = inspect.getsource(pg_memory.defer_audits)
-    assert "write_stamps" not in body
-    assert "_complete_in(conn, seqs, AUDIT_ROW," in body

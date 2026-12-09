@@ -5,7 +5,9 @@ Under the Postgres authority each namespace has one stamp row, only ever raised.
 transaction that clears a searched delivery raises it before its commit, as does a
 transaction that holds a direct write (a ClickHouse insert no delivery publishes); a
 direct write outside any transaction raises it in a transaction of its own before the
-write returns. A search reads it to tell whether its legs must read sequentially.
+write returns. A raise is skipped while the stamp is within `SLACK_S` of the statement's
+time, so a stamp may trail the namespace's last write by that much: a reader widens its
+window by it. It is kept for a search to tell whether its legs must read sequentially.
 """
 
 from __future__ import annotations
@@ -15,23 +17,39 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from server.core.namespace_write_marks import ORG_WIDE, PLANE_BY_TABLE
-
 TABLE = "loom.namespace_write_stamps"
 
 # Every row of these is a direct write. A loom.memory row is a delivery's publication,
 # and a loom.memory_embeddings row is one too, but for the shared mirror (`direct_pairs`).
-DIRECT_TABLES = frozenset(PLANE_BY_TABLE) - {"loom.memory"}
+DIRECT_TABLES = frozenset(
+    {
+        "loom.shared",
+        "loom.memory_chunks",
+        "loom.memory_evidence",
+        "loom.memory_records",
+        "loom.session_summaries",
+    }
+)
 EMBEDDINGS = "loom.memory_embeddings"
+# The namespace a write mark uses for a whole org: no stamp row is kept for it.
+ORG_WIDE = "*"
 
-# Sorted and raised in one statement, so stamp row locks are taken in byte order (the
-# columns are COLLATE "C"). statement_timestamp(), not now(): the transaction's start
-# may come before ClickHouse acknowledged the rows.
+# A stamp this close to the statement's time is left as it is. The row lock of a raise
+# is held through the commit and its standby wait, so raising on every write would
+# commit a namespace's writers one at a time.
+SLACK_S = 1
+
+# One statement, its rows locked in byte order, so two writers cannot deadlock over
+# stamps. The freshness check reads without a lock. statement_timestamp(), not now():
+# the transaction's start may come before ClickHouse acknowledged the rows.
 RAISE_SQL = (
     f"INSERT INTO {TABLE} AS s (org, namespace, stamp) "
     "SELECT k.org, k.namespace, statement_timestamp() "
     "FROM unnest($1::text[], $2::text[]) AS k(org, namespace) "
-    "ORDER BY k.org, k.namespace "
+    f"WHERE NOT EXISTS (SELECT 1 FROM {TABLE} f "
+    "WHERE f.org = k.org AND f.namespace = k.namespace "
+    f"AND f.stamp >= statement_timestamp() - make_interval(secs => {SLACK_S})) "
+    'ORDER BY k.org COLLATE "C", k.namespace COLLATE "C" '
     "ON CONFLICT (org, namespace) DO UPDATE SET stamp = GREATEST(s.stamp, EXCLUDED.stamp)"
 )
 
@@ -49,13 +67,10 @@ class Noted:
 _noted: ContextVar[Noted | None] = ContextVar("write_stamps_noted", default=None)
 
 
-def _valid(pairs: Iterable[Pair]) -> list[Pair]:
-    return sorted({(org, ns) for org, ns in pairs if org and ns and ns != ORG_WIDE})
-
-
 async def raise_stamps(conn: Any, pairs: Iterable[Pair]) -> None:
-    """Raise the stamp of each (org, namespace) to the statement's time, on `conn`."""
-    keys = _valid(pairs)
+    """Raise the stamp of each (org, namespace) to the statement's time, on `conn`, unless
+    it is within `SLACK_S` of it."""
+    keys = [(org, ns) for org, ns in set(pairs) if org and ns and ns != ORG_WIDE]
     if keys:
         await conn.execute(RAISE_SQL, [k[0] for k in keys], [k[1] for k in keys])
 
@@ -105,7 +120,7 @@ async def stamp_direct(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
     if not pg.enabled():
         return
     pairs = direct_pairs(table, rows)
-    if not _valid(pairs) or note(pairs):
+    if not pairs or note(pairs):
         return
-    async with pg.transaction():
-        note(pairs)  # raised as every block's are, before the commit
+    async with pg.transaction() as conn:
+        await raise_stamps(conn, pairs)
