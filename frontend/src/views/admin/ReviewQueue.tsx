@@ -7,7 +7,6 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
-  countReview,
   listConflicts,
   resolveConflict,
   listAllowlist,
@@ -587,6 +586,7 @@ function ConflictsPanel({
   // them: the refetch runs through the namespace-keyed effect, so a reply that lands after
   // a namespace switch is dropped.
   const [reload, setReload] = useState(0);
+  const rowsOnlyReload = useRef<number | null>(null);
   const resolverGeneration = useRef(0);
   const resolverLive = useRef<() => boolean>(() => false);
   const resolverCursorNow = useRef<string | null>(null);
@@ -603,6 +603,7 @@ function ConflictsPanel({
   // a switch away and back is another visit.
   const visit = useRef(0);
   if (queueFor !== queueKey) {
+    rowsOnlyReload.current = null;
     visit.current += 1;
     setQueueFor(queueKey);
     setRows(null);
@@ -693,6 +694,7 @@ function ConflictsPanel({
         .catch(() => {
           if (live() && reloadNow.current === reload && queueNow.current === queueKey) setResolverEvents([]);
         });
+      if (rowsOnlyReload.current === reload) return;
       const countHere = { taken: 0, stale: false };
       countsOut.current.add(countHere);
       reviewQueueCount(
@@ -707,7 +709,7 @@ function ConflictsPanel({
           onCount(countHere.stale || countHere.taken > 0 ? null : r);
         })
         .catch(() => {
-          if (live()) setTotal(null);
+          if (live() && !countHere.stale && countHere.taken === 0) setTotal(null);
         })
         .finally(() => countsOut.current.delete(countHere));
     },
@@ -719,8 +721,11 @@ function ConflictsPanel({
   useEffect(() => {
     if (!decided.current || rows === null) return;
     decided.current = false;
-    if (rows.length === 0 && next !== null) setReload((n) => n + 1);
-  }, [rows, next]);
+    if (rows.length === 0 && next !== null) {
+      rowsOnlyReload.current = reload + 1;
+      setReload(reload + 1);
+    }
+  }, [rows, next, reload]);
 
   const bulkOutcome = bulkResults && (
     <div role="status" className="mt-3 text-sm">
@@ -745,7 +750,11 @@ function ConflictsPanel({
     const request = ++countRefresh.current;
     const countHere = { taken: 0, stale: false };
     countsOut.current.add(countHere);
-    countReview({ org: identity.org, namespace: identity.namespace }, { fresh: true })
+    const decisions = useStore.getState().reviewDecisions + 1;
+    const fresh = reviewQueueCount({ org: identity.org, namespace: identity.namespace }, decisions, "queue");
+    // Publish the generation only after its fresh read is available for the sidebar to join.
+    useStore.setState({ reviewDecisions: decisions });
+    fresh
       .then((r) => {
         if (visit.current !== myVisit || queueNow.current !== myQueue || request !== countRefresh.current) return;
         if (refreshTotal && !countHere.stale) setTotal(Math.max((r.total ?? 0) - countHere.taken, 0));
@@ -964,6 +973,7 @@ function ConflictsPanel({
         { org: myOrg, namespace: myNamespace },
         items.map(({ key: _key, target: _target, peer: _peer, confidence: _confidence, ...item }) => item),
       );
+      if (result.resolved) invalidateReviewQueueCount({ org: myOrg, namespace: myNamespace });
       if (visit.current !== myVisit || queueNow.current !== myQueue) return;
       setBulkResults(result.results);
       setBulkSelected(new Set());
@@ -972,7 +982,6 @@ function ConflictsPanel({
         result.resolved ? "ok" : "error",
       );
       if (result.resolved) {
-        invalidateReviewQueueCount({ org: myOrg, namespace: myNamespace });
         setBacklog(null);
         const accepted = result.results.filter((r) => r.status === "resolved");
         const retired = new Set(accepted.map((r) => r.peer_id));

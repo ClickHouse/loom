@@ -379,7 +379,14 @@ export function Sidebar() {
       agentsTick.current += 1;
       // One answer once every read settles: a failed read hides its badge.
       await Promise.allSettled(tasks);
-      if (cancelled) return;
+      const current = useStore.getState();
+      if (
+        cancelled ||
+        current.reviewDecisions !== decisions ||
+        current.identity?.org !== identity.org ||
+        current.identity?.namespace !== identity.namespace
+      )
+        return;
       // Counted once a count is shown: a read cut off by a re-run or refused leaves the next one fresh.
       if (next.conflicts !== null) decisionsCounted.current = decisions;
       useStore.setState({ adminBadges: next });

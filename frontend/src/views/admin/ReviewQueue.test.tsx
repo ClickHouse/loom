@@ -495,6 +495,7 @@ describe("ReviewQueue", () => {
       results: [{ memory_id: "b", peer_id: "a", status: "resolved" }],
     });
     seed("ns-a", "admin");
+    const previousGeneration = useStore.getState().reviewDecisions;
     const user = userEvent.setup();
     render(<ReviewQueue />);
     await screen.findByText("Resolver update suggestions", {}, WAIT);
@@ -509,6 +510,13 @@ describe("ReviewQueue", () => {
       WAIT,
     );
     await waitFor(() => expect(screen.getByText("1 of 1 loaded")).toBeInTheDocument(), WAIT);
+    const generation = useStore.getState().reviewDecisions;
+    expect(generation).toBe(previousGeneration + 1);
+    await expect(reviewQueueCount({ org: ORG, namespace: "ns-a" }, generation, "sidebar", true)).resolves.toEqual({
+      total: 1,
+    });
+    expect(countReview).toHaveBeenCalledTimes(2);
+    expect(countReview).toHaveBeenLastCalledWith({ org: ORG, namespace: "ns-a" }, { fresh: true });
 
     // This request began before acceptance and may include the retired pair. It must not
     // overwrite the fresh post-decision count.
