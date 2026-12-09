@@ -86,13 +86,15 @@ def test_journals_leave_no_new_gap(directory: Path, old_gaps: set[int]) -> None:
         numbers.append(int(m.group(1)))
     renumber = (
         "take the number one above the highest on current origin/main; of two open pull "
-        "requests with one number, the one that merges second renumbers"
+        "requests with one number, the one that merges second renumbers; a backport to "
+        "release/X.Y carries no migration (docs/development/migrations.md#numbering)"
     )
     repeated = sorted(n for n, count in Counter(numbers).items() if count > 1)
     assert not repeated, f"{directory.name} repeats {repeated}: {renumber}"
     new_gaps = sorted(set(range(max(numbers))) - set(numbers) - old_gaps)
     taken = sorted(old_gaps & set(numbers))
-    assert not new_gaps and not taken, (
-        f"{directory.name} leaves free {new_gaps}, takes {taken}: {renumber}; a baseline "
-        "squash adds the numbers it frees to the pinned set"
+    assert not new_gaps, (
+        f"{directory.name} leaves free {new_gaps}: {renumber}; a baseline squash adds the "
+        "numbers it frees to the pinned set"
     )
+    assert not taken, f"{directory.name} takes the old free numbers {taken}: {renumber}"
