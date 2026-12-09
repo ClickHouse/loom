@@ -16,7 +16,9 @@ and `loom_op`. Answer what the server returns for the call.
 
 A call of one of the first five tools carries that tool's arguments. A
 `loom_op` call is `{"op": "<op name>", "arguments": {...}}` and runs the op it
-names; arguments given beside `op` count as those under `arguments`.
+names. A `loom_op` call with any other key beside `op` and `arguments` runs
+nothing: answer `{"code": "UNKNOWN_ARGUMENT", "error": "loom_op reads only op
+and arguments, not '<key>'; nothing ran", "ignored_args": ["<key>"]}`.
 
 ## Rules for every answer
 

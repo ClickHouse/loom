@@ -35,7 +35,7 @@ from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
 from server.operations.toolsets import hidden_from_mcp, resolve_toolset
-from server.transport.arg_check import bounded_json_string_size
+from server.transport.arg_check import bounded_json_string_size, names_fit
 from server.transport.mcp_config import _ok
 from server.transport.mcp_ledger import emit_token_refusal
 
@@ -43,9 +43,10 @@ LOOM_OP_TOOL_NAME = "loom_op"
 # The code for a name no op (or tool) answers to, direct or through loom_op.
 UNKNOWN_OP = "UNKNOWN_OP"
 _HELP = {"", "help", "ops", "list", "catalog", "?"}
-# Every key a `loom_op` call reads. Any other is the op's own argument in the wrong place:
+# The keys each kind of `loom_op` call reads. Any other is an argument in the wrong place:
 # dropped, the op would run on its defaults and answer for a scope nobody named.
-_ENVELOPE = frozenset({"op", "arguments", "query"})
+_HELP_KEYS = frozenset({"op", "query"})
+_OP_KEYS = frozenset({"op", "arguments"})
 _CATALOG_LIMIT = 15
 
 
@@ -347,15 +348,16 @@ def hidden_refusal(
     }
 
 
-def _stray_keys(keys: list[str]) -> dict[str, Any]:
-    """The refusal of a `loom_op` call carrying `keys` beside `op`, `arguments` and `query`."""
-    named = ", ".join(repr(k) for k in keys)
+def _envelope_refusal(keys: list[str], reads: str, hint: str) -> dict[str, Any]:
+    """The refusal of a `loom_op` call carrying `keys` beside the ones it `reads`. The keys
+    are named only when they can be echoed (`names_fit`), as a private op's are."""
+    body: dict[str, Any] = {"code": "UNKNOWN_ARGUMENT", "hint": hint}
+    if names_fit(keys):
+        named = ", ".join(repr(k) for k in keys)
+        return {"error": f"{reads}, not {named}; nothing ran", **body, "ignored_args": keys}
     return {
-        "error": f"loom_op reads only op, arguments and query, not {named}; nothing ran",
-        "code": "UNKNOWN_ARGUMENT",
-        "ignored_args": keys,
-        "hint": 'put the op\'s own arguments under "arguments": '
-        '{"op": "memory.list", "arguments": {"namespace": "team"}}',
+        "error": f"{reads}; a key beside them is too large or invalid to name; nothing ran",
+        **body,
     }
 
 
@@ -439,10 +441,12 @@ def route(
 
     if assistant_connection(toolset):
         return req, None  # `_call_tool` refuses `loom_op` on the assistant toolset
-    if stray := sorted(str(k) for k in args if k not in _ENVELOPE):
-        return req, _result(req.get("id"), _stray_keys(stray), error=True)
     name = str(args.get("op") or "").strip()
     if name.lower() in _HELP:
+        if stray := sorted(k for k in args if k not in _HELP_KEYS):
+            reads = "loom_op help reads only op and query"
+            body = _envelope_refusal(stray, reads, 'call {"op": "help", "query": "<words>"}')
+            return req, _result(req.get("id"), body, error=True)
         invocation.name_call("loom_op.help")
         return req, _result(req.get("id"), catalog(str(args.get("query") or ""), toolset=toolset))
     # a hidden op is not here, so its name gets hidden_refusal
@@ -468,6 +472,15 @@ def route(
             "hint": 'loom_op {"op": "help", "query": "<words>"} lists ops',
         }
         return req, _result(req.get("id"), body, error=True)
+    if stray := sorted(k for k in args if k not in _OP_KEYS):
+        emit_token_refusal(op.name, auth, error_code="UNKNOWN_ARGUMENT")
+        hint = (
+            f'put its own arguments under "arguments": {{"op": "{op.name}", "arguments": {{...}}}}'
+        )
+        body = _envelope_refusal(stray, "loom_op reads only op and arguments", hint)
+        # The op's arguments ride the refusal, so the retry needs no help call.
+        row = {k: v for k, v in _row(op).items() if k != "purpose"}
+        return req, _result(req.get("id"), {**body, **row}, error=True)
     raw = args.get("arguments")
     inner: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
     rewritten = {**req, "params": {**params, "name": op.mcp_tool_name, "arguments": inner}}
