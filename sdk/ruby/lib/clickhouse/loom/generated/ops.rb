@@ -333,7 +333,7 @@ module ClickHouse
         "namespace.delete" => OpSpec.new("namespace.delete", "namespace", "delete", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "namespace.findings_history" => OpSpec.new("namespace.findings_history", "namespace", "findings_history", true, true, "viewer", "experimental", %w[org namespace days].freeze, %w[org namespace].freeze),
         "namespace.get" => OpSpec.new("namespace.get", "namespace", "get", true, true, "viewer", "stable", %w[org namespace].freeze, %w[org namespace].freeze),
-        "namespace.guide_get" => OpSpec.new("namespace.guide_get", "namespace", "guide_get", true, true, "viewer", "experimental", %w[org namespace revision].freeze, %w[org namespace].freeze),
+        "namespace.guide_get" => OpSpec.new("namespace.guide_get", "namespace", "guide_get", true, true, "viewer", "experimental", %w[org namespace revision known_as_of].freeze, %w[org namespace].freeze),
         "namespace.guide_history" => OpSpec.new("namespace.guide_history", "namespace", "guide_history", true, true, "viewer", "experimental", %w[org namespace limit].freeze, %w[org namespace].freeze),
         "namespace.guide_set" => OpSpec.new("namespace.guide_set", "namespace", "guide_set", true, false, "writer", "experimental", %w[org namespace content summary expected_revision note].freeze, %w[org namespace content expected_revision].freeze),
         "namespace.history_coverage" => OpSpec.new("namespace.history_coverage", "namespace", "history_coverage", true, true, "viewer", "experimental", %w[org namespace known_as_of as_of since until].freeze, %w[org namespace].freeze),
@@ -405,7 +405,7 @@ module ClickHouse
         "skill.check" => OpSpec.new("skill.check", "skill", "check", true, true, "viewer", "experimental", %w[org namespace files].freeze, %w[org namespace files].freeze),
         "skill.decide" => OpSpec.new("skill.decide", "skill", "decide", true, false, "admin", "experimental", %w[org namespace name decision revision approved_sha256 note].freeze, %w[org namespace name decision].freeze),
         "skill.delete" => OpSpec.new("skill.delete", "skill", "delete", true, false, "admin", "experimental", %w[org namespace name revision].freeze, %w[org namespace name].freeze),
-        "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[org namespace name kind include_files path revision history].freeze, %w[org namespace name].freeze),
+        "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[org namespace name kind include_files path revision history known_as_of].freeze, %w[org namespace name].freeze),
         "skill.list" => OpSpec.new("skill.list", "skill", "list", true, true, "viewer", "experimental", %w[org namespace namespace_scope kind state open_draft_only query limit cursor count_only].freeze, %w[org namespace].freeze),
         "skill.save" => OpSpec.new("skill.save", "skill", "save", true, false, "writer", "experimental", %w[org namespace files expected_revision note source source_class].freeze, %w[org namespace files].freeze),
         "skill.usage" => OpSpec.new("skill.usage", "skill", "usage", true, true, "viewer", "experimental", %w[org namespace name days by_subject].freeze, %w[org namespace].freeze),
@@ -475,8 +475,10 @@ module ClickHouse
         "memory.get_by_id" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
         "memory.list" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
         "memory.search" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
+        "namespace.guide_get" => [%w[known_as_of].freeze, "coverage"].freeze,
         "namespace.history_coverage" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
         "search.query" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
+        "skill.get" => [%w[known_as_of].freeze, "coverage"].freeze,
       }.freeze
 
       # The `admin.*` operations.

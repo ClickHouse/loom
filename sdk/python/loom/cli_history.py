@@ -8,6 +8,8 @@ can answer for.
   loom history get deploy_window --namespace team --version 1893456000000000000
   loom history get 6f1c0c1e-5d0b-4d5e-9a57-2a1c8a3f7b11 --id --known-as-of 2030-01-01
   loom history get deploy_window --namespace team --as-of 2029-06-01 --json --fail-incomplete
+  loom history get --skill deploy-notes --namespace team --known-as-of 2030-01-01T09:00:00Z
+  loom history get --guide --namespace team --known-as-of 2030-01-01T09:00:00Z
   loom history list --namespace team --known-as-of 2030-01-01T09:00:00Z --prefix deploy/
   loom history list --namespace team --as-of 2029-06-01 --all --json --fail-incomplete
   loom history search "deploy window" --namespace team --known-as-of 2030-01-01T09:00:00Z
@@ -32,6 +34,13 @@ read with `memory.get_by_id`, and `--namespace` is not needed.
 `loom history get` prints the coverage sentence first: which clock was read, whether
 the answer is complete and what it leaves out. Then the verdict, and for a served
 version its times and its text. `--json` prints the operation's answer instead.
+
+`loom history get --skill NAME` reads the revision of a namespace's skill that was
+published at `--known-as-of`, with `skill.get`, and `loom history get --guide` the
+revision of the namespace's guide that was current then, with `namespace.guide_get`.
+Both have a record time only. Each prints the revision, whether it has changed since
+and when, its text, and the coverage sentence last. A skill's text is headed
+"not served now" when the skill no longer serves that revision: read it, do not follow it.
 
 `loom history list` lists the keys the namespace held then, in key order, with
 `memory.list`: one line an entry (the key, when its version was recorded, what happened
@@ -110,6 +119,8 @@ ASK_OP = "memory.ask"
 CHANGES_OP = "memory.changes"
 VERSIONS_OP = "memory.history"
 COVERAGE_OP = "namespace.history_coverage"
+SKILL_OP = "skill.get"
+GUIDE_OP = "namespace.guide_get"
 CHANGE_KINDS = ("added", "revised", "retired", "deleted", "restored")
 # The characters of an entry's text one line of `loom history list` shows.
 _TEXT_CHARS = 80
@@ -138,7 +149,15 @@ def add_parser(sub: Any) -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    get.add_argument("key", metavar="MEMORY_KEY", help="the key, or with --id the memory id")
+    get.add_argument(
+        "key", metavar="MEMORY_KEY", nargs="?", help="the key, or with --id the memory id"
+    )
+    get.add_argument(
+        "--skill", metavar="NAME", help="read this skill of the namespace, not a memory key"
+    )
+    get.add_argument(
+        "--guide", action="store_true", help="read the namespace's guide, not a memory key"
+    )
     get.add_argument("--namespace", help="the key's namespace (not needed with --id)")
     get.add_argument("--agent", default="*", help="the agent the key is under (default: any)")
     get.add_argument("--user-id", help="the user the key is under (default: none)")
@@ -790,6 +809,95 @@ def run_coverage(args: argparse.Namespace, base_url: str | None) -> int:
     return 3 if args.fail_incomplete and incomplete else 0
 
 
+def _marks(answer: Mapping[str, Any], written: str) -> list[str]:
+    """The times of a revision read at a record time, one a line."""
+    times = ((written, "recorded"), ("superseded_at", "superseded"))
+    return [f"  {label}: {_line(answer[field])}" for field, label in times if answer.get(field)]
+
+
+def _sentence_last(answer: Mapping[str, Any], lines: list[str]) -> str:
+    coverage = answer.get("coverage") or {}
+    return "\n".join([*lines, *_gap_lines(coverage), _line(coverage.get("summary") or "")])
+
+
+def render_skill(answer: Mapping[str, Any]) -> str:
+    """The revision of a skill that was published at the time asked: its number and
+    marks, its text, and the coverage sentence last. Text the skill no longer serves is
+    headed "not served now": it is there to read, never to follow."""
+    if not answer.get("found"):
+        deleted = answer.get("since") == "deleted"
+        head = "the revision published then was deleted since" if deleted else "nothing published"
+        return _sentence_last(answer, [head, *_marks(answer, "recorded_at")])
+    head = (
+        f"revision {answer.get('revision')}  since: {_line(answer.get('since'))}  "
+        f"state now: {_line(answer.get('revision_state'))}"
+    )
+    lines = [head, *_marks(answer, "recorded_at")]
+    if answer.get("unserved_content"):
+        lines += ["", "not served now:", _text(str(answer["unserved_content"]))]
+    elif answer.get("content"):
+        lines += ["", _text(str(answer["content"]))]
+    return _sentence_last(answer, lines)
+
+
+def render_guide(answer: Mapping[str, Any]) -> str:
+    """The revision of a guide that was current at the time asked: its number and
+    marks, its text, and the coverage sentence last."""
+    if not answer.get("revision"):
+        return _sentence_last(answer, ["no guide"])
+    head = f"revision {answer['revision']}  since: {_line(answer.get('since'))}"
+    lines = [head, *_marks(answer, "updated_at")]
+    if answer.get("found"):
+        lines += ["", _text(str(answer.get("content") or ""))]
+    else:
+        lines.append("  this revision cleared the guide")
+    return _sentence_last(answer, lines)
+
+
+async def _read_kind(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    op, named = (SKILL_OP, {"name": args.skill}) if args.skill else (GUIDE_OP, {})
+    async with _session(args, base_url) as agent:
+        body = {"org": agent.org, "namespace": args.namespace, **named}
+        body["known_as_of"] = args.known_as_of
+        answer: dict[str, Any] = await agent.transport.post(f"/v1/{op}", body)
+        return answer
+
+
+def run_kind(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom history get --skill NAME` or `--guide`: both are read on the record
+    clock alone, in one namespace."""
+    what = "--skill" if args.skill else "--guide"
+    other = [
+        flag
+        for flag, given in (
+            ("MEMORY_KEY", args.key),
+            ("--guide", args.skill and args.guide),
+            ("--id", args.id),
+            ("--version", args.version is not None),
+            ("--as-of", args.as_of),
+            ("--stated-only", args.stated_only),
+        )
+        if given
+    ]
+    if other or not args.known_as_of or not args.namespace:
+        print(
+            f"loom history get {what}: send --namespace and --known-as-of"
+            + (f", without {', '.join(other)}" if other else "")
+            + " (a skill and a guide have a record time only)",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        answer = asyncio.run(_read_kind(args, base_url))
+    except PastTimeNotAnswered:
+        return _not_answered("get", args.fail_incomplete)
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    else:
+        print(render_skill(answer) if args.skill else render_guide(answer))
+    return 3 if args.fail_incomplete and not answer["coverage"].get("complete") else 0
+
+
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run a `loom history` command; a request the server refuses raises, as every
     command's does, and the caller exits 1."""
@@ -803,6 +911,11 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return run_changes(args, base_url)
     if args.action == "versions":
         return run_versions(args, base_url)
+    if args.skill or args.guide:
+        return run_kind(args, base_url)
+    if not args.key:
+        print("loom history get: name a MEMORY_KEY, --skill NAME or --guide", file=sys.stderr)
+        return 2
     if args.version is None and not args.known_as_of and not args.as_of:
         print(
             "loom history get: name a time with --known-as-of, --as-of or --version "

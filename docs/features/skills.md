@@ -219,6 +219,27 @@ The notice says what the server serves. It does not say what a client has loaded
 
 Every read that finds nothing answers the same body: `found=false` with every other field empty. An unknown name and a skill the caller may not read are not told apart. `kind` defaults to `team`, so a name alone never reads a built-in.
 
+### Read a skill as it was served at a time
+
+`skill.get` with `known_as_of`, a record time, answers the revision of a namespace's skill that was published at that time: the one a session was served then.
+
+```bash
+loom history get --skill deploy-notes --namespace team --known-as-of 2030-01-01T09:00:00Z
+```
+
+| Field           | Meaning                                                                                                           |
+| --------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `recorded_at`   | When the answered revision was published                                                                          |
+| `since`         | `current` when it is the published revision now, `changed` when it is not, `deleted` when it was deleted since    |
+| `superseded_at` | When it stopped being served; null while `current`                                                                |
+| `coverage`      | What the answer covers and what it may leave out ([past-time reads](memory/past-time-reads.md#skills-and-guides)) |
+
+The text may arrive as not served. A revision that was served then and is not the published one now is answered under `unserved_content` and `unserved_files`, with the notice of a superseded revision: it is there to read, never to follow. Only a revision that is still the published one comes under `content` and `files`, and only that read notes a [fetch](#see-which-revisions-were-fetched). `state` and `revision_state` are today's.
+
+Nothing published at that time answers `found=false`. A time before the skill's newest delete lists `before_retained_history`, since the rows a delete removes cannot be told from rows that never were. Until they are removed, a revision deleted since answers `found=false` with `since: "deleted"`. Its text is returned at no time. A caller who may not write to the namespace reads at a time only what a read by number would answer today, so a skill archived since answers them as a skill that does not exist. `known_as_of` with a `revision` is refused, and so is `known_as_of` for a built-in, which has no recorded history.
+
+On the dashboard, a skill's page has an **As recorded at** field. With a time set, the page shows the revision published then with **unchanged since**, **changed since** or **removed since**, marks text the skill no longer serves, and offers no edit, delete or decision; **Today** returns to the skill as it is.
+
 ## Where a skill's text lives
 
 A skill's text lives in one of three places. `skill.get` answers which: `kind`, and for a namespace's skill the `origin.source` of the revision answered. A skill's page on the dashboard shows it in its **Source** row, and `loom skill show` in its `source:` line:

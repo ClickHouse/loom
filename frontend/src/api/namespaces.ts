@@ -53,14 +53,20 @@ export async function guideHistory(
   return r.revisions;
 }
 
-/** The current guide, or the past `revision` asked for: `found` is false for one that
- *  cleared the guide or is not recorded. */
+/** The current guide, the past `revision` asked for, or with `knownAsOf` the revision that
+ *  was current at that record time: `found` is false for one that cleared the guide or
+ *  is not recorded. */
 export async function getNamespaceGuide(
   org: string,
   namespace: string,
-  opts: { revision?: number } & RequestOpts = {},
+  opts: { revision?: number; knownAsOf?: string } & RequestOpts = {},
 ): Promise<NamespaceGuide> {
-  const body = { org, namespace, ...(opts.revision ? { revision: opts.revision } : {}) };
+  const body = {
+    org,
+    namespace,
+    ...(opts.revision ? { revision: opts.revision } : {}),
+    ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
+  };
   return post<NamespaceGuide>("/v1/namespace.guide_get", body, opts.signal);
 }
 
