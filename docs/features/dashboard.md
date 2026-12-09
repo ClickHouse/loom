@@ -416,7 +416,12 @@ The tab says "fetched" throughout: Loom does not know whether a session followed
 A skill that is stale carries a label, on its row of the list and beside its name on its
 page, with one line that says what the label means. **Long wait for review**: a draft has
 waited for review for more than 14 days, shown to a writer. **Names an unknown
-operation**: the published revision names an operation this server does not serve. The
+operation**: the published revision names an operation this server does not serve.
+**Original changed**: the skill this one was forked from now serves another revision; fork
+it again to take the new text, or keep the skill as the namespace's own. **Original
+gone**: the skill this one was forked from is no longer published, and the skill stays as
+the namespace's own. The two labels of a fork are shown to a reader of the original's
+namespace. The
 list reads the labels of the header namespace's skills in one request, only while it shows
 a skill of that namespace; rows of your other namespaces carry none. On a server that does
 not serve `skill.usage` the tab says so in one line and no label shows.
