@@ -48,12 +48,12 @@ const Starters = lazy(() => import("./cards/Starters").then((m) => ({ default: m
 const NOT_CONFIGURED: AssistantReason = { kind: "not_configured" };
 
 /** How often the panel reads readiness again while the assistant configuration is failing
- *  or its token state is not loaded. */
+ *  or its token state is out of date. */
 export const READINESS_POLL_MS = 10_000;
 
 /** A reason readiness reports and reads again until it clears: the configuration failing,
- *  or the token state not loaded. */
-const settingUp = (k?: string) => k === "failing" || k === "token_state";
+ *  or the token state out of date. */
+const settingUp = (k?: string): k is "failing" | "token_state" => k === "failing" || k === "token_state";
 
 type ModelCallsState = "loading" | "admin" | "locked" | "just_on" | "unknown";
 
@@ -197,7 +197,7 @@ export function DockBody() {
   }, []);
 
   // Readiness: read when the panel opens, and every READINESS_POLL_MS while it reports the
-  // assistant configuration failing or its token state not loaded, and the panel is open.
+  // assistant configuration failing or its token state out of date, and the panel is open.
   const [readTick, setReadTick] = useState(0);
   useEffect(() => {
     // With the chat off (the server serves no assistant) there is nothing to get ready.
@@ -208,7 +208,7 @@ export function DockBody() {
     const ctl = new AbortController();
     void readReadiness(ctl.signal).then((r) => {
       if (ctl.signal.aborted) return;
-      // A route's refusal that said configuration failing or token state not loaded is what
+      // A route's refusal that said configuration failing or token state out of date is what
       // readiness now says (as Try again does): readiness reports the setup from here on.
       const stale = settingUp(useChat.getState().hint?.kind);
       useChat.setState({ readiness: r, ...(stale ? { hint: null } : {}) });
@@ -216,8 +216,8 @@ export function DockBody() {
     });
     return () => ctl.abort();
   }, [open, readTick, off]);
-  // Readiness or the route's refusal says the configuration failing or the token state not
-  // loaded: read again.
+  // Readiness or the route's refusal says the configuration failing or the token state out
+  // of date: read again.
   const polling = open && (settingUp(readiness?.kind) || settingUp(hint?.kind));
   useEffect(() => {
     if (!polling) return;
@@ -632,7 +632,7 @@ function ReasonBody({
       Admin › Guardrails
     </Link>
   );
-  // Chat not set up, its setup failing, or its token state not loaded: one empty state,
+  // Chat not set up, its setup failing, or its token state out of date: one empty state,
   // Loom's own reads under it.
   if (reason.kind === "not_configured" || settingUp(reason.kind))
     return <SetupState kind={reason.kind} starters={starters} onTryAgain={onTryAgain} />;
@@ -676,7 +676,7 @@ function ReasonBody({
 export const SETUP_DOCS_URL = docsUrl("operations/assistant.md", "configuration");
 
 /** Chat not set up (`failing`: its setup failing; `token_state`: the server has not read
- *  its token state yet): the icon, a title and a line, then the docs on configuring the
+ *  its token state recently): the icon, a title and a line, then the docs on configuring the
  *  assistant, or Try again while it fails, with Admin › Health for someone who can open it
  *  (a platform or namespace admin) and, for a failing setup, who fixes it for anyone but a
  *  platform admin. The line about Loom's own reads shows only while the starters, which
@@ -686,7 +686,7 @@ function SetupState({
   starters,
   onTryAgain,
 }: {
-  kind: AssistantReason["kind"];
+  kind: "not_configured" | "failing" | "token_state";
   starters: boolean;
   onTryAgain: () => void;
 }) {
@@ -697,13 +697,13 @@ function SetupState({
   const seesHealth = platform || isNamespaceAdmin(whoami, mine, namespace);
   const failing = kind !== "not_configured";
   // Only a platform admin fixes the deployment's setup; a namespace admin sees why it
-  // fails. An unloaded token state is nobody's fix: the next read that succeeds clears it.
+  // fails. A token state out of date clears with the next read that succeeds.
   const why = seesHealth
     ? "Check the assistant configuration in Admin › Health."
     : "The assistant configuration needs attention.";
   const first =
     kind === "token_state"
-      ? "This server has not read its token revocation list or signing keys from ClickHouse yet. This clears once it does."
+      ? "This server has not read its token revocation list or signing keys from ClickHouse recently. This clears once it does."
       : failing
         ? platform
           ? why

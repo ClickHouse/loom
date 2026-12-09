@@ -717,7 +717,7 @@ describe("readiness", () => {
     // The click closed the tooltip: the pointer leaves and comes back.
     await user.unhover(launcher());
     await user.hover(launcher());
-    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent(/^Ask AI: token state not loaded yet$/));
+    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent(/^Ask AI: token state out of date$/));
     expect(launcher()).toHaveAccessibleName("Ask AI, unavailable");
   });
 });

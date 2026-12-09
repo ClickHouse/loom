@@ -219,7 +219,7 @@ describe("reasons, worded per reader", () => {
       expect(body).toHaveAttribute("data-reason", "token_state");
       expect(within(body).getByRole("heading", { level: 3 })).toHaveTextContent("Chat can't answer yet");
       expect(body).toHaveTextContent(
-        "This server has not read its token revocation list or signing keys from ClickHouse yet. This clears once it does. Until it works, Loom can still answer these from its own reads.",
+        "This server has not read its token revocation list or signing keys from ClickHouse recently. This clears once it does. Until it works, Loom can still answer these from its own reads.",
       );
       expect(body).not.toHaveTextContent("configuration");
       expect(within(body).getByRole("button", { name: "Try again" })).toBeInTheDocument();

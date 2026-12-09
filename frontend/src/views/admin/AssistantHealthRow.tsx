@@ -11,15 +11,15 @@ const SAID: Record<AssistantCheck, string> = {
   not_configured: "The native assistant is disabled (LOOM_ASSISTANT_ENABLED).",
   failing: "The native assistant cannot answer. Check its provider configuration in Health.",
   token_state:
-    "The native assistant cannot answer yet: this server has not read its token revocation list or signing keys from ClickHouse. This clears once it does.",
+    "The native assistant cannot answer yet: this server has not read its token revocation list or signing keys from ClickHouse recently. This clears once it does.",
 };
 
 /**
  * Health's Assistant row: this server's readiness check for the assistant and, when
- * `/v1/health` lists the assistant's problem, its fix (not for an unloaded token state,
+ * `/v1/health` lists the assistant's problem, its fix (not for an out-of-date token state,
  * which the row's own line says in full: the fix leads with the provider configuration).
  * A platform admin sees it whenever readiness can be read; anyone else only while the
- * assistant cannot answer, its configuration failing or its token state not loaded. The
+ * assistant cannot answer, its configuration failing or its token state out of date. The
  * assistant panel's "see Health" links land on it (`data-focus-key="health-assistant"`);
  * while its read is in flight it marks itself pending, so the arrival waits for it rather
  * than for a timeout.

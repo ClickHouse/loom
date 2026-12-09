@@ -607,7 +607,7 @@ describe("the search's answer card", () => {
   });
 
   it("is offered while the token state is not loaded, and names that state in a refusal", async () => {
-    useDock.setState({ reason: { kind: "token_state" }, reasonShort: "token state not loaded yet" });
+    useDock.setState({ reason: { kind: "token_state" }, reasonShort: "token state out of date" });
     const user = userEvent.setup();
     render(<HeaderSearch />);
     await user.type(field(), "what does billing remember");
@@ -625,7 +625,7 @@ describe("the search's answer card", () => {
       );
     });
     expect(await screen.findByTestId("search-answer")).toHaveTextContent(
-      "Ask AI can't answer: token state not loaded yet.",
+      "Ask AI can't answer: token state out of date.",
     );
   });
 

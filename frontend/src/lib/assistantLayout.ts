@@ -38,7 +38,7 @@ export const SHORT_REASON: Record<AssistantReason["kind"], string> = {
   token_expires_soon: "this token expires too soon",
   not_configured: "chat not set up",
   failing: "configuration failed",
-  token_state: "token state not loaded yet",
+  token_state: "token state out of date",
   model_calls_off: "model calls are off",
 };
 

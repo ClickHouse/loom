@@ -2,7 +2,7 @@ import type { AssistantReason } from "../../lib/assistantLayout";
 import { isRecord } from "../../lib/guards";
 
 /** `token_state`: with auth off, the server has not read its token revocation list or
- *  signing keys yet (server/assistant/app/service.py `TOKEN_STATE_REASONS`), which the next
+ *  signing keys recently (server/assistant/app/service.py `TOKEN_STATE_REASONS`), which the next
  *  read that succeeds clears; `failing`: any other reason, a configuration to fix. */
 export type AssistantCheck = "ready" | "not_configured" | "failing" | "token_state";
 

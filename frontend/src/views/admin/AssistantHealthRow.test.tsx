@@ -123,7 +123,7 @@ describe("what the row says", () => {
     check = "token_state";
     const row = await shown();
     expect(row).toHaveTextContent(
-      "Assistant: The native assistant cannot answer yet: this server has not read its token revocation list or signing keys from ClickHouse. This clears once it does.",
+      "Assistant: The native assistant cannot answer yet: this server has not read its token revocation list or signing keys from ClickHouse recently. This clears once it does.",
     );
     expect(row).not.toHaveTextContent("configuration");
   });
