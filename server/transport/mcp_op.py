@@ -43,6 +43,9 @@ LOOM_OP_TOOL_NAME = "loom_op"
 # The code for a name no op (or tool) answers to, direct or through loom_op.
 UNKNOWN_OP = "UNKNOWN_OP"
 _HELP = {"", "help", "ops", "list", "catalog", "?"}
+# Every key a `loom_op` call reads. Any other is the op's own argument in the wrong place:
+# dropped, the op would run on its defaults and answer for a scope nobody named.
+_ENVELOPE = frozenset({"op", "arguments", "query"})
 _CATALOG_LIMIT = 15
 
 
@@ -344,6 +347,18 @@ def hidden_refusal(
     }
 
 
+def _stray_keys(keys: list[str]) -> dict[str, Any]:
+    """The refusal of a `loom_op` call carrying `keys` beside `op`, `arguments` and `query`."""
+    named = ", ".join(repr(k) for k in keys)
+    return {
+        "error": f"loom_op reads only op, arguments and query, not {named}; nothing ran",
+        "code": "UNKNOWN_ARGUMENT",
+        "ignored_args": keys,
+        "hint": 'put the op\'s own arguments under "arguments": '
+        '{"op": "memory.list", "arguments": {"namespace": "team"}}',
+    }
+
+
 def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[str, Any]:
     import json
 
@@ -424,6 +439,8 @@ def route(
 
     if assistant_connection(toolset):
         return req, None  # `_call_tool` refuses `loom_op` on the assistant toolset
+    if stray := sorted(str(k) for k in args if k not in _ENVELOPE):
+        return req, _result(req.get("id"), _stray_keys(stray), error=True)
     name = str(args.get("op") or "").strip()
     if name.lower() in _HELP:
         invocation.name_call("loom_op.help")

@@ -259,6 +259,30 @@ def test_an_unknown_op_names_the_nearest_ones() -> None:
     assert sc["code"] == "UNKNOWN_OP" and "tracker.flaky" in sc["did_you_mean"]
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"args": {"namespace": "team"}},  # the arguments under another name
+        {"namespace": "team"},  # an argument beside them
+        {"_idempotency_key": "k1"},  # one only the inner arguments carry
+    ],
+)
+def test_a_key_beside_op_arguments_and_query_is_refused_and_nothing_runs(
+    extra: dict[str, Any],
+) -> None:
+    # Dropped, the op would run on its defaults: a memory.list of the caller's own
+    # namespace, answered as if it were the one the call named.
+    rewritten, early = mcp_op.route(_call("memory.list", None, **extra), toolset=None, auth=None)
+    assert early is not None and rewritten["params"]["name"] == "loom_op"
+    result = early["result"]
+    sc = result["structuredContent"]
+    assert result["isError"] and sc["code"] == "UNKNOWN_ARGUMENT"
+    assert sc["ignored_args"] == sorted(extra) and '"arguments"' in sc["hint"]
+    # The same call with its arguments in place runs.
+    rewritten, early = mcp_op.route(_call("memory.list", extra), toolset=None, auth=None)
+    assert early is None and rewritten["params"]["arguments"] == extra
+
+
 def test_a_readonly_connection_routes_reads_only() -> None:
     _, early = mcp_op.route(_call("task.create", {"title": "x"}), toolset="readonly", auth=None)
     assert early is not None and "read-only" in early["result"]["structuredContent"]["error"]
