@@ -960,7 +960,7 @@ async def test_the_chunks_embed_while_the_projections_run(
     stubbed_after_write: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The post-insert projections wait for nothing the chunks write, so the chunks embed
-    while they run; the stated relations still follow them."""
+    while they run; the stated relations still follow them, and the follow comes last."""
     embedder = _SignallingEmbedder()
     steps: list[str] = []
 
@@ -973,29 +973,27 @@ async def test_the_chunks_embed_while_the_projections_run(
 
     monkeypatch.setattr(set_commit, "_set_post_insert", post_insert)
     monkeypatch.setattr(set_commit, "project_stated_relations", relations)
+    monkeypatch.setattr(set_commit, "follow_beside_response", lambda **_: steps.append("follow"))
     written = await _after_write("", embedder=embedder)
-    assert steps == ["post_insert", "relations"]
+    assert steps == ["post_insert", "relations", "follow"]
     assert any(r["tombstoned_at"] is None for r in written)
 
 
 @pytest.mark.asyncio
-async def test_a_failed_post_insert_step_is_raised_once_the_chunks_are_in(
+async def test_a_failed_relations_step_is_raised_once_the_chunks_are_in(
     stubbed_after_write: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The row is committed when its post-insert step fails unexpectedly: its chunks still
-    land, the relations after the failed step do not run, and the failure is raised."""
-    relations: list[str] = []
+    """The row is committed when its stated relations fail: its chunks still land, the
+    follow after them does not run, and the failure is raised."""
+    follows: list[str] = []
 
-    async def post_insert(*_: Any, **__: Any) -> None:
-        raise RuntimeError("unexpected post-insert failure")
+    async def relations(*_: Any, **__: Any) -> None:
+        raise RuntimeError("relations unavailable")
 
-    async def project(*_: Any, **__: Any) -> None:
-        relations.append("projected")
-
-    monkeypatch.setattr(set_commit, "_set_post_insert", post_insert)
-    monkeypatch.setattr(set_commit, "project_stated_relations", project)
+    monkeypatch.setattr(set_commit, "project_stated_relations", relations)
+    monkeypatch.setattr(set_commit, "follow_beside_response", lambda **_: follows.append("follow"))
     ch = _served_chunks()
-    with pytest.raises(RuntimeError, match="unexpected post-insert failure"):
+    with pytest.raises(RuntimeError, match="relations unavailable"):
         await _after_write("", ch=ch)
-    assert relations == []
+    assert follows == []
     assert any(r["tombstoned_at"] is None for r in ch.rows_for("loom.memory_chunks"))
