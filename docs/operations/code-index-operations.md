@@ -868,19 +868,22 @@ installed. A launcher (`server/code/app/index/seatbelt_exec.py`) sets the job's 
 and starts its command under the profile; the probe runs `true` the same way. What the
 profile gives, and where it falls short of the Linux sandbox:
 
-- reads: the system (`/System`, `/usr`, `/bin`, `/sbin`, `/dev`), the command line tools
-  and the Xcode `xcode-select` chose, the CA certificates, the user and group files, the
-  server's Python, the toolchains on the job's `PATH` (by the same rule as on Linux) and
-  the job's own paths. Nothing else: not `HOME`, `/Users`, `/Volumes`, the rest of
-  `/opt` and `/private`, other temporary directories, Loom's data beyond the job's
-  own checkout or mirror, or the `var/` of `/usr/local` and of a toolchain's prefix
-  (`/opt/homebrew/var`). Unlike under bubblewrap, any file's metadata (whether it
-  exists, its size and times) stays readable, so a path resolves. A hard link, clone
-  or copy of a file the job cannot read is refused too;
+- reads: the system (`/System`, `/usr`, `/bin`, `/sbin`), `/dev`'s sinks and random
+  sources (`/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`, `/dev/tty`,
+  `/dev/fd`), the command line tools and the Xcode `xcode-select` chose, the CA
+  certificates, the user and group files, the server's Python, the toolchains on the
+  job's `PATH` (by the same rule as on Linux) and the job's own paths. Nothing else: not
+  `HOME`, `/Users`, `/Volumes`, the rest of `/opt` and `/private`, other temporary
+  directories, Loom's data beyond the job's own checkout or mirror, the `var/` of
+  `/usr/local` and of a toolchain's prefix, where a package manager keeps its services'
+  data, or any other device, such as the uid's terminals (`/dev/ttys*`). Unlike under
+  bubblewrap, any file's metadata (whether it exists, its size and times) stays
+  readable, so a path resolves. A hard link, clone or copy of a file the job cannot
+  read is refused too;
 - toolchains: as on Linux, none under `HOME` is mounted, so a compiler tier on a Mac
-  finds only tools installed elsewhere (Homebrew's `/opt/homebrew/bin`, a `node` and
-  `scip-typescript` outside `HOME`). Every repository job of a Mac host runs under the
-  profile, those of `LOOM_CODE_REPOS_JSON`'s entries included;
+  finds only tools installed elsewhere (a package manager's prefix's `bin/`, a `node`
+  and `scip-typescript` outside `HOME`). Every repository job of a Mac host runs under
+  the profile, those of `LOOM_CODE_REPOS_JSON`'s entries included;
 - writes: the job's writable paths, its scratch directory (its `HOME` and `TMPDIR`) and
   `/dev`'s sinks alone;
 - no Mach service, so no DNS, keychain or user-database lookup. An `ssh` remote fails
@@ -889,7 +892,9 @@ profile gives, and where it falls short of the Linux sandbox:
   refused with `REMOTE_REFUSED` before any job runs, and an operator entry's clone of
   one fails;
 - no shared memory, POSIX or System V, which any process of the uid could open by name
-  or key, and no device driver (IOKit);
+  or key, and no device driver (IOKit). POSIX named semaphores stay open, as Python's
+  `multiprocessing` locks need them: a job can open a semaphore of the uid whose name
+  it knows (`multiprocessing` names its own at random);
 - no signal to, process information about, or arguments and environment of any process
   outside the job. The host's process list (pids and command names) stays visible;
 - network: none, except, for a network job, the relay's port on loopback and the egress
@@ -901,9 +906,12 @@ profile gives, and where it falls short of the Linux sandbox:
   TCP's retries;
 - rlimits: CPU time and file size as on Linux. macOS counts RLIMIT_NPROC per uid across
   the host, so the launcher sets it, soft and hard, to `LOOM_CODE_SANDBOX_MAX_PIDS`
-  processes (threads do not count) beyond what the uid runs when the job starts;
-  processes of the uid that end meanwhile give the job more. macOS refuses to lower
-  RLIMIT_DATA and RLIMIT_AS, so a job's memory is not bounded;
+  processes (threads do not count) beyond what the uid runs when the job starts, but
+  at most half of what the uid's limit (`kern.maxprocperuid`) leaves it, so a fork bomb,
+  or several jobs at once, leaves the server and the operator's session room to fork. A
+  job that would get fewer than 64 (or fewer than the setting, when it is lower) is
+  refused with exit 126. Processes of the uid that end meanwhile give the job more.
+  macOS refuses to lower RLIMIT_DATA and RLIMIT_AS, so a job's memory is not bounded;
 - when the job's command exits, the launcher kills every other process left in its
   process group, and the timeout kills the group. A process that left the group
   (`setsid`) outlives the job, still under the profile: no pid namespace ends it, and

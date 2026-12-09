@@ -81,16 +81,16 @@ _SYSTEM_PATHS = (
 # seatbelt_exec.py, in place of bwrap.
 _SEATBELT = sys.platform == "darwin"
 _SEATBELT_EXEC = Path(__file__).with_name("seatbelt_exec.py")
-# What a macOS job may read besides its own paths, the toolchains and the server's
-# python: the system, the command line tools, the user database and CA certificates
-# ssh and git look themselves up in, and the links /bin/sh and /etc/localtime go
-# through. Nothing else of /etc, /private/var, /Users, /Volumes or /opt.
+# What a macOS job may read besides its own paths, the toolchains, the server's python
+# and /dev's sinks and random sources (`_SEATBELT_BASE`): the system, the command line
+# tools, the user database and CA certificates ssh and git look themselves up in, and
+# the links /bin/sh and /etc/localtime go through. Nothing else of /etc, /private/var,
+# /Users, /Volumes or /opt.
 _SEATBELT_SYSTEM = (
     "/System",
     "/usr",
     "/bin",
     "/sbin",
-    "/dev",
     "/Library/Developer",
     "/private/etc/ssl",
     "/private/etc/passwd",
@@ -102,9 +102,11 @@ _SEATBELT_SYSTEM = (
 )
 _XCODE_SELECT_LINK = "/private/var/db/xcode_select_link"
 # Among rules on one operation the last that matches applies. Reads: nothing but the
-# root directory itself, then what `_SEATBELT_SYSTEM` and the job's paths add; any
-# file's metadata (stat, readlink) stays readable, so a path resolves. Writes: only
-# /dev's sinks and the job's writable paths. No network but what the profile adds for
+# root directory itself and /dev's sinks and random sources, then what
+# `_SEATBELT_SYSTEM` and the job's paths add; any file's metadata (stat, readlink)
+# stays readable, so a path resolves. No other device: the uid's terminals
+# (/dev/ttys*) would show what the operator types. Writes: only /dev's sinks and the
+# job's writable paths. No network but what the profile adds for
 # a network job (`_seatbelt_profile`), no Mach service (the user database, DNS, the
 # keychain), no signal to and no process information of a process outside the job,
 # and no other process's arguments or environment (kern.procargs). No shared memory,
@@ -124,7 +126,9 @@ _SEATBELT_BASE = """(version 1)
 (deny sysctl-read (sysctl-name-prefix "kern.procargs"))
 (deny file-read*)
 (allow file-read-metadata)
-(allow file-read* (literal "/"))
+(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/zero")
+  (literal "/dev/random") (literal "/dev/urandom") (literal "/dev/tty")
+  (literal "/dev/dtracehelper") (subpath "/dev/fd"))
 (deny file-write*)
 (allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty")
   (literal "/dev/dtracehelper") (subpath "/dev/fd"))
@@ -639,7 +643,7 @@ def _var_and_home() -> list[Path]:
 _SYSTEM_PREFIXES = ("/usr/local",)
 
 
-def _protected_paths(readonly: Sequence[Path] = ()) -> list[Path]:
+def _protected_paths(readonly: Sequence[Path]) -> list[Path]:
     """What no job may read wherever it sits: Loom's data, var/, the server's HOME, and
     the var/ of /usr/local and of each of the job's read-only mounts. A package
     manager keeps the data of the services it runs there, beside the bin/ whose parent
@@ -764,6 +768,7 @@ async def run_sandboxed(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobRe
     job_env = {**job["env"], "HOME": home, "TMPDIR": scratch if _SEATBELT else "/tmp"}
     proxy = None
     listener = None
+    reach: tuple[int, str] | None = None  # Seatbelt: the relay's port, the proxy's socket
     try:
         await asyncio.to_thread(os.mkdir, scratch, 0o700)
         if _SEATBELT:
@@ -775,7 +780,8 @@ async def run_sandboxed(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobRe
             idle = str(settings.code_egress_idle_timeout_s)
             if _SEATBELT:
                 listener = _relay_listener()
-                url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+                reach = (listener.getsockname()[1], sock)
+                url = f"http://127.0.0.1:{reach[0]}"
                 _network_env(job_env, url, str(_RELAY_SCRIPT), sock, home)
                 relay = [sys.executable, "-I", str(_RELAY_SCRIPT), "serve-fd"]
                 argv = [*relay, str(listener.fileno()), sock, idle, "--", *argv]
@@ -786,9 +792,7 @@ async def run_sandboxed(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobRe
                 argv = [*relay, inside, idle, "--", *argv]
         readonly = _readonly_paths(job["env"], job.get("readonly", ()))
         if _SEATBELT:
-            proc = await _start_seatbelt(
-                argv, job, job_env, scratch, readonly, egress_dir, listener
-            )
+            proc = await _start_seatbelt(argv, job, job_env, scratch, readonly, listener, reach)
         else:
             proc = await _start_bwrap(argv, job, job_env, scratch, readonly, egress_dir)
         return await _result(proc, job, _forwarded_spellings(job))
@@ -844,17 +848,15 @@ async def _start_seatbelt(
     env: Mapping[str, str],
     scratch: str,
     readonly: Sequence[Path],
-    egress_dir: str,
     listener: socket.socket | None,
+    network: tuple[int, str] | None,
 ) -> asyncio.subprocess.Process:
     """The job under its Seatbelt profile, in `cwd` or else its scratch directory. A
-    network job may connect to the relay's port and the proxy's socket alone, and
-    reads the relay script and the proxy's directory."""
+    network job (`network` = the relay's port, the proxy's socket) may connect to those
+    two alone, and reads the relay script and the proxy's directory."""
     writable = [*job.get("writable", ()), Path(scratch)]
-    network = None
-    if listener is not None:
-        network = (listener.getsockname()[1], f"{egress_dir}/proxy.sock")
-        readonly = [*readonly, Path(egress_dir), _RELAY_SCRIPT]
+    if network is not None:
+        readonly = [*readonly, Path(network[1]).parent, _RELAY_SCRIPT]
     profile = _seatbelt_profile(writable, readonly, network)
     return await asyncio.create_subprocess_exec(
         *_seatbelt_argv(argv, profile),

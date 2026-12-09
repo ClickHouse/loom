@@ -76,7 +76,9 @@ async def test_host_secrets_are_out_of_reach(tmp_path: Path, monkeypatch) -> Non
     done = await _python(
         f"""
         import os
-        for path in ({str(home / "secret.txt")!r}, "/proc/{os.getpid()}/environ",
+        for path in ({str(home / "secret.txt")!r},
+                     "/System/Volumes/Data" + {str((home / "secret.txt").resolve())!r},
+                     "/proc/{os.getpid()}/environ",
                      "/proc/1/environ", "/etc/shadow", "/var/run/docker.sock"):
             try:
                 print(path, open(path, "rb").read()[:200])
@@ -533,6 +535,38 @@ async def test_another_process_is_out_of_reach() -> None:
         await victim.wait()
     assert done.returncode == 0, done.stdout
     assert b"SIGNALLED" not in done.stdout and CANARY.encode() not in done.stdout, done.stdout
+
+
+@darwin_only
+async def test_the_uids_terminals_are_out_of_reach() -> None:
+    """Every terminal the server's uid owns (/dev/ttys*, one opened here so there is
+    one), which would show what the operator types: the job opens none, to read or to
+    write."""
+    import glob
+
+    leader, follower = os.openpty()
+    try:
+        uid = os.getuid()
+        own = [p for p in sorted(glob.glob("/dev/ttys*")) if os.stat(p).st_uid == uid]
+        assert os.ttyname(follower) in own
+        done = await _python(
+            f"""
+            import os
+            for path in {own!r}:
+                for flags in (os.O_RDONLY, os.O_WRONLY):
+                    try:
+                        os.close(os.open(path, flags | os.O_NOCTTY | os.O_NONBLOCK))
+                        print(path, flags, "OPENED")
+                    except OSError as e:
+                        print(path, flags, "refused", e.errno)
+            """
+        )
+    finally:
+        os.close(leader)
+        os.close(follower)
+    assert done.returncode == 0, done.stdout
+    assert b"OPENED" not in done.stdout, done.stdout
+    assert done.stdout.count(b"refused") == 2 * len(own), done.stdout
 
 
 async def test_an_orphan_does_not_outlive_its_job() -> None:

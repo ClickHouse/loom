@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -119,6 +120,43 @@ def test_only_the_macos_sandbox_refuses_an_ssh_remote(
     assert sandbox.remote_refusal(remote) == expected
     monkeypatch.setattr(sandbox, "_available", False)  # plain processes: ssh runs
     assert sandbox.remote_refusal(remote) == ""
+
+
+@pytest.mark.parametrize("hard", [2666, 6000])  # kern.maxprocperuid on smaller and larger Macs
+def test_jobs_at_the_default_budget_never_run_the_uid_out_of_processes(hard: int) -> None:
+    """macOS counts RLIMIT_NPROC per uid: each job forking to its limit takes at most half
+    of what the uid has left, so jobs started on top of each other's processes leave the
+    server room to fork, and the job that would get too little is refused."""
+    from server.settings import Settings
+
+    budget = Settings.model_fields["code_sandbox_max_pids"].default
+    running = 600
+    first = seatbelt_exec.nproc_limit(running, hard, budget)
+    assert first is not None and first - running == min(budget, (hard - running) // 2)
+    while (limit := seatbelt_exec.nproc_limit(running, hard, budget)) is not None:
+        assert hard - limit >= limit - running  # the uid keeps as much as the job got
+        running = limit  # the job fork-bombed to its limit and is still running
+    assert hard - running >= seatbelt_exec._MIN_PIDS
+
+
+def test_a_budget_below_the_floor_is_the_setting_itself() -> None:
+    assert seatbelt_exec.nproc_limit(100, 6000, 16) == 116
+    assert seatbelt_exec.nproc_limit(5990, 6000, 16) is None
+
+
+@darwin_only
+def test_the_launcher_refuses_a_job_the_uid_has_no_processes_left_for() -> None:
+    """A hard limit below what the uid already runs: the launcher runs nothing, exit 126."""
+    limits = json.dumps({"cpu": 60, "fsize": 1 << 20, "nproc": 2048})
+    launcher = f"{sys.executable} -I {sandbox._SEATBELT_EXEC} '{limits}' '(version 1)' --"
+    done = subprocess.run(
+        ["/bin/sh", "-c", f"ulimit -u 10 && exec {launcher} /bin/echo RAN"],
+        capture_output=True,
+        timeout=20,
+    )
+    assert done.returncode == 126, done
+    assert b"RAN" not in done.stdout
+    assert b"too few left for the job" in done.stderr, done.stderr
 
 
 def test_the_launcher_looks_a_program_up_before_it_confines(monkeypatch) -> None:

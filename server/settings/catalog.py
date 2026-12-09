@@ -1142,7 +1142,9 @@ class CodeSettings(BaseModel):
     # Processes and threads one job may run at once (RLIMIT_NPROC, set inside
     # the job's user namespace, so other jobs and the server do not count;
     # Linux 5.14+, older kernels count the uid's tasks host-wide). macOS: processes
-    # beyond those the uid runs when the job starts.
+    # beyond those the uid runs when the job starts, at most half of what its limit
+    # (kern.maxprocperuid) leaves; a job is refused when that is below 64 (or below
+    # this value, when it is lower).
     code_sandbox_max_pids: int = 2048
     # Set by deployments that ship the sandbox profiles: a repository job
     # refuses to run rather than run unsandboxed, and /v1/health reports the

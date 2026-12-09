@@ -2,13 +2,14 @@
 
   LIMITS PROFILE -- ARGV...
       set the job's rlimits from LIMITS (JSON: `cpu` seconds, `fsize` bytes and
-      `nproc`, processes beyond those the uid already runs), then run ARGV as a child
-      confined to the Seatbelt PROFILE, which holds for every process it starts. When
-      ARGV exits, every other process left in this process group is killed (no pid
-      namespace ends them; the caller starts this as a session leader, so the group
-      is the job's alone), and this exits with ARGV's status, a signal as 128 + its
-      number. Exits 126 when a limit or the profile cannot be applied, so no job runs
-      unconfined, and 127 when ARGV cannot be run.
+      `nproc`, processes beyond those the uid already runs, `nproc_limit`), then run
+      ARGV as a child confined to the Seatbelt PROFILE, which holds for every process
+      it starts. When ARGV exits, every other process left in this process group is
+      killed (no pid namespace ends them; the caller starts this as a session leader,
+      so the group is the job's alone), and this exits with ARGV's status, a signal as
+      128 + its number. Exits 126 when a limit or the profile cannot be applied, so no
+      job runs unconfined, or when the uid has too few processes left for the job, and
+      127 when ARGV cannot be run.
 
 This process stays outside the profile and runs nothing but ARGV; a job may not
 signal it. It is not imported by the server; sandbox.py runs it in front of each job.
@@ -24,6 +25,9 @@ import sys
 # libproc's proc_listpids types
 _PROC_PGRP_ONLY = 2
 _PROC_UID_ONLY = 4
+# A job whose process budget would fall below this (or below `nproc` when that is
+# smaller) is refused: the uid has too few processes left to share.
+_MIN_PIDS = 64  # not a setting: a clone or fetch runs a handful
 
 
 def _pids(kind: int, which: int) -> list[int]:
@@ -40,17 +44,29 @@ def _pids(kind: int, which: int) -> list[int]:
     return [pid for pid in pids[: size // ctypes.sizeof(ctypes.c_int)] if pid]
 
 
-def limit(limits: dict[str, int]) -> None:
-    """macOS counts RLIMIT_NPROC per uid on the whole host, so the job's own budget sits
-    on top of what the uid runs now, as both its soft and hard limit. macOS refuses to
+def nproc_limit(running: int, hard: int, budget: int) -> int | None:
+    """RLIMIT_NPROC for a job of `budget` processes while the uid runs `running` of its
+    `hard` limit: the budget, but at most half of what the uid has left, so neither one
+    job nor jobs started on top of each other's processes run the uid out (the server
+    and the operator's session fork as it). None below min(budget, _MIN_PIDS)."""
+    own = min(budget, (hard - running) // 2)
+    return running + own if own >= min(budget, _MIN_PIDS) else None
+
+
+def limit(limits: dict[str, int]) -> str:
+    """'' once the job's rlimits are set, else why the job is refused. macOS counts
+    RLIMIT_NPROC per uid on the whole host, so the job's own budget sits on top of what
+    the uid runs now (`nproc_limit`), as both its soft and hard limit. macOS refuses to
     lower RLIMIT_DATA or RLIMIT_AS."""
     resource.setrlimit(resource.RLIMIT_CPU, (limits["cpu"], limits["cpu"]))
     resource.setrlimit(resource.RLIMIT_FSIZE, (limits["fsize"], limits["fsize"]))
     hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
-    nproc = len(_pids(_PROC_UID_ONLY, os.getuid())) + limits["nproc"]
-    if hard != resource.RLIM_INFINITY:
-        nproc = min(nproc, hard)
+    running = len(_pids(_PROC_UID_ONLY, os.getuid()))
+    nproc = nproc_limit(running, hard, limits["nproc"])
+    if nproc is None:
+        return f"the uid runs {running} of its {hard} processes, too few left for the job"
     resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
+    return ""
 
 
 def confine(profile: str) -> str:
@@ -108,9 +124,12 @@ def main(args: list[str]) -> int:
     argv = args[3:]
     path = program(argv[0])
     try:
-        limit(json.loads(args[0]))
+        refused = limit(json.loads(args[0]))
     except (OSError, ValueError, KeyError):
         sys.stderr.write("loom: the repository-job sandbox cannot set the job's rlimits\n")
+        return 126
+    if refused:
+        sys.stderr.write(f"loom: the repository-job sandbox refuses the job: {refused}\n")
         return 126
     child = os.fork()
     if child == 0:
