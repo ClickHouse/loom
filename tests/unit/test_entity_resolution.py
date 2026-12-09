@@ -148,8 +148,10 @@ def test_short_name_guard_allows_long_token_typos() -> None:
         ("reports/2026-q3-revenue-summary.md", "reports/2025-q3-revenue-summary.md"),
         ("runs/train-0412/checkpoint-1000.pt", "runs/train-0412/checkpoint-2000.pt"),
         ("northwind quarterly report 2", "northwind quarterly report"),
+        ("server/memory/app/decision.py module", "server/memory/app/decisions.py module"),
+        ("program files/northwind/config.json", "program files/northwind/configs.json"),
     ],
-    ids=["path-segment", "file-name", "year", "step", "number-added"],
+    ids=["path-segment", "file-name", "year", "step", "number-added", "path-word", "spaced-path"],
 )
 def test_identifier_guard_keeps_different_paths_and_numbers_apart(mention, candidate) -> None:
     """The character ratio of two long names stays above the fuzzy gate when
@@ -166,16 +168,83 @@ def test_identifier_guard_keeps_different_paths_and_numbers_apart(mention, candi
         ("a/server/memory/app/decision.py", "server/memory/app/decision.py"),
         ("b/server/memory/app/decision.py", "a/server/memory/app/decision.py"),
         ("/server/memory/app/decision.py", "server/memory/app/decision.py"),
+        ("a/b/server/memory/app/config.py", "b/server/memory/app/config.py"),
         ("slot-26", "slot 26"),
         ("type-check", "typecheck"),
     ],
-    ids=["diff-side", "both-diff-sides", "leading-slash", "number-separator", "separator"],
+    ids=[
+        "diff-side",
+        "both-diff-sides",
+        "leading-slash",
+        "top-folder-b",
+        "number-separator",
+        "separator",
+    ],
 )
 def test_identifier_guard_allows_spelling_variants(mention, candidate) -> None:
     decision = choose_canonical_candidate(mention, [candidate])
 
     assert decision.canonical_text == candidate
     assert decision.strategy == "fuzzy"
+
+
+@pytest.mark.parametrize(
+    "mention", ["/server/memory/app/decision.py", "a/server/memory/app/decision.py"]
+)
+def test_refused_sibling_is_no_rival_for_a_spelling_variant(mention) -> None:
+    """Two sibling files are both canonical once they stay apart; a variant of
+    one still resolves to it, since the other is not a near-tie."""
+    decision = choose_canonical_candidate(
+        mention, ["server/memory/app/decision.py", "server/memory/app/decisions.py"]
+    )
+
+    assert decision.canonical_text == "server/memory/app/decision.py"
+    assert decision.strategy == "fuzzy"
+
+
+@pytest.mark.asyncio
+async def test_new_path_beside_a_stored_sibling_is_its_own_entity(monkeypatch) -> None:
+    from datetime import datetime
+
+    from server.memory.app import entity_resolution as owner
+
+    now = datetime(2025, 1, 2)
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {
+                "mention_text": "server/memory/app/decisions.py",
+                "canonical_text": "server/memory/app/decisions.py",
+                "confidence": 1.0,
+                "evidence_count": 1,
+                "created_at": datetime(2024, 1, 2),
+            }
+        ]
+    )
+    monkeypatch.setattr(owner, "naive_utc_now", lambda: now)
+
+    resolved = await owner.resolve_entities_for_write(
+        ch,
+        org="clickhouse",
+        namespace="private-agent",
+        entity_texts=["server/memory/app/decision.py"],
+    )
+
+    assert resolved == {"server/memory/app/decision.py": "server/memory/app/decision.py"}
+    assert ch.insert_calls[0][1] == [
+        {
+            "org": "clickhouse",
+            "namespace": "private-agent",
+            "mention_text": "server/memory/app/decision.py",
+            "canonical_text": "server/memory/app/decision.py",
+            "confidence": 1.0,
+            "strategy": "self",
+            "evidence_count": 1,
+            "created_at": now,
+            "updated_at": now,
+            "tombstoned_at": None,
+        }
+    ]
 
 
 @pytest.mark.asyncio
@@ -234,6 +303,74 @@ async def test_stored_mapping_the_identifier_guard_refuses_is_decided_again(
             "updated_at": now,
             "tombstoned_at": None,
         }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_flipped_cluster_keeps_a_row_the_identifier_guard_refuses(monkeypatch) -> None:
+    """A flip re-points the old canonical's cluster, except a member that is
+    another file: it keeps its stored mapping instead of a new refused one."""
+    from datetime import datetime
+
+    from server.memory.app import entity_resolution as owner
+
+    created, now = datetime(2024, 1, 2), datetime(2025, 1, 2)
+    old, variant = "server/memory/app/decisions.py", "a/server/memory/app/decisions.py"
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {
+                "mention_text": old,
+                "canonical_text": old,
+                "confidence": 1.0,
+                "evidence_count": 1,
+                "created_at": created,
+            },
+            {
+                "mention_text": "server/memory/app/decision.py",
+                "canonical_text": old,
+                "confidence": 0.98,
+                "evidence_count": 1,
+                "created_at": created,
+            },
+            {
+                "mention_text": variant,
+                "canonical_text": old,
+                "confidence": 0.98,
+                "evidence_count": 3,
+                "created_at": created,
+            },
+        ]
+    )
+    monkeypatch.setattr(owner, "naive_utc_now", lambda: now)
+
+    resolved = await owner.resolve_entities_for_write(
+        ch, org="clickhouse", namespace="private-agent", entity_texts=[variant]
+    )
+
+    assert resolved == {variant: variant}
+    common = {"org": "clickhouse", "namespace": "private-agent", "created_at": created}
+    assert ch.insert_calls[0][1] == [
+        {
+            **common,
+            "mention_text": variant,
+            "canonical_text": variant,
+            "confidence": 1.0,
+            "strategy": "self",
+            "evidence_count": 4,
+            "updated_at": now,
+            "tombstoned_at": None,
+        },
+        {
+            **common,
+            "mention_text": old,
+            "canonical_text": variant,
+            "confidence": owner.entity_similarity(old, variant),
+            "strategy": "fuzzy",
+            "evidence_count": 1,
+            "updated_at": now,
+            "tombstoned_at": None,
+        },
     ]
 
 
@@ -635,6 +772,7 @@ def _frozen_raw_entity_decision(
         key=lambda item: item[1],
         reverse=True,
     )
+    scored = [item for item in scored if not owner._identifier_mismatch(mention, item[0])]
     if not scored:
         return owner.EntityResolutionDecision(mention, mention, 1.0, "self")
     best, best_score = scored[0]
@@ -645,7 +783,6 @@ def _frozen_raw_entity_decision(
         and best_score - second >= min_gap
         and entropy <= max_entropy
         and not owner._short_name_mismatch(mention, best)
-        and not owner._identifier_mismatch(mention, best)
     ):
         return owner.EntityResolutionDecision(mention, best, best_score, "fuzzy")
     return owner.EntityResolutionDecision(mention, mention, 1.0, "self")
@@ -816,8 +953,9 @@ async def test_prepared_scoring_preserves_complete_resolver_rows(monkeypatch, se
 @pytest.mark.parametrize(
     ("mention", "suffixes"),
     [
-        ("893", ["83", "89", "892", "93"]),
-        ("1234", ["123", "124", "134"]),
+        # Letters, not digits: names whose numbers differ are refused before scoring.
+        ("mnj", ["mj", "mn", "mni", "nj"]),
+        ("hijm", ["hij", "him", "hjm"]),
     ],
 )
 def test_ambiguous_candidate_gap_stops_unnecessary_scores(monkeypatch, shape, mention, suffixes):
@@ -848,8 +986,8 @@ def test_ambiguous_gap_bound_keeps_smaller_or_unordered_gap_scoring(monkeypatch,
     from server.memory.app import entity_resolution as owner
 
     prefix = "gate-95e31a07d4c84b62a90f65de28c713bf-2-"
-    mention = prefix + "893"
-    raw = [prefix + suffix for suffix in ("83", "89", "892", "93")]
+    mention = prefix + "mnj"
+    raw = [prefix + suffix for suffix in ("mj", "mn", "mni", "nj")]
     expected = _frozen_raw_entity_decision(mention, raw, min_gap=min_gap, max_entropy=1.0)
     prepared = owner._prepare_candidates(raw)
     score_pair = owner._prepared_similarity
@@ -887,9 +1025,9 @@ def test_gap_bound_leaves_room_for_later_perfect_candidate(monkeypatch, gap):
 
     family = "95e31a07d4c84b62a90f65de28c713bf"
     prefix = f"gate-{family}-2-"
-    mention = prefix + "893"
-    later = f"gate.{family}-2-893"
-    raw = [prefix + "813", prefix + "823", later]
+    mention = prefix + "mnj"
+    later = f"gate.{family}-2-mnj"
+    raw = [prefix + "mhj", prefix + "mij", later]
     boundary = 1.0 - 42 / 43
     min_gap = 0.02 if gap == "default" else boundary
     if gap == "above":

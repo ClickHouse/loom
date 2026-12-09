@@ -109,20 +109,30 @@ _DIFF_SIDE_RE = re.compile(r"^/*[ab]/")
 def _identifier_mismatch(a: str, b: str) -> bool:
     """Whether two canonical names are different identifiers that the character
     ratio cannot tell apart: names whose numbers differ (`report 2025`, `report
-    2026`) or two different paths (`app/decision.py`, `app/decisions.py`).
-    Separators, leading slashes and a diff's `a/` or `b/` side only spell one
-    name another way."""
+    2026`) or whose words at one position are two different paths
+    (`app/decision.py`, `app/decisions.py`). Separators, leading slashes and a
+    diff's `a/` or `b/` side only spell one name another way."""
 
-    if _compact_canonical(_DIFF_SIDE_RE.sub("", a)) == _compact_canonical(_DIFF_SIDE_RE.sub("", b)):
+    if _spellings(a) & _spellings(b):
         return False
     if _DIGIT_RUN_RE.findall(a) != _DIGIT_RUN_RE.findall(b):
         return True
-    return _path_shaped(a) and _path_shaped(b)
+    words_a, words_b = a.split(), b.split()
+    return len(words_a) == len(words_b) and any(
+        _path_shaped(wa) and _path_shaped(wb) and not _spellings(wa) & _spellings(wb)
+        for wa, wb in zip(words_a, words_b, strict=True)
+    )
 
 
-def _path_shaped(canon: str) -> bool:
-    """One word holding a `/` or a `.`: a path, a file name or a dotted symbol."""
-    return " " not in canon and ("/" in canon or "." in canon)
+def _spellings(text: str) -> set[str]:
+    """The compact form of `text`, as written and without a diff's side: `a/b/x.py`
+    is the a-side of `b/x.py`."""
+    return {_compact_canonical(text), _compact_canonical(_DIFF_SIDE_RE.sub("", text))}
+
+
+def _path_shaped(word: str) -> bool:
+    """A word holding a `/` or a `.`: a path, a file name or a dotted symbol."""
+    return "/" in word or "." in word
 
 
 def normalized_entropy(scores: list[float]) -> float:
@@ -353,6 +363,8 @@ def choose_canonical_candidate(
     # Block by length (index), then bound by character overlap, then — only
     # for what survives both — run the real similarity. Both bounds are exact
     # (see the note above), so this decides exactly what the full scan would.
+    # A candidate the identifier guard refuses is another entity: it neither
+    # wins nor counts as a rival in the gap and entropy gates.
     scored: list[tuple[str, float]] = []
     gap_blockers = 0
     entropy_blockers = 0
@@ -361,8 +373,10 @@ def choose_canonical_candidate(
     entropy_floor = min_score - 64.0 * math.ulp(1.0) * len(prepared)
     two_scores_refuse = 0.0 < min_score <= 1.0 and 0.0 <= max_entropy < entropy_floor
     for i in _blocked_positions(prepared, m_len, m_clen, min_score):
-        if prepared[i][0] == mention or not _overlap_admits(
-            prepared, i, m_len, m_clen, m_chars, m_cchars, min_score
+        if (
+            prepared[i][0] == mention
+            or not _overlap_admits(prepared, i, m_len, m_clen, m_chars, m_cchars, min_score)
+            or _identifier_mismatch(mention, prepared[i][0])
         ):
             continue
         score = _prepared_similarity(mention, prepared[i][0], m_compact, prepared[i][1])
@@ -387,7 +401,6 @@ def choose_canonical_candidate(
         and (best_score - second) >= min_gap
         and entropy <= max_entropy
         and not _short_name_mismatch(mention, best)
-        and not _identifier_mismatch(mention, best)
     ):
         return EntityResolutionDecision(mention, best, best_score, "fuzzy")
     return EntityResolutionDecision(mention, mention, 1.0, "self")
@@ -452,31 +465,30 @@ async def resolve_entities_for_write(
     redirects: dict[str, str] = {}  # flipped canonical -> new canonical
     for mention in mentions:
         existing = by_mention.get(mention)
-        mapped = (
-            canonical_entity_text(str(existing.get("canonical_text") or mention)) or mention
-            if existing is not None
-            else mention
-        )
-        # A stored merge the identifier guard refuses is decided again below, so it
-        # heals at the mention's next write instead of being reused or flipped.
-        if existing is not None and not _identifier_mismatch(mention, mapped):
-            mention_evidence = int(existing.get("evidence_count") or 0) + 1
-            if mapped != mention and mention_evidence > self_evidence.get(mapped, 0):
-                # This observation tips the mention's direct attestation
-                # past its current canonical's: flip direction and re-point
-                # the old canonical's cluster below.
-                redirects[mapped] = mention
-                decisions.append(EntityResolutionDecision(mention, mention, 1.0, "self"))
-                continue
-            decisions.append(
-                EntityResolutionDecision(
-                    mention,
-                    mapped,
-                    float(existing.get("confidence") or 1.0),
-                    "existing",
-                )
+        if existing is not None:
+            mapped = (
+                canonical_entity_text(str(existing.get("canonical_text") or mention)) or mention
             )
-            continue
+            # A stored merge the identifier guard refuses is decided again below, so it
+            # heals at the mention's next write instead of being reused or flipped.
+            if not _identifier_mismatch(mention, mapped):
+                mention_evidence = int(existing.get("evidence_count") or 0) + 1
+                if mapped != mention and mention_evidence > self_evidence.get(mapped, 0):
+                    # This observation tips the mention's direct attestation
+                    # past its current canonical's: flip direction and re-point
+                    # the old canonical's cluster below.
+                    redirects[mapped] = mention
+                    decisions.append(EntityResolutionDecision(mention, mention, 1.0, "self"))
+                    continue
+                decisions.append(
+                    EntityResolutionDecision(
+                        mention,
+                        mapped,
+                        float(existing.get("confidence") or 1.0),
+                        "existing",
+                    )
+                )
+                continue
         if prepared_candidates is None:
             prepared_candidates = _prepare_canonical_candidates(candidates)
         decision = choose_canonical_candidate(mention, prepared_candidates)
@@ -516,14 +528,20 @@ async def resolve_entities_for_write(
     # canonical's own self-row) so later lookups — and later sessions of the
     # SAME ingest — resolve through the new canonical. The map is
     # ReplacingMergeTree(version): every persisted column is mirrored from
-    # the fetched row; only canonical_text/confidence/updated_at change.
+    # the fetched row; only canonical_text/confidence/updated_at change. A row
+    # the identifier guard refuses to join the new canonical keeps its mapping.
     if redirects:
         decided = {d.mention_text for d in decisions if d.mention_text}
         for row in rows:
             m_text = canonical_entity_text(str(row.get("mention_text") or ""))
             c_text = canonical_entity_text(str(row.get("canonical_text") or ""))
             new_canonical = redirects.get(c_text)
-            if not m_text or new_canonical is None or m_text in decided:
+            if (
+                not m_text
+                or new_canonical is None
+                or m_text in decided
+                or _identifier_mismatch(m_text, new_canonical)
+            ):
                 continue
             insert_rows.append(
                 {
