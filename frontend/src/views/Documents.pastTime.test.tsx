@@ -8,7 +8,7 @@ import { NOT_ANSWERED } from "../components/PastTimeControl";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
-import { PAST_READ_ONLY } from "./DocumentAtTime";
+import { PAST_READ_ONLY, REVISIONS_NOT_READ } from "./DocumentAtTime";
 import { Documents } from "./Documents";
 
 const api = vi.hoisted(() => ({
@@ -178,6 +178,33 @@ describe("The Library at a record time", () => {
     const hits = screen.getByRole("list", { name: "Passages found" });
     expect(within(hits).getByText("changed since")).toBeInTheDocument();
     expect(screen.getByTestId("past-time-coverage")).toHaveTextContent(COVERAGE.summary);
+
+    // Another time whose search fails: the hits of the first time go, and so does the
+    // coverage that described them.
+    api.searchKnowledge.mockRejectedValue(new Error("down"));
+    fireEvent.change(screen.getByLabelText("As recorded at"), { target: { value: "2030-02-01T09:00:00Z" } });
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    await settle();
+    expect(api.searchKnowledge).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "roll back",
+      10,
+      expect.objectContaining({ knownAsOf: "2030-02-01T09:00:00Z" }),
+    );
+    expect(screen.queryByRole("list", { name: "Passages found" })).toBeNull();
+    expect(screen.queryByTestId("past-time-coverage")).toBeNull();
+  });
+
+  // Fails if a list the server did not answer (a failed read, a copy with no history)
+  // reads as a document that has no revision.
+  it("says when the revisions could not be read", async () => {
+    api.documentRevisions.mockResolvedValue(null);
+    const dialog = await openHandbook(`/library?known_as_of=${THEN}`);
+    const list = within(dialog).getByRole("region", { name: "Revisions" });
+    fireEvent.click(within(list).getByRole("button", { name: "Revisions" }));
+    await settle();
+    expect(within(list).getByRole("alert")).toHaveTextContent(REVISIONS_NOT_READ);
+    expect(within(list).queryByText("No stored revision.")).toBeNull();
   });
 
   // Fails if an answer with no block (today's document, from a server that did not read

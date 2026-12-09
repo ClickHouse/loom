@@ -15,6 +15,9 @@ import { humanizeError } from "../lib/errorWords";
 /** Why the Library's writes are off while it shows a past time. */
 export const PAST_READ_ONLY = 'The Library shows a past time. Clear "As recorded at" to change documents.';
 
+/** Said for a list of revisions the server did not answer. */
+export const REVISIONS_NOT_READ = "The revisions of this document could not be read.";
+
 /** The mark of a document restored after the time asked with no recorded delete time. */
 export const MAYBE_DELETED = "may have been deleted then";
 
@@ -100,7 +103,10 @@ export function DocumentRevisions({
     setError(null);
     documentRevisions({ org, namespace }, sourceUri, { signal: ctrl.signal })
       .then((found) => {
-        if (!ctrl.signal.aborted) setRows(found ?? []);
+        if (ctrl.signal.aborted) return;
+        // Null is a read that failed or a copy that keeps no history, never "none".
+        if (found === null) setError(REVISIONS_NOT_READ);
+        else setRows(found);
       })
       .catch((e: unknown) => {
         if (!ctrl.signal.aborted) setError(humanizeError(e, { read: true }));

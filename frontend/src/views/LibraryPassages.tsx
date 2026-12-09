@@ -175,8 +175,17 @@ export function LibraryPassages({
   const searching = useRef<AbortController | null>(null);
   // The places the hits on screen were searched in.
   const searchedFor = useRef("");
-  // A search still running when the panel goes (another place) is dropped.
-  useEffect(() => () => searching.current?.abort(), []);
+  // A search still running when the panel goes (another place) is dropped, and the
+  // coverage reported for its hits goes with them.
+  const reportCoverage = useRef(onCoverage);
+  reportCoverage.current = onCoverage;
+  useEffect(
+    () => () => {
+      searching.current?.abort();
+      reportCoverage.current?.(null);
+    },
+    [],
+  );
   const shown = !!hits?.length;
   const rowNav = useRowNav({ enabled: navEnabled && shown });
   const listEl = useRef<HTMLOListElement | null>(null);
@@ -221,10 +230,15 @@ export function LibraryPassages({
     setError(unavailable ?? null);
     if (parked.current) {
       setAnswer(null);
+      onCoverage?.(null);
       return;
     }
     // Hits of other places do not stand for these: a failure here keeps only these places'.
-    if (searchedFor.current !== placesKey) setAnswer(null);
+    // Their coverage goes with them: it describes the answer that left the screen.
+    if (searchedFor.current !== placesKey) {
+      setAnswer(null);
+      onCoverage?.(null);
+    }
     searchedFor.current = placesKey;
     const ctrl = new AbortController();
     searching.current = ctrl;
