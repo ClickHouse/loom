@@ -175,7 +175,7 @@ export function Sharing() {
         <EmptyState
           icon="share-network"
           title="No activity yet"
-          // With auth off the header shows the one namespace, and no picker to point at.
+          // With auth off the picker offers no public namespaces to join: one person uses the server.
           description={`Once your agents start writing memories — or you join a public namespace${
             isAuthDisabled() ? "" : " from the namespace picker → Find public namespaces to join"
           } — the cross-tool flow will appear here.`}

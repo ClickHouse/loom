@@ -1407,7 +1407,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "an admin only: `allow` with a `peer_id` the memory does not list "
         "in `conflict_with` records that two definitions of one name both "
         "apply, on their content hashes (`approved_sha256`, "
-        "`peer_approved_sha256`) and a `reason`, and changes no memory."
+        "`peer_approved_sha256`) and a `reason`, and changes no memory; "
+        "`confirm` records the same way that the two disagree."
     ),
     "conflicts.allowlist_list": (
         "List (memory_key, memory_key) pairs marked as known-non-"

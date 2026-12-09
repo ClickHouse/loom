@@ -17,7 +17,6 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.app import me_callers, me_service_accounts
 from server.observability.store.event_reads import MASKED_EVENTS
-from server.settings import settings
 
 me_router = APIRouter()
 
@@ -156,7 +155,7 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
     """Aggregate multi-namespace memory sharing into one dashboard payload.
 
     Three datasets, all scoped to namespaces the caller has an active
-    grant on (loom.namespace_grants):
+    grant on (loom.namespace_grants), the single user "you" with auth off:
       1. Per-agent activity (writes / recalls) in the last 7 days, per
          namespace and summed.
       2. Per-namespace membership + member counts.
@@ -170,25 +169,12 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
     subs = await me_callers.lowered_aliases(org, subject)
 
     ch = get_client()
-    # auth_off only when we have no identifiable caller. With a verified
-    # subject (even in single-user mode) the subject-filtered path is used;
-    # otherwise fall back to the any(role) aggregation so the dashboard
-    # surfaces something rather than an empty state.
-    auth_off = not settings.auth_actually_required() and subject == "you"
-    if auth_off:
-        grant_subq = """
-            SELECT namespace FROM loom.namespace_grants FINAL
-            WHERE org = {org:String}
-              AND subject != 'test-suite'
-              AND {live}
-        """.replace("{live}", LIVE_GRANT)
-    else:
-        grant_subq = """
-            SELECT namespace FROM loom.namespace_grants FINAL
-            WHERE org = {org:String}
-              AND lower(subject) IN {subs:Array(String)}
-              AND {live}
-        """.replace("{live}", LIVE_GRANT)
+    grant_subq = """
+        SELECT namespace FROM loom.namespace_grants FINAL
+        WHERE org = {org:String}
+          AND lower(subject) IN {subs:Array(String)}
+          AND {live}
+    """.replace("{live}", LIVE_GRANT)
 
     # 1. Per-agent activity (writes + recalls) within my namespaces, per
     #    namespace (the Flow page filters to the namespace it shows) and summed per agent.
@@ -217,18 +203,7 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
 
     # 2. Namespace membership + member counts. Combined in Python rather
     #    than a cross-FINAL SQL JOIN; the dataset is tens of rows per user.
-    my_grants_sql = (
-        """
-        SELECT namespace, any(role) AS role, max(granted_at) AS granted_at
-        FROM loom.namespace_grants FINAL
-        WHERE org = {org:String}
-          AND subject != 'test-suite'
-          AND {live}
-        GROUP BY namespace
-        ORDER BY granted_at DESC
-        """.replace("{live}", LIVE_GRANT)
-        if auth_off
-        else """
+    my_grants_sql = """
         SELECT namespace, role, granted_at
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String}
@@ -236,7 +211,6 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
           AND {live}
         ORDER BY granted_at DESC
         """.replace("{live}", LIVE_GRANT)
-    )
     my_grants = await ch.query_all(
         my_grants_sql,
         params={"org": org, "subs": subs},
@@ -303,17 +277,6 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
         }
         for r in my_grants
     ]
-    # Auth-off reads the whole org's grants, pulling in dormant + test
-    # namespaces. Surface the top 10 by recent activity (>=5 events/7d).
-    if auth_off:
-        namespaces_payload = [
-            n for n in namespaces_payload if (n["writes_7d"] + n["recalls_7d"]) >= 5
-        ]
-        namespaces_payload.sort(
-            key=lambda n: -(n["writes_7d"] + n["recalls_7d"]),
-        )
-        namespaces_payload = namespaces_payload[:10]
-
     # Exclude sentinel agents (`*` SPA wildcard, `-` no-agent default) from
     # the cross-ns total so it reflects MCP/SDK activity, not dashboard browsing.
     real_agents = [a for a in agents_payload if a["agent"] not in ("*", "-")]

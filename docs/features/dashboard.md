@@ -39,14 +39,14 @@ follows the redirect to another origin.
 
 Sign-in depends on the deployment's identity mode:
 
-| Deployment                                                                    | What the person sees                                                                                                                                                                                                                                       |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Auth off (`LOOM_AUTH_REQUIRED=false` or `LOOM_IDENTITY_PROVIDER=single-user`) | No sign-in. The page serves the one namespace `LOOM_DEFAULT_NAMESPACE` names (`local` by default). A laptop mode only.                                                                                                                                     |
-| Auth on, password accounts                                                    | **Sign in** with an email or namespace and a password; the server mints the token and the page stores it without showing it.                                                                                                                               |
-| Auth on, `LOOM_SELF_SIGNUP=open`                                              | A **Sign up** tab creates an account on a fresh namespace.                                                                                                                                                                                                 |
-| Auth on, `LOOM_OAUTH_LOGIN_PROVIDER=oidc`                                     | One **Sign in with SSO** button to the identity provider ([single sign-on](../operations/sso.md)); no password or sign-up form.                                                                                                                            |
-| A token minted with `loom mint-token`                                         | Open `<server>/me#token=<jwt>`, the sign-in landing page, which never redirects. The page scrubs the token from the URL and asks to confirm the account it names, unless it names the account already signed in. A `?token=` query is ignored and removed. |
-| Behind a reverse proxy that adds `Authorization`                              | The page sends no token of its own; the proxy's header authenticates every call.                                                                                                                                                                           |
+| Deployment                                                                    | What the person sees                                                                                                                                                                                                                                                                |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Auth off (`LOOM_AUTH_REQUIRED=false` or `LOOM_IDENTITY_PROVIDER=single-user`) | No sign-in and no **Sign out**; boot forgets a token a past sign-in left here, without ending its session. The page acts as the single user (`you`, in `LOOM_SELF_SIGNUP_ORG`) every call without a token acts as, and the picker lists that user's namespaces. A laptop mode only. |
+| Auth on, password accounts                                                    | **Sign in** with an email or namespace and a password; the server mints the token and the page stores it without showing it.                                                                                                                                                        |
+| Auth on, `LOOM_SELF_SIGNUP=open`                                              | A **Sign up** tab creates an account on a fresh namespace.                                                                                                                                                                                                                          |
+| Auth on, `LOOM_OAUTH_LOGIN_PROVIDER=oidc`                                     | One **Sign in with SSO** button to the identity provider ([single sign-on](../operations/sso.md)); no password or sign-up form.                                                                                                                                                     |
+| A token minted with `loom mint-token`                                         | Open `<server>/me#token=<jwt>`, the sign-in landing page, which never redirects. The page scrubs the token from the URL and asks to confirm the account it names, unless it names the account already signed in. A `?token=` query is ignored and removed.                          |
+| Behind a reverse proxy that adds `Authorization`                              | The page sends no token of its own; the proxy's header authenticates every call.                                                                                                                                                                                                    |
 
 A `#token=` link signs this browser in as whoever the token names, so the page stores one
 without asking only when it answers the SSO sign-in this tab started from the sign-in screen
@@ -736,8 +736,8 @@ again** (see [asking again](../architecture/assistant.md#asking-again)).
 
 An empty chat shows one line about what Ask AI answers, its starters, and, under the field,
 "Chats are kept in this browser for 30 days." when the chat is saved: for a signed-in person
-whose browser lets the dashboard store it (not with auth off, and not where the browser
-refused, which the panel says instead).
+whose browser lets the dashboard store it, or with auth off for the single user (not where the
+browser refused, which the panel says instead).
 
 **Starters** list in an empty conversation, whether the assistant can answer or not, as
 full-width rows, the page's own first (documents on the Library, relationships on the Graph,
@@ -972,10 +972,12 @@ under **History** only for the person and token scope that asked them and the na
 their token reads. History is the panel's own view: its header reads **History** after a
 **Back to the chat** button, the chat shown is marked, and choosing a row opens it. Each
 row's menu holds **Delete**; at the end the privacy line and **Delete all chats**, confirmed
-inside the panel. With no one to save chats for (auth off, or a session whose whoami names
-no subject), History shows "Chats aren't saved in this session." Signing out, or another
-person signing in, deletes them; a session that expired only hides them until the same
-person signs in again, and no other tab can write a deleted one back.
+inside the panel. With auth off they are kept for the single user, so whoever uses this
+browser sees them. With no one to save chats for (a session whose whoami names no subject),
+History shows "Chats aren't saved in this session." Signing out, or another person signing
+in, deletes them (a sign-in after auth off deletes the single user's); a session that
+expired only hides them until the same person signs in again, and no other tab can write a
+deleted one back.
 
 One answer runs in a conversation at a time, across the browser's tabs. Ask in a
 conversation another tab is answering in sends nothing, says so, and leaves the question in
@@ -1536,10 +1538,13 @@ routes serve the dashboard; they are not an integration surface.
 ## Limits
 
 - Dashboard pages answer 503 until `frontend/dist/index.html` exists.
-- In auth-off mode there is no namespace picker: the page serves
-  `LOOM_DEFAULT_NAMESPACE` only, never persists a different pick, and ignores a URL's
-  `?namespace=`.
-- Choosing a namespace in the picker also saves it server-side as the person's default,
+- In auth-off mode the picker lists the namespaces `namespace.list_mine` grants the single
+  user: the default's, and each one `namespace.register` or `code.repo_add` made. A
+  namespace that holds data but has no registry row (an SDK write to a name never
+  registered) is not listed. A pick stays in this browser: a call that names no namespace
+  still lands in `LOOM_DEFAULT_NAMESPACE`. The picker offers no joining and no invites, and
+  connected accounts need sign-in on.
+- With sign-in on, choosing a namespace in the picker also saves it server-side as the person's default,
   so a sign-in and a `*` token that names no namespace before `*` pick up the same
   namespace on their next call; a list token saves where its mint recorded
   ([tokens and grants](../guides/tokens-and-grants.md)). A link's namespace is never

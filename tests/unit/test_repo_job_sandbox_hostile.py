@@ -98,7 +98,8 @@ async def test_a_link_clone_or_copy_of_an_unreadable_file_reads_nothing(
 ) -> None:
     """A key in the server's HOME and another checkout's file under the repos root,
     whose parent the job reads: a hard link, a clone (macOS's clonefile, what `cp -c`
-    runs), a copy or a rename into the job's TMPDIR or its own checkout shows neither."""
+    runs), a copy or a rename into the temporary directory the job sees
+    (`tempfile.gettempdir()`) or its own checkout shows neither."""
     from server.settings import settings
 
     home = tmp_path / "server-home"
@@ -637,6 +638,54 @@ async def test_the_uids_terminals_are_out_of_reach() -> None:
     assert done.returncode == 0, done.stdout
     assert b"OPENED" not in done.stdout, done.stdout
     assert done.stdout.count(b"refused") == 2 * len(own), done.stdout
+
+
+@darwin_only
+async def test_a_program_the_job_cannot_read_does_not_run(tmp_path: Path, monkeypatch) -> None:
+    """Seatbelt checks running a program apart from reading it: a binary in the server's
+    HOME (on the job's PATH) or in a toolchain prefix's var/ runs no more than it reads,
+    while one in its own checkout runs. HOME's binary does not run through the data
+    volume either (/System, which the job may run from, holds it again under
+    /System/Volumes/Data), nor upper-cased (APFS ignores case), through a symlink in the
+    checkout or through a hard link the job makes there (the link is refused)."""
+    home = tmp_path / "server-home"
+    prefix = tmp_path / "brew"
+    mine = tmp_path / "checkout"
+    for d in (home / "bin", prefix / "bin", prefix / "var" / "bin", mine):
+        d.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    source = tmp_path / "ran.c"
+    source.write_text('#include <stdio.h>\nint main(void) { puts("RAN"); return 0; }\n')
+    built = [home / "bin" / "hidden", prefix / "var" / "bin" / "hidden", mine / "own"]
+    for binary in built:
+        cc = await asyncio.create_subprocess_exec("/usr/bin/cc", "-o", binary, source)
+        assert await cc.wait() == 0
+        ran = await asyncio.create_subprocess_exec(binary, stdout=asyncio.subprocess.PIPE)
+        assert (await ran.communicate())[0] == b"RAN\n"  # it runs outside the job
+    hidden = str(built[0].resolve())
+    (mine / "link").symlink_to(hidden)
+    spellings = [
+        *built,
+        "/System/Volumes/Data" + hidden,
+        "/System/Volumes/Data" + hidden.upper(),
+        hidden.upper(),
+        mine / "link",
+    ]
+    calls = "; ".join(f"{b} || echo refused" for b in spellings)
+    hard = mine / "hard"
+    done = await sandbox.run_sandboxed(
+        [
+            "sh",
+            "-c",
+            f"hidden || echo refused; {calls}; {{ ln {hidden} {hard} && {hard}; }} || echo refused",
+        ],
+        env={"PATH": f"{home / 'bin'}:{prefix / 'bin'}:/usr/bin:/bin"},
+        timeout_s=30,
+        writable=[mine],
+        merge_stderr=True,
+    )
+    assert done.stdout.count(b"RAN") == 1 and done.stdout.count(b"refused") == 8, done.stdout
+    assert not hard.exists()
 
 
 async def test_an_orphan_does_not_outlive_its_job() -> None:

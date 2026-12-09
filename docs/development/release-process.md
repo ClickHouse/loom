@@ -54,7 +54,8 @@ published nothing, from the commit that should ship ([what the release workflow
 does](#what-the-release-workflow-does)). Preparation branches carry the version bump and notes
 through their pull request; they do not become maintained lines. Keep published tags fixed. Select
 backports according to the [supported release
-lines](../operations/supported-versions.md#release-lines).
+lines](../operations/supported-versions.md#release-lines). A backport carries no migration
+([numbering](migrations.md#numbering)); a fix that needs one ships in the next minor release.
 
 ## Release notes
 

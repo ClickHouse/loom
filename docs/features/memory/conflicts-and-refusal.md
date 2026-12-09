@@ -156,15 +156,17 @@ lent or granted, no restricted namespace and no other admin operation
 
 `conflicts.resolve(memory_id, decision)`:
 
-| Decision   | Effect                                                                                                                |
-| ---------- | --------------------------------------------------------------------------------------------------------------------- |
-| `revise`   | The chosen row wins: it returns to `active` and its peers are tombstoned.                                             |
-| `contract` | The chosen row is wrong: it is tombstoned and its peers return to `active`.                                           |
-| `allow`    | Both are distinct: every row returns to `active` and each key pair goes on the allowlist (`loom.conflict_allowlist`). |
+| Decision   | Effect                                                                                                                                                                    |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `revise`   | The chosen row wins: it returns to `active` and its peers are tombstoned.                                                                                                 |
+| `contract` | The chosen row is wrong: it is tombstoned and its peers return to `active`.                                                                                               |
+| `allow`    | Both are distinct: every row returns to `active` and each key pair goes on the allowlist (`loom.conflict_allowlist`).                                                     |
+| `confirm`  | Two definitions of one name disagree: the pair `memory_id` and `peer_id` name is recorded so, and no row changes ([a confirmed disagreement](#a-confirmed-disagreement)). |
 
 `reason` goes to the audit trail, with `resolved_by` on a `revise` and a `contract`. An
-`allow` is recorded under the caller's token: the pair's `allowed_by` is the token's
-actor, and a `resolved_by` in the request is ignored and named in `ignored_args`. A
+`allow` and a `confirm` are recorded under the caller's token: the pair's `allowed_by` is
+the token's actor, and a `resolved_by` in the request is ignored and named in
+`ignored_args`. A
 resolve's tombstones are ordinary tombstones: `memory.restore` revives them within 14
 days. A locked memory is never tombstoned: a `revise` or `contract` that would tombstone
 one answers 423 `LOCKED` and changes nothing, and `allow` still settles the pair.
@@ -201,6 +203,46 @@ the whole namespace that share a name and differ, or when no `reason` is given, 
 `PRECONDITION_FAILED` when a hash is not the definition's current one. A pair allowed
 while settling a conflict whose keys both start with `definition/` holds no hash and
 allows no definition dispute.
+
+### A confirmed disagreement
+
+A dispute between two definitions is derived at each read and reads `suspected` while no
+record covers the two texts as they read now. A `confirm` records that an administrator
+looked and that the two definitions `memory_id` and `peer_id` name disagree as they read
+now. It takes what the `allow` of two definitions takes (both content hashes as
+`approved_sha256` and `peer_approved_sha256`, a `reason`, and `admin` on the namespace
+from the token itself) and refuses on the same terms, in this order:
+
+- 422 `VALIDATION_FAILED` without `peer_id`, and for a peer the row lists in
+  `conflict_with`: a marked conflict is settled with `revise`, `contract` or `allow`;
+- `resolved: false` when the token holds no `admin` role on the namespace, or either id
+  names no live memory of it;
+- 422 when either row is no live definition of the whole namespace, when the two share
+  no name or say the same, when both declare one `applies_to` key with different values
+  (two alternatives are not a disagreement), and when no `reason` is given;
+- 409 `PRECONDITION_FAILED` with `current_sha256` and `peer_current_sha256` when a hash
+  is not the definition's current one;
+- 503 `OVERLOADED` with `retry_after_s: 30` while a live replica predates the record
+  ([rolling upgrades](../../architecture/rolling-upgrades.md)).
+
+The record is one row of `loom.conflict_allowlist` for the key pair. It holds the two
+hashes in `confirmed_sha256_a` and `confirmed_sha256_b` and no content hash, the token's
+actor and the reason. While both definitions still serve those hashes,
+`memory.definitions.disputes` reads the dispute as `confirmed` and serves the record
+under `confirmations`. An edit of either definition ends that: the dispute reads
+`suspected` again, and the record is served as not current until it is replaced or
+withdrawn.
+
+A confirmation prefers neither definition and settles nothing. It changes no memory,
+exempts no write from the conflict check, and is not an exception:
+`conflicts.allowlist_list` and a dispute's `exceptions` leave it out. A key pair holds
+one row, so a later decision replaces it: a `confirm` of the two definitions writes it
+again with the new actor, reason and time, an `allow` of them replaces it with a
+decision that both apply (and a `confirm` replaces that decision), and an `allow` that
+settles a marked conflict between rows under the same two keys replaces it with an
+exception by key. `conflicts.allowlist_remove` with the two keys withdraws it. Erasing
+the namespace removes it; erasing a user's data leaves it and its two digests, which
+name no user.
 
 ### What an exception binds
 
