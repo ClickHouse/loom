@@ -435,30 +435,60 @@ async def search_backlog(
     namespace: str,
     through: int,
     owed: int = SEARCHED,
-    key: KeyInNamespace | None = None,
     *,
-    except_version: int | None = None,
+    seqs: Sequence[int] | None = None,
 ) -> bool:
-    """Whether a revision at or below `through` (of `key` alone when given, other than its
-    revisions at `except_version`) owes ClickHouse one of the `owed` targets (its memory row or
-    search document): what a check reading ClickHouse would miss."""
+    """Whether a revision at or below `through` (of `seqs` alone when given) owes
+    ClickHouse one of the `owed` targets (its memory row or search document): what a
+    check reading ClickHouse would miss."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return False  # Postgres holds no such scope, so nothing of it is owed
     args: list[Any] = [org, namespace, through, owed]
-    of_key = ""
-    if key is not None:
-        args += list(key)
-        if except_version is not None:
-            args.append(except_version)
-        of_key = _of_key(5, except_version=except_version is not None)
+    of_seqs = ""
+    if seqs is not None:
+        args.append(list(seqs))
+        of_seqs = f" AND d.seq = ANY(${len(args)}::bigint[])"
     return bool(
         await pg.fetchval(
             "SELECT EXISTS (SELECT 1 FROM loom.memory_deliveries d "
             "WHERE d.org = $1 AND d.namespace = $2 AND d.seq <= $3 "
-            f"AND {_OWED_DELIVERY} AND d.targets & $4 <> 0{of_key})",
+            f"AND {_OWED_DELIVERY} AND d.targets & $4 <> 0{of_seqs})",
             *args,
         )
     )
+
+
+async def owed_seqs(
+    org: str,
+    namespace: str,
+    through: int,
+    owed: int,
+    key: KeyInNamespace,
+    *,
+    except_version: int | None = None,
+) -> list[int]:
+    """The revisions of `key` at or below `through`, other than those at `except_version`,
+    that owe ClickHouse one of the `owed` targets. One pass over the namespace's owed
+    deliveries: the revisions at or below a generation read are all committed, so a wait
+    reads these seqs back by primary key instead of passing over the backlog again."""
+    if pg.unstorable(org) or pg.unstorable(namespace):
+        return []
+    args: list[Any] = [org, namespace, through, owed, *key]
+    skip = ""
+    if except_version is not None:
+        args.append(except_version)
+        skip = f" AND r.version <> ${len(args)}"
+    rows = await pg.fetch(
+        "SELECT d.seq FROM loom.memory_deliveries d JOIN loom.memory_revisions r "
+        "ON r.org = d.org AND r.namespace = d.namespace AND r.seq = d.seq "
+        "WHERE d.org = $1 AND d.namespace = $2 AND d.seq <= $3 "
+        f"AND {_OWED_DELIVERY} AND d.targets & $4 <> 0 "
+        f"AND {_meta('agent', 'r')} = $5 AND r.user_id = $6 "
+        f"AND {_meta('session_id', 'r')} = $7 AND {_meta('memory_key', 'r')} = $8{skip} "
+        "ORDER BY d.seq",
+        *args,
+    )
+    return [int(r["seq"]) for r in rows]
 
 
 @dataclass(frozen=True)
@@ -1173,14 +1203,14 @@ class Claimed:
 
 
 async def claim_due(
-    limit: int, *, scope: tuple[str, str] | None = None, key: KeyInNamespace | None = None
+    limit: int, *, scope: tuple[str, str] | None = None, seqs: Sequence[int] | None = None
 ) -> list[Claimed]:
     """Take up to `limit` deliveries whose lease ran out, oldest first, under a new
     lease token each, skipping locked and parked ones; one out of attempts is parked
     here or comes back for its stub, and one whose revision's payload was cleared sends
     its head's row, or is parked here when the revision is no longer the head
     (storage-authority.md, "Delivery"). `scope`: only those of one (org, namespace), in
-    journal order, and of one `key` of it when given."""
+    journal order, and of `seqs` alone when given."""
     started = time.monotonic()
     args: list[Any] = [
         limit,
@@ -1198,9 +1228,9 @@ async def claim_due(
         where = f"d.lease_until < now() AND {_OWED_DELIVERY} AND d.org = $4 AND d.namespace = $5"
         order = "seq"
         args += list(scope)
-        if key is not None:
-            where += _of_key(6)
-            args += list(key)
+        if seqs is not None:
+            args.append(list(seqs))
+            where += f" AND d.seq = ANY(${len(args)}::bigint[])"
     rows = await pg.fetch(
         f"""
         WITH due AS (
@@ -2058,19 +2088,6 @@ _META_DEFAULTS = {
     "status": "'active'",
     "redaction_reason": "''",
 }
-
-
-def _of_key(first: int, *, except_version: bool = False) -> str:
-    """A filter on the delivery `d` to the revisions of one key, bound from `$first` in
-    `KeyInNamespace` order; with `except_version`, other than those at the version bound
-    next."""
-    skip = f" AND r.version <> ${first + 4}" if except_version else ""
-    return (
-        " AND EXISTS (SELECT 1 FROM loom.memory_revisions r WHERE r.org = d.org "
-        f"AND r.namespace = d.namespace AND r.seq = d.seq AND {_meta('agent', 'r')} = ${first} "
-        f"AND r.user_id = ${first + 1} AND {_meta('session_id', 'r')} = ${first + 2} "
-        f"AND {_meta('memory_key', 'r')} = ${first + 3}{skip})"
-    )
 
 
 def _meta(col: str, alias: str = "") -> str:

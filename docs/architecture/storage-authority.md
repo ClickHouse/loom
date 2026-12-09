@@ -471,7 +471,7 @@ sequenceDiagram
      a `memory.delete_version` (its tombstone, and a row it copies back above it only over
      that tombstone) against the other writes of the key. They also hold the key's lock,
      which an older build relies on during a rolling upgrade ([rolling-upgrade rule
-     146](rolling-upgrades.md#the-rules)). A key with no head has no row to lock, and its
+     151](rolling-upgrades.md#the-rules)). A key with no head has no row to lock, and its
      writers are ordered by the namespace's generation row lock taken above;
    - the rows are admitted over the locked heads (`admission.admit`): the
      pending-content permit, then the required suite's answer read before the
@@ -749,7 +749,11 @@ ClickHouse retrieves and ranks; Postgres says what is current
   `LOOM_PG_PROJECTION_WAIT_MS` for all its namespaces together, then answers 503
   `PROJECTION_BEHIND`; a search that waited reads ClickHouse with sequential consistency.
   Writes committed after the capture do not move the barrier: it promises coverage through
-  it, not a snapshot across the two stores.
+  it, not a snapshot across the two stores. A `memory.delete_version` check waits the same
+  way for its own key's rows alone ([lifecycle](memory-architecture.md#lifecycle)): one
+  pass over the namespace's owed deliveries through the same index, each matched to its
+  revision by primary key, lists the key's owed revisions; the wait then reads and claims
+  only those, by primary key.
 - **Validation.** A memory hit is served only when the head of its own key (org,
   namespace, agent, user_id, session_id, memory_key) is live, of the hit's type, neither
   rejected, `high` nor redacted, and the revision its document was built from, the

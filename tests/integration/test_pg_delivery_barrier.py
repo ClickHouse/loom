@@ -175,6 +175,26 @@ async def test_the_search_backlog_reads_the_owed_deliveries_through_their_index(
     await _read_through_the_index(conn, sent)
 
 
+async def test_a_keys_owed_revisions_are_read_through_the_index_once(
+    seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
+) -> None:
+    """The seeded revisions carry no payload, so each holds the default identity. "a" owes
+    one memory row, at version 1; the backlog read and the help claim after the lookup
+    read back the seqs it found."""
+    conn, generations = seeded
+    settled, parked, _ = _DELIVERIES[ORG]["a"]
+    owing = settled + parked + 1
+    key, through, owed = ("", "-", "", ""), generations[ORG, "a"], pg_memory.MEMORY_ROW
+    assert await pg_memory.owed_seqs(ORG, "a", through, owed, key) == [owing]
+    assert await pg_memory.owed_seqs(ORG, "a", through, owed, key, except_version=1) == []
+    assert await pg_memory.owed_seqs(ORG, "a", through, owed, ("", "-", "", "other")) == []
+    assert await pg_memory.owed_seqs(ORG, "b", generations[ORG, "b"], owed, key) == []
+    await _read_through_the_index(conn, sent)
+    assert await pg_memory.search_backlog(ORG, "a", through, owed, seqs=[owing])
+    assert not await pg_memory.search_backlog(ORG, "a", through, owed, seqs=[owing + 1])
+    assert not await pg_memory.search_backlog(ORG, "a", through, owed, seqs=[1])
+
+
 async def test_the_identity_dedup_reads_the_owed_deliveries_through_their_index(
     seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
 ) -> None:

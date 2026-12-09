@@ -98,15 +98,13 @@ async def wait_searchable(
     *,
     deadline: float | None = None,
     owed: int = pg_memory.SEARCHED,
-    key: KeyInNamespace | None = None,
-    except_version: int | None = None,
+    seqs: list[int] | None = None,
 ) -> None:
-    """Return once every revision at or below `through` (of `key` alone when given, other
-    than its revisions at `except_version`) has the `owed` targets (by default both search
-    tables) in ClickHouse; ProjectionBehindError after LOOM_PG_PROJECTION_WAIT_MS, or at
-    `deadline` (monotonic) when the caller shares one budget over several. A writer's lease
-    is LOOM_PG_REQUEST_LEASE_SECONDS: past it, what a writer that stopped left unpublished
-    is published here."""
+    """Return once every revision at or below `through` (of `seqs` alone when given) has
+    the `owed` targets (by default both search tables) in ClickHouse; ProjectionBehindError
+    after LOOM_PG_PROJECTION_WAIT_MS, or at `deadline` (monotonic) when the caller shares
+    one budget over several. A writer's lease is LOOM_PG_REQUEST_LEASE_SECONDS: past it,
+    what a writer that stopped left unpublished is published here."""
     from server.memory.app.pg_delivery import deliver_namespace
 
     if deadline is None:
@@ -114,12 +112,10 @@ async def wait_searchable(
     pause = 0.005
 
     async def behind() -> bool:
-        return await pg_memory.search_backlog(
-            org, namespace, through, owed, key, except_version=except_version
-        )
+        return await pg_memory.search_backlog(org, namespace, through, owed, seqs=seqs)
 
     while await behind():
-        await deliver_namespace(org, namespace, key)
+        await deliver_namespace(org, namespace, seqs)
         if not await behind():
             return
         if time.monotonic() >= deadline:
@@ -138,10 +134,14 @@ async def wait_key_published(
     (`wait_searchable`)."""
     owed = pg_memory.MEMORY_ROW
     behind = await pg_memory.unsearchable_through(org, [namespace], owed)
-    if namespace in behind:
-        await wait_searchable(
-            org, namespace, behind[namespace], owed=owed, key=key, except_version=except_version
-        )
+    if namespace not in behind:
+        return
+    through = behind[namespace]
+    seqs = await pg_memory.owed_seqs(
+        org, namespace, through, owed, key, except_version=except_version
+    )
+    if seqs:
+        await wait_searchable(org, namespace, through, owed=owed, seqs=seqs)
 
 
 async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:

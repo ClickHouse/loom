@@ -1195,89 +1195,95 @@ async def test_an_admission_waits_for_its_backlog_at_most_the_projection_wait(
 
 
 @pytest.mark.asyncio
-async def test_a_backlog_read_for_one_key_binds_that_keys_identity(
+async def test_a_keys_owed_revisions_are_read_with_its_identity_then_the_version_left_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The key's backlog read binds the key in its own order and matches each identity
-    column against that column's parameter."""
-    seen: list[Any] = []
-
-    async def fetchval(sql: str, *args: Any) -> bool:
-        seen.append((sql, args))
-        return True
-
-    monkeypatch.setattr(pg, "fetchval", fetchval)
-    key = ("the-agent", "the-user", "the-session", "the-key")
-    assert await pg_memory.search_backlog("o", "n", 7, pg_memory.MEMORY_ROW, key)
-    [(sql, args)] = seen
-    assert args == ("o", "n", 7, pg_memory.MEMORY_ROW, *key)
-    assert f"{pg_memory._meta('agent', 'r')} = $5" in sql
-    assert "r.user_id = $6" in sql
-    assert f"{pg_memory._meta('session_id', 'r')} = $7" in sql
-    assert f"{pg_memory._meta('memory_key', 'r')} = $8" in sql
-
-
-@pytest.mark.asyncio
-async def test_a_backlog_read_for_one_key_can_leave_out_one_version(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The version left out binds after the key, and only revisions at other versions
-    count."""
-    seen: list[Any] = []
-
-    async def fetchval(sql: str, *args: Any) -> bool:
-        seen.append((sql, args))
-        return False
-
-    monkeypatch.setattr(pg, "fetchval", fetchval)
-    key = ("the-agent", "the-user", "the-session", "the-key")
-    assert not await pg_memory.search_backlog(
-        "o", "n", 7, pg_memory.MEMORY_ROW, key, except_version=42
-    )
-    [(sql, args)] = seen
-    assert args == ("o", "n", 7, pg_memory.MEMORY_ROW, *key, 42)
-    assert f"{pg_memory._meta('memory_key', 'r')} = $8 AND r.version <> $9)" in sql
-
-
-@pytest.mark.asyncio
-async def test_a_wait_for_one_key_helps_only_that_keys_deliveries(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A key's wait publishes lapsed deliveries of that key alone: the help claim binds
-    the key after the scope, so other keys' backlog cannot spend the wait."""
-    from server.memory.app import pg_delivery
-
-    key = ("the-agent", "the-user", "the-session", "the-key")
-    helped: list[object] = []
-    backlog = iter([True, False])
-
-    async def _backlog(*args: object, except_version: int | None) -> bool:
-        assert args[-1] == key
-        return next(backlog)
-
-    async def _deliver(org: str, namespace: str, of_key: object = None) -> int:
-        helped.append(of_key)
-        return 1
-
-    monkeypatch.setattr(pg_memory, "search_backlog", _backlog)
-    monkeypatch.setattr(pg_delivery, "deliver_namespace", _deliver)
-    await pg_admission.wait_searchable("o", "n", 3, owed=pg_memory.MEMORY_ROW, key=key)
-    assert helped == [key]
-
     seen: list[Any] = []
 
     async def fetch(sql: str, *args: Any) -> list[Any]:
-        seen.append((sql, args))
+        seen.append(args)
+        return [{"seq": 4}, {"seq": 6}]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    key = ("the-agent", "the-user", "the-session", "the-key")
+    owed = pg_memory.MEMORY_ROW
+    assert await pg_memory.owed_seqs("o", "n", 7, owed, key) == [4, 6]
+    assert await pg_memory.owed_seqs("o", "n", 7, owed, key, except_version=42) == [4, 6]
+    assert seen == [("o", "n", 7, owed, *key), ("o", "n", 7, owed, *key, 42)]
+
+
+@pytest.mark.asyncio
+async def test_a_wait_for_one_key_reads_and_helps_only_that_keys_owed_revisions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key's owed seqs are read once; each backlog check and each help claim after
+    that covers those seqs alone, so other keys' backlog cannot spend the wait."""
+    from server.memory.app import pg_delivery
+
+    key = ("the-agent", "the-user", "the-session", "the-key")
+    looked_up: list[object] = []
+    checked: list[object] = []
+    helped: list[object] = []
+    backlog = iter([True, False])
+
+    async def _through(org: str, namespaces: list[str], owed: int) -> dict[str, int]:
+        return {"n": 9}
+
+    async def _owed_seqs(*args: object, except_version: int | None) -> list[int]:
+        looked_up.append((*args, except_version))
+        return [4, 6]
+
+    async def _backlog(*_: object, seqs: list[int] | None) -> bool:
+        checked.append(seqs)
+        return next(backlog)
+
+    async def _deliver(org: str, namespace: str, seqs: object = None) -> int:
+        helped.append(seqs)
+        return 1
+
+    monkeypatch.setattr(pg_memory, "unsearchable_through", _through)
+    monkeypatch.setattr(pg_memory, "owed_seqs", _owed_seqs)
+    monkeypatch.setattr(pg_memory, "search_backlog", _backlog)
+    monkeypatch.setattr(pg_delivery, "deliver_namespace", _deliver)
+    await pg_admission.wait_key_published("o", "n", key, except_version=3)
+    assert looked_up == [("o", "n", 9, pg_memory.MEMORY_ROW, key, 3)]
+    assert checked == [[4, 6], [4, 6]]
+    assert helped == [[4, 6]]
+
+
+@pytest.mark.asyncio
+async def test_a_wait_for_a_key_that_owes_nothing_checks_no_backlog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _through(org: str, namespaces: list[str], owed: int) -> dict[str, int]:
+        return {"n": 9}
+
+    async def _owed_seqs(*_: object, **__: object) -> list[int]:
+        return []
+
+    async def _backlog(*_: object, **__: object) -> bool:
+        raise AssertionError("a key that owes nothing has nothing to wait for")
+
+    monkeypatch.setattr(pg_memory, "unsearchable_through", _through)
+    monkeypatch.setattr(pg_memory, "owed_seqs", _owed_seqs)
+    monkeypatch.setattr(pg_memory, "search_backlog", _backlog)
+    await pg_admission.wait_key_published("o", "n", ("a", "u", "s", "k"))
+
+
+@pytest.mark.asyncio
+async def test_a_help_claim_for_some_revisions_binds_their_seqs_after_the_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[Any] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        seen.append(args)
         return []
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    assert await pg_memory.claim_due(4, scope=("o", "n"), key=key) == []
-    [(sql, args)] = seen
-    assert args[3:] == ("o", "n", *key)
-    assert f"{pg_memory._meta('agent', 'r')} = $6" in sql
-    assert "r.user_id = $7" in sql
-    assert f"{pg_memory._meta('session_id', 'r')} = $8" in sql
-    assert f"{pg_memory._meta('memory_key', 'r')} = $9" in sql
+    assert await pg_memory.claim_due(4, scope=("o", "n"), seqs=[4, 6]) == []
+    [args] = seen
+    assert args[3:] == ("o", "n", [4, 6])
 
 
 @pytest.mark.asyncio
@@ -2703,8 +2709,8 @@ async def test_an_admission_publishes_at_most_its_help_rows_of_another_writers_b
     monkeypatch.setattr(settings, "pg_admission_help_rows", 7)
     asked: list[tuple[int, object, object]] = []
 
-    async def _claim(limit: int, *, scope: object = None, key: object = None) -> list[object]:
-        asked.append((limit, scope, key))
+    async def _claim(limit: int, *, scope: object = None, seqs: object = None) -> list[object]:
+        asked.append((limit, scope, seqs))
         return []
 
     monkeypatch.setattr(pg_memory, "claim_due", _claim)

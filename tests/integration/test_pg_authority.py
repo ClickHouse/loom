@@ -908,7 +908,7 @@ def _live_unpinned(row: Any) -> bool:
 async def in_process(process_ch: None, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     """Writes run in this process against the server's stores, with the key lock off: the
     commit alone orders them, as between this build and one that takes no lock
-    (rolling-upgrades rule 146). The pool closes after."""
+    (rolling-upgrades rule 151). The pool closes after."""
     from server.core import pg
     from server.memory.app import after_write
     from server.memory.store import key_write_lock

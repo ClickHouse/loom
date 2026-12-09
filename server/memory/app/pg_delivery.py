@@ -24,7 +24,6 @@ from server.memory.store import pg_memory, pg_publish
 from server.memory.store.pg_memory import Claimed
 from server.memory.store.rows import (
     IdentityKey,
-    KeyInNamespace,
     identity_key,
     parse_memory_value,
     search_document_row,
@@ -475,14 +474,14 @@ def _ns(c: Claimed) -> tuple[str, str]:
     return (c.org, c.namespace)
 
 
-async def deliver_namespace(org: str, namespace: str, key: KeyInNamespace | None = None) -> int:
-    """Publish a few of the namespace's deliveries whose lease ran out (of `key` alone when
+async def deliver_namespace(org: str, namespace: str, seqs: list[int] | None = None) -> int:
+    """Publish a few of the namespace's deliveries whose lease ran out (of `seqs` alone when
     given), now (LOOM_PG_ADMISSION_HELP_ROWS, oldest first): what an admission waiting on
     them does instead of waiting for the next pass. Never raises: another writer's revision
     that fails is the delivery worker's to retry, and the admission keeps waiting."""
     try:
         claims = await pg_memory.claim_due(
-            settings.pg_admission_help_rows, scope=(org, namespace), key=key
+            settings.pg_admission_help_rows, scope=(org, namespace), seqs=seqs
         )
         landed, _ = await publish_claims(claims, worker=False) if claims else (0, 0)
         return landed
