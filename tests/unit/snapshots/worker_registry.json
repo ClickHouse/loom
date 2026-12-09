@@ -279,6 +279,21 @@
    "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
+   "interval_seconds": 900,
+   "max_pass_seconds": null,
+   "name": "copy_rule_runs",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.memory.workers.copy_rule_runs:run_pass"
+   }
+  },
+  {
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
    "interval_seconds": 3600.0,
    "max_pass_seconds": null,
    "name": "keeper_sweep",
@@ -1232,6 +1247,21 @@
    "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
+   "interval_seconds": 900,
+   "max_pass_seconds": null,
+   "name": "copy_rule_runs",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.memory.workers.copy_rule_runs:run_pass"
+   }
+  },
+  {
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
    "interval_seconds": 3600.0,
    "max_pass_seconds": null,
    "name": "keeper_sweep",
@@ -1917,6 +1947,21 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.namespace_reminder:run_pass"
+   }
+  },
+  {
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 900,
+   "max_pass_seconds": null,
+   "name": "copy_rule_runs",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.memory.workers.copy_rule_runs:run_pass"
    }
   },
   {

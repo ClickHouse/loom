@@ -7,6 +7,7 @@ full), never an empty window."""
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 from pathlib import Path
 
@@ -55,6 +56,23 @@ def checkout(tmp_path: Path) -> tuple[Path, str, str]:
 def test_module_dirs_name_every_go_mod_verbatim(checkout: tuple[Path, str, str]) -> None:
     co, _base, _head = checkout
     assert asyncio.run(w._module_dirs(co)) == ["", "svc/api", "svc/café", "tools/my tool"]
+
+
+def test_a_failed_non_utf8_module_dir_is_spelled_as_the_worker_lists_it(
+    checkout: tuple[Path, str, str],
+) -> None:
+    """The retry map keeps only keys the worker's own module listing spells, so the dir
+    a failure line names must be spelled the same way for a directory that is not UTF-8."""
+    from server.code.domain.index.tier_health import failed_dir
+
+    co, _base, _head = checkout
+    odd = co / os.fsdecode(b"svc/n\xff")
+    odd.mkdir(parents=True)
+    (odd / "go.mod").write_text("module m\n")
+    _git(co, "add", "-A")
+    _git(co, "commit", "-q", "-m", "odd")
+    named = failed_dir("svc/n%FF: go mod download failed: x")
+    assert named in asyncio.run(w._module_dirs(co))
 
 
 def test_the_window_names_its_changed_paths_verbatim(checkout: tuple[Path, str, str]) -> None:

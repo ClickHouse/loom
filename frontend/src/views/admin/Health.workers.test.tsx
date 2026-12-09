@@ -298,6 +298,28 @@ describe("WorkersPanel", () => {
     expect(status("Audit integrity")).toHaveTextContent("Stalled");
   });
 
+  it("names the copy rule schedules worker", async () => {
+    respond({
+      workers: {
+        copy_rule_runs: {
+          enabled: true,
+          effective: true,
+          interval_seconds: 900,
+          last_run_at: recent,
+          last_duration_ms: 40,
+          consecutive_failures: 0,
+          last_pass_status: "idle",
+          reporting_from: "this process",
+          source: "registry",
+        },
+      },
+    });
+    render(<WorkersPanel />);
+    expect(await screen.findByText("Copy rule schedules")).toBeInTheDocument();
+    expect(screen.getByText("Runs each scheduled copy rule when it is due.")).toBeInTheDocument();
+    expect(screen.queryByText("copy rule runs")).toBeNull();
+  });
+
   it("draws the first read as the table's header over a skeleton, marked busy", async () => {
     vi.stubGlobal(
       "fetch",

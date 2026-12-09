@@ -3,8 +3,8 @@
 An index document's path is a `string`, so no tier holds a row under a name that is
 not UTF-8. Every reader of a path list in the harness takes its names through here:
 `scip_to_delta.py` for the lists it is handed, and `lib.sh` `git_paths` (this file run
-as a filter) for every list a harness script builds from git, before a shell step or
-a Python step reads it as text.
+as a filter, `-z` for a NUL-separated list) for every list a harness script builds from
+git, before a shell step or a Python step reads it as text.
 """
 
 from __future__ import annotations
@@ -25,11 +25,18 @@ def utf8_names(lines: Iterable[bytes]) -> Iterator[str]:
             )
 
 
-def main() -> int:
-    """stdin to stdout, one name per line, without the lines that are not UTF-8."""
-    lines = (raw.rstrip(b"\n") for raw in sys.stdin.buffer)
-    for name in utf8_names(lines):
-        sys.stdout.buffer.write(name.encode("utf-8") + b"\n")
+def main(argv: list[str] | None = None) -> int:
+    """stdin to stdout, without the names that are not UTF-8: one per line, or with `-z`
+    NUL-terminated, where a name may hold a newline and is carried whole."""
+    nul = "-z" in (sys.argv[1:] if argv is None else argv)
+    if nul:
+        names = (raw for raw in sys.stdin.buffer.read().split(b"\0") if raw)
+        end = b"\0"
+    else:
+        names = (raw.rstrip(b"\n") for raw in sys.stdin.buffer)
+        end = b"\n"
+    for name in utf8_names(names):
+        sys.stdout.buffer.write(name.encode("utf-8") + end)
     return 0
 
 
