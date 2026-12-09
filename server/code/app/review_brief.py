@@ -32,7 +32,12 @@ from server.code.app.common import (
     resolve_code_identity,
     schedule_code_trace,
 )
-from server.code.app.index import history_bound, review_brief_build, review_brief_sources
+from server.code.app.index import (
+    commit_coverage,
+    history_bound,
+    review_brief_build,
+    review_brief_sources,
+)
 from server.code.app.index import pr_overlay as po
 from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import history_dir, present_dir
@@ -336,17 +341,16 @@ def _marked_found_nothing(payload: dict[str, Any]) -> bool:
 
 
 class _Hold(NamedTuple):
-    """The cause and notes a held row's stored brief is served with."""
+    """The cause and notes a held row's stored brief is served with, and for how long."""
 
     cause: str
     notes: list[str]
+    ttl_s: float = STAGE_READ_TTL_S
 
 
-# Rows this server process is building, or whose last build here may store later
-# (unstored, raised, noted a failed read, placement pending): while held, a read serves the
-# stored brief with the cause and notes kept here, and builds nothing. A running hold ends
-# with its build; the default TTL bounds a build that never returns, and a placement hold.
-# A row dropped from a full cache is built again early.
+# Rows this process is rebuilding, or whose last rebuild may store later: a read serves
+# the stored brief with the kept cause and notes. Running and placement holds last the
+# cache's TTL.
 _HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], _Hold] = TtlCache(
     STAGE_READ_TTL_S, maxsize=4096
 )
@@ -382,15 +386,8 @@ async def _rebuild(
         )
     finally:
         _HELD_REBUILDS.pop(held_key)
-    if hold is None:
-        return served
-    if hold.cause == PLACEMENT_PENDING:
-        # as long as `code.impact` keeps the stage read that held the placement
-        _HELD_REBUILDS.put(held_key, hold)
-    else:
-        # as long as the namespace probe keeps a failed read's answer that a sooner build
-        # would read back
-        _HELD_REBUILDS.put(held_key, hold, ttl_s=PROBE_ERROR_TTL_S)
+    if hold is not None:  # replaces the running hold popped above
+        _HELD_REBUILDS.put(held_key, hold, ttl_s=hold.ttl_s)
     return served
 
 
@@ -442,9 +439,12 @@ async def _rebuild_under_hold(
     if not found_nothing:  # a later build may store it: held, unmarked
         symbols = ((fresh or {}).get("sections") or {}).get("symbols") or {}
         if _HELD_BUILD in (symbols.get("failed") or []):
+            # as long as `code.impact` keeps the stage read that held the placement
             hold = _Hold(PLACEMENT_PENDING, [])
         else:
-            hold = _Hold(REBUILD_FAILED, notes or [BRIEF_UNSTORED])
+            # as long as the namespace probe keeps a failed read's answer that a sooner
+            # build would read back
+            hold = _Hold(REBUILD_FAILED, notes or [BRIEF_UNSTORED], PROBE_ERROR_TTL_S)
         return _stale_served(stale, hold.cause, hold.notes), hold
     # only a merged PR's rebuild gets here: an open one that finds nothing notes why
     return await _mark_found_nothing(repo, org, ns, stale, sha, pr_number), None
@@ -811,8 +811,8 @@ async def _mirror_facts(
     """The facts of the named merge commit, or of the merge the mirror names for the PR
     when no commit is named; None on a miss, a commit whose subject names another PR than
     the one asked for, a merge the indexed head does not contain (the mirror's branch runs
-    ahead of an index of an older commit), a git failure (a miss, logged) or no mirror
-    here."""
+    ahead of an index of an older commit) or that this mirror cannot place under it yet
+    (noted), a git failure (a miss, logged) or no mirror here."""
     git_dir, gap = await history_dir(cfg)
     if gap:
         logger.info("code.review_brief: mirror lookup for PR %s skipped: %s", pr_number, gap)
@@ -831,8 +831,16 @@ async def _mirror_facts(
             facts = await review_brief_sources.mirror_merge_facts(
                 git_dir, cfg.git_branch, pr_number
             )
-        if facts and not await history_bound.holds(repo, org, ns, git_dir, str(facts["merge_sha"])):
-            return None
+        if facts:
+            head = await repo.get_state(org, ns, "git_head")
+            inside = not head or await commit_coverage.covered(git_dir, facts["merge_sha"], head)
+            # this mirror lacks the indexed head yet: noted, so a later read builds it
+            if inside is None:
+                degradations.partial(
+                    "git_mirror", "ancestry_unread", "merge not placed under the indexed head"
+                )
+            if not inside:
+                return None
         return facts
     except Exception as e:  # noqa: BLE001 — the mirror not answering is a miss
         logger.info(

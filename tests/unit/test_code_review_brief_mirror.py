@@ -1295,6 +1295,34 @@ async def test_a_rebuild_whose_ledger_read_raises_builds_again_later(
 
 
 @pytest.mark.asyncio
+async def test_a_rebuild_whose_mirror_lacks_a_moved_head_marks_nothing(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The indexed head moves between the point read and the rebuild's mirror lookup, to a
+    commit this mirror has not fetched yet: the rebuild notes the unread ancestry and
+    writes no marker, so a read once the mirror holds the head builds it."""
+    import server.code.app.index.gitrepo as gitrepo_mod
+
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+    moved = "f" * 40
+    heads = iter([SHA])
+
+    async def _moving_head(org: str, ns: str, key: str) -> str:
+        return next(heads, moved) if key == "git_head" else SHA
+
+    async def _is_ancestor(git_dir: str, ancestor: str, descendant: str, **kw: Any) -> Any:
+        return None if descendant == moved else True
+
+    monkeypatch.setattr(repo, "get_state", _moving_head)
+    monkeypatch.setattr(gitrepo_mod, "is_ancestor", _is_ancestor)
+    out, notes = await _read()
+    assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
+    unread = "git_mirror: ancestry_unread (merge not placed under the indexed head)"
+    assert notes == [STALE, unread] and repo.inserted == []
+
+
+@pytest.mark.asyncio
 async def test_a_rebuild_whose_mirror_lookup_fails_builds_again_later(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
