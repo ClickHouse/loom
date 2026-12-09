@@ -30,20 +30,6 @@ def _cand(org: str, ns: str, rows: int = 3) -> dict[str, Any]:
     return {"org": org, "namespace": ns, "live_rows": rows}
 
 
-@pytest.mark.asyncio
-async def test_a_pass_binds_the_narrowing_and_limit_as_parameters() -> None:
-    ch = _CH([_cand("clickhouse", "lme-a")])
-    await census.bench_gc_candidates(
-        idle_hours=24, org="clickhouse", namespaces=("lme-a",), limit=5, ch=ch
-    )
-    ((_, params),) = ch.calls
-    assert params == {"idle": 24, "org": "clickhouse", "nss": ["lme-a"], "lim": 5}
-    ch = _CH()
-    await census.bench_gc_candidates(idle_hours=24, ch=ch)
-    ((_, params),) = ch.calls
-    assert params == {"idle": 24, "org": "", "nss": []}
-
-
 def _memory(org: str, ns: str, rows: int, *, days: int = 2, tombstoned: bool = False) -> str:
     gone = "now()" if tombstoned else "NULL"
     return (

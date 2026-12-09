@@ -1730,7 +1730,7 @@ Namespace registration, write marks, bench-namespace GC and instance transfers.
 | `LOOM_NAMESPACE_GC_WORKER_ENABLED` | `bool` | `True` |  | namespace_gc: `kind = 'bench'` namespaces with live memory and no write for `namespace_gc_idle_hours` are purged by one list-scoped erasure saga per batch, at most `namespace_gc_sagas_per_pass` a pass, kept to loom tables. |
 | `LOOM_NAMESPACE_GC_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between namespace GC passes. |
 | `LOOM_NAMESPACE_GC_IDLE_HOURS` | `int` | `24` |  | Hours without a write before a bench namespace is purged. |
-| `LOOM_NAMESPACE_GC_BATCH` | `int` | `200` |  | Namespaces one erasure saga purges, oldest write first (at least 1). |
+| `LOOM_NAMESPACE_GC_BATCH` | `int` | `200` |  | Namespaces one erasure saga purges (at least 1). |
 | `LOOM_NAMESPACE_GC_SAGAS_PER_PASS` | `int` | `1` |  | Erasure sagas one GC pass submits (at least 1). |
 
 ### Timeouts, budgets and caches

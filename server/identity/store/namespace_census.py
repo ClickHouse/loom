@@ -31,9 +31,8 @@ GROUP BY m.org, m.namespace
 
 # A candidate is a registered bench namespace whose registry row, newest write mark and
 # newest live memory row are all older than the idle window, and which still holds live
-# memory. The registry check keeps a name registered ahead of its first write out until
-# the window has passed since it was registered. `bench` is inlined at both references,
-# so a pass reads the registry twice and the write marks once.
+# memory. `bench` is inlined at both references, so a pass reads the registry twice and
+# the write marks once.
 BENCH_GC_CANDIDATES_SQL = """
 WITH bench AS (
     SELECT org, namespace FROM loom.namespaces FINAL
@@ -145,9 +144,9 @@ async def bench_gc_candidates(
     limit: int = 0,
     ch: _CHClient | None = None,
 ) -> list[BenchGcCandidate]:
-    """Registered bench namespaces idle past `idle_hours` that still hold
-    live memory, the one whose newest live row is oldest first. `org` /
-    `namespaces` narrow the scan (the CLI's one-off run); `limit` bounds a pass."""
+    """Registered bench namespaces idle past `idle_hours` that still hold live memory,
+    ordered by their newest live row, oldest first. `org` / `namespaces` narrow the
+    scan (the CLI's one-off run); `limit` bounds a pass."""
     ch = ch or _default_client()
     sql = BENCH_GC_CANDIDATES_SQL
     params: dict[str, Any] = {"idle": idle_hours, "org": org or "", "nss": list(namespaces)}
