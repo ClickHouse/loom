@@ -281,9 +281,9 @@ server/memory/app/conflicts.py::same_key_mark::1                                
 server/memory/app/consolidate.py::_ask_merge::1                                        write
 server/memory/app/consolidate.py::_ask_merge::2                                        write
 server/memory/app/consolidate.py::_link_carried::1                                     write
+server/memory/app/consolidate.py::_link_lineage::1                                     write
 server/memory/app/consolidate.py::_record_consolidation_run::1                         write
 server/memory/app/consolidate.py::_retire_merged::1                                    write
-server/memory/app/consolidate.py::_link_lineage::1                                     write
 server/memory/app/context_pack.py::_value_text::1                                      full_answer_fallback
 server/memory/app/copy_rules.py::_propose::1                                           write
 server/memory/app/coverage_sweep_gate.py::_load::1                                     settings

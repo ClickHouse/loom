@@ -90,7 +90,7 @@ _BUMP_SCOPES = (
 
 async def _erase(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
     """The scope's rows out of Postgres, then the wait for their publishers."""
-    removed, leases = await _after_deadlocks(_erase_once, org, namespaces, user_id)
+    removed, leases = await _erase_once(org, namespaces, user_id)
     # A delivery another holder finished is kept settled until the insert bound has
     # passed after its lease and any fence (`pg_memory.sweep_settled`): its lease is
     # among these.
@@ -101,9 +101,9 @@ async def _erase(org: str, namespaces: list[str] | None, user_id: str | None) ->
 async def _after_deadlocks(
     once: Callable[..., Awaitable[tuple[int, list[float]]]], *args: Any
 ) -> tuple[int, list[float]]:
-    """`once(*args)`, run again after a deadlock: a user's scope can grow by a namespace
-    that sorts before one it holds, against a concurrent erasure's order, and Postgres
-    then aborts one side. The third attempt's deadlock is raised."""
+    """`once(*args)`, run again after a deadlock: a user's knowledge scope can grow by a
+    namespace that sorts before one it holds, against a concurrent erasure's order, and
+    Postgres then aborts one side. The third attempt's deadlock is raised."""
     import asyncpg
 
     for _ in range(2):
@@ -278,25 +278,18 @@ async def _mark_step(conn: Any, org: str) -> None:
 async def _lock_user_scope(
     conn: Any, org: str, user_id: str, where_c: str, where_r: str
 ) -> list[Any]:
-    """Lock every namespace a user's scope reaches, reading the scope again once they
-    are locked until it reaches no namespace more: a consolidated row committed
-    meanwhile is in it. Returns the statements' arguments."""
-    locked: set[str] = set()
-    while True:
-        dependents = await conn.fetchrow(_CONSOLIDATED_IDS, org, user_id)
-        args = [org, user_id, list(dependents["namespaces"]), list(dependents["ids"])]
-        scoped = {
-            r["namespace"]
-            for r in await conn.fetch(
-                f"SELECT namespace FROM loom.memory_current WHERE {where_c} "
-                f"UNION SELECT namespace FROM loom.memory_revisions r WHERE {where_r}",
-                *args,
-            )
-        }
-        if scoped <= locked:
-            return args
-        await conn.execute(_BUMP_SCOPES, org, sorted(scoped - locked))
-        locked |= scoped
+    """Advance the generation of every namespace a user's scope reaches. Read once: the
+    organization's refusal lock, held exclusively, keeps every commit out until this
+    transaction ends. Returns the statements' arguments."""
+    dependents = await conn.fetchrow(_CONSOLIDATED_IDS, org, user_id)
+    args = [org, user_id, list(dependents["namespaces"]), list(dependents["ids"])]
+    scoped = await conn.fetch(
+        f"SELECT namespace FROM loom.memory_current WHERE {where_c} "
+        f"UNION SELECT namespace FROM loom.memory_revisions r WHERE {where_r}",
+        *args,
+    )
+    await conn.execute(_BUMP_SCOPES, org, sorted(r["namespace"] for r in scoped))
+    return args
 
 
 async def delete_pg_memory_by_namespace(org: str, namespace: str | Sequence[str]) -> int:

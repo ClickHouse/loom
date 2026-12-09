@@ -6255,7 +6255,8 @@ async def test_a_deadlock_in_an_erasure_block_reaches_its_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A dedicated connection maps only its own opening to 503: the deadlock the real
-    `_erase_once` meets on its connection reaches `_erase` as itself, which runs again."""
+    `_erase_knowledge_once` meets on its connection reaches `_erase_knowledge` as
+    itself, which runs again."""
     import asyncpg
 
     from server.erasure.store import steps_pg
@@ -6297,7 +6298,7 @@ async def test_a_deadlock_in_an_erasure_block_reaches_its_retry(
     monkeypatch.setattr(asyncpg, "connect", _connect)
     monkeypatch.setattr(pg.settings, "pg_dsn", "postgres://u@h/d")
     with pytest.raises(_Again):
-        await steps_pg._erase("o", ["n"], None)
+        await steps_pg._erase_knowledge("o", ["n"], None)
     assert len(attempts) == 2
 
 
