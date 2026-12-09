@@ -344,7 +344,7 @@ describe("ReviewQueue", () => {
         {
           ...conflict("c"),
           memory_id: "c",
-          conflict_with: ["d"],
+          conflict_with: ["b", "d"],
           content_sha256: hashC,
           value: "newer",
           capture_origin: "claude-code",
@@ -440,6 +440,10 @@ describe("ReviewQueue", () => {
     expect(await screen.findByText("newer", { exact: true })).toBeInTheDocument();
     expect(within(table).getByRole("button", { name: "c" })).toHaveAttribute("aria-current", "true");
     expect(within(table).queryByRole("button", { name: "b" })).not.toBeInTheDocument();
+    // C/B was not accepted. The inspector still loads C's first recorded peer
+    // from the server, even though B no longer appears in the queue.
+    await waitFor(() => expect(getMemoryById).toHaveBeenCalledWith(ORG, "b", expect.anything()), WAIT);
+    expect(getMemoryById).not.toHaveBeenCalledWith(ORG, "d", expect.anything());
     expect(screen.getByRole("textbox", { name: "Reason for the decision" })).toHaveValue("");
     expect(listConflicts).toHaveBeenCalledTimes(1);
   }, 20000);

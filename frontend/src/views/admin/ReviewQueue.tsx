@@ -984,20 +984,25 @@ function ConflictsPanel({
       if (result.resolved) {
         setBacklog(null);
         const accepted = result.results.filter((r) => r.status === "resolved");
-        const retired = new Set(accepted.map((r) => r.peer_id));
-        const gone = new Set(retired);
-        for (const { memory_id } of accepted) {
+        const gone = new Set(accepted.map((r) => r.peer_id));
+        const settledPeers = new Map<string, Set<string>>();
+        for (const { memory_id, peer_id } of accepted) {
+          const peers = settledPeers.get(memory_id) ?? new Set<string>();
+          peers.add(peer_id);
+          settledPeers.set(memory_id, peers);
+        }
+        for (const [memory_id, peers] of settledPeers) {
           const winner = rowsNow.current?.find((row) => row.memory_id === memory_id);
-          if (winner && !winner.conflict_with?.some((peer) => !retired.has(peer))) gone.add(memory_id);
+          if (winner && !winner.conflict_with?.some((peer) => !peers.has(peer))) gone.add(memory_id);
         }
         if (gone.has(current.memory_id)) setReason("");
         const dropped = removeResolvedRows(gone);
         setRows(
           (currentRows) =>
-            currentRows?.map((row) => ({
-              ...row,
-              conflict_with: (row.conflict_with ?? []).filter((peer) => !retired.has(peer)),
-            })) ?? null,
+            currentRows?.map((row) => {
+              const peers = settledPeers.get(row.memory_id);
+              return peers ? { ...row, conflict_with: row.conflict_with.filter((peer) => !peers.has(peer)) } : row;
+            }) ?? null,
         );
         if (dropped > 0) decided.current = true;
         setTotal((total) => (total === null ? total : Math.max(total - dropped, 0)));
