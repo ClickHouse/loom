@@ -94,15 +94,16 @@ extracts memories from conversations, reranks and writes summaries needs a provi
 - run a model on your machine with `LOOM_LLM_PROVIDER=local` and an OpenAI-compatible
   server at `LOOM_LOCAL_LLM_BASE_URL` ([a model server on your
   machine](models-and-keys.md#a-model-server-on-your-machine-no-api-key));
-- or save a key under **Settings → Models & keys** in the dashboard, which outranks the
-  environment and is sealed with the data directory's own secret.
+- or put the key in `loom.env` in the data directory ([Settings](#settings)) and start
+  Lite again. **Settings → Models & keys** in the dashboard saves a configuration only
+  with a hosted embedder: it does not save the local one yet.
 
 Without an LLM, Loom stores and searches what agents write, and `/v1/health` lists the
-missing provider under `problems`. To change the embedder, choose another in **Models &
-keys**: `local:bge-base` (768 dimensions, slower and larger) or `local:minilm` on your
-machine, or a hosted model such as `text-embedding-3-large` with its key. Loom rebuilds
-the stored vectors, and requests wait until the rebuild finishes; `LOOM_EMBEDDING_MODEL`
-chooses the embedder of a new data directory. A hosted embedder retrieves better on
+missing provider under `problems`. `LOOM_EMBEDDING_MODEL` in `loom.env`
+chooses the embedder of a new data directory: `local:bge-base` (768 dimensions, slower
+and larger) or `local:minilm` on your machine. To move to a hosted model such as
+`text-embedding-3-large`, choose it with its key in **Models & keys**: Loom rebuilds the
+stored vectors, and requests wait until the rebuild finishes. A hosted embedder retrieves better on
 paraphrase-heavy questions; [evaluate](evaluate.md) on your own content before you
 switch. [Models and keys](models-and-keys.md) lists every provider.
 

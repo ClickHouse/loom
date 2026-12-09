@@ -395,7 +395,10 @@ class AsyncChdbClient:
         chDB has no request body for `input()` to read, and its data insert replaces a
         first block's own statement with a plain INSERT, which would drop the guard. So
         the rows go to a temporary table on one connection, and the statement selects
-        them from it: the guard is judged when that statement starts, as on a server."""
+        them from it: the guard is judged when that statement starts, as on a server.
+        Its `QUERY_ID` is the caller's `query_id`, so a cancelled caller's insert is killed
+        and the carry finds it running (`server.core.rmt_carry`)."""
+        settings, query_id = _with_query_id(settings)
         return await self._run(
             functools.partial(
                 self._fenced_insert,
@@ -405,7 +408,8 @@ class AsyncChdbClient:
                 column_type_names,
                 condition,
                 settings,
-            )
+            ),
+            statement=_Statement(query_id),
         )
 
     def _fenced_insert(

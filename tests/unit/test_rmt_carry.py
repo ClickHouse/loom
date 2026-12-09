@@ -601,8 +601,10 @@ def test_on_chdb_a_refused_guarded_batch_is_retried_as_on_a_server(
     """The chDB backend raises the engine's refusal without the HTTP driver's prefix:
     it is still a retry, and a fence refusal has the next write read the lists again."""
     from server.core.errors import BackendUnavailableError
+    from server.settings import settings
 
     client, driver = _fenced_client(monkeypatch, lambda: None)
+    monkeypatch.setattr(settings, "storage", "chdb")
 
     async def fenced_insert(table: str, data: Any, **kw: Any) -> Any:
         raise chdb_error(f"{message} (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)")
@@ -736,6 +738,38 @@ class _ProcessesCH:
         if self.running is None:
             raise ConnectionError("down")
         return {"n": self.running}
+
+
+async def test_on_chdb_the_carry_finds_and_kills_its_statements_by_their_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """chDB drops `query_id`: a statement carries it as `loom_query_id`, which the
+    processes table shows quoted."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, "ch_cluster", "")
+    sent: list[str] = []
+
+    class _CH:
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            sent.append(sql)
+            return {"n": 1}
+
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            sent.append(sql)
+            return [{"process": "p1"}]
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            sent.append(sql)
+
+    ch = _CH()
+    assert await rmt_carry._still_running(ch, ["loom-carry/p1/q1"]) == 1
+    assert await rmt_carry._running_writers(ch) == {"p1"}
+    await rmt_carry._kill(ch, ["loom-carry/p1/q1"])
+    column = "trim(BOTH '\\'' FROM Settings['loom_query_id'])"
+    assert len(sent) == 3 and all(column in sql for sql in sent)
+    assert not any(re.search(r"[(\s]query_id\b", sql) for sql in sent)
 
 
 async def _cut_off_write(deadline: float, max_s: float = 60.0) -> None:

@@ -1,5 +1,6 @@
-"""The lite workflow is valid YAML with each key once, a final tag publishes both wheels
-from the `publish` job, and the integration suite on Lite runs on a manual dispatch."""
+"""The lite workflow is valid YAML with each key once and publishes nothing itself: the
+release workflow calls it and publishes both wheels of a final release once the release
+is out. The integration suite on Lite runs on a manual dispatch."""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ from typing import Any
 
 import yaml
 
-WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/lite.yml"
+WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
 
 
 class _UniqueKeys(yaml.SafeLoader):
@@ -30,16 +31,36 @@ def _mapping(loader: _UniqueKeys, node: yaml.MappingNode) -> dict[Any, Any]:
 _UniqueKeys.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
 
 
-def _jobs() -> dict[str, Any]:
-    return dict(yaml.load(WORKFLOW.read_text(), Loader=_UniqueKeys)["jobs"])
+def _workflow(name: str) -> dict[Any, Any]:
+    return dict(yaml.load((WORKFLOWS / name).read_text(), Loader=_UniqueKeys))
 
 
-def test_a_final_tag_publishes_both_wheels_from_the_publish_job() -> None:
-    publish = _jobs()["publish"]
+def _jobs(name: str = "lite.yml") -> dict[str, Any]:
+    return dict(_workflow(name)["jobs"])
+
+
+def test_lite_publishes_nothing_on_its_own_events() -> None:
+    # A push to main or a stray tag never uploads: PyPI takes a version once.
+    lite = _workflow("lite.yml")
+    assert not any("id-token" in (job.get("permissions") or {}) for job in lite["jobs"].values())
+    # PyYAML reads the `on` key as True.
+    assert "tags" not in lite[True]["push"] and "workflow_call" in lite[True]
+
+
+def test_a_final_release_publishes_both_wheels_after_the_release_is_out() -> None:
+    jobs = _jobs("release.yml")
+    assert jobs["lite"]["uses"] == "./.github/workflows/lite.yml"
+    assert jobs["lite"]["with"] == {"release": True}
+    publish = jobs["pypi-lite"]
     assert publish["environment"]["name"] == "pypi-lite"
     assert publish["permissions"] == {"id-token": "write"}
-    assert publish["needs"] == ["build", "scan", "smoke"]
-    assert "github.event_name == 'push'" in publish["if"]
+    assert publish["needs"] == ["version", "release-check", "lite"]
+    for condition in (
+        "needs.release-check.result == 'success'",
+        "needs.lite.result == 'success'",
+        "needs.version.outputs.prerelease != 'true'",
+    ):
+        assert condition in publish["if"]
     assert any(
         str(step.get("uses", "")).startswith("pypa/gh-action-pypi-publish@")
         for step in publish["steps"]
@@ -48,6 +69,9 @@ def test_a_final_tag_publishes_both_wheels_from_the_publish_job() -> None:
 
 def test_the_integration_suite_on_lite_runs_on_a_manual_dispatch_alone() -> None:
     integration = _jobs()["integration"]
-    assert integration["if"] == "${{ github.event_name == 'workflow_dispatch' }}"
+    # Not when release.yml calls it from a dispatched dry run.
+    assert integration["if"] == (
+        "${{ github.event_name == 'workflow_dispatch' && !inputs.release }}"
+    )
     assert "permissions" not in integration and "environment" not in integration
     assert [step.get("run") for step in integration["steps"]][-1] == "make test-integration-lite"

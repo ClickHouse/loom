@@ -576,6 +576,26 @@ def test_lite_says_whether_ask_ai_has_its_local_model(monkeypatch: pytest.Monkey
     assert "install Ollama" in lite._ask_ai(base, "qwen3:8b")
 
 
+def test_the_extractor_takes_its_own_settings_from_lite_s_settings_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`LOOM_EXTRACTOR_*` lines in `<data>/loom.env` reach the extractor, under the
+    shell's; nothing else of the file does."""
+    data = tmp_path / "lite"
+    data.mkdir()
+    (data / lite.SETTINGS_FILE).write_text(
+        "LOOM_EXTRACTOR_OCR_LANGUAGES=deu\nLOOM_EXTRACTOR_MEMORY_MB=256\nOPENAI_API_KEY=sk-file\n"
+    )
+    monkeypatch.delenv("LOOM_ENV_FILE", raising=False)
+    monkeypatch.delenv("LOOM_EXTRACTOR_OCR_LANGUAGES", raising=False)
+    monkeypatch.setenv("LOOM_EXTRACTOR_MEMORY_MB", "512")
+    (extractor, _server), _, code = _lite(monkeypatch, data, health=[None, _UP])
+    assert code == 0
+    assert extractor.env["LOOM_EXTRACTOR_OCR_LANGUAGES"] == "deu"
+    assert extractor.env["LOOM_EXTRACTOR_MEMORY_MB"] == "512"
+    assert "OPENAI_API_KEY" not in extractor.env
+
+
 def test_lite_reads_its_data_directorys_settings_not_the_start_directorys(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

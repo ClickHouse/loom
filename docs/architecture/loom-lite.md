@@ -115,8 +115,9 @@ them once, from it:
   `0600`, replaced whole) for a second start and for `loom.lite.start` in the Python SDK,
   and removes it on the way out. An extractor that exits is started again, after 2 s,
   then 4 s, up to a minute. One that refused to start (exit 78, `EX_CONFIG`: run as root,
-  a kernel without Landlock, a setting it refuses) would refuse again, so `loom lite`
-  says once that documents are stored but not extracted and leaves it stopped.
+  a kernel without Landlock, a data directory that holds the Python it loads, a setting it
+  refuses) would refuse again, so `loom lite` says once that documents are stored but not
+  extracted and leaves it stopped.
 - To stop, it first sets SIGINT, SIGTERM and SIGHUP to kill the children at once, then
   sends SIGTERM to both and waits for them against one 30 s deadline, then SIGKILLs what
   is left. A second Ctrl-C while it stops leaves no child running, and `lite.json` is
@@ -200,26 +201,27 @@ chdb-core release to install (`server.core.chdb.MIN_CHDB_CORE`).
 
 The server parses no original in its own process, on Lite as on a server. `loom lite`
 starts the reference extractor (`python -m loom_extractor`, in the server wheel) on a
-free loopback port with a token made for that start, and points the server at it,
-unless a setting names an extractor (`LOOM_DOCUMENT_EXTRACTOR_URL` or
+free loopback port with a token made for that start, and points the server at it, unless
+a setting names an extractor (`LOOM_DOCUMENT_EXTRACTOR_URL` or
 `LOOM_DOCUMENT_EXTRACTORS_JSON`). The extractor's environment holds its own
-`LOOM_EXTRACTOR_*` settings and nothing else of the shell's, so a parser a hostile file
-takes over finds no provider key in it. Its log is `<data>/extractor.log`.
+`LOOM_EXTRACTOR_*` settings, from `loom.env` and the shell's over them, and nothing
+else, so a parser a hostile file takes over finds no provider key in it. Its log is
+`<data>/extractor.log`.
 
 The extractor runs as the user, with no container around it, so `loom lite` names the
 data directory in `LOOM_EXTRACTOR_PRIVATE_DIR`. Each extraction runs in a confined
 child: on Linux seccomp, no-new-privileges, a non-dumpable process and a Landlock
 ruleset under which it reads only what Python loads it from and the system's own
-directories, so neither the home directory nor the data directory with `loom.key` (a
-directory Python loads from inside the data directory is not read either); the
-extractor refuses to start on a kernel without Landlock. On macOS a Seatbelt profile
-refuses the network, new processes, file writes, reads of the home directory and reads
-of the data directory wherever it is
-([document extraction](document-extraction.md#the-service-boundary)). OCR loads
-Tesseract and Leptonica from the system: Debian's `libtesseract5` and
-`tesseract-ocr-eng`, or Homebrew's `tesseract` on a Mac.
-Without them a scanned page or a large picture is reported not complete, as on an image
-built without OCR, and `extractor.log` says so once.
+directories, so neither the home directory nor the data directory with `loom.key`; the
+extractor refuses to start on a kernel without Landlock, or when the data directory
+holds a directory Python loads it from or, on Linux, sits inside one, since a child
+could not load its parsers. On macOS a Seatbelt profile refuses the network, new
+processes, file writes, reads of the home directory and reads of the data directory
+wherever it is ([document extraction](document-extraction.md#the-service-boundary)). OCR
+loads Tesseract and Leptonica from the system: Debian's `libtesseract5` and
+`tesseract-ocr-eng`, or Homebrew's `tesseract` on a Mac. Without them a scanned page or
+a large picture is reported not complete, as on an image built without OCR, and
+`extractor.log` says so once.
 
 ## Repositories
 

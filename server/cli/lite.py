@@ -148,7 +148,8 @@ class _Extractor:
     (`loom_extractor.child.sandbox`). Its children may not read the data directory
     (`LOOM_EXTRACTOR_PRIVATE_DIR`)."""
 
-    def __init__(self, log: Path) -> None:
+    def __init__(self, log: Path, env_file: str | None = None) -> None:
+        self.env_file = env_file
         self.port = _free_port()
         self.token = secrets.token_hex(32)
         self.url = f"http://127.0.0.1:{self.port}"
@@ -159,7 +160,12 @@ class _Extractor:
         self.refused = False
 
     def start(self) -> None:
-        env = {k: v for k, v in os.environ.items() if k.startswith("LOOM_EXTRACTOR_")}
+        from dotenv import dotenv_values
+
+        # Its own settings from Lite's settings file, the shell's over them.
+        read = dotenv_values(self.env_file) if self.env_file else {}
+        env = {k: v for k, v in read.items() if k.startswith("LOOM_EXTRACTOR_") and v is not None}
+        env |= {k: v for k, v in os.environ.items() if k.startswith("LOOM_EXTRACTOR_")}
         env |= {
             "PATH": os.defpath,
             "LOOM_EXTRACTOR_HOST": "127.0.0.1",
@@ -313,7 +319,7 @@ def _bundled_extractor(settings: Any, data: Path, env: dict[str, str]) -> _Extra
     if find_spec("loom_extractor") is None:
         print("! no extractor is installed: documents are stored but not extracted", flush=True)
         return None
-    extractor = _Extractor(data / "extractor.log")
+    extractor = _Extractor(data / "extractor.log", _env_file(data))
     env["LOOM_DOCUMENT_EXTRACTOR_URL"] = extractor.url
     env["LOOM_DOCUMENT_EXTRACTOR_TOKEN"] = extractor.token
     return extractor

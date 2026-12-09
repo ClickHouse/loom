@@ -9,7 +9,8 @@ name: lite
 # must carry) -> scan (a critical CVE with a fix in the pinned set fails, as for the
 # images; the SBOM is kept) and smoke (a clean binary-only install on each supported
 # platform and Python, started through the SDK, a memory and a document through it)
-# -> publish (a final `v*` tag only, trusted publishing, which attests each file).
+# -> publish, which is release.yml's `pypi-lite` job: release.yml calls this workflow
+# on its tag, and publishes both wheels of a final release once the release is out.
 #
 # The smoke runs the whole server on chDB, so a change anywhere in what the server
 # wheel ships can break it: a pull request that touches Lite's own files runs every
@@ -41,7 +42,13 @@ on:
       - "scripts/gates/lite_*.py"
   push:
     branches: [main]
-    tags: ["v*"]
+  # release.yml on a tag; `release` keeps the manual-dispatch integration suite out of
+  # its dry runs.
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
   schedule:
     - cron: "41 3 * * *"
   workflow_dispatch:
@@ -234,7 +241,7 @@ jobs:
   # fail on Lite would make it red on every pull request.
   integration:
     name: pytest integration on Lite
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -254,34 +261,3 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: pytest tests/integration against Lite
         run: make test-integration-lite
-
-  publish:
-    name: PyPI (clickhouse-loom-server, clickhouse-loom-lite)
-    # A final release's tag: a candidate's version is not the one the wheels carry.
-    if: ${{ github.event_name == 'push' && !contains(github.ref_name, '-') }}
-    needs: [build, scan, smoke]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    environment:
-      name: pypi-lite
-      url: https://pypi.org/p/clickhouse-loom-lite
-    permissions:
-      id-token: write # trusted publishing (OIDC), which attests each file
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: lite-dist
-          path: dist
-      - name: The wheels carry the tag's version
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          version="${TAG#v}"
-          ls "dist/clickhouse_loom_server-$version-py3-none-any.whl" \
-            "dist/clickhouse_loom_lite-$version-py3-none-any.whl"
-          rm dist/lite-requirements.txt
-      - name: Publish (trusted publishing)
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          packages-dir: dist/
-          skip-existing: true

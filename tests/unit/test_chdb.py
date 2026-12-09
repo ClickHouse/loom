@@ -32,10 +32,10 @@ from server.settings import Settings
         ),
         ({"cell": "c1"}, "LOOM_CELL"),
         ({"replica_count": 2}, "LOOM_REPLICA_COUNT"),
-        ({"web_workers": 2}, "LOOM_WEB_WORKERS"),
+        ({"web_workers": 2}, "set LOOM_WEB_WORKERS=1"),
         # auto workers in the deployment run in a child process by default (Lite's
         # default, on, runs them in the server's)
-        ({"deployment": True, "background_workers": "auto"}, "LOOM_WORKERS_PROCESS=child"),
+        ({"deployment": True, "background_workers": "auto"}, "set LOOM_WORKERS_PROCESS=inline"),
         # chDB runs every statement as its one user.
         ({"ch_reader_user": "loom_reader"}, "LOOM_CH_READER_USER"),
     ],
@@ -113,12 +113,37 @@ async def test_a_statement_sent_as_another_user_is_refused_before_the_engine(
         await getattr(client, method)("SELECT 1", **kwargs, **login)
 
 
+async def test_a_guarded_insert_carries_its_callers_query_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # So a cancelled caller's insert is killed, and the carry finds it while it runs.
+    client = chdb.AsyncChdbClient(size=1)
+    seen: dict[str, Any] = {}
+
+    async def run(fn: Any, executor: Any = None, statement: Any = None) -> None:
+        seen.update(statement=statement, settings=fn.args[-1])
+
+    monkeypatch.setattr(client, "_run", run)
+    await client.fenced_insert(
+        "loom.t",
+        [[1]],
+        column_names=["k"],
+        column_type_names=["UInt8"],
+        condition="1",
+        settings={"query_id": "loom-carry/p1/q1"},
+    )
+    assert seen["statement"].query_id == "loom-carry/p1/q1"
+    assert seen["settings"][chdb.QUERY_ID] == "loom-carry/p1/q1"
+
+
 def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncio
 
+    from server.assistant.app.service import current_definition
     from server.assistant.app.tools import Tools
+    from server.assistant.domain.instructions import INSTRUCTIONS, SQL_INSTRUCTION
     from server.core.errors import AnalysisUnavailableError
     from server.insights.api.models_analysis import InsightsQueryInput
     from server.insights.app import analysis
@@ -131,8 +156,12 @@ def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(
             )
         )
     assert "insights.query" not in {op.name for op in Tools("o", "n", "t", "r").operations.values()}
+    # Nor told to call it: a model that did would fail the whole answer.
+    assert SQL_INSTRUCTION in INSTRUCTIONS
+    assert "loom_insights_query" not in current_definition().instructions
     monkeypatch.setattr(analysis.settings, "storage", "clickhouse")
     assert "insights.query" in {op.name for op in Tools("o", "n", "t", "r").operations.values()}
+    assert current_definition().instructions == INSTRUCTIONS
 
 
 _REAL_ENGINE = pytest.mark.skipif(
@@ -150,6 +179,7 @@ def engine(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     (path / "tmp").mkdir(mode=0o755)
     (path / "tmp" / _LEFT_BEHIND).write_bytes(b"a memory's text")
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(chdb.settings, "storage", "chdb")
         patch.setattr(chdb.settings, "chdb_path", str(path))
         patch.setattr(chdb, "_temp_dir", None)
         patch.setattr(tempfile, "tempdir", tempfile.tempdir)

@@ -58,3 +58,10 @@ end with: Nothing stored in Loom answers this.
 Keep answers short. Emit tool requests before answer text. A greeting needs no factual
 claim. Do not emit explanatory text in a turn that requests a tool.
 """
+
+# The SQL tool's instruction, left out where the model is not offered the tool.
+SQL_INSTRUCTION = (
+    "For counts and trends, read loom_insights_catalog and execute a\n"
+    "SELECT with loom_insights_query; cite the exact executed statement in a fenced sql\n"
+    "block. "
+)

@@ -7,7 +7,7 @@ some of Lite's platforms only (`platform_extras`: the extra and a marker naming 
 platforms) adds its pins under that marker, so an install elsewhere goes without it.
 
 Lite is an application installed on its own (uvx, pipx), so exact pins cost no one a
-conflict; an application that embeds Loom talks to it over HTTP (`loom.Loom.lite`).
+conflict; an application that embeds Loom talks to it over HTTP (`loom.lite.start`).
 """
 
 from __future__ import annotations

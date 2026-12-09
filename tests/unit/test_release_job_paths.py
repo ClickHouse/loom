@@ -89,8 +89,8 @@ def run(
     return {name for name, state in result.items() if state != "skipped"}
 
 
-BUILD = {"version", "preflight", "clickhouse", "build", "verify", "rust-package"}
-REGISTRIES = {"pypi", "npm", "mcp-registry", "crates-io"}
+BUILD = {"version", "preflight", "clickhouse", "build", "verify", "rust-package", "lite"}
+REGISTRIES = {"pypi", "pypi-lite", "npm", "mcp-registry", "crates-io"}
 RELEASE = {"github-release", "sign-files", "attach-signatures"}
 OUTSIDE = {"release-check", "sdk-check"}
 PUBLISH = RELEASE | REGISTRIES | OUTSIDE
@@ -176,6 +176,11 @@ def test_a_failed_release_step_signs_and_publishes_nothing() -> None:
 def test_a_failed_file_signature_attaches_nothing_and_skips_the_release_check(failed: str) -> None:
     ran = run(event="push", dry_run=None, published=False, fail=frozenset({failed}))
     assert not ran & (({"attach-signatures"} | OUTSIDE | REGISTRIES) - {failed})
+
+
+def test_a_failed_lite_build_holds_only_its_own_wheels() -> None:
+    ran = run(event="push", dry_run=None, published=False, fail=frozenset({"lite"}))
+    assert "pypi-lite" not in ran and PUBLISH - {"pypi-lite"} <= ran
 
 
 def test_a_failed_outside_check_blocks_registry_publication() -> None:

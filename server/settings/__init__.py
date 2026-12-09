@@ -241,10 +241,12 @@ class Settings(
                 "LOOM_STORAGE=chdb runs every statement as one ClickHouse user: unset "
                 "LOOM_CH_READER_USER"
             )
+        # Each change that keeps the server in one process.
         processes = {
-            "LOOM_WEB_WORKERS above 1": self.web_workers > 1,
-            "LOOM_WORKERS_PROCESS=child": self.workers_mode() == "auto"
-            and self.workers_process == "child",
+            "set LOOM_WEB_WORKERS=1": self.web_workers > 1,
+            "set LOOM_WORKERS_PROCESS=inline (LOOM_WORKERS_PROCESS=child is the default)": (
+                self.workers_mode() == "auto" and self.workers_process == "child"
+            ),
         }
         if refused := [name for name, on in machines.items() if on]:
             raise ValueError(
@@ -254,7 +256,7 @@ class Settings(
         if refused := [name for name, on in processes.items() if on]:
             raise ValueError(
                 f"LOOM_STORAGE=chdb runs in one process, which alone opens its directory: "
-                f"unset {', '.join(refused)}"
+                f"{'; '.join(refused)}"
             )
         return self
 

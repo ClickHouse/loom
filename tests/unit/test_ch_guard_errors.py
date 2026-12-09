@@ -14,6 +14,7 @@ from server.core.ch import DEADLINE_MESSAGE, FENCE_MESSAGE
 from server.core.ch_errors import is_throw_if_refusal
 from server.core.errors import BackendUnavailableError
 from server.memory.store import records
+from server.settings import settings
 from tests.unit.ch_fake import chdb_error, server_error
 
 GUARDS = [FENCE_MESSAGE, DEADLINE_MESSAGE]
@@ -40,9 +41,13 @@ def test_every_shape_of_a_native_refusal_is_recognized(
 @pytest.mark.parametrize(
     ("guard", "ending"), itertools.product(GUARDS, [".", ": while executing 'FUNCTION throwIf'."])
 )
-def test_the_chdb_backends_refusal_is_recognized(guard: str, ending: str) -> None:
+def test_the_chdb_backends_refusal_is_recognized(
+    guard: str, ending: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Loom Lite: the engine's own error, which the chDB backend raises unprefixed.
     error = chdb_error(f"{guard}{ending} (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)")
+    assert not is_throw_if_refusal(error, guard)
+    monkeypatch.setattr(settings, "storage", "chdb")
     assert is_throw_if_refusal(error, guard)
 
 
@@ -60,10 +65,8 @@ def test_the_chdb_backends_refusal_is_recognized(guard: str, ending: str) -> Non
         pytest.param(lambda g: server_error(g), id="no_ending"),
         pytest.param(lambda g: server_error(g, detail="scrub"), id="no_ending_scrubbed"),
         pytest.param(lambda g: RuntimeError(str(server_error(f"{g}."))), id="untyped"),
-        pytest.param(lambda g: chdb_error(f"other SQL: {g}"), id="chdb_other_throw"),
-        pytest.param(lambda g: chdb_error(f"other SQL: {_refusal(g)}"), id="chdb_nested_code"),
-        pytest.param(lambda g: chdb_error(f"{g}.", code=60), id="chdb_wrong_code"),
         pytest.param(lambda g: DatabaseError(f"x {_refusal(g)}.", code=395), id="text_before"),
+        pytest.param(lambda g: DatabaseError(f"{_refusal(g)}.", code=395), id="no_driver_prefix"),
         pytest.param(lambda g: server_error(f"{g}.", detail=False), id="generic"),
         pytest.param(lambda g: DatabaseError("", code=395), id="empty"),
         pytest.param(lambda g: server_error("rmt carry"), id="truncated"),
@@ -74,6 +77,23 @@ def test_the_chdb_backends_refusal_is_recognized(guard: str, ending: str) -> Non
     ],
 )
 def test_an_error_that_only_resembles_a_refusal_is_not_one(guard: str, error: Any) -> None:
+    assert not is_throw_if_refusal(error(guard), guard)
+
+
+@pytest.mark.parametrize("guard", GUARDS)
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(lambda g: chdb_error(f"other SQL: {g}"), id="other_throw"),
+        pytest.param(lambda g: chdb_error(f"other SQL: {_refusal(g)}"), id="nested_code"),
+        pytest.param(lambda g: chdb_error(f"{g}.", code=60), id="wrong_code"),
+        pytest.param(lambda g: DatabaseError(f"x {_refusal(g)}.", code=395), id="text_before"),
+    ],
+)
+def test_on_chdb_an_error_that_only_resembles_a_refusal_is_not_one(
+    guard: str, error: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "storage", "chdb")
     assert not is_throw_if_refusal(error(guard), guard)
 
 

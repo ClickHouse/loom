@@ -236,10 +236,11 @@ in seconds, before any build, and names the fix for each one it finds missing:
 | `ghcr.io/clickhouse/loom` and `loom-extractor` give this repository Write access                                                                              | `preflight` (an upload session it opens and cancels) |
 | Both packages are public, since an install pulls without signing in                                                                                           | `preflight` (an anonymous pull token)                |
 | A `pypi` environment and a PyPI trusted publisher for `release.yml`                                                                                           | the `pypi` job                                       |
+| A `pypi-lite` environment and a PyPI trusted publisher for `release.yml` on `clickhouse-loom-server` and `clickhouse-loom-lite`                               | the `pypi-lite` job                                  |
 | An `npm` environment and an npm trusted publisher for `release.yml`                                                                                           | the `npm` job                                        |
 | A `crates-io` environment and a [crates.io trusted publisher](https://crates.io/docs/trusted-publishing) for `ClickHouse/loom`, `release.yml` and `crates-io` | the `crates-io` job                                  |
 | An `mcp-registry` environment                                                                                                                                 | the `mcp-registry` job                               |
-| The `pypi`, `npm`, `crates-io` and `mcp-registry` environments deploy only from `v*` tags, with no required reviewer                                          | nothing                                              |
+| The `pypi`, `pypi-lite`, `npm`, `crates-io` and `mcp-registry` environments deploy only from `v*` tags, with no required reviewer                             | nothing                                              |
 | The `npm-n8n` environment deploys only from `v*` and `n8n-v*` tags, with no required reviewer                                                                 | nothing                                              |
 | The repository's artifact retention is at least 30 days (Settings > Actions)                                                                                  | nothing                                              |
 | `release/**` branches take changes only through pull requests and cannot be deleted or force-pushed                                                           | nothing                                              |
@@ -371,12 +372,13 @@ shown on the release page never points at a missing image.
 After `release-check` verifies the signed files and rehearses a clean install and upgrade,
 the same tag run publishes:
 
-| Publisher      | Publishes                         | How                                                                                                                                                               |
-| -------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pypi`         | `clickhouse-loom` to PyPI         | Publishes the verified wheel and sdist with OIDC. Skips files already accepted.                                                                                   |
-| `npm`          | `@clickhouse/loom` to npm         | Publishes the verified tarball with OIDC and provenance. Uses `latest` for the highest final, `next` for a candidate and `release-X.Y` for an older line's patch. |
-| `crates-io`    | `clickhouse-loom` to crates.io    | Publishes the independent version in `sdk/rust/Cargo.toml` with OIDC and the verified dependency lock. Skips versions already published and runs only on finals.  |
-| `mcp-registry` | `server.json` to the MCP Registry | Uses GitHub OIDC and a pinned publisher. Skips listed versions and runs only on finals.                                                                           |
+| Publisher      | Publishes                                                   | How                                                                                                                                                               |
+| -------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pypi`         | `clickhouse-loom` to PyPI                                   | Publishes the verified wheel and sdist with OIDC. Skips files already accepted.                                                                                   |
+| `pypi-lite`    | `clickhouse-loom-server` and `clickhouse-loom-lite` to PyPI | Publishes the wheels `lite` (`lite.yml`, called at the tag) built, scanned and smoke-tested, with OIDC. Runs only on finals.                                      |
+| `npm`          | `@clickhouse/loom` to npm                                   | Publishes the verified tarball with OIDC and provenance. Uses `latest` for the highest final, `next` for a candidate and `release-X.Y` for an older line's patch. |
+| `crates-io`    | `clickhouse-loom` to crates.io                              | Publishes the independent version in `sdk/rust/Cargo.toml` with OIDC and the verified dependency lock. Skips versions already published and runs only on finals.  |
+| `mcp-registry` | `server.json` to the MCP Registry                           | Uses GitHub OIDC and a pinned publisher. Skips listed versions and runs only on finals.                                                                           |
 
 The `sdk-check` job installs the SDKs from their registries. A manual dispatch on a tag
 runs the same workflow for recovery.
@@ -408,7 +410,7 @@ signature](#a-failed-tag-or-signature) recovers.
 
 **Why publish the verified files.** A job that rebuilt its own artifact could ship unchecked bytes. Publishing what `verify` passed means the GitHub Release and the registries carry the same bytes. The crate is the exception: `cargo publish` packs it again from the tag's source and the lockfile `rust-package` resolved, and a crate version crates.io already has is skipped, so a change under `sdk/rust/` reaches crates.io only with a new crate version.
 
-**Why the server is not on PyPI.** The server is deployed against ClickHouse, not imported as a library; it ships as the image. The root `pyproject.toml` is marked `Private :: Do Not Upload`, and PyPI carries only the SDK. The `pypi` and `npm` jobs need trusted publishers registered for this repository (their GitHub environments).
+**Why the server wheel is on PyPI.** A team runs the server from the image. One user runs the same wheel as Loom Lite (`clickhouse-loom-lite`, which pins it), so a final release publishes both from `pypi-lite`, after `release-check` as the SDK, and a tag whose run fails before then publishes neither. The `pypi`, `pypi-lite` and `npm` jobs need trusted publishers registered for this repository (their GitHub environments).
 
 ### A failed tag or signature
 
