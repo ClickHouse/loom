@@ -474,7 +474,7 @@ class _Stores:
     def __init__(self, events: list[Any], keys_after: int = 5) -> None:
         self.events = events
         self.published = iter([0, keys_after])
-        self.active = iter([3, 7, 7])
+        self.active = iter([3, 7])
 
     def close(self) -> None:
         self.closed = True
@@ -690,6 +690,7 @@ def test_the_fleet_writes_under_its_org_and_measures_the_writes_window_alone(
     # spans 3 of them); every write started, and the 3 served over the 0.5 s they took
     assert out["offered_rate"] == 40.0 and out["not_sent_at_cap"] == 0
     assert out["seconds"] == 0.5 and out["served_rate"] == 6.0
+    assert out["window_s"] == [1000.0, 1000.5]  # when, for the log queries
     # the parts sampled before the writes are the backlog's start
     assert out["backlog"]["memory"]["active_before"] == 3
     assert out["backlog"]["memory"]["active_after"] == 7  # and the parts after the settle
@@ -1089,6 +1090,7 @@ def test_the_parts_run_reports_its_window_rates_and_backlog(
     assert out["offered_batches_per_s"] == 20.0 and out["sent"] == {"batches": len(memory)}
     # over the window, held insert included, not `--seconds`
     assert out["seconds"] == 0.5 and out["sent_batches_per_s"] == round(len(memory) / 0.5, 1)
+    assert out["window_s"][1] - out["window_s"][0] == 0.5
     assert out["keys_per_insert"] == 4 and out["backlog"]["memory"]["active_before"] == 3
     assert out["backlog"]["memory"]["active_after"] == 7
     _assert_reported(out, run.events)

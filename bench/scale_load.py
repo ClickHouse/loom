@@ -1150,6 +1150,7 @@ def publish_parts(args: argparse.Namespace) -> None:
         "keys_per_insert": args.keys,
         "offered_batches_per_s": round(args.publishers * 1000 / args.interval_ms, 1),
         "seconds": round(t1 - t0, 1),
+        "window_s": [round(t0, 3), round(t1, 3)],  # epoch seconds, for the log queries
         "sent": dict(sent),
         "sent_batches_per_s": round(sent["batches"] / max(1e-9, t1 - t0), 1),
         "part_rates": rates,
@@ -1229,6 +1230,7 @@ def fleet(args: argparse.Namespace) -> None:
         "rate": args.rate,
         "max_in_flight": args.max_in_flight,
         "seconds": round(t1 - t0, 1),
+        "window_s": [round(t0, 3), round(t1, 3)],  # epoch seconds, for the log queries
         # the schedule spans one interval less than the writes it sends
         "offered_rate": round(sent / max(1e-9, sent_for + 1 / args.rate), 1),
         "not_sent_at_cap": skipped,

@@ -1259,9 +1259,9 @@ of one setup, not absolute times. Every figure below is in
 [`bench/results/scale_memory.json`](../../bench/results/scale_memory.json), each run with
 its setup and, where the harness recorded it, its build.
 
-The publication runs (`fleet` and `parts`, below) differ, as their setup says: ClickHouse
-26.11 at its default memory limit, keys written or sent during the run with no spread of
-`created_at`, and `parts` with no server.
+The publication runs (the 8-writes-a-second `fleet` runs and the `parts` runs, below)
+differ, as their setup says: ClickHouse 26.11 at its default memory limit, keys written or
+sent during the run with no spread of `created_at`, and `parts` with no server.
 
 **Bytes per key**, with the row shape these runs wrote (a commit's full `loom.memory` row
 as JSON in Postgres), from the main runs (single 250k and 500k, zipf 200k), each
@@ -1514,9 +1514,9 @@ $B authority --to clickhouse                # then measure and erase without --e
 ```
 
 The flush counts, the code-link queue's rows and a `parts` run's insert latencies come from
-ClickHouse over the run's window (`<first>` the second of its first write, `<last>` of its
-last), and the server logs' `pg_batch` lines name any write a flush left to the delivery
-worker:
+ClickHouse over the run's window (`<first>` and `<last>`, its output's `window_s`: when its
+first write was sent and its last answered, in epoch seconds), and the server logs'
+`pg_batch` lines name any write a flush left to the delivery worker:
 
 ```sql
 -- the inserts into loom.memory by their op, and the rows they wrote, the views' included
