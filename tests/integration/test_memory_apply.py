@@ -720,6 +720,22 @@ def test_a_row_erased_since_the_preview_is_refused_as_not_found(
     assert sorted(_get(writer, ns, "kept")["tags"]) == ["old", "reviewed"]
 
 
+def test_six_hundred_rows_with_long_keys_are_each_read_and_answered(
+    writer: httpx.Client, ns: str
+) -> None:
+    """600 keys of 300 bytes are more than one statement parameter carries: the call
+    reads them in parts, answers every row in the order sent, and finds the one that
+    has a live head."""
+    keys = [f"{i:04d}".ljust(300, "k") for i in range(600)]
+    _set(writer, ns, keys[-1], _text("long"), ["old"])
+
+    d = _send(writer, ns, [{"memory_key": key, "version": "1"} for key in keys])
+    assert (d["matched"], d["refused"], d["would_apply"]) == (1, 600, 0)
+    assert [row["memory_key"] for row in d["rows"]] == keys
+    assert {row["detail"] for row in d["rows"][:-1]} == {_NOT_FOUND}
+    assert d["rows"][-1]["detail"] == _CHANGED_SINCE_PREVIEW
+
+
 def _never_written(c: httpx.Client, ns: str) -> dict:
     """The row a `rows` call answers for a key nobody wrote, without its key."""
     d = _send(c, ns, [{"memory_key": "never-written", "version": "1"}])
@@ -983,8 +999,8 @@ async def test_a_thousand_rows_are_applied_once_and_their_heads_are_read_in_two_
     control_plane_url: str, mint_test_token, ns: str
 ) -> None:
     """1,000 rows previewed by filter, then sent: a dry run that names them reads their
-    heads in two bulk reads and answers inside the op's budget, the enforcing call
-    applies every row, and the same call again writes no version."""
+    heads in one bulk read (a locate and a fetch) and answers inside the op's budget,
+    the enforcing call applies every row, and the same call again writes no version."""
     from server.settings.catalog import OP_BUDGETS_P99_MS
 
     keys = [f"bulk_{i:04d}" for i in range(1000)]

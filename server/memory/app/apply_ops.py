@@ -51,12 +51,12 @@ async def handle_memory_apply(inp: MemoryApplyInput) -> MemoryApplyOutput:
         matched=len(rows),
         truncated=truncated,
     )
-    # `target.rows` answers every row named, in the order sent, a key with no live head
-    # included; the other forms answer the rows they resolved.
-    heads = {row.memory_key: row for row in rows}
-    for ref in inp.target.rows or []:
-        out.rows.append(await apply_named(heads.get(ref.memory_key), ref, inp))
-    if not inp.target.rows:
+    if inp.target.rows:
+        # Every row named, in the order sent, a key with no live head included.
+        heads = {row.memory_key: row for row in rows}
+        for ref in inp.target.rows:
+            out.rows.append(await apply_named(heads.get(ref.memory_key), ref, inp))
+    else:
         for row in rows:
             out.rows.append(await apply_one(row, inp))
     for r in out.rows:

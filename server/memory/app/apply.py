@@ -46,6 +46,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now, to_naive_utc_second
 from server.core.datetimes import to_naive_utc as _naive
 from server.core.errors import LoomServerError, caller_text
@@ -78,8 +79,6 @@ from server.memory.store.pg_memory import AdmissionContendedError
 log = logging.getLogger(__name__)
 # The statuses a single-row handler refuses with, rather than fails.
 _REFUSED_STATUS = frozenset({403, 409, 422, 423})
-# How many keys one bulk read of a `rows` target names.
-_ROWS_READ_CHUNK = 500
 
 
 # Which lock class each action is (label is metadata: no lock gates it).
@@ -169,8 +168,8 @@ def _matches(f: ApplyFilter, row: Any) -> bool:
 
 async def resolve(input: Any) -> tuple[list[Any], bool]:
     """Return (rows, truncated). One PK-pinned read for keys/filter; one
-    search call for search; one bulk read per 500 keys for rows, under the call's exact
-    identity. Rows are hydrated MemoryRow objects."""
+    search call for search; one bulk read for rows, under the call's exact identity.
+    Rows are hydrated MemoryRow objects."""
     import server.memory.store as memory_repo
 
     identity = memory_repo.Identity(
@@ -193,14 +192,12 @@ async def resolve(input: Any) -> tuple[list[Any], bool]:
     if target.rows:
         # Only by key under the call's identity, never by `memory_id`: a row no preview
         # of this identity could show cannot be named.
-        keys = [ref.memory_key for ref in target.rows]
         rows = []
-        for start in range(0, len(keys), _ROWS_READ_CHUNK):
+        # One read when the keys fit one statement parameter, as 1,000 keys of 60 bytes
+        # do; ClickHouse refuses a longer parameter, so longer keys are read in parts.
+        for part in chunks([ref.memory_key for ref in target.rows]):
             rows += await memory_repo.get_many_by_keys(
-                identity,
-                keys[start : start + _ROWS_READ_CHUNK],
-                strong=True,
-                scope=WHOLE_NAMESPACE,
+                identity, part, strong=True, scope=WHOLE_NAMESPACE
             )
         return rows, False
     limit = int(input.limit)

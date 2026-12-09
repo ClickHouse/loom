@@ -1064,8 +1064,8 @@ def test_rows_under_a_wildcard_user_or_session_is_a_422(axis: str) -> None:
 async def test_rows_are_read_in_one_bulk_read_under_the_calls_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """600 named rows are two bulk reads of at most 500 keys, strong, under the call's
-    agent, user and session: never a read per key, and never a read by id."""
+    """600 named rows are one bulk read, strong, under the call's agent, user and
+    session: never a read per key, and never a read by id."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
     keys = [f"k{i:03d}" for i in range(600)]
@@ -1089,13 +1089,35 @@ async def test_rows_are_read_in_one_bulk_read_under_the_calls_identity(
     )
     assert (out.matched, out.would_apply, out.truncated) == (600, 600, False)
     assert [r.memory_key for r in out.rows] == keys  # in the order sent
-    assert [len(named) for _, named, _ in ch.bulk_reads] == [500, 100]
+    assert [len(named) for _, named, _ in ch.bulk_reads] == [600]
     assert [key for _, named, _ in ch.bulk_reads for key in named] == keys
     for identity, _, kw in ch.bulk_reads:
         assert (identity.org, identity.namespace, identity.agent) == tuple(_ID.values())
         assert (identity.user_id, identity.session_id) == ("u-1", "s-1")
         assert kw == {"strong": True, "scope": WHOLE_NAMESPACE}
     assert ch.query_alls == []  # no statement besides the bulk read
+
+
+@pytest.mark.asyncio
+async def test_rows_with_long_keys_are_read_in_parts_that_each_fit_one_parameter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse refuses a statement parameter longer than its form field limit, so
+    the keys of one bulk read fit one field: 600 keys of 300 bytes are read in more
+    than one bulk read, in the order sent, and every row is answered."""
+    from server.core import ch_params
+
+    keys = [f"{i:04d}".ljust(300, "k") for i in range(600)]
+    ch = _CH()
+    _stub(monkeypatch, {key: _row(key) for key in keys}, ch)
+    out = await handle_memory_apply(
+        MemoryApplyInput(**_ID, target=_rows(*keys), action="delete", reason="r")
+    )
+    assert (out.matched, out.would_apply) == (600, 600)
+    assert [r.memory_key for r in out.rows] == keys
+    reads = [named for _, named, _ in ch.bulk_reads]
+    assert len(reads) > 1 and [key for named in reads for key in named] == keys
+    assert all(ch_params.fits(named) for named in reads)
 
 
 @pytest.mark.asyncio
