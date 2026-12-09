@@ -2,7 +2,7 @@
 
 Requests that wait at the same time share one proof. A request joins the group whose
 proof has not started, and a proof starts when it takes one of the client's proof slots:
-every statement of the proof that answers a request is sent after that request arrived.
+every statement of a proof is sent after each request that joined its group arrived.
 
 The window: for each kind of proof, `enabled` or `ensure`, the client keeps the one that
 began last, running or done, the heartbeat's `ensure` included.
@@ -379,7 +379,6 @@ async def _member(ch: CHClient, proof: str, *, kept: bool) -> str:
                 outcome = await _kept_answer(kept_group)
                 _count_kept(proof, outcome or "timeout")
                 if outcome is None:
-                    waited.enter(proof + ".wait")
                     outcome = await _newer_answer(ch, proof, kept_group)
             # No kept proof, or one still running after the kept wait and none newer: the
             # request's own proof answers.

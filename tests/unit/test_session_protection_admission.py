@@ -20,7 +20,7 @@ from server.core.errors import (
 from server.knowledge.store import mirror_latch
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
-from tests.unit.clock_fake import ManualClock
+from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.mirror_latch_fake import HeldHeads
 
 
@@ -391,20 +391,26 @@ async def test_requests_that_stop_waiting_for_one_stalled_proof_share_one_proof(
         return await kept_answer(kept)
 
     monkeypatch.setattr(mirror_latch, "_kept_answer", kept_wait)
-    with request_declaration({"headers": []}):
+    loop = asyncio.get_running_loop()
+    with idle_time(loop, kept_clock), request_declaration({"headers": []}):
         first = asyncio.create_task(
             gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         )
         await heads.began(1)
         kept_clock.advance(0.5)
-        # The slower of the two waits ends after the faster one's proof has answered.
-        monkeypatch.setattr(mirror_latch, "KEPT_WAIT_SECONDS", 0.2)
+        # The later request's kept wait ends half a second after the earlier one's, which
+        # by then has run its own proof.
+        fast = asyncio.create_task(
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        )
+        await waiting.wait()
+        waiting.clear()
+        kept_clock.advance(0.5)
         slow = asyncio.create_task(
             gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
         )
         await waiting.wait()
-        monkeypatch.setattr(mirror_latch, "KEPT_WAIT_SECONDS", 0.01)
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        await fast
         # The held head is counted once it is released.
         assert world.counts["head"] == 1 and not slow.done()
         await slow
