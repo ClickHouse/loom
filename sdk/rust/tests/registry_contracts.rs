@@ -7162,6 +7162,11 @@ fn namespace_get() {
         "namespace.get:retention_days"
     );
     assert_eq!(
+        encoded["effective_retention_conversations_days"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:effective_retention_conversations_days"
+    );
+    assert_eq!(
         encoded["warm_days"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:warm_days"
