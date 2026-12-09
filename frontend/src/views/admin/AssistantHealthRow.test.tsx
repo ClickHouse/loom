@@ -1,5 +1,5 @@
-// Health's Assistant row: who sees it for which readiness check, and the fix sentence
-// `/v1/health` attaches while the assistant's setup fails.
+// Health's Assistant row: who sees it for which readiness check, the reason readiness gives
+// for a failing setup, and the fix sentence `/v1/health` attaches while it fails.
 import { act, cleanup, render, waitFor } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../../lib/state";
@@ -11,7 +11,6 @@ const json = (body: unknown, status = 200) =>
 
 type Check = "ready" | "not_configured" | "failing" | "token_state" | "read_failed";
 const FIX = "Configure the native assistant provider and credentials.";
-const MESSAGE = "The assistant is unavailable: budget_required";
 
 let check: Check = "ready";
 let problem = false;
@@ -57,7 +56,15 @@ beforeEach(() => {
         return json({
           status: "ok",
           problems: problem
-            ? [{ code: "assistant_service_failing", severity: "error", message: MESSAGE, fix: FIX }]
+            ? [
+                {
+                  code: "assistant_service_failing",
+                  severity: "error",
+                  // An older answer than readiness's: the row names readiness's reason.
+                  message: "The assistant is unavailable: budget_required",
+                  fix: FIX,
+                },
+              ]
             : [],
         });
       return json({});
@@ -113,19 +120,14 @@ describe("the fix sentence", () => {
 });
 
 describe("what the row says", () => {
-  it("names a configuration failure as one", async () => {
-    signIn(true);
-    check = "failing";
-    expect(await shown()).toHaveTextContent("Check its provider configuration in Health.");
-  });
-
-  it("names the reason /v1/health gives for a configuration failure", async () => {
+  it("names a configuration failure by the reason readiness gives, not /v1/health's", async () => {
     signIn(true);
     check = "failing";
     problem = true;
     const row = await shown();
-    await waitFor(() => expect(row).toHaveTextContent(`Assistant: ${MESSAGE}`));
-    expect(row).not.toHaveTextContent("Check its provider configuration in Health.");
+    expect(row).toHaveTextContent("Assistant: The native assistant cannot answer: provider_key_missing.");
+    await waitFor(() => expect(row).toHaveTextContent(FIX));
+    expect(row).not.toHaveTextContent("budget_required");
   });
 
   it("names a token state out of date as its own cause", async () => {
