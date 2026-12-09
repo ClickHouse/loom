@@ -764,6 +764,22 @@ in.
   option `prompt_recall`) for every prompt, `off` for none, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) for none whatever
   the mode (**What a prompt gets**, above).
+  The repository's test cost row and command conventions row are memories
+  of the namespace the pack reads and match every prompt about the
+  repository. Where the prompt's session gets a row in the plugin's own
+  lines (loom-prompt-rows), the request names that row's key in
+  `exclude_keys`: the server's search drops it before it cuts its hits, so
+  the pack's memories and decisions are the next ones and its confidence is
+  over them. That is under loom-prompt-rows's own conditions: a bug report
+  of a Claude Code session, in a checkout whose repository has an id, with
+  the test report on; the test cost row where the session has the test
+  report, the command conventions row on a POSIX host. A row that gives no
+  line under them (a row whose value is not the plugin's, a test cost row
+  whose file the checkout does not hold, a row whose read did not answer in
+  time) is left out too. Another client, a prompt that is no bug report and
+  a session with the test report off name no key. A server that does not
+  know the field serves the request as before and names the field in
+  `ignored_args`.
   Injects only unseen records, only when memory is not abstaining and
   retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
   `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). The text is one header line,

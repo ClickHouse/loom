@@ -251,6 +251,7 @@ def test_list_mine_over_mcp_names_only_what_differs() -> None:
             "joined_at": "2026-09-01T10:00:00",
             "is_new": False,
             "inherited": False,
+            "in_sessions": False,
         },
         {
             "namespace": "code-loom",
@@ -262,6 +263,7 @@ def test_list_mine_over_mcp_names_only_what_differs() -> None:
             "joined_at": "2026-09-17T15:17:07",
             "is_new": True,
             "inherited": False,
+            "in_sessions": None,
         },
         {
             "namespace": "x",
@@ -281,6 +283,8 @@ def test_list_mine_over_mcp_names_only_what_differs() -> None:
         "role": "admin",
         "description": "",
         "joined_at": "2026-09-01",
+        # A namespace the caller did not take up says so; an unjudged row says nothing.
+        "in_sessions": False,
     }
     assert out[1] == {
         "namespace": "code-loom",

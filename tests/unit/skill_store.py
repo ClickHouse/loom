@@ -137,6 +137,12 @@ class Skills:
         self.retention_days = 0
         # The namespaces whose skill rows or text a call read, in order.
         self.read: list[str] = []
+        # What the read of the rows' `origin` and the read of the last deciding acts
+        # were asked, in order, and whether each fails.
+        self.origins_asked: list[list[tuple[str, int]]] = []
+        self.origins_fail = False
+        self.last_asked: list[dict[str, Any]] = []
+        self.last_fails = False
 
     def add(self, name: str, seq: int, act: str, revision: int, sha: str, **fields: Any) -> None:
         """A row another call, or a later build, wrote."""
@@ -307,9 +313,14 @@ class Skills:
         skipped: Sequence[str],
         *,
         every: Sequence[str],
+        names: Sequence[str] | None = None,
         ch: Any = None,
     ) -> list[dict[str, Any]]:
-        rows = self._of(org, namespaces)
+        if self.last_fails:
+            raise RuntimeError("the read of the last acts failed")
+        asked = {"namespaces": list(namespaces), "skipped": tuple(skipped), "every": tuple(every)}
+        self.last_asked.append({**asked, "names": None if names is None else list(names)})
+        rows = [r for r in self._of(org, namespaces) if names is None or r["name"] in names]
         top: dict[tuple[str, str], int] = {}
         for r in rows:
             if r["act"] not in skipped:
@@ -322,6 +333,15 @@ class Skills:
             or (r["act"] not in skipped and r["seq"] == top[(r["namespace"], r["name"])])
         ]
         return [{c: r[c] for c in _LINE} for r in last]
+
+    async def origins(
+        self, org: str, namespace: str, pairs: Sequence[tuple[str, int]], *, ch: Any = None
+    ) -> list[dict[str, Any]]:
+        if self.origins_fail:
+            raise RuntimeError("the read of the origins failed")
+        self.origins_asked.append(list(pairs))
+        rows = [r for r in self._of(org, [namespace]) if (r["name"], r["seq"]) in pairs]
+        return [{c: r[c] for c in ("name", "seq", "origin")} for r in rows]
 
     async def skill_acts(
         self, org: str, namespace: str, name: str, *, ch: Any = None
@@ -355,6 +375,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
         "insert_rows",
         "namespace_acts",
         "last_acts_but",
+        "origins",
         "skill_acts",
         "body",
         "removal_unfinished",

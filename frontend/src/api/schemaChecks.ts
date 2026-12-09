@@ -1,0 +1,111 @@
+// The schema check clients, imported from here rather than through the `api.ts` barrel: only
+// the Schema check section of a document's preview and of the memory drawer calls them.
+import { post } from "../api";
+import type { Identity, RequestOpts } from "../api";
+import type { ItemTarget } from "./stewardship";
+
+/** One column the content depends on. `type` is "" when only the column must exist. */
+export interface SchemaCheckObject {
+  database: string;
+  table: string;
+  column: string;
+  type?: string;
+}
+
+/** One declared object a run found not as declared. */
+export interface SchemaCheckFinding {
+  database: string;
+  table: string;
+  column: string;
+  finding: string;
+  /** The declared type; "" declares only that the column exists. */
+  expected?: string;
+  /** The column's type on the source, set when the type changed. */
+  live_type?: string;
+}
+
+/** One run of a check: what the source said of the declared objects. */
+export interface SchemaCheckResult {
+  result_id: string;
+  outcome: string;
+  /** Why the run could not judge; null unless `outcome` is `unable`. */
+  reason?: string | null;
+  checked_at: string;
+  /** `<erased>` after its user was erased. */
+  checked_by: string;
+  /** Whether the run read the content the target holds now. */
+  of_current_content: boolean;
+  /** Whether the run evaluated the definition attached now. */
+  of_current_definition: boolean;
+  /** How many declared objects were as declared. */
+  ok_count: number;
+  /** The declared objects that were not. */
+  findings?: SchemaCheckFinding[];
+}
+
+/** The check attached to a target. `state` is derived by the server on every read. */
+export interface SchemaCheckItem {
+  target_kind: "memory" | "document";
+  target_key: string;
+  agent?: string;
+  /** The name of the registration the check names. */
+  source: string;
+  objects: SchemaCheckObject[];
+  definition_id: string;
+  defined_by: string;
+  defined_at: string;
+  of_current_content: boolean;
+  state: string;
+  /** The target's newest result, the one a judged `state` is the outcome of; null when
+   *  the target was never run. */
+  last_result?: { result_id: string } | null;
+}
+
+export interface SchemaCheckRead {
+  /** False for a target with no attached check. */
+  found: boolean;
+  item?: SchemaCheckItem | null;
+  /** The target's results, newest first. */
+  results?: SchemaCheckResult[];
+  /** The `before` of the next page; null when no older result exists. */
+  next_before?: string | null;
+}
+
+export interface SchemaCheckRun {
+  item: SchemaCheckItem;
+  result: SchemaCheckResult;
+}
+
+type Scope = Pick<Identity, "org" | "namespace">;
+
+function address(id: Scope, target: ItemTarget) {
+  const scope = { org: id.org, namespace: id.namespace };
+  if (target.kind === "document") return { ...scope, target_kind: "document", target_key: target.uri };
+  return { ...scope, target_kind: "memory", target_key: target.key, agent: target.agent };
+}
+
+/** POST /v1/knowledge.schema_checks.get (viewer): the check attached to a shared memory or a
+ *  document, its state and its results, newest first. `before` reads the page of results
+ *  checked before a time, the `next_before` of the page before. */
+export async function getSchemaCheck(
+  id: Scope,
+  target: ItemTarget,
+  opts: { before?: string; limit?: number } & RequestOpts = {},
+): Promise<SchemaCheckRead> {
+  const page = { ...(opts.before ? { before: opts.before } : {}), ...(opts.limit ? { limit: opts.limit } : {}) };
+  return post<SchemaCheckRead>("/v1/knowledge.schema_checks.get", { ...address(id, target), ...page }, opts.signal);
+}
+
+// A run may take the source read's longest deadline and the server's own statements: the
+// op's own bound (`client_timeout_s`), past the 60 s every other call waits.
+const RUN_TIMEOUT_MS = 135_000;
+
+/** POST /v1/knowledge.schema_checks.run (writer): run the target's check against its source
+ *  now. The answer is the stored result; a run that finds drift is a successful call. */
+export async function runSchemaCheck(id: Scope, target: ItemTarget): Promise<SchemaCheckRun> {
+  return post<SchemaCheckRun>(
+    "/v1/knowledge.schema_checks.run",
+    address(id, target),
+    AbortSignal.timeout(RUN_TIMEOUT_MS),
+  );
+}

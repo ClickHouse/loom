@@ -10,6 +10,15 @@ const STALE: Record<string, { label: string; means: string }> = {
     label: "Names an unknown operation",
     means: "The published revision names an operation this server does not serve.",
   },
+  fork_original_changed: {
+    label: "Original changed",
+    means:
+      "The skill this one was forked from now serves another revision. Fork it again to take the new text, or keep this skill as the namespace's own.",
+  },
+  fork_original_gone: {
+    label: "Original gone",
+    means: "The skill this one was forked from is no longer published. This skill stays as the namespace's own.",
+  },
 };
 
 /** The label of a stale code; a code a later build answers shows by its name, in words. */

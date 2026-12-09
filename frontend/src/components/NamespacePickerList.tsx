@@ -712,7 +712,7 @@ function NamespaceRow({
           <span className="text-sm truncate block">{first}</span>
           {second && <span className="text-xs text-text-muted truncate block">{second}</span>}
         </span>
-        {r.is_new && <Badge text="New" state="info" size="sm" />}
+        {r.in_sessions === false && <Badge text="Not in your sessions" state="info" size="sm" />}
         <VisibilityBadge v={r.visibility} />
       </button>
       {pendingWord && (

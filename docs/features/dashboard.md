@@ -133,6 +133,12 @@ notice stays until the edit closes, a later attempt succeeds or fails for anothe
 reason, or the drawer moves to another memory. See
 [requiring passing results](regression-suites.md#require-passing-results).
 
+The drawer of a memory the whole namespace shares has **Schema check** under its other
+sections, with the state, the findings, **Run check** and **History** that a document's
+preview shows in the Library. It reads when it is opened, so opening a memory reads no
+check, and one user's or one session's memory and a sensitive memory have no such
+section. See [schema checks](../architecture/schema-checks.md#in-the-dashboard).
+
 In the Library, the list is sorted by **Latest upload** (newest write first) or **Newest
 at the source** (newest first by the date of each document at its source, or its write
 time when it has none: `knowledge.list` with `order: "recent"`), both ordered and paged
@@ -160,6 +166,16 @@ In the Library, **Stewardship…** in a document's row menu shows who answers fo
 document: its steward, its review interval and its review's state to every reader, and
 to a namespace admin the fields that name or change them. A review is recorded from the
 Review queue. See [stewardship](memory/history-and-provenance.md#stewardship).
+
+In the Library, a document's preview has **Schema check**: whether the tables and
+columns the document names still exist in the registered source it is checked against.
+The section reads when it is opened and stays open for the session once it is. It shows
+the check's state in words (passed, drift, could not check and why, never run, attached
+to earlier content, target missing), the source's name, when and by whom it was last
+checked, each object that is not as declared and how many are. A writer runs the check
+again with **Run check**, which a role below writer sees unavailable with the role it
+needs; **History** lists the earlier results. See
+[schema checks](../architecture/schema-checks.md#in-the-dashboard).
 
 The Library's **Sources** section adds a source to a destination picked in the dialog:
 the place in view, or a collection you write. Under the pick the dialog says who can see
@@ -416,7 +432,12 @@ The tab says "fetched" throughout: Loom does not know whether a session followed
 A skill that is stale carries a label, on its row of the list and beside its name on its
 page, with one line that says what the label means. **Long wait for review**: a draft has
 waited for review for more than 14 days, shown to a writer. **Names an unknown
-operation**: the published revision names an operation this server does not serve. The
+operation**: the published revision names an operation this server does not serve.
+**Original changed**: the skill this one was forked from now serves another revision; fork
+it again to take the new text, or keep the skill as the namespace's own. **Original
+gone**: the skill this one was forked from is no longer published, and the skill stays as
+the namespace's own. The two labels of a fork are shown to a reader of the original's
+namespace. The
 list reads the labels of the header namespace's skills in one request, only while it shows
 a skill of that namespace; rows of your other namespaces carry none. On a server that does
 not serve `skill.usage` the tab says so in one line and no label shows.
@@ -1054,10 +1075,15 @@ shows the same namespace.
 - **The namespace picker** lists namespaces only, each with its description, and folds
   repositories, tracker records and every three or more memory namespaces whose names
   share a prefix into groups of their own. A uuid in a name counts as one part, so names
-  built as `<kind>-<owner uuid>-<id>` fold per owner. A namespace someone just shared with
-  you is badged **New** until you pick it there (`namespace.mark_seen`). A collection is
-  never listed there, nor in header search, Namespaces in your org or the copy dialog's
-  targets: it is known by its reserved `col-` name, and the picker's footer links to the
+  built as `<kind>-<owner uuid>-<id>` fold per owner. A namespace you reach and have
+  not taken up is badged **Not in your sessions** until you pick it there
+  (`namespace.mark_seen`): picking it takes it up, which is when
+  [its guide and pinned memories reach your sessions](namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces).
+  A namespace a client token reads through its creator keeps the badge until the creator
+  takes it up.
+  A collection is never listed there, nor in header search, Namespaces in your org or
+  the copy dialog's targets: it is known by its reserved `col-` name, and the picker's
+  footer links to the
   Library, where collections are. **Find public namespaces to join** follows your
   namespaces until you have joined one; afterwards, and while you search, it is in the
   footer. **Invite people to this namespace** in the footer opens the members of the
@@ -1078,7 +1104,7 @@ entry that would answer 403.
 | Review     | **Regression suites**   | `/admin/suites`     | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes and cases and publishes the changes as one revision; Retire leaves a suite covering no key. See [Regression suites](#regression-suites).                                                                                                                                                                         |
 | Observe    | **Health**              | `/admin/health`     | A platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not recalled in it), search gates and recent extractions; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore); an org admin's projection failures, retried or dismissed. |
 | Observe    | **Audit log**           | `/admin/activity`   | The audit feed, one readable line per event; the Erasures tab lists erasures with each one's details and, by role, erases or exports one namespace or one user; the Exposure tab shows which readers read the namespace's memories and one user's owner report.                                                                                                                                                                                                                                                     |
-| Observe    | **Flow**                | `/flow`             | Read-only: where memories flow — writes and recalls, cross-namespace reach, producer and consumer agents, memberships; collections and repositories are listed apart from the namespaces.                                                                                                                                                                                                                                                                                                                           |
+| Observe    | **Flow**                | `/flow`             | Where memories flow — writes and recalls, cross-namespace reach, producer and consumer agents, memberships. Each memory namespace says whether it is in your sessions, with **Take it up** when it is not, the page's one action; collections and repositories are listed apart from the namespaces.                                                                                                                                                                                                                |
 | Observe    | **Usage**               | `/admin/usage`      | LLM and embedding cost by day, operation, agent or user, the namespace's daily cap, and on **Coding agents** the coding agents' own model spend.                                                                                                                                                                                                                                                                                                                                                                    |
 | Observe    | **Agents**              | `/admin/agents`     | Which clients connected in a window (`agents.connected`); confirms a new MCP connection works. A namespace admin can forget every memory one agent holds there.                                                                                                                                                                                                                                                                                                                                                     |
 | Access     | **Users**               | `/admin/users`      | Org and platform admins only: every subject, their grants (namespaces, collections and repositories) and roles, last activity, and releasing a namespace whose owner lost their password.                                                                                                                                                                                                                                                                                                                           |
