@@ -224,9 +224,10 @@ predicate. [Writer-set expiry](./retention-and-erasure.md#writer-set-expiry) sho
 expire that leaves pinned and verified rows out.
 
 An enforcing `memory.apply` writes each row only over the head the call resolved: a row
-that changed during the call answers `refused` with
+it would write that changed during the call answers `refused` with
 `PRECONDITION_FAILED: the row changed during the call`, and the write that changed it
-stays.
+stays. A `label` or `demote` that would leave the resolved head as it is writes nothing
+and answers `noop`.
 
 ## Provenance fields
 

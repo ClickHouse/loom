@@ -689,6 +689,26 @@ async def test_a_row_deleted_between_resolve_and_write_is_a_noop_for_delete_and_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "resolved"),
+    [("label", {"tags": ["done"]}), ("demote", {"confidence": 0.05})],  # 0.05: the floor
+)
+async def test_a_change_the_resolved_head_already_holds_is_a_noop_that_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, action: str, resolved: dict[str, Any]
+) -> None:
+    """A label or a demotion that would leave the resolved head as it is writes nothing,
+    so nothing lands over a write made since: the row answers `noop` for the head the
+    call resolved, as if the call came before that write."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a", **resolved)}, ch)
+    _later_head(monkeypatch, ch, _row("a", version=200, tags=["other"], confidence=0.9))
+
+    out = await handle_memory_apply(_enforce(action))
+    assert [(r.status, r.detail) for r in out.rows] == [("noop", "")]
+    assert ch.inserts == []
+
+
+@pytest.mark.asyncio
 async def test_the_single_row_ops_without_an_expected_version_behave_as_before(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
