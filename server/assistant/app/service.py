@@ -77,8 +77,8 @@ def configuration_error() -> str:
     return _answer_token_error()
 
 
-# The reasons `_answer_token_error` gives: each clears once this process next reads
-# loom.revoked_tokens or loom.signing_keys from ClickHouse.
+# The reasons `_answer_token_error` gives: the first clears once this process next reads
+# loom.revoked_tokens from ClickHouse, the second once it reads loom.signing_keys.
 TOKEN_STATE_REASONS = frozenset({"revocation_list_unready", "signing_keyring_unready"})
 
 
