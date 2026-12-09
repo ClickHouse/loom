@@ -416,18 +416,23 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   A longer token is no harder to end: disabling or replacing the bot,
   `loom revoke-token --subject` without `--expires-at`,
   `/v1/admin/revoke_subject` (with or without `issued_before`) and
-  `loom claim-release` refuse its tokens at once, whatever their expiry, and
-  `/oauth/revoke` keeps one token's revocation until that token expires. An
-  `--expires-at` earlier than a bot token's own expiry lets that token back in
+  `loom claim-release` refuse its tokens whatever their expiry, while
+  `/oauth/revoke` keeps one token's revocation only until that token expires.
+  Each takes effect at once in the process that writes it, and in every other
+  process at its next revocation refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`,
+  30 s by default). `loom bot disable`, `loom bot create --replace`,
+  `loom revoke-token` and `loom claim-release` write from their own process, so
+  every server waits for that refresh. An `--expires-at` earlier than a bot token's own expiry lets that token back in
   once the revocation lapses. What a token names is read when it is issued: a
   share or grant made later reaches an agent at its next token, up to a day
   later with day-long tokens, while revoking one does not wait for that.
   Deleting a namespace (`namespace.delete`) does not end the bot tokens that
   name it, as `loom claim-release` does: they keep their access until they
   expire, up to a day for a bot that allows it, so replace or disable the bot,
-  or revoke its subject, to end them at once. Nor does rotating the issuer's
-  signing key end the Loom tokens already exchanged for its old tokens: they
-  live until they expire, so replace or disable the trust to end them at once.
+  or revoke its subject, to end them before they expire. Nor does rotating the
+  issuer's signing key end the Loom tokens already exchanged for its old tokens:
+  they live until they expire, so replace or disable the trust to end them
+  sooner.
 
 - `loom bot list` shows them; `loom bot disable --name …` refuses every later
   proof and revokes the tokens the bot holds, and `loom bot create --replace`
@@ -442,7 +447,18 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   it then refuses as taken. With `replace`, or over a disabled bot, it moves the
   bot out of that org: the org left gets an `auth.machine_moved` row with the
   bot's name, the bot's org an `auth.machine_created` row marked `moved`, and
-  neither row names the other org. Without a generated key, a create that failed
+  neither row names the other org. A `bots.create` whose save returned is audited
+  even when what follows fails or the request is cancelled; one whose save raised
+  writes no row. Either way it cuts off the tokens of the bot it replaced, or may
+  have replaced, a cancelled request too. When another revocation of that bot
+  holds the cutoff up, the answer says the old tokens are not yet cut off, or, for
+  a request cancelled by then, the server logs
+  `bot <name>: its old tokens are not cut off`; `loom bot create --replace` then
+  cuts them off. At shutdown the server waits up to 5 s for these cutoffs, and one
+  queued behind another revocation of the same bot can wait 10 s for it: a cutoff
+  still running then is named in the `shutdown: writes left running` warning and
+  logged as `bot <name>: stopped before its cutoff and audit ended`, and those
+  tokens stay valid until they expire. Without a generated key, a create that failed
   once its save may have begun answers 503 `BACKEND_UNAVAILABLE` with
   `outcome_unknown`: send it again with `replace`. Sent again as it was, a create
   without `replace` that did save answers 422, so its 503 says `retryable` false;
@@ -827,7 +843,7 @@ What happens to the old account:
 - A password account: point it at the new address with
   `loom sso link --email <new> --org <org> --namespace <ns> --apply`. The old
   address no longer reaches it, and the next `PUT` or `PATCH` for the new
-  user lets it go (or give it back at once with
+  user lets it go (or give it back sooner with
   `loom revoke-token --subject <it> --issued-before <now> --scim`).
 - An account made at an SSO sign-in has no command to move it: the person's
   first sign-in with the new address makes a new account. Grant it the old
@@ -926,7 +942,12 @@ public name resolves to an address only browsers reach, for example), set
 `LOOM_OIDC_BACKCHANNEL_BASE_URL` to an address it can reach the provider at,
 such as `http://idp.example:8080`: a scheme, a host and an optional port,
 nothing else. Loom's own calls to the issuer's host then go there, with the path
-kept and the issuer's host in the `Host` header: the discovery document
+kept and the issuer's host in the `Host` header and its scheme and host in
+`X-Forwarded-Proto` and `X-Forwarded-Host`, which a provider behind a
+TLS-terminating proxy builds its issuer and endpoint URLs from. A port in the
+issuer URL travels inside `X-Forwarded-Host` (`idp.example:8443`), and Loom sends
+no `X-Forwarded-Port`, so a provider cannot name the port twice. The calls are the
+discovery document
 (`<base>/<issuer path>/.well-known/openid-configuration`), the token, revocation
 and UserInfo endpoints, and the keys ID tokens are checked with. The browser
 still goes to the issuer's `authorization_endpoint`, an endpoint the document

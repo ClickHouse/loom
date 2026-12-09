@@ -482,12 +482,17 @@ async def _audit_set_receipt(
         ) from e
 
 
-async def _await_point_followups(followups: list[Awaitable[Any]]) -> None:
-    """A failed receipt must not abandon the committed row's safety follow-ups."""
+async def _await_point_followups(followups: list[Awaitable[Any]]) -> list[Any]:
+    """Run a committed row's follow-ups together and return their results.
+
+    The first failure is raised once all have ended, so one failed step does not abandon
+    the others.
+    """
     results = await asyncio.gather(*followups, return_exceptions=True)
     for result in results:
         if isinstance(result, BaseException):
             raise result
+    return results
 
 
 async def _land_plain_row(w: _SetWrite, ch: Any, *, high: bool) -> int:
@@ -1134,48 +1139,50 @@ async def _set_after_write(
 ) -> MemorySetOutput:
     """Phase 13 of memory.set: after-write work on the inserted row, then the answer.
 
-    Post-insert projections (audit, supersession, entities — _set_post_insert),
-    the verbatim chunks of a long value, the write tick, the response.
+    Post-insert projections (audit, supersession, entities — _set_post_insert), then the
+    stated relations and the follow, with a long value's verbatim chunks written beside
+    them; then the write tick and the response.
     """
+    from server.memory.app import set_chunks as _set_chunks
     from server.observability import degradations as _degradations
 
     input, retyped_from, version, memory_id = w.input, w.retyped_from, w.version, w.memory_id
     new_sha = w.new_sha
     embedder, had_existing_row = w.embedder, w.had_existing_row
 
-    await _set_post_insert(
-        w,
-        ch=ch,
-        cfg=_cfg,
-        verdict="duplicate" if duplicate_of_id else conflict_result.verdict,
-    )
-    await project_stated_relations(
-        w.memory_row,
-        input.value,
-        input.relations,
-        revised=had_existing_row,
-        op="memory.set",
-        ch=ch,
-    )
-    # After the write's own relations, so the follow sees the successor they state.
-    follow_beside_response(
-        org=input.org,
-        namespace=input.namespace,
-        pairs=w.follows,
-        op="memory.set",
-        agent=input.agent,
-        user_id=input.user_id,
-    )
-
-    # A long value is also written as verbatim chunks under the key, after the row is in and
-    # never as a condition of it. A duplicate writes none: its canonical answers for it.
-    from server.memory.app import set_chunks as _set_chunks
-
-    chunks_written = 0
-    if not duplicate_of_id:
-        chunks_written = await _set_chunks.write_set_chunks_fail_open(
-            input, ch=ch, embedder=embedder
+    async def _projections() -> None:
+        await _set_post_insert(
+            w,
+            ch=ch,
+            cfg=_cfg,
+            verdict="duplicate" if duplicate_of_id else conflict_result.verdict,
         )
+        await project_stated_relations(
+            w.memory_row,
+            input.value,
+            input.relations,
+            revised=had_existing_row,
+            op="memory.set",
+            ch=ch,
+        )
+        # After the write's own relations, so the follow sees the successor they state.
+        follow_beside_response(
+            org=input.org,
+            namespace=input.namespace,
+            pairs=w.follows,
+            op="memory.set",
+            agent=input.agent,
+            user_id=input.user_id,
+        )
+
+    async def _chunks() -> int:
+        # Written after the row is in and never as a condition of it. A duplicate writes
+        # none: its canonical answers for it.
+        if duplicate_of_id:
+            return 0
+        return await _set_chunks.write_set_chunks_fail_open(input, ch=ch, embedder=embedder)
+
+    _, chunks_written = await _await_point_followups([_projections(), _chunks()])
     # The insert happened either way; the verdict says what kind of row it is.
     count_write(
         input.namespace,

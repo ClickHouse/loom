@@ -189,6 +189,7 @@ async def test_open_stores_every_column_and_get_reads_it_back(team: _Team) -> No
         "plan_items": 0,
         "applied_items": 0,
         "outcomes": [],
+        "reports": [],
         "opened_at": correction["opened_at"],
         "updated_at": correction["updated_at"],
     }

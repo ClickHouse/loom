@@ -464,7 +464,10 @@ Each dispute carries its `names` (names held by the same definitions are one dis
 term, aliases, `body` and `applies_to`. None is preferred: the read marks no row, writes
 nothing and changes no search ranking, so a caller shows both or asks which applies. The
 claim an admin approved is the one whose key a `governed: true` search hit carries. `term`
-narrows the answer to the dispute that holds one name.
+narrows the answer to the dispute that holds one name. A name whose dispute is neither
+`alternatives` nor `allowed` is listed on the namespace's
+[worklist](../features/namespaces-and-sharing.md#disputed-definitions-in-the-worklist)
+until a definition is revised or both are recorded as applying.
 
 One definition per name is governed in a namespace. A promotion under a name another
 shared definition holds is refused (409 `DEFINITION_NAME_TAKEN`) whatever scope it
@@ -606,7 +609,7 @@ name, so the copy the search serves, the latest promotion, carries the other.
   `below_threshold` is never set. A response that serves one has `abstain` false;
   `retrieval_confidence` and `retrieval_risk` describe the other hits.
 - **When it is off.** A page handle, and a field that asks for other rows: `memory_type`,
-  `tags` or `category` (not with `tags_soft` or `category_soft`), `as_of`, `min_body_chars`,
+  `tags` or `category` (not with `tags_soft` or `category_soft`), `min_body_chars`,
   `recent_first` or `anchor_first` above 0, or `legs` without `memory`. An invalid Unicode
   query turns it off when the bounded Unicode check reads it; a query beyond that check's
   work bound reports `timed_out` before validation. A field that says whose rows to read

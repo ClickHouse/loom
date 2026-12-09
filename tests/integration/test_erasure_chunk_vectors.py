@@ -22,7 +22,11 @@ from server.erasure.store import census
 from server.erasure.store import steps_chunk_vectors as steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.knowledge.app import chunk_writes, vector_index_state
-from server.knowledge.domain.vector_index import DROP_PENDING, RESET_ERASURE
+from server.knowledge.domain.vector_index import (
+    DROP_PENDING,
+    RESET_ERASURE,
+    SEARCH_HOLD_SECONDS,
+)
 from server.knowledge.store import vector_index as vector_index_repo
 from tests.integration._chunk_vectors import COUNT_BY_NAMESPACE_AND_USER, INSERT_VECTORS, vectors
 from tests.integration._resources import unique_org
@@ -40,6 +44,16 @@ async def _ch_connected():
 
 async def _fill(org: str, namespace: str, user_id: str, n: int, model: str = "m") -> None:
     await get_client().execute(INSERT_VECTORS, vectors(org, namespace, user_id, n, model))
+
+
+def _recorder() -> tuple[list[float], Any]:
+    """A stand-in for a step's sleep, and the seconds each call of it was asked for."""
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    return slept, sleep
 
 
 async def _held(org: str) -> dict[tuple[str, str], int]:
@@ -128,20 +142,21 @@ async def test_a_user_erasure_drops_every_namespace_that_holds_the_user() -> Non
     await _fill(org, "bobs", "bob", 4)
     await _fill(other_org, "shared", "alice", 1)  # the same user id in another org
 
-    slept: list[float] = []
-    assert await saga_steps._step_drop_chunk_vectors_by_user(org, "alice", sleep=slept.append) == 6
+    slept, sleep = _recorder()
+    assert await saga_steps._step_drop_chunk_vectors_by_user(org, "alice", sleep=sleep) == 6
 
     assert await _held(org) == {("bobs", "bob"): 4}
     assert await _held(other_org) == {("shared", "alice"): 1}
     # each dropped namespace was asked to build its index again, and the newest
-    # request says the drop is done; no build filled, so the step did not wait
+    # request says the drop is done; no build filled, so the step waited only for
+    # the searches that may still read the index
     assert await _state(org) == {("alices", "reset"): _DONE, ("shared", "reset"): _DONE}
     assert await _state(other_org) == {}
-    assert slept == []
+    assert slept == [SEARCH_HOLD_SECONDS]
     # run again, as a resumed saga does: nothing in scope, nothing dropped or written
     written = await _written(org)
-    assert await saga_steps._step_drop_chunk_vectors_by_user(org, "alice", sleep=slept.append) == 0
-    assert await _written(org) == written
+    assert await saga_steps._step_drop_chunk_vectors_by_user(org, "alice", sleep=sleep) == 0
+    assert await _written(org) == written and slept == [SEARCH_HOLD_SECONDS]
 
 
 async def test_a_resumed_user_erasure_finishes_a_drop_it_had_announced() -> None:
@@ -156,8 +171,8 @@ async def test_a_resumed_user_erasure_finishes_a_drop_it_had_announced() -> None
     )
     assert await _state(org) == {("shared", "reset"): _PENDING}
 
-    slept: list[float] = []
-    assert await saga_steps._step_drop_chunk_vectors_by_user(org, "alice", sleep=slept.append) == 2
+    _slept, sleep = _recorder()
+    assert await saga_steps._step_drop_chunk_vectors_by_user(org, "alice", sleep=sleep) == 2
 
     assert await _held(org) == {("bobs", "bob"): 1}
     assert await _state(org) == {("shared", "reset"): _DONE}
@@ -165,21 +180,26 @@ async def test_a_resumed_user_erasure_finishes_a_drop_it_had_announced() -> None
 
 async def test_the_drop_waits_what_is_left_of_a_fill_that_started_80_seconds_ago() -> None:
     """The wait is read from the build row on ClickHouse's clock: a fill statement may
-    run 120 s, so one that started 80 s ago can commit for 40 s more."""
+    run 120 s, so one that started 80 s ago can commit for 40 s more. The step waits
+    it out once, before it reads which namespaces hold the user, with no reset
+    written. Its other wait, between the first reset and the drop, is for the searches
+    that may still read the index."""
     org = unique_org("idx-wait")
     await _fill(org, "team", "alice", 2)
     await get_client().execute(_BUILD_FILLING, {"org": org, "ns": "team", "ago": 80})
 
     slept: list[float] = []
+    resets: list[dict[Any, Any]] = []
 
     async def sleep(seconds: float) -> None:
-        # the first reset is in and the partitions are still there
-        assert await _state(org, "reset") == {("team", "reset"): _PENDING}
+        # the partitions are still there
         assert await _held(org) == {("team", "alice"): 2}
+        resets.append(await _state(org, "reset"))
         slept.append(seconds)
 
     assert await saga_steps._step_drop_chunk_vectors_by_user(org, "alice", sleep=sleep) == 2
-    assert len(slept) == 1 and 30.0 <= slept[0] <= 40.0
+    assert len(slept) == 2 and 30.0 <= slept[0] <= 40.0 and slept[1] == SEARCH_HOLD_SECONDS
+    assert resets == [{}, {("team", "reset"): _PENDING}]
     assert await _held(org) == {}
     assert await _state(org, "reset") == {("team", "reset"): _DONE}
 

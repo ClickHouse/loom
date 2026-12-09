@@ -20,6 +20,7 @@ from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
 from server.memory.api.models_common import run_next_hint
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import after_write
+from server.memory.app.search import past_time as past_time_search
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -95,10 +96,6 @@ def _ask_search_input(
         personalization=input.personalization,
         sensitivity_penalty=input.sensitivity_penalty,
         reinforcement_weight=input.reinforcement_weight,
-        # As-of replay: scope retrieval to memories known by the anchor so the
-        # synthesizer never sees a later fact. search_sql applies the filter.
-        as_of=input.as_of,
-        as_of_basis=input.as_of_basis,
         observation_date=input.observation_date,
         # Recall telemetry belongs to explicit memory.search calls; don't
         # double-count auto-touch for the retrieval leg of an ask.
@@ -231,6 +228,14 @@ async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
     input = input.model_copy(deep=True)
     if input.allow_synthesis:
         refuse_synthesis("memory.ask", "allow_synthesis=false")
+    # A time field answers from the version history by its own short path: nothing
+    # below serves a request that carries one.
+    instants = past_time_search.asked("memory.ask", input)
+    if instants is not None:
+        from server.memory.app.ask.past_time import ask_at
+
+        with degradations.unit():
+            return await ask_at(input, instants)
     # One unit of notes: whether the answer becomes a precedent is judged by the notes
     # of the reads that built it, not by those the request made before the handler.
     with degradations.unit():
@@ -238,7 +243,7 @@ async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
             input,
             input.query,
             enabled=input.knowledge,
-            corpus=(input.allow_synthesis and input.as_of is None and is_corpus_task(input.query)),
+            corpus=(input.allow_synthesis and is_corpus_task(input.query)),
         )
         with prepared.scope():
             return await _handle_prepared_ask(input, prepared)
@@ -424,15 +429,15 @@ async def _maybe_route_to_synthesize(
 async def _route_to_synthesize(
     input: MemoryAskInput, prepared: PreparedKnowledge
 ) -> MemoryAskOutput | None:
-    """None = not routed (the caller asked for memories only or for an as-of
-    replay, not a corpus task, no document concentrates, or the whole-document pass
-    abstained); otherwise the whole-document answer as an ask result whose `route_reason`
-    names the route and the document count."""
+    """None = not routed (the caller asked for memories only, not a corpus task, no
+    document concentrates, or the whole-document pass abstained); otherwise the
+    whole-document answer as an ask result whose `route_reason` names the route and the
+    document count."""
     from server.settings import settings
 
     # The route is a synthesis over today's documents: `allow_synthesis=False` asked
-    # for no model answer, and an `as_of` replay must not see a later document.
-    if not input.allow_synthesis or input.as_of is not None:
+    # for no model answer.
+    if not input.allow_synthesis:
         return None
     from server.memory.domain import ask_routing
 
@@ -652,7 +657,7 @@ def _precedents_namespace_allowed(namespace: str, globs: str) -> bool:
 
 
 # Fields that identify WHO asks or WHAT text, not the shape of the ask. The
-# shape is every other non-default field: search mode, top_k, scope, as_of,
+# shape is every other non-default field: search mode, top_k, scope,
 # depth, budgets, gates... Two asks with the same text and the same shape
 # read the same window, which is what a precedent needs.
 _ASK_SHAPE_EXCLUDE = frozenset({"query", "org", "namespace", "run_id", "precedents"})

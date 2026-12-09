@@ -55,9 +55,11 @@ keeps the write to one round trip.
 
 ## Backpressure
 
-No request waits unboundedly on a shared resource:
+No request waits unboundedly on a shared resource unless a setting turns its bound off:
 
-- **ClickHouse pool:** a bounded wait, then `OVERLOADED` ([ClickHouse client](#clickhouse-client)).
+- **ClickHouse pool:** a bounded wait, then `OVERLOADED`
+  ([ClickHouse client](#clickhouse-client)); a statement of a review brief's stored sections
+  first waits for the pool's share up to its class deadline (no ceiling at 0).
 - **Document bucket:** 8 transfers and 4 streams per process, each a bounded wait
   (`LOOM_CH_POOL_WAIT_MS`), then `OVERLOADED`; listings and deletes (erasure, the sweep)
   wait for one of 4 slots of their own.
@@ -262,23 +264,28 @@ inserts, committed or batched, sequential re-reads), not process affinity.
 
 ### ClickHouse client
 
-`server/core/ch.py` gives each process one pool and one admission semaphore of the same size.
+`server/core/ch.py` gives each process one pool and one admission semaphore of the same
+size, and a share of half the pool, at least one slot, that the review brief's stored
+sections wait for first.
 
-| Setting                                         | Default | Effect                                                                                                                 |
-| ----------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_CH_POOL_MAXSIZE`                          | 64      | Connections and concurrent statements per process; a batched insert holds one for its wait and flush.                  |
-| `LOOM_CH_POOL_WAIT_MS`                          | 500     | Wait for a slot; past it 503 `OVERLOADED` with `Retry-After: 1`. 0 disables the gate.                                  |
-| `LOOM_CH_TIMEOUT_READ_S`                        | 30      | Read deadline.                                                                                                         |
-| `LOOM_CH_TIMEOUT_WRITE_S`                       | 60      | `INSERT` / `UPDATE` deadline.                                                                                          |
-| `LOOM_CH_TIMEOUT_DDL_S`                         | 300     | DDL, `OPTIMIZE`, `SYSTEM` deadline.                                                                                    |
-| `LOOM_CH_BATCHED_INSERTS`                       | true    | Batch the inserts written on every request, each holding a connection for its wait; false commits them, one part each. |
-| `LOOM_CH_BATCHED_INSERT_WAIT_MIN_MS`            | 10      | Shortest wait of a batched or waited async insert, what a lone insert waits; the connection is held for the wait.      |
-| `LOOM_CH_BATCHED_INSERT_WAIT_MAX_MS`            | 50      | Longest wait of a batched or waited async insert a request waits on; the connection is held for it.                    |
-| `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` | 200     | The same for the usage-event flusher's ticks and drain and the write-mark flush.                                       |
+| Setting                                         | Default | Effect                                                                                                                                                              |
+| ----------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_CH_POOL_MAXSIZE`                          | 64      | Connections and concurrent statements per process; a batched insert holds one for its wait and flush.                                                               |
+| `LOOM_CH_POOL_WAIT_MS`                          | 500     | Wait for a slot; past it 503 `OVERLOADED` with `Retry-After: 1`, except that a statement in the share waits once more 1 s later. 0 disables the gate and the share. |
+| `LOOM_CH_TIMEOUT_READ_S`                        | 30      | Read deadline.                                                                                                                                                      |
+| `LOOM_CH_TIMEOUT_WRITE_S`                       | 60      | `INSERT` / `UPDATE` deadline.                                                                                                                                       |
+| `LOOM_CH_TIMEOUT_DDL_S`                         | 300     | DDL, `OPTIMIZE`, `SYSTEM` deadline.                                                                                                                                 |
+| `LOOM_CH_BATCHED_INSERTS`                       | true    | Batch the inserts written on every request, each holding a connection for its wait; false commits them, one part each.                                              |
+| `LOOM_CH_BATCHED_INSERT_WAIT_MIN_MS`            | 10      | Shortest wait of a batched or waited async insert, what a lone insert waits; the connection is held for the wait.                                                   |
+| `LOOM_CH_BATCHED_INSERT_WAIT_MAX_MS`            | 50      | Longest wait of a batched or waited async insert a request waits on; the connection is held for it.                                                                 |
+| `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` | 200     | The same for the usage-event flusher's ticks and drain and the write-mark flush.                                                                                    |
 
-**Why a bounded wait:** when ClickHouse slows, an unbounded queue turns every request into
-a client timeout after the work was queued anyway. A short wait fails fast with a retryable 503. The gauges `loom.ch.pool.in_use`, `waiters`, `overloaded_total` and `timeouts_total`
-show which side is saturated.
+**Why a bounded wait:** when ClickHouse slows, an unbounded queue turns every request into a
+client timeout after the work was queued anyway. A short wait fails fast with a 503 the
+client retries. The gauges `loom.ch.pool.in_use`, `waiters`, `overloaded_total` and
+`timeouts_total` show which side is saturated, and `share_in_use` and `share_waiters` show
+the pool's share, where the review brief's stored sections wait
+([the pool's share](clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
 
 ### Traffic classes
 
@@ -300,21 +307,21 @@ class); the org tier is three times the namespace tier. An optional per-actor ti
 fraction of the namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 = off). A call must
 pass every bucket, and a refusal decrements none.
 
-| Op class                    | Covers                                                                                                                                                                                                                                                                                                                       | Capacity | Refill / s |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------- |
-| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                                                                                                | 100      | 17         |
-| `memory.read`               | Exact-key reads: `memory.get`, `bulk_get`, `history`, `working_memory.get`, …                                                                                                                                                                                                                                                | 300      | 50         |
-| `memory.import`             | `memory.import`                                                                                                                                                                                                                                                                                                              | 10       | 2          |
-| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                                                                                                           | 20       | 3          |
-| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                                                                                                            | 20       | 3          |
-| `knowledge.read`            | The other `read_only` `knowledge.*` ops, `knowledge.inspect` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), the admin reads `knowledge.suites.get`, `knowledge.suites.list` and `knowledge.suites.results`, and the writer reads `knowledge.corrections.get` and `knowledge.corrections.list` | 50       | 10         |
-| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                                                                                                  | 10       | 1          |
-| `knowledge.add`             | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                                                                                                | 10       | 2          |
-| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                                                                                                  | 60       | 10         |
-| `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                             | 20       | 3          |
-| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                               | 10       | 1          |
-| `skill.delete`              | `skill.delete`: each one queues a rewrite of the skills table                                                                                                                                                                                                                                                                | 10       | 1 / 60     |
-| `default`                   | Everything else                                                                                                                                                                                                                                                                                                              | 50       | 10         |
+| Op class                    | Covers                                                                                                                                                                                                                                                                                                                                                       | Capacity | Refill / s |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- | ---------- |
+| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                                                                                                                                | 100      | 17         |
+| `memory.read`               | Exact-key reads: `memory.get`, `bulk_get`, `history`, `working_memory.get`, …                                                                                                                                                                                                                                                                                | 300      | 50         |
+| `memory.import`             | `memory.import`                                                                                                                                                                                                                                                                                                                                              | 10       | 2          |
+| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                                                                                                                                           | 20       | 3          |
+| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                                                                                                                                            | 20       | 3          |
+| `knowledge.read`            | The other `read_only` `knowledge.*` ops, `knowledge.inspect`, `knowledge.schema_checks.list` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), the admin reads `knowledge.suites.get`, `knowledge.suites.list` and `knowledge.suites.results`, and the writer reads `knowledge.corrections.get` and `knowledge.corrections.list` | 50       | 10         |
+| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                                                                                                                                  | 10       | 1          |
+| `knowledge.add`             | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.schema_checks.list`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                                                                                                | 10       | 2          |
+| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                                                                                                                                  | 60       | 10         |
+| `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                                                             | 20       | 3          |
+| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                               | 10       | 1          |
+| `skill.delete`              | `skill.delete`: each one queues a rewrite of the skills table                                                                                                                                                                                                                                                                                                | 10       | 1 / 60     |
+| `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                              | 50       | 10         |
 
 These are the namespace-tier defaults (`DEFAULT_LIMITS`, `op_class_for`):
 

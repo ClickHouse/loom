@@ -110,7 +110,7 @@ async def write_versions_by_ids(
     for memory_id, expected in (guard_sha256 or {}).items():
         head = read.get(str(memory_id))
         if head is None or str(head.content_sha256 or "") != expected:
-            raise pg_memory.AdmissionContendedError("the memory changed while it was read")
+            return 0
         guard_heads[identity_key(head)] = head
     rows: list[dict[str, Any]] = []
     sources: list[MemoryRow] = []

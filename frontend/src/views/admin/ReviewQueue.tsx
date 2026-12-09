@@ -42,7 +42,8 @@ import { CuratorDraftPanel, DRAFT_NEEDS_PERSON, DRAFT_NOT_READ } from "./Curator
 import { DefinitionsPanel } from "./Definitions";
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
-import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
+import { STEWARDSHIP_ITEM_KEYS, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
+import { useUrlParam } from "../../lib/useUrlParam";
 import { Panel } from "../../components/ui/Panel";
 import { LoadingSkeleton, PageHeader, SectionHeading, TabTrigger, Unavailable } from "../../components/ui";
 import { Skeleton, TableSkeleton } from "../../components/Skeleton";
@@ -71,6 +72,8 @@ const StewardshipPanel = lazy(() => import("./Stewardship").then((m) => ({ defau
 const SkillDraftsPanel = lazy(() => import("./SkillDrafts").then((m) => ({ default: m.SkillDraftsPanel })));
 // The Reports tab's code loads the same way, with its client and the report dialog.
 const ReportsPanel = lazy(() => import("./Reports").then((m) => ({ default: m.ReportsPanel })));
+// The Corrections tab's code loads the same way, with its client and the correction's view.
+const CorrectionsPanel = lazy(() => import("./Corrections").then((m) => ({ default: m.CorrectionsPanel })));
 
 /**
  * Review queue — the decisions of a namespace waiting for a person, one sub-tab each:
@@ -95,6 +98,9 @@ const ReportsPanel = lazy(() => import("./Reports").then((m) => ({ default: m.Re
  *   - Curator:     what in the namespace needs a person: the proposal queue in counts, the
  *                  facts to look at again, the startup budget and the pins (admin only;
  *                  every other role sees what it needs)
+ *   - Corrections: the recorded investigations of doubtful shared knowledge, each opened in
+ *                  place of the list with its stages, evidence and cost (a writer's read:
+ *                  an admin lists every correction, anyone else their own)
  */
 
 type QueueTab =
@@ -108,7 +114,8 @@ type QueueTab =
   | "definitions"
   | "stewardship"
   | "reports"
-  | "curator";
+  | "curator"
+  | "corrections";
 // One name per tab, for its trigger and the document title.
 const QUEUE_TABS: Record<QueueTab, string> = {
   conflicts: "Conflicts",
@@ -122,17 +129,19 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   stewardship: "Stewardship",
   reports: "Reports",
   curator: "Curator",
+  corrections: "Corrections",
 };
 
 function isQueueTab(v: string | null): v is QueueTab {
   return v !== null && Object.hasOwn(QUEUE_TABS, v);
 }
 
-/** The tab the address asks for: its `tab`, else Proposals when it names a proposal's
- *  `key`; null when it asks for none. */
+/** The tab the address asks for: its `tab`, else Corrections when it names a `correction`,
+ *  else Proposals when it names a proposal's `key`; null when it asks for none. */
 function readTab(): QueueTab | null {
   const tab = urlParam("tab");
   if (isQueueTab(tab)) return tab;
+  if (urlParam("correction") !== null) return "corrections";
   return urlParam("key") === null ? null : "proposals";
 }
 
@@ -185,6 +194,10 @@ export function ReviewQueue() {
   const definitionsReason = callReason("memory.definitions.list", queueRole, whoami, identity.namespace);
   // A role that decides on a skill draft: the first count asks how many wait only for it.
   const decidesSkills = canCall("skill.decide", role, whoami);
+  // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
+  // rewrites the address in place, which draws nothing: the count draws the page again.
+  const term = useUrlParam("term");
+  const [, setTermCleared] = useState(0);
   // The address carries the open tab (`?tab=`), so a link, a reload and Back reopen it.
   const [asked] = useState(readTab);
   const [tab, setTab] = useState<QueueTab>(asked ?? "conflicts");
@@ -230,6 +243,8 @@ export function ReviewQueue() {
       if (urlParam("tab") !== null && !isQueueTab(urlParam("tab"))) setViewParam("tab", null);
       const next = readTab();
       if (!next) return;
+      // A tab opened for a `correction` alone is written, so it outlives that correction.
+      if (next === "corrections" && urlParam("tab") === null) setViewParam("tab", next);
       settled.current = true;
       picks.current += 1;
       setTab(next);
@@ -250,6 +265,7 @@ export function ReviewQueue() {
     stewardship: true,
     reports: true,
     curator: true,
+    corrections: true,
   };
   // A tab the address asks for is held while the probe that offers it is unanswered.
   const pending: Record<QueueTab, boolean> = {
@@ -264,6 +280,7 @@ export function ReviewQueue() {
     stewardship: false,
     reports: false,
     curator: false,
+    corrections: false,
   };
   const tabOffered = offered[tab];
   const tabPending = pending[tab];
@@ -369,8 +386,14 @@ export function ReviewQueue() {
           // the Reports tab.
           if (t !== "proposals" && t !== "reports") setViewParam("key", null);
           if (t !== "reports") setViewParam("report", null);
+          // The item a link marked on the Stewardship tab: a later return marks nothing.
+          if (t !== "stewardship") for (const key of STEWARDSHIP_ITEM_KEYS) setViewParam(key, null);
           // A review candidate belongs to the Learnings tab, which opens its review.
           if (t !== "learnings") setViewParam("candidate", null);
+          // A correction belongs to the Corrections tab, which opens it.
+          if (t !== "corrections") setViewParam("correction", null);
+          // The name the differing definitions are filtered to belongs to Definitions.
+          if (t !== "definitions") setViewParam("term", null);
         }}
       >
         <Tabs.TriggersList className="mb-5" aria-label="Review queue">
@@ -412,6 +435,9 @@ export function ReviewQueue() {
           </TabTrigger>
           <TabTrigger value="curator" icon="light-bulb">
             {QUEUE_TABS.curator}
+          </TabTrigger>
+          <TabTrigger value="corrections" icon="pencil">
+            {QUEUE_TABS.corrections}
           </TabTrigger>
         </Tabs.TriggersList>
         <Tabs.Content value="conflicts">
@@ -468,7 +494,16 @@ export function ReviewQueue() {
         <Tabs.Content value="definitions">
           {/* Keyed by namespace: another namespace's definitions are a new panel. Always
               mounted while the tab is open: the panel shows the reason itself. */}
-          <DefinitionsPanel key={scopeKey} listReason={definitionsReason} onAllowed={onAllowed} />
+          <DefinitionsPanel
+            key={scopeKey}
+            listReason={definitionsReason}
+            onAllowed={onAllowed}
+            term={term}
+            onClearTerm={() => {
+              setViewParam("term", null);
+              setTermCleared((n) => n + 1);
+            }}
+          />
         </Tabs.Content>
         <Tabs.Content value="stewardship">
           {/* Keyed by namespace: another namespace's stewards are a new panel. Shown to every
@@ -491,6 +526,14 @@ export function ReviewQueue() {
               role: the panel reads for a role that reaches the report, and tells any other
               what it needs. It reads each time the tab opens. */}
           <CuratorPanel key={scopeKey} />
+        </Tabs.Content>
+        <Tabs.Content value="corrections">
+          {/* Keyed by namespace: another namespace's corrections are a new panel. Shown to
+              every role: the panel reads for a role that reaches the list, and tells any
+              other what it needs. It reads each time the tab opens. */}
+          <Suspense fallback={<TableSkeleton label="Loading corrections" />}>
+            <CorrectionsPanel key={scopeKey} />
+          </Suspense>
         </Tabs.Content>
       </Tabs>
     </PageContainer>

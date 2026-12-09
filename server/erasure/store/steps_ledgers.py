@@ -727,18 +727,18 @@ async def delete_query_history_by_namespace(
         return count
 
 
+_COPY_RULE_TABLES = ("loom.memory_copy_rule_runs", "loom.memory_copy_rules")
+
+
 async def delete_copy_rules_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every copy rule stored in the namespace or reading from it, tombstones included:
-    names, typed conditions and the owner's subject."""
-    return await delete_scoped(
-        "loom.memory_copy_rules",
-        org=org,
-        scope_where=COPY_RULE_NS_EQ,
-        params={"ns": namespace},
-        ch=ch,
-    )
+    names, typed conditions and the owner's subject. Before them, the last unattended
+    run of each such rule, a deleted rule's included: times, counts and codes. The run
+    rows go first: a step that stops between the two leaves rules to delete, never a
+    run row whose rule is gone."""
+    return await _delete_many(_COPY_RULE_TABLES, org, COPY_RULE_NS_EQ, {"ns": namespace}, ch)
 
 
 async def delete_group_members_by_namespace(
@@ -774,6 +774,20 @@ async def delete_chunk_vector_state_by_namespace(
             "loom.chunk_vector_state", where=where, params=params, ch=ch
         )
     return n
+
+
+async def delete_chunk_vector_build_row(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> None:
+    """The namespace's `build` row alone (a status word, counters and a cursor that is a
+    copy of a `loom.chunks` key). The slot is in the predicate, so a `method` or a
+    `reset` row written while the delete runs stays."""
+    await erasure_mutations.run_lightweight_delete(
+        "loom.chunk_vector_state",
+        where="org = {org:String} AND namespace = {ns:String} AND slot = 'build'",
+        params={"org": org, "ns": namespace},
+        ch=ch,
+    )
 
 
 async def delete_memory_drops_by_namespace(

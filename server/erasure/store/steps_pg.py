@@ -2,15 +2,20 @@
 the replay answers, the first step of a saga so nothing is published again from
 what it removes.
 
-The step deletes inside one transaction that holds the scope's generation rows (so
-no commit of the scope lands meanwhile, and a semantic commit whose verdict links a
-memory it removed reads its peers anew: `pg_memory.PeerErased`); a user's scope takes
-the consolidated rows the user's memories fed in their own namespace. It then waits out
-every publisher that may still be sending what it deleted: a publisher stops sending
-when its lease is about to end, an insert it sent before then starts within the
-transit allowance of the lease's end (`pg_lease.leased`), and it runs for at most
-the write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps that follow
-then find every copy that arrives within that bound.
+The step deletes inside one transaction. It first takes the scope's refusal locks
+exclusively, and a user's erasure the organization's too (`refusals.lock_postgres`),
+which orders it against commits and their erasure and refusal checks. A commit that has
+not taken its refusal locks yet waits, then refuses a write of a memory the erasure
+removed (`pg_memory.MemoryErased`) or reads its peers anew when its verdict links one
+(`pg_memory.PeerErased`); a commit that holds them makes the erasure wait, and the
+erasure removes what that commit wrote in the erased scope. It then advances the scope's
+generation rows, so an admission that captured the old generation checks the gap again.
+A user's scope also takes the consolidated rows the user's memories fed in their own
+namespace. Then it waits out every publisher that may still be sending what it deleted:
+a publisher stops sending when its lease is about to end, an insert it sent before then
+starts within the transit allowance of the lease's end (`pg_lease.leased`), and it runs
+for at most the write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps
+that follow then find every copy that arrives within that bound.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
 heads, deliveries, ingestion jobs and dataset catalog rows, and a namespace's source
@@ -22,7 +27,7 @@ publishers.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from server.core import pg
@@ -85,28 +90,12 @@ _BUMP_SCOPES = (
 
 async def _erase(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
     """The scope's rows out of Postgres, then the wait for their publishers."""
-    removed, leases = await _after_deadlocks(_erase_once, org, namespaces, user_id)
+    removed, leases = await _erase_once(org, namespaces, user_id)
     # A delivery another holder finished is kept settled until the insert bound has
     # passed after its lease and any fence (`pg_memory.sweep_settled`): its lease is
     # among these.
     await pg.wait_out(leases)
     return removed
-
-
-async def _after_deadlocks(
-    once: Callable[..., Awaitable[tuple[int, list[float]]]], *args: Any
-) -> tuple[int, list[float]]:
-    """`once(*args)`, run again after a deadlock: a user's scope can grow by a namespace
-    that sorts before one it holds, against a concurrent erasure's order, and Postgres
-    then aborts one side. The third attempt's deadlock is raised."""
-    import asyncpg
-
-    for _ in range(2):
-        try:
-            return await once(*args)
-        except asyncpg.exceptions.DeadlockDetectedError:
-            pass
-    return await once(*args)
 
 
 async def _earlier_run(
@@ -144,8 +133,8 @@ async def _erase_once(
             await refusals.lock_postgres(
                 conn, [], erasure=("namespace" if user_id is None else "user_id", org, value)
             )
-        # Advancing each generation locks it: the scope's commits wait for this
-        # transaction, and an admission that captured the old one checks again.
+        # Advancing each generation makes an admission that captured the old one check its
+        # gap again, and a redaction (which takes only this row) waits.
         scoped: list[str] | None = None  # a user's scope reads the org's evidence
         if user_id is None:
             args: list[Any] = [org, sorted(set(namespaces or []))]
@@ -273,25 +262,18 @@ async def _mark_step(conn: Any, org: str) -> None:
 async def _lock_user_scope(
     conn: Any, org: str, user_id: str, where_c: str, where_r: str
 ) -> list[Any]:
-    """Lock every namespace a user's scope reaches, reading the scope again once they
-    are locked until it reaches no namespace more: a consolidated row committed
-    meanwhile is in it. Returns the statements' arguments."""
-    locked: set[str] = set()
-    while True:
-        dependents = await conn.fetchrow(_CONSOLIDATED_IDS, org, user_id)
-        args = [org, user_id, list(dependents["namespaces"]), list(dependents["ids"])]
-        scoped = {
-            r["namespace"]
-            for r in await conn.fetch(
-                f"SELECT namespace FROM loom.memory_current WHERE {where_c} "
-                f"UNION SELECT namespace FROM loom.memory_revisions r WHERE {where_r}",
-                *args,
-            )
-        }
-        if scoped <= locked:
-            return args
-        await conn.execute(_BUMP_SCOPES, org, sorted(scoped - locked))
-        locked |= scoped
+    """Advance the generation of every namespace a user's scope reaches. Read once: the
+    organization's refusal lock, held exclusively, keeps every commit out until this
+    transaction ends. Returns the statements' arguments."""
+    dependents = await conn.fetchrow(_CONSOLIDATED_IDS, org, user_id)
+    args = [org, user_id, list(dependents["namespaces"]), list(dependents["ids"])]
+    scoped = await conn.fetch(
+        f"SELECT namespace FROM loom.memory_current WHERE {where_c} "
+        f"UNION SELECT namespace FROM loom.memory_revisions r WHERE {where_r}",
+        *args,
+    )
+    await conn.execute(_BUMP_SCOPES, org, sorted(r["namespace"] for r in scoped))
+    return args
 
 
 async def delete_pg_memory_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -319,7 +301,18 @@ async def _erase_knowledge(org: str, namespaces: list[str] | None, user_id: str 
     approval and reader rows (`_PG_WORKER_METADATA`) out of Postgres, their documents'
     ids kept as deletion evidence, then the wait for the publishers of those deliveries,
     so the documents step below finds every copy they could land."""
-    removed, leases = await _after_deadlocks(_erase_knowledge_once, org, namespaces, user_id)
+    import asyncpg
+
+    # A user's scope can grow by a namespace that sorts before one it holds, against a
+    # concurrent erasure's order, and Postgres then aborts one side: run again. The
+    # third attempt's deadlock is raised.
+    for attempt in range(3):
+        try:
+            removed, leases = await _erase_knowledge_once(org, namespaces, user_id)
+            break
+        except asyncpg.exceptions.DeadlockDetectedError:
+            if attempt == 2:
+                raise
     await pg.wait_out(leases)
     return removed
 
@@ -330,7 +323,9 @@ async def _erase_knowledge_once(
     # A large scope outlasts a request's statement budget: its own connection, with none.
     async with pg.dedicated() as conn, conn.transaction():
         # Idle in this transaction while each ClickHouse evidence read runs.
-        await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {_evidence_idle_ms()}")
+        await conn.execute(
+            f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
+        )
         arg: list[str] | str  # the namespaces, or the user
         scoped: list[str] | None  # None: a user's scope reads the org's evidence
         if user_id is None:
@@ -469,20 +464,6 @@ async def documents_in_clickhouse(
             params["uri"], params["id"] = page[-1]
 
 
-def _evidence_idle_ms() -> int:
-    """How long the erasure's transaction may sit idle while one ClickHouse evidence read
-    runs: every attempt the client makes of it (`ch_replica_bound_retries` more after the
-    first, each up to the read timeout) and 10 s for its reconnects, never below the
-    pool's own limit; 0 (none) when reads are unbounded."""
-    from server.core.ch import class_timeout_s
-
-    read_s = class_timeout_s("read")
-    if read_s <= 0:
-        return 0
-    attempts = 1 + settings.ch_replica_bound_retries
-    return max(int(pg.idle_timeout_ms()), int((read_s * attempts + 10) * 1000))
-
-
 async def _keep_evidence(conn: Any, org: str, gone: list[tuple[str, str]], quiet_s: float) -> None:
     if not gone:
         return
@@ -616,6 +597,11 @@ def pg_census(scope_type: str) -> dict[str, str]:
 PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.memory_refusals": "durable consent fingerprints, no removed plaintext; survives erasure",
     "loom.authority": "the deployment's recorded authority and epoch; no tenant data.",
+    "loom.authority_mover_scopes": (
+        "each scope's fingerprint at its last pre-copy (counts and hashes, no content); "
+        "truncated at the authority switch."
+    ),
+    "loom.authority_mover_copy": "the id of the pre-copy this Postgres holds; no tenant data.",
     "loom.cell_first": "whether this cell is the deployment's first, and its name; no tenant data.",
     "loom.tenancy_mode": "the cell's tenancy mode (recording or enforced); no tenant data.",
     "loom.cell_probe": "a nonce `loom cell prepare` writes and deletes; no tenant data.",

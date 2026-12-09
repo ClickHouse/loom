@@ -307,6 +307,58 @@ export interface MemoryListResponse {
   next_cursor?: string | null;
 }
 
+/** One row a bulk change selected, with what the call did or would do to it. The three
+ *  marks describe the row before any write; a server one release behind sends none. */
+export interface MemoryApplyRow {
+  memory_key: string;
+  status: "would_apply" | "applied" | "refused" | "noop" | "failed";
+  /** Why a row was refused or failed, in the server's words. */
+  detail: string;
+  pinned?: boolean;
+  verified?: boolean;
+  has_files?: boolean;
+}
+
+/** A bulk change's answer: its counts, and one row per memory it selected. */
+export interface MemoryApplyResult {
+  dry_run: boolean;
+  matched: number;
+  applied: number;
+  would_apply: number;
+  refused: number;
+  noop: number;
+  failed: number;
+  /** More memories match than the request's row cap. */
+  truncated: boolean;
+  /** How many of `rows` carry each mark; a server one release behind sends none. */
+  protected?: { pinned: number; verified: number; has_files: number };
+  rows: MemoryApplyRow[];
+}
+
+/** What a bulk expire selects: every predicate given must hold. The three marks only narrow
+ *  what the others select, and each is sent only as `false`, which leaves out the rows that
+ *  carry it. */
+export interface MemoryApplyFilter {
+  tags_all?: string[];
+  memory_type?: string;
+  key_prefix?: string;
+  created_before?: string;
+  pinned?: false;
+  verified?: false;
+  has_files?: false;
+}
+
+/** A bulk expire of one agent's memories filed under no user and no session. */
+export interface MemoryApplyBody {
+  agent: string;
+  target: { filter: MemoryApplyFilter };
+  action: "expire";
+  expire: { ttl_seconds: number };
+  reason: string;
+  limit: number;
+  dry_run: boolean;
+}
+
 export interface Identity {
   org: string;
   namespace: string;
@@ -620,6 +672,9 @@ export interface Coverage {
   complete: boolean;
   /** The kinds the answer speaks for: memory alone on a read of content. */
   kinds?: CoverageKind[];
+  /** What in the answer is today's and not of the time asked: `ranking`, `vectors` and
+   *  `access` on a search. Naming them leaves `complete` as it is. */
+  todays?: string[];
   gaps: CoverageGap[];
   /** The block in one line. */
   summary: string;
@@ -1156,6 +1211,14 @@ export interface NamespaceGuide {
   note: string;
   updated_by: string;
   updated_at: string | null;
+  /** Of a read at a record time: `current` when the revision read is the newest,
+   *  `changed` when a later one exists. */
+  since?: string;
+  /** Of a read at a record time: when the next revision was written. */
+  superseded_at?: string | null;
+  /** Of a read at a record time: what the answer covers. A read with a time whose answer
+   *  has none is today's guide from a server that did not read the time. */
+  coverage?: Coverage | null;
 }
 
 export interface GuideSaveResult {

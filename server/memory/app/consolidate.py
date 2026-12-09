@@ -17,7 +17,7 @@ from fastapi import HTTPException
 import server.memory.store as memory_repo
 from server.core import pg
 from server.core.error_summary import error_summary
-from server.core.errors import ChecksRequiredError, stored_caller_text
+from server.core.errors import ChecksRequiredError, ValidationError, stored_caller_text
 from server.core.hashing import hash_text, sha256_value
 from server.embedding.documents import document_vector
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -510,6 +510,13 @@ class _Blacklisted(_Unmerged):
     drop, reason = "blacklisted", "the summary matches a blacklist pattern"
 
 
+class _Forgotten(_Unmerged):
+    """The summary repeats a value a forget or an erasure refused, such as a merged row's
+    value when a memory.delete removed that row after the read."""
+
+    drop, reason = "forgotten", "the summary repeats a forgotten value"
+
+
 class _HeldSince(_Unmerged):
     """A row the merge reads or writes over is not its to take: a merged row changed,
     pinned, locked, redacted, deleted or erased since the read."""
@@ -633,7 +640,9 @@ async def _write_canonical(
     key `_summary_target` picks; the vector under the commit's lease. A text that cannot be
     embedded raises `_EmbedFailed`, before anything is written. A merged row at the key
     changed since the read raises `_HeldSince`; under Postgres, a merged row deleted,
-    rewritten, redacted or erased before the commit raises it too."""
+    rewritten, redacted or erased before the commit raises it too. A summary that repeats
+    a value a forget or an erasure refused raises `_Forgotten`, though an erased merged row
+    at the summary's key still raises `_HeldSince`."""
     try:
         policy = await blacklist_guard.enforce_rows(
             [{"org": input.org, "namespace": input.namespace, "value": canonical_value}]
@@ -690,28 +699,7 @@ async def _write_canonical(
     async def _landed() -> None:
         if fence and not pg.enabled():  # under Postgres `fenced_once_committed` fences it
             await fence_committed(fence, op="consolidate.merge", ch=ch)
-        await _lineage()
-
-    async def _lineage() -> None:
-        # One belief-source link per merged row, so memory.provenance and erasure walk
-        # from the summary down.
-        from server.memory.app.evidence import link_belief_sources
-
-        try:
-            await link_belief_sources(
-                org=input.org,
-                namespace=input.namespace,
-                memory_links=[(canonical_key, str(canonical_row["memory_id"]))],
-                evidence_ids=[
-                    str(r["memory_id"])
-                    for r in cluster
-                    if str(r["memory_id"]) != str(canonical_row["memory_id"])
-                ],
-                support_type="derived_from",
-                ch=ch,
-            )
-        except Exception as e:  # noqa: BLE001 — lineage is additive
-            log.warning("consolidate: derived_from links failed (non-fatal): %s", error_summary(e))
+        await _link_lineage(ch, input, cluster, canonical_row)
 
     try:
         async with fenced_once_committed(lambda: fence, op="consolidate.merge", ch=ch) as answer:
@@ -731,11 +719,39 @@ async def _write_canonical(
         raise _HeldSince(canonical_key) from e
     except ChecksRequiredError as e:
         raise _ChecksRequired(canonical_key) from e
+    except ValidationError as e:
+        if e.extra.get("reason") != "forgotten":
+            raise
+        raise _Forgotten() from e
     except _VectorOwed as owed:  # the delivery worker builds it
         log.warning("consolidate: the summary's vector is left owed: %s", owed)
     if _canonical_member(cluster, canonical_key) is not None:
         await _link_carried(ch, input, str(canonical_row["memory_id"]))
     return canonical_row
+
+
+async def _link_lineage(
+    ch: Any,
+    input: MemoryConsolidateInput,
+    cluster: list[dict[str, Any]],
+    canonical_row: dict[str, Any],
+) -> None:
+    """One belief-source link per merged row, so memory.provenance and erasure walk from
+    the summary down."""
+    from server.memory.app.evidence import link_belief_sources
+
+    memory_id = str(canonical_row["memory_id"])
+    try:
+        await link_belief_sources(
+            org=input.org,
+            namespace=input.namespace,
+            memory_links=[(canonical_row["memory_key"], memory_id)],
+            evidence_ids=[str(r["memory_id"]) for r in cluster if str(r["memory_id"]) != memory_id],
+            support_type="derived_from",
+            ch=ch,
+        )
+    except Exception as e:  # noqa: BLE001 — lineage is additive
+        log.warning("consolidate: derived_from links failed (non-fatal): %s", error_summary(e))
 
 
 async def _link_carried(ch: Any, input: MemoryConsolidateInput, memory_id: str) -> None:
@@ -1194,7 +1210,7 @@ def _shown_failure(reason: str) -> str:
         return reason
     # A parser reason may be stored after its kind (`ValueError: ...`): the same reason.
     own = reason.removeprefix("ValueError: ")
-    unmerged = {c.reason for c in (_HeldSince, _KeyTaken, _EmbedFailed)}
+    unmerged = {c.reason for c in _Unmerged.__subclasses__()}
     if own.startswith(_OWN_REASONS) or own in unmerged or _SUMMARY.fullmatch(reason):
         return own
     return stored_caller_text(reason) or _UNSHOWN_FAILURE

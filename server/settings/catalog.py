@@ -298,7 +298,9 @@ class AuthSettings(BaseModel):
     oidc_client_id: str = ""
     # Client secret sent to the IdP token endpoint when exchanging the sign-in code.
     oidc_client_secret: str = ""
-    # Origin used for server-side sign-in calls to the issuer, preserving its Host header.
+    # Origin used for server-side sign-in calls to the issuer, sending the issuer's Host and its
+    # scheme and host (with its port, when the issuer URL has one) as X-Forwarded-Proto and
+    # X-Forwarded-Host.
     # Empty uses the issuer directly; browser redirects and bot-trust key fetches are unchanged.
     oidc_backchannel_base_url: str = ""
     # JIT provisioning: a first OIDC sign-in with no account creates a personal
@@ -700,6 +702,9 @@ class AuthSettings(BaseModel):
     # Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule
     # change within it.
     policy_cache_ttl_seconds: int = 30
+    # Seconds before a process recounts a namespace's live rows (a breadth fraction's
+    # denominator); the old count is served up to twice this while the recount runs.
+    policy_namespace_rows_ttl_seconds: Annotated[int, LIVE] = Field(default=300, gt=0)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.
@@ -2484,6 +2489,14 @@ class KnowledgeSettings(BaseModel):
     )
     # Seconds a knowledge.search waits on its reranker before it keeps the fused order.
     knowledge_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
+    # Namespaces of one org whose document vector search method may be `hnsw`. 0 turns
+    # the HNSW index off for the deployment: no search uses an index and the index
+    # worker drops every partition. Set 0 and wait for loom.chunk_vectors to empty
+    # before a rollback to a build without the index.
+    knowledge_vector_index_max_namespaces_per_org: Annotated[int, LIVE] = Field(default=4, ge=0)
+    # Live chunks a namespace must hold before knowledge.vector_search_set accepts
+    # `hnsw`: below it brute force is as fast.
+    knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
 
     # ---- knowledge gaps ----
     # Record searches that found nothing and group them daily into knowledge.gaps.list
@@ -2769,6 +2782,15 @@ class KnowledgeSettings(BaseModel):
     # turn's bound and one sweep. Lowering it retires the copies of sources not verified within it.
     knowledge_source_worker_copy_max_age_seconds: Annotated[int, LIVE] = Field(
         default=604800, ge=3600
+    )
+    # Seconds after which the copies of a source assigned to a worker subject stop being served
+    # when its last turn with no error (`sync.verified_at`) is older. They are served again when
+    # a turn ends with no error, and nothing is deleted. The smaller of this and
+    # `knowledge_source_worker_copy_max_age_seconds` applies. Keep it above
+    # `knowledge_source_sync_full_interval_seconds` plus a turn: at 36 hours a source that lists
+    # everything once a day and misses one turn is still served.
+    knowledge_source_worker_copy_withhold_seconds: Annotated[int, LIVE] = Field(
+        default=129600, ge=3600
     )
     # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
     # turn tries no new file, notes how many as `too_many_documents`, and still updates
@@ -4574,7 +4596,7 @@ class NamespaceSettings(BaseModel):
     namespace_gc_interval_seconds: int = 3600
     # Hours without a write before a bench namespace is purged.
     namespace_gc_idle_hours: int = 24
-    # Namespaces one erasure saga purges, oldest write first (at least 1).
+    # Namespaces one erasure saga purges (at least 1).
     namespace_gc_batch: int = Field(default=200, ge=1)
     # Erasure sagas one GC pass submits (at least 1).
     namespace_gc_sagas_per_pass: int = Field(default=1, ge=1)
@@ -6046,12 +6068,11 @@ class StorageSettings(BaseModel):
     # ADMISSION_CONTENDED; memory.consolidate and a background writer leave the keys for
     # their next pass.
     pg_admission_rounds: int = Field(default=3, ge=1)
-    # Milliseconds a memory commit or a `memory.redact` waits for a lock (its namespace's
-    # generation, which an erasure of the scope holds while it runs) before answering a
-    # retryable 503, so a long erasure does not hold every pooled connection it blocks; also
-    # how long a read that judges a head once it settles (a write whose commit answer was
-    # lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection
-    # repair) waits on each head's lock.
+    # Milliseconds a Postgres commit or a `memory.redact` waits for any one lock before
+    # answering a retryable 503, so a long erasure or forget does not hold every pooled
+    # connection it blocks. It is also how long a read that judges a head once it settles
+    # (a write whose commit answer was lost, a sensitivity relabel's close of its owed
+    # facts, by the sweep or the projection repair) waits on each head's lock.
     pg_commit_lock_timeout_ms: int = Field(default=2000, ge=1)
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering
@@ -6845,6 +6866,17 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # target's newest row, the namespace's attached checks for a new target, the erasure
     # ledger and one waited insert under the writer lease: about twelve statements.
     "knowledge.schema_checks.set": 800,
+    # The target's newest definition row and one head.
+    "knowledge.schema_checks.get": 300,
+    # One aggregate over the namespace's rows and the heads of up to 500 targets.
+    "knowledge.schema_checks.list": 1500,
+    # server/knowledge/app/vector_search_option.py: the namespace's state, its live
+    # chunk count, the declared index, the fleet, the replicas' versions, the org's
+    # state rows, the other graphs and the index cache; for an indexed namespace also
+    # its parts and the search's own plan. A set that changes the method reads them
+    # twice, around two waited state inserts.
+    "knowledge.vector_search_status": 1500,
+    "knowledge.vector_search_set": 3500,
     "knowledge.gaps.list": 300,
     # server/knowledge/app/reports.py: a write takes the report's claim (Keeper round trips),
     # reads it with FINAL and inserts synchronously; submit and get add the target's read
@@ -7138,6 +7170,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.browse": 120,
     "namespace.cancel_request": 80,
     "namespace.delete": 60,
+    # One FINAL read of the namespace's stored days: at most 91 rows of one key prefix.
+    "namespace.findings_history": 300,
     "namespace.get": 30,
     "namespace.guide_get": 40,
     "namespace.guide_history": 60,
@@ -7171,7 +7205,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # not cluster-sized.
     "namespace.validate": 1500,
     # Two FINAL reads of the namespace's rows without their values (the waiting rows,
-    # the served copies) joined to the window's served rows; namespace-sized.
+    # the served copies) joined to the window's served rows, and the stewardship
+    # derivation over at most 500 items (their heads and their stewards' grants);
+    # namespace-sized.
     "namespace.worklist": 3000,
     "observe.crystallize": 2000,
     # Hot path: single insert, no LLM/embedding.

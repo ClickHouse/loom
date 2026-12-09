@@ -317,8 +317,9 @@ def emit_agent_event(
 
 def _add_request_work(args: dict[str, str]) -> None:
     """The request's own work bag — ClickHouse rows and bytes from every statement's
-    response summary, identifier injection counts, legs skipped under schema skew, and
-    observed ask or code stages when the result carries no partition of its own."""
+    response summary, identifier injection counts, legs skipped under schema skew, the
+    pooled Postgres statements and wait, and observed ask or code stages when the
+    result carries no partition of its own."""
     try:
         from server.core import request_work as _request_work
         from server.observability.event_args import (

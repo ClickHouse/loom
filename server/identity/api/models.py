@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from server.core.past_time import Coverage
+from server.memory.api.models_common import ChecksHeld
 from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
@@ -827,6 +828,13 @@ class NamespaceRollbackOutput(BaseModel):
     sample: list[dict[str, Any]] = Field(default_factory=list)
     # When the rollback was written; None on a dry run or when no key differed.
     applied_at: datetime | None = None
+    # Up to 50 reinstated keys a required regression suite holds, in plan order, each as
+    # the 409 `CHECKS_REQUIRED` lists it; `content_sha256` is '' for a row graded `high`.
+    # An apply with any is refused whole: record passing results for each hash, lift the
+    # requirement, or narrow the rollback with `memory_keys`.
+    held: list[ChecksHeld] = Field(default_factory=list)
+    # How many reinstated keys are held, listed or not.
+    held_total: int = 0
 
 
 # ------------------------------------------------------------------

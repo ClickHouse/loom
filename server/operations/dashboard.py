@@ -216,9 +216,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "run by the program that exports from another memory system; the dashboard imports "
             "files with memory.import_curated"
         ),
-        "memory.apply": (
-            "the Memories page's bulk actions call the per-row ops (memory.pin, memory.delete)"
-        ),
         "memory.cross_promote": (
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
             "link; this by-id form needs admin on both namespaces"
@@ -231,6 +228,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "memory.update": (
             "the memory drawer saves an edit with memory.set and brings an earlier version "
             "back with memory.update_by_id, by the id it holds"
+        ),
+        "namespace.findings_history": (
+            "a table of stored counts by day for agents and scripts; the dashboard's audit "
+            "card shows the live namespace.audit"
         ),
         "namespace.list": (
             "the namespace picker lists namespace.list_mine and finds others with namespace.browse"
@@ -258,26 +259,26 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
-        "knowledge.corrections.apply": "a person accepts a plan with `loom corrections accept`",
-        "knowledge.corrections.cancel": (
-            "hosts and reviewers list and cancel corrections through the API, the SDKs and "
-            "the CLI; no dashboard page calls it until the Review queue shows corrections"
-        ),
-        "knowledge.corrections.get": (
-            "hosts and reviewers read a correction through the API, the SDKs and the CLI; no "
-            "dashboard page calls it until the Review queue shows corrections"
-        ),
-        "knowledge.corrections.list": (
-            "hosts and reviewers list and cancel corrections through the API, the SDKs and "
-            "the CLI; no dashboard page calls it until the Review queue shows corrections"
-        ),
         "run.revision_runs": (
             "read through the API, the command line and the SDKs; no dashboard page calls "
             "it until the Served revisions section"
         ),
+        "knowledge.schema_checks.get": (
+            "Experimental schema checks; the dashboard has no schema check panel yet"
+        ),
+        "knowledge.schema_checks.list": (
+            "Experimental schema checks; the dashboard has no schema check list yet"
+        ),
         "knowledge.schema_checks.set": (
             "an admin attaches a check through the API or the CLI; the dashboard has no "
             "attach dialog yet"
+        ),
+        "knowledge.vector_search_set": (
+            "an admin sets the method through the API, the SDKs or the CLI; the "
+            "dashboard has no control for it yet"
+        ),
+        "knowledge.vector_search_status": (
+            "read through the API, the SDKs or the CLI; no dashboard page calls it yet"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"

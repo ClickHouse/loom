@@ -24,12 +24,13 @@ import logging
 import os
 import time
 import weakref
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from asyncio import sleep
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
 from typing import Any
 from uuid import UUID
 
-from server.core import provider_process, retirement
+from server.core import provider_process, request_work, retirement
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError
 from server.settings import settings
@@ -220,12 +221,20 @@ async def _pool_connect(*args: Any, **kwargs: Any) -> Any:
         conn = await asyncpg.connect(*args, **kwargs)
         try:
             await init_connection(conn)
+            conn.add_query_logger(_note_statement)
             _check_unsealed(gate)
             return conn
         except BaseException:
             with suppress(BaseException):
                 _terminate(conn)
             raise
+
+
+def _note_statement(record: Any) -> None:
+    """Count a pooled statement in the bag of the request that ran it. asyncpg calls this
+    soon after the statement, in a copy of the caller's context; the release that follows
+    yields to the loop first, so the count is complete once the connection is back."""
+    request_work.note_pg_statement(record.elapsed * 1000)
 
 
 async def _pool_for_loop() -> Any:
@@ -258,6 +267,7 @@ async def _pool_for_loop() -> Any:
                         **marker_settings(),
                     },
                     command_timeout=settings.pg_statement_timeout_ms / 1000 + 1,
+                    reset=_keep_session,
                 )
                 try:
                     _check_unsealed(gate)
@@ -273,14 +283,24 @@ async def _pool_for_loop() -> Any:
             return _pools[loop]
 
 
+async def _keep_session(conn: Any) -> None:
+    """Release resets nothing beyond the driver's rollback of an open transaction: Loom's
+    statements leave no pooled session state past it
+    (tests/unit/test_pg_pooled_session_state.py)."""
+
+
 @asynccontextmanager
 async def _acquire(pool: Any) -> AsyncIterator[Any]:
     with _opening_scope() as gate:
+        started = time.perf_counter()
         try:
             conn = await pool.acquire(timeout=settings.pg_statement_timeout_ms / 1000)
         except Exception as error:
             _raise_if_unavailable(error)
             raise
+        finally:
+            # A wait that got no connection counts too: it is what an exhausted pool costs.
+            request_work.note_pg_wait((time.perf_counter() - started) * 1000)
         try:
             _check_unsealed(gate)
         except BaseException:
@@ -299,6 +319,21 @@ def idle_timeout_ms() -> str:
     """How long the server keeps a transaction a client left idle (a cancelled request, a
     stalled process) before it ends it and releases its locks."""
     return str(settings.pg_statement_timeout_ms * 2)
+
+
+def idle_across_ch_read_ms() -> int:
+    """How long a transaction may sit idle while one ClickHouse read runs: every attempt
+    the client makes of it (`ch_replica_bound_retries` more after the first, each up to
+    the read timeout) and 10 s for its reconnects, never below the pool's own limit; 0
+    (none) when reads are unbounded. A process that stops mid-transaction then releases
+    its locks within that time."""
+    from server.core.ch import class_timeout_s
+
+    read_s = class_timeout_s("read")
+    if read_s <= 0:
+        return 0
+    attempts = 1 + settings.ch_replica_bound_retries
+    return max(int(idle_timeout_ms()), int((read_s * attempts + 10) * 1000))
 
 
 def _pool_close_task() -> tuple[Any, asyncio.Task[Any]] | None:
@@ -480,7 +515,7 @@ TENANCY_MARKER = "loom.tenancy_checked"
 
 def marker_settings() -> dict[str, str]:
     """The startup parameter that marks a session of a process with LOOM_CELL set as one
-    that ran the tenancy check: it survives the pool's RESET ALL. A process with
+    that ran the tenancy check: it survives the cell refresh's RESET ALL. A process with
     LOOM_CELL unset sends none."""
     return {TENANCY_MARKER: "on"} if settings.cell else {}
 
@@ -583,8 +618,8 @@ async def close_owned(conn: Any, *, end: float) -> None:
 
 async def _release(pool: Any, conn: Any) -> None:
     """Back to the pool within a bound: a statement still in flight (a client timeout, a
-    cancelled request) has its cancel sent and acknowledged and the connection reset;
-    asyncpg closes one that does not finish in time. A failure there never changes the
+    cancelled request) has its cancel sent and acknowledged and an open transaction rolled
+    back; asyncpg closes one that does not finish in time. A failure there never changes the
     block's outcome; a cancel is raised (`transaction` marks one after its COMMIT). The
     connection is not closed at once: closing it would also stop the cancel, leaving the
     server running the statement with its locks held."""
@@ -593,7 +628,7 @@ async def _release(pool: Any, conn: Any) -> None:
     try:
         await pool.release(conn, timeout=_RELEASE_TIMEOUT_S)
     except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError) as e:
-        log.warning("Postgres connection not reset (%s); closed", error_summary(e))
+        log.warning("Postgres connection not released cleanly (%s); closed", error_summary(e))
 
 
 def _read_only(e: BaseException) -> bool:
@@ -805,7 +840,7 @@ async def transaction() -> AsyncIterator[Any]:
             try:
                 await tx.start()
             except Exception as e:
-                # Not rolled back here: the pool's reset ends a BEGIN whose answer was lost.
+                # Not rolled back here: the release rolls back a BEGIN whose answer was lost.
                 _raise_if_unavailable(e)
                 raise
             try:
@@ -866,7 +901,7 @@ async def rolled_back() -> AsyncIterator[Any]:
         try:
             await tx.start()
         except Exception as e:
-            # Not rolled back here: the pool's reset ends a BEGIN whose answer was lost.
+            # Not rolled back here: the release rolls back a BEGIN whose answer was lost.
             _raise_if_unavailable(e)
             raise
         try:
@@ -893,9 +928,7 @@ async def _rollback(conn: Any, tx: Any) -> None:
     try:
         await asyncio.wait_for(tx.rollback(), _RELEASE_TIMEOUT_S)
     except Exception as e:  # noqa: BLE001 — the error that ended the block is raised
-        log.warning(
-            "Postgres rollback failed (%s); the pool resets the connection", error_summary(e)
-        )
+        log.warning("Postgres rollback failed (%s); the release rolls it back", error_summary(e))
 
 
 async def fetch(sql: str, *args: Any) -> list[Any]:
@@ -962,6 +995,21 @@ async def wait_out(leases_left_s: list[float]) -> None:
     if wait > 0:
         log.info("waiting %.0f s for the publishers of removed deliveries to stop", wait)
         await asyncio.sleep(wait)
+
+
+async def retry_lock_waits[T](what: str, attempt: Callable[[], Awaitable[T]]) -> T:
+    """Await `attempt`, trying again after a lock wait past `lock_timeout`, five tries in
+    all; the last one's error is raised."""
+    import asyncpg
+
+    attempts = 5
+    for n in range(1, attempts):
+        try:
+            return await attempt()
+        except asyncpg.exceptions.LockNotAvailableError:
+            log.warning("%s waited too long for a lock; retrying", what)
+            await sleep(n)
+    return await attempt()
 
 
 # The advisory lock of an org's idempotency keys (`$1`, the org): a request claiming a key

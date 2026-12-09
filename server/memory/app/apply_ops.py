@@ -48,4 +48,7 @@ async def handle_memory_apply(inp: MemoryApplyInput) -> MemoryApplyOutput:
             out.noop += 1
         else:
             out.failed += 1
+        out.protected.pinned += r.pinned
+        out.protected.verified += r.verified
+        out.protected.has_files += r.has_files
     return out

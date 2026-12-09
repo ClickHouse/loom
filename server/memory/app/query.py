@@ -1021,6 +1021,14 @@ async def handle_memory_keys(input: MemoryKeysInput) -> MemoryKeysOutput:
     return MemoryKeysOutput(keys=keys, truncated=len(rows) > input.limit)
 
 
+async def live_row_count(org: str, namespace: str, *, ch: Any | None = None) -> int:
+    """How many memory rows of the namespace are not tombstoned, served or not, ignoring
+    the caller's read scope."""
+    import server.memory.store as memory_repo
+
+    return await memory_repo.live_row_count(org, namespace, ch=ch)
+
+
 async def memory_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
     """How many live memory rows the namespace holds inside the request's read scope,
     and the newest write."""

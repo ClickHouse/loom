@@ -210,7 +210,7 @@ def test_generating_a_key_and_giving_one_is_refused(calls) -> None:
 def test_a_late_failure_still_hands_back_the_generated_key(calls, monkeypatch) -> None:
     async def half_done(bot: Any, *, by: str, replace: bool, admitted: Any = None) -> None:
         raise account_admin.SaveUnfinished(
-            "t", RuntimeError("Keeper away after the save"), replaced=False
+            "t", RuntimeError("Keeper away after the save"), tokens_left=False
         )
 
     monkeypatch.setattr(account_admin, "create_bot", half_done)
@@ -286,9 +286,9 @@ def test_a_malformed_bot_is_refused_before_the_bot_of_its_name_is_read(calls, mo
 
 
 @pytest.mark.parametrize("replace", [False, True])
-@pytest.mark.parametrize("replaced", [False, True])
+@pytest.mark.parametrize("tokens_left", [False, True])
 def test_a_failure_with_no_key_to_hand_back_says_to_send_it_with_replace(
-    calls, monkeypatch, replaced: bool, replace: bool
+    calls, monkeypatch, tokens_left: bool, replace: bool
 ) -> None:
     """With no key to hand back, a bot that may be saved is a 503 whose outcome is unknown,
     and it names the retry that finishes it. Sent again as it was, a create without
@@ -299,7 +299,7 @@ def test_a_failure_with_no_key_to_hand_back_says_to_send_it_with_replace(
 
     async def down(bot: Any, *, by: str, replace: bool, admitted: Any = None) -> None:
         raise account_admin.SaveUnfinished(
-            "t", RuntimeError("ClickHouse at ch-7.internal away"), replaced=replaced
+            "t", RuntimeError("ClickHouse at ch-7.internal away"), tokens_left=tokens_left
         )
 
     monkeypatch.setattr(account_admin, "create_bot", down)
@@ -323,7 +323,7 @@ def test_a_failure_with_no_key_to_hand_back_says_to_send_it_with_replace(
     assert detail["retryable"] is replace and "retry_after_s" not in detail
     assert "retry-after" not in r.headers
     assert "may be saved" in detail["message"] and "send it again with replace" in detail["message"]
-    assert ("old tokens" in detail["message"]) is replaced
+    assert ("old tokens" in detail["message"]) is tokens_left
     assert "ch-7.internal" not in r.text
 
 

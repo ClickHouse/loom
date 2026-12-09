@@ -137,17 +137,13 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     contents = [(p.memory_key, stored[p.memory_id]) for p, _ in kept]
     checks = await _checks(ch, input.org, input.namespace, contents, scope)
     page: list[MemoryProposal] = []
-    cited: list[list[dict[str, Any]]] = []
+    cited: list[list[dict[str, Any]] | None] = []
     for p, version in kept:
         preview = previews.get((p.memory_id, version))
         p.value_preview = preview.text if preview else ""
         p.checks = checks.get((p.memory_key, stored[p.memory_id]))
         page.append(p)
-        cited.append(
-            citation_pointer.parse(preview.grounding, preview.evidence, input.namespace)
-            if preview
-            else []
-        )
+        cited.append(_references(p, preview, input.namespace))
     # One quote check for the page, under the caller's token; none for a page that
     # cites nothing.
     counted = await proposal_citations.checked(
@@ -172,6 +168,19 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     for p in page:
         _advise(p, usage_read=usage is not None, now=now)
     return MemoryProposalsOutput(proposals=page, total=len(rows), policy=policy)
+
+
+def _references(
+    p: MemoryProposal, preview: proposals_repo.Preview | None, namespace: str
+) -> list[dict[str, Any]] | None:
+    """The references the listed `p` keeps, from the `preview` read for it: none for a
+    row that cites nothing and for a `high` row, which is never read. None for any
+    other row with no preview: the second read did not answer the version the listing
+    located (as when the row is written again and merged between the two), so whether
+    it cites is not known, and it is not served as a row that cites nothing."""
+    if preview is not None:
+        return citation_pointer.parse(preview.grounding, preview.evidence, namespace)
+    return [] if p.sensitivity == "high" else None
 
 
 def _copy_origin(row: Mapping[str, Any]) -> tuple[str, str]:

@@ -42,6 +42,10 @@ def _post(op: str, payload: dict[str, Any], answer: dict[str, Any]) -> dict[str,
         ("memory.get", "version", 7),
         ("memory.get_by_id", "known_as_of", "2030-01-01T00:00:00Z"),
         ("memory.bulk_get", "as_of", "2030-01-01T00:00:00Z"),
+        ("memory.search", "known_as_of", "2030-01-01T00:00:00Z"),
+        ("memory.search", "as_of", "2030-01-01T00:00:00Z"),
+        ("memory.ask", "known_as_of", "2030-01-01T00:00:00Z"),
+        ("search.query", "as_of", "2030-01-01T00:00:00Z"),
     ],
 )
 def test_client_raises_when_coverage_missing(op: str, field: str, value: Any) -> None:
@@ -68,9 +72,10 @@ def test_an_answer_with_coverage_is_returned() -> None:
         # no time field: today's read carries no coverage
         ("memory.get", {"memory_key": "k"}),
         ("memory.get", {"memory_key": "k", "known_as_of": None, "version": None}),
-        # an op whose answer has no coverage block keeps its `as_of`
         ("memory.list", {"prefix": "k"}),
-        ("memory.search", {"query": "q", "as_of": "2030-01-01T00:00:00Z"}),
+        ("memory.search", {"query": "q"}),
+        # an op whose answer has no coverage block keeps its `as_of`
+        ("memory.search_trace", {"query": "q", "as_of": "2030-01-01T00:00:00Z"}),
     ],
 )
 def test_op_without_coverage_does_not_raise(op: str, payload: dict[str, Any]) -> None:
@@ -84,11 +89,16 @@ def test_the_table_lists_the_ops_whose_answer_carries_the_block() -> None:
 
     assert past_time_ops() == PAST_TIME_OPS
     assert PAST_TIME_OPS == {
+        "memory.ask": (("known_as_of", "as_of"), "coverage"),
+        "memory.search": (("known_as_of", "as_of"), "coverage"),
+        "search.query": (("known_as_of", "as_of"), "coverage"),
         "memory.bulk_get": (("known_as_of", "as_of"), "coverage"),
         "memory.get": (("known_as_of", "as_of", "version"), "coverage"),
         "memory.get_by_id": (("known_as_of", "as_of"), "coverage"),
         "memory.list": (("known_as_of", "as_of"), "coverage"),
         "namespace.history_coverage": (("known_as_of", "as_of"), "coverage"),
+        "namespace.guide_get": (("known_as_of",), "coverage"),
+        "skill.get": (("known_as_of",), "coverage"),
     }
 
 

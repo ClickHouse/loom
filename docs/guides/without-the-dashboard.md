@@ -94,9 +94,12 @@ are on `agent.account` and `agent.deployment`.
 | Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's team or product: `memory.set` with `applies_to` in its value                | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                                      |
 | Review queue (allow both)         | `conflicts.resolve` with `decision=allow`, both definitions' ids and both content hashes                                                             | `agent.client.conflicts.resolve(...)`                                                                                                                    |
 | Review queue (drafted answers)    | `curator.status`, `learnings.list`, `learnings.review approved_sha256=<hash>` ([drafted answers](../architecture/curator.md#drafted-answers))        | `agent.learnings.list(...)`, `.review(..., approved_sha256=...)`, as a signed-in person                                                                  |
+| Bulk change, protected rows       | `loom memory apply --tag <t> --pinned no --verified no --action ...` ([bulk expire](../features/memory/retention-and-erasure.md#writer-set-expiry))  | `agent.memory.apply("expire", filter={"tags_all": [...], "pinned": False, "verified": False}, limit=..., expire={...}, reason=...)`                      |
 | Copy rules                        | `memory.copy_rule.set`, `memory.copy_rule.list`, `memory.copy_rule.delete` ([copy rules](../features/namespaces-and-sharing.md#copy-rules))          | `agent.client.memory.copy_rule_set(...)`, `.copy_rule_list(...)`, `.copy_rule_delete(...)`; TypeScript `client.memory.copyRuleSet(...)`                  |
 | Copy rule preview                 | `loom copy-rule run <id>`, or `memory.copy_rule.run` ([preview a rule](../features/namespaces-and-sharing.md#preview-a-rule))                        | `agent.client.memory.copy_rule_run(...)`; TypeScript `client.memory.copyRuleRun(...)`; `loom call memory.copy_rule.run rule_id=<id>`                     |
 | Copy rule run                     | `loom copy-rule run <id> --apply --revision <n>` ([run a rule](../features/namespaces-and-sharing.md#run-a-rule))                                    | `agent.client.memory.copy_rule_run({"rule_id": ..., "dry_run": False, "revision": ...})`                                                                 |
+| Copy rule schedule                | `loom copy-rule schedule <id> --every <n>h --revision <n>`, or `--off`; `loom copy-rule list` ([schedule](../architecture/copy-rules.md#schedule))   | `agent.client.memory.copy_rule_set({..., "schedule_hours": ..., "schedule_revision": ...})`, with the rule as stored; `.copy_rule_list(...)` reads it    |
+| Copy rule last run                | `loom copy-rule list` prints each rule's last unattended run and when it is next due ([run record](../architecture/copy-rules.md#run-record))        | `agent.client.memory.copy_rule_list(...)`: `last_run` and `next_due` on each rule                                                                        |
 | Activity, audit log               | `profile.activity`, `audit.list`, `agents.connected`, `mentor.brief`, `memory.exposure_summary`, `memory.owner_report`                               | `agent.audit.list(...)`, `agent.profile.*`                                                                                                               |
 | Cost and budgets                  | `cost.summary`, `cost.budget_status`                                                                                                                 | `agent.cost.summary(...)`                                                                                                                                |
 | Runs                              | `run.list`, `run.get`, `loom call run.reliance run_id=<id> namespaces:='["<other>"]'`, `loom call run.revision_runs key=<key>`                       | `agent.run.*`                                                                                                                                            |
@@ -122,7 +125,7 @@ are on `agent.account` and `agent.deployment`.
 | Default namespace                 | `/v1/me/set-default-namespace namespace=…`                                                                                                           | `agent.account.set_default_namespace(...)`                                                                                                               |
 | Sharing summary                   | `/v1/me/sharing-summary`                                                                                                                             | `agent.account.sharing_summary()`                                                                                                                        |
 | Admin: health                     | `/v1/health`, `ops.health`                                                                                                                           | `agent.deployment.health()`                                                                                                                              |
-| Admin: background workers         | `/v1/admin/workers.status`                                                                                                                           | `agent.deployment.workers_status()`                                                                                                                      |
+| Admin: background workers         | `/v1/admin/workers.status`, `loom workers status`                                                                                                    | `agent.deployment.workers_status()`                                                                                                                      |
 | Admin: models and providers       | `/v1/admin/models`, `/v1/admin/models/validate`, `/v1/admin/models` (POST), `/v1/admin/models/reset`, `/v1/admin/models/retry`                       | `agent.deployment.models()`, `.validate_models(...)`, `.save_models(...)`, `.reset_models(...)`, `.retry_models(...)`                                    |
 | Admin: users, release a claim     | `admin.users`, `/v1/admin/claim_release`                                                                                                             | `agent.client.admin.users()`, `agent.deployment.release_claim(...)`                                                                                      |
 
@@ -286,6 +289,14 @@ setting keeps its stored value. A person's own namespace takes only `off`, and a
 also needs the deployment's own switch
 ([the namespace's mode](../architecture/curator.md#the-namespaces-mode)).
 
+The finding counts the scheduled pass stored once a day, with the codes that rose
+against the previous stored day
+([stored findings](../features/namespaces-and-sharing.md#stored-findings)):
+
+```bash
+loom call namespace.findings_history namespace=<ns> days:=30
+```
+
 ## What waits for a decision
 
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, as
@@ -299,10 +310,16 @@ to agents, never its value.
 $ loom worklist --namespace support
 conflict: 12 waiting, settled by admin (conflicts.resolve)
   The row contradicts another live row of the namespace; both stay marked as conflicted until the pair is settled. An admin of the namespace settles it; in an agent's own namespace that agent settles it too.
+definition_dispute: 1 waiting, settled by writer (memory.update_by_id)
+  Two or more current definitions of one name in the namespace disagree and none is preferred, so a reader is served one of them or told to ask. A writer revises the definition that is wrong; an admin can instead record that both apply.
 stale_verification: 0 waiting, settled by writer (memory.verify)
   The row's verification went stale: its content changed after someone verified it, or its stored content hash cannot confirm the verification. Verifying it again stands behind the content as it is, and revoking withdraws the verification.
+review: 2 waiting, settled by writer (stewardship.review)
+  The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
 proposal: 3 waiting, settled by admin (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
+skill_draft: 1 waiting, settled by admin (skill.decide)
+  A saved revision of one of the namespace's skills is a draft: no reader is served it until an admin publishes it or sends it back.
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed

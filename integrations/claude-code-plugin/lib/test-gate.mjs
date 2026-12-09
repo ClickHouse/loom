@@ -1104,6 +1104,8 @@ const PYTEST = /(?<=^|[\s/])(?<!import\s)py\.?test(?=\s|$)([^\n;|&)]*)/g;
 // handed to one of ELSEWHERE (`ssh host 'cd repo; pytest tests'`).
 const LAUNCHER = /^\s*(?:(?:env|-u\s+\w+|\w+=\S*|timeout\s+\S+|(?:uv|poetry)\s+run)\s+)*(?:\S+\s+-m\s+|\S*\/)?$/;
 const ELSEWHERE = /\b(?:ssh|docker|podman|kubectl)\s/;
+// The options whose value is a path pytest leaves out.
+const LEAVES_OUT = ["--ignore", "--ignore-glob"];
 // The options with which pytest runs a part of what its paths name, or
 // none of it: a name or mark expression, the tests that failed last, a
 // stepwise run, a deselected test, a collection or a fixture set-up only, and
@@ -1121,7 +1123,8 @@ const ranHere = (head) => !ELSEWHERE.test(head) && LAUNCHER.test(head.split(/[;&
  *  `pytest -q -rf <path>`, `pytest -n auto <path>`, `pytest <path> -x`, the
  *  forms the line itself gives among them. A run of a part of the file is
  *  not a run of it (`pytest <path>::test_one`, a run with one of `PARTIAL`),
- *  and a path that is the value of `--ignore` is left out, not run. Any
+ *  and a path that is the value of `--ignore` or `--ignore-glob` is left out,
+ *  not run. Any
  *  other runner's command is run when it stands in `command` whole. */
 export function runsHere(command, run) {
   const plain = PLAIN_PYTEST.exec(run);
@@ -1134,7 +1137,7 @@ export function runsHere(command, run) {
     return (
       ranHere(command.slice(0, found.index)) &&
       !words.some((word) => PARTIAL.test(word)) &&
-      words.some((word, i) => word === plain[1] && words[i - 1] !== "--ignore")
+      words.some((word, i) => word === plain[1] && !LEAVES_OUT.includes(words[i - 1]))
     );
   });
 }
@@ -1623,6 +1626,31 @@ export function fileRun(command, output = "") {
     values,
     afterSetUpOnly,
   };
+}
+
+/** True when `command` starts a pytest run in this checkout that names `file`,
+ *  a path in the checkout, and runs all of it: no node id after the path, no
+ *  option of `PARTIAL` and no cluster of short flags that may hold one.
+ *  Unlike `fileRun`, other commands may stand before the run and after it,
+ *  and the run may name other files too: the answer says what the command
+ *  starts, not whose output it shows. */
+export function runsWhole(command, file) {
+  // `2>&1` is dropped first, as `fileRun` drops it: its `&` would end the run's words.
+  const text = String(command || "")
+    .replace(/\\\n/g, "")
+    .replace(/\d?>&\d/g, " ");
+  return [...text.matchAll(PYTEST)].some((run) => {
+    const words = (run[1].replace(/\d?>>?\s*\S*/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) || []).map(unquoted);
+    return (
+      ranHere(text.slice(0, run.index)) &&
+      // The value of `--ignore` or `--ignore-glob` (`--ignore=<path>`, `--ignore <path>`) is not a file the run names.
+      words.some(
+        (word, i) =>
+          (word === file || word.endsWith(`/${file}`)) && !word.startsWith("-") && !LEAVES_OUT.includes(words[i - 1]),
+      ) &&
+      !words.some((word) => PARTIAL.test(word) || CLUSTER.test(word))
+    );
+  });
 }
 
 /**

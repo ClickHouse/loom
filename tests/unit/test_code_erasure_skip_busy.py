@@ -195,9 +195,13 @@ async def test_an_enabled_worker_with_no_finished_row_holds_the_purge_to_its_dea
     assert await _purge(world) == 7
 
 
-async def test_no_supervised_row_holds_no_enabled_worker(world: _World) -> None:
+@pytest.mark.parametrize("manual_row", [False, True])
+async def test_no_supervised_row_holds_no_enabled_worker(world: _World, manual_row: bool) -> None:
     # No supervisor runs (a CLI-only install, a test job): no worker can be in a first pass.
+    # A pass run outside the supervisor leaves a manual row, which says none runs either.
     world.enabled = ["code_ingest", "code_summary"]
+    if manual_row:
+        world.ingest_row(world.recorded + timedelta(seconds=20), trigger="manual")
     assert await _purge(world) == 7
 
 

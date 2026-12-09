@@ -75,7 +75,7 @@ from server.memory.domain.past_time import is_correction, retirement_time, world
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
-from server.memory.domain.temporal_sql import status_predicate
+from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.history import HistoryTarget, HistoryVersion
 from server.memory.store.rows import MemoryRow
@@ -606,7 +606,7 @@ async def fetch_timeline(
         # the only thing that says it is gone.
         "tombstoned_at IS NULL",
         "(expires_at IS NULL OR expires_at > now())",
-        status_predicate(),
+        served_status_sql(),
     ]
     params: dict[str, Any] = {
         "org": org,
@@ -854,6 +854,14 @@ async def redact_version(
         [("memory.redacted", memory_change(target, v)) for v in [version, *copies]]
         + [("memory.redacted", memory_change(p.head, p.newest)) for p in profiles if p.head]
     )
+    # A `loom authority migrate` pre-copy holds the version too: the namespace leaves it,
+    # to be copied again, redacted, by the next pass. The profiles and the shared copies
+    # share the namespace. After the announcement, as it alone needs the copy's Postgres:
+    # when it fails, the caller's retry removes it, and receivers already heard.
+    from server.core import authority_copy
+
+    if (copy := await authority_copy.marker()) is not None:
+        await authority_copy.forget(copy, org, [target.namespace])
     return MemoryRedactOutput(
         redacted=True,
         redacted_at=now,

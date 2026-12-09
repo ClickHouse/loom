@@ -25,7 +25,7 @@ from server.auth.self_signup import AGENT_NAME_PREFIX
 from server.auth.service_accounts import hand_down_lineage, revoked_row
 from server.code.domain.index.repos import derived_once
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.errors import BACKEND_NOT_NOW
+from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.app import me_callers, namespace_classification, token_grants
 from server.identity.app.caller_home import caller_org, default_namespace, star_home

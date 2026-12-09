@@ -536,6 +536,10 @@ const plural = (n: number, one: string, many: string) => `${fmtInt(n)} ${n === 1
  * decision that both apply (`allowReason` is why the caller cannot record one); the list
  * is read again after it, and `onAllowed` hears of a recorded one. With more definitions
  * the name says what settles it instead.
+ *
+ * `term` filters the read to the one name it holds: a line above the list says so, with
+ * the button that drops it (`onClearTerm`). A server that did not apply the filter
+ * answered every name, and the line says that instead.
  */
 function DisputesSection({
   reason,
@@ -545,6 +549,8 @@ function DisputesSection({
   onOpen,
   onAnswered,
   onAllowed,
+  term,
+  onClearTerm,
 }: {
   reason: string | null;
   setReason: string | null;
@@ -553,6 +559,8 @@ function DisputesSection({
   onOpen: (key: string) => void;
   onAnswered: (version: number) => void;
   onAllowed?: () => void;
+  term: string | null;
+  onClearTerm?: () => void;
 }) {
   const identity = useIdentity();
   const memoriesVersion = useStore((s) => s.memoriesVersion);
@@ -574,6 +582,8 @@ function DisputesSection({
     [read],
   );
   const readAgain = () => setReload((n) => n + 1);
+  // The name the list on screen was read for.
+  const readFor = useRef(term);
 
   useAbortableEffect(
     (signal, live) => {
@@ -583,16 +593,24 @@ function DisputesSection({
         return;
       }
       setError(null);
-      listDefinitionDisputes({ org: identity.org, namespace: identity.namespace }, { signal })
+      if (readFor.current !== term) {
+        // What is held answers another name.
+        readFor.current = term;
+        setRead(null);
+      }
+      listDefinitionDisputes({ org: identity.org, namespace: identity.namespace }, { term, signal })
         .then((r) => live() && setRead(r))
         .catch((e) => live() && (isOpAbsent(e) ? setAbsent(true) : setError(e)))
         .finally(() => live() && onAnswered(memoriesVersion));
     },
-    [identity.org, identity.namespace, reload, memoriesVersion, reason],
+    [identity.org, identity.namespace, reload, memoriesVersion, reason, term],
   );
 
   if (absent) return null;
   const found = read?.disputes.length ?? 0;
+  // A server that filters by no name names the field it did not apply.
+  const unfiltered = !!term && !!read?.ignored_args?.includes("term");
+  const noneOfTerm = !!term && !unfiltered && !error && read !== null && found === 0;
   return (
     <section aria-labelledby={heading} className="mb-6">
       <SectionHeading
@@ -601,6 +619,24 @@ function DisputesSection({
         level={2}
         caption={found > 0 ? `${fmtInt(found)} found` : undefined}
       />
+      {term && !reason && (
+        <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          <p className="m-0 min-w-0 wrap-anywhere" role="status">
+            {unfiltered ? (
+              "This server did not apply the name filter."
+            ) : noneOfTerm ? (
+              `No definitions of "${term}" differ.`
+            ) : (
+              <>
+                Name: <span className="font-mono">{term}</span>
+              </>
+            )}
+          </p>
+          <Link component="button" type="button" size="sm" onClick={onClearTerm}>
+            Clear the name filter
+          </Link>
+        </div>
+      )}
       {reason ? (
         <p className="m-0 text-sm text-text-muted">{reason}</p>
       ) : error ? (
@@ -616,7 +652,7 @@ function DisputesSection({
         </LoadingSkeleton>
       ) : (
         <>
-          {found === 0 ? (
+          {noneOfTerm ? null : found === 0 ? (
             <p className="m-0 text-sm text-text-muted">
               No name has definitions that differ, among {fmtInt(read.compared)} compared.
             </p>
@@ -733,8 +769,20 @@ function DisputesSection({
  * not known yet); with one the list shows it and reads nothing. The differing names are a
  * viewer's read with their own reason; when the two reasons are one, one line says it.
  * `onAllowed` hears of each decision an admin records that two definitions both apply.
+ * `term` is the name the differing names are filtered to, and `onClearTerm` drops it; the
+ * list of shared definitions is not filtered.
  */
-export function DefinitionsPanel({ listReason, onAllowed }: { listReason: string | null; onAllowed?: () => void }) {
+export function DefinitionsPanel({
+  listReason,
+  onAllowed,
+  term = null,
+  onClearTerm,
+}: {
+  listReason: string | null;
+  onAllowed?: () => void;
+  term?: string | null;
+  onClearTerm?: () => void;
+}) {
   const identity = useIdentity();
   const inspect = useStore((s) => s.inspect);
   const inspectedMemoryKey = useStore((s) => s.inspectedMemoryKey);
@@ -845,6 +893,8 @@ export function DefinitionsPanel({ listReason, onAllowed }: { listReason: string
             onOpen={(key) => open(key, key)}
             onAnswered={setCompared}
             onAllowed={onAllowed}
+            term={term}
+            onClearTerm={onClearTerm}
           />
           <SectionHeading
             label="Shared definitions"

@@ -9,6 +9,7 @@ conditions that remain would select more than its owner saved.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
@@ -39,6 +40,47 @@ STOPPED_LISTED = 100
 # Types whose rows are not copied one by one: a profile is one person's, and a
 # definition is published through its own review.
 UNCOPIED_TYPES = frozenset({"profile", "definition"})
+
+# The event type of the audit row a preview or a run of a rule leaves in the
+# destination namespace.
+RUN_EVENT = "memory.copy_rule.run"
+# The fields of that row's subject that record a write into the destination, and who
+# and what made the run: every reader of the destination reads them.
+RUN_SUBJECT_KEPT = (
+    "rule_id",
+    "revision",
+    "conditions_sha256",
+    "from_namespace",
+    "dry_run",
+    "applied",
+    "failed",
+    "pending",
+    "applied_rows",
+    "trigger",
+    "executed_as",
+    "authorized_by",
+)
+# The fields that count the source namespace's memories: read only by a caller who
+# reads the source.
+RUN_SUBJECT_WITHHELD = (
+    "matched",
+    "would_apply",
+    "noop",
+    "refused",
+    "already_copied",
+    "truncated",
+    "reasons",
+)
+
+
+def scoped_run_subject(subject: Mapping[str, Any]) -> dict[str, Any]:
+    """A run's audit subject for a caller who does not read the rule's source: the kept
+    fields it holds, as stored, and the mark that the source counts are withheld. A
+    field in neither tuple is dropped, so one a later change adds is withheld until it
+    is classed."""
+    kept = {name: subject[name] for name in RUN_SUBJECT_KEPT if name in subject}
+    return {**kept, "source_counts": "withheld"}
+
 
 _Text = Annotated[str, Field(min_length=1, max_length=256)]
 
@@ -116,6 +158,90 @@ def stored_conditions(text: str) -> tuple[dict[str, Any], bool]:
     except ValidationError:
         return body, False
     return body, True
+
+
+def schedule_live(row: Mapping[str, Any]) -> bool:
+    """Whether the stored rule `row` may run unattended: it holds a schedule its owner
+    consented to at the revision the rule is at, and the rule is enabled and not
+    deleted. A row with hours and no consent time holds no schedule."""
+    return (
+        int(row["schedule_hours"]) > 0
+        and int(row["schedule_revision"]) == int(row["revision"])
+        and row["schedule_consented_at"] is not None
+        and bool(row["enabled"])
+        and row["tombstoned_at"] is None
+    )
+
+
+# What starts an unattended run: the rule's schedule, or a request for one run.
+RUN_TRIGGERS = ("schedule", "request")
+# The outcomes of an unattended run and the reason codes each one takes: the closed set
+# `loom.memory_copy_rule_runs` stores. `ran` evaluated the rule and proposed what its
+# bound allowed; `waiting` proposed nothing, the rule holding its bound of undecided
+# proposals; `refused` is a state the owner or an administrator changes; `failed` is
+# the server's, and is tried again.
+RUN_REASONS: dict[str, tuple[str, ...]] = {
+    "ran": ("",),
+    "waiting": ("deferred",),
+    "refused": (
+        # The owner no longer reads the source or writes the destination by a grant.
+        "owner_lost_access",
+        # The owner was revoked or deactivated after the consent.
+        "owner_revoked",
+        # The source or the destination is restricted.
+        "restricted",
+        # The rule selects more than `MAX_CANDIDATES` memories.
+        "rule_too_wide",
+        # A condition on recorded reads cannot be checked: read receipts are off.
+        "usage_unavailable",
+        # The stored conditions hold one this build does not know.
+        "conditions_unreadable",
+    ),
+    "failed": (
+        # The owner's access could not be read.
+        "standing_unverified",
+        # The read of recorded reads failed.
+        "usage_unavailable",
+        # Any other failure; the server log holds it.
+        "error",
+    ),
+}
+# A rule whose last unattended run failed is due again this long after that run's
+# start, whatever its interval.
+# not a setting: one retry an hour is the pace of the shortest interval a rule takes
+RETRY_AFTER_FAILED = timedelta(hours=1)
+
+
+def counted_run(
+    run: Mapping[str, Any] | None, rule_created_at: datetime
+) -> Mapping[str, Any] | None:
+    """`run`, a rule id's stored run row, when it is a run of the rule now stored under
+    that id. A rule saved again after a delete gets a new `created_at`, and a run that
+    started before it belongs to the deleted rule: None, as for an id that never ran."""
+    if run is None or run["started_at"] < rule_created_at:
+        return None
+    return run
+
+
+def next_due(
+    *,
+    live: bool,
+    every_hours: int,
+    consented_at: datetime | None,
+    last_started_at: datetime | None,
+    last_outcome: str,
+) -> datetime | None:
+    """When a rule is next due to run unattended; a time in the past means it is due.
+    None unless its schedule is live (`schedule_live`). A rule that never ran is due at
+    its owner's consent. After a run it is due one interval after that run's start, or
+    `RETRY_AFTER_FAILED` after it when the run failed."""
+    if not live or consented_at is None:
+        return None
+    if last_started_at is None:
+        return consented_at
+    if last_outcome == "failed":
+        return last_started_at + RETRY_AFTER_FAILED
+    return last_started_at + timedelta(hours=every_hours)
 
 
 def updated_since(conditions: CopyRuleConditions, now: datetime) -> datetime | None:

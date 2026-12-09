@@ -419,7 +419,8 @@ that text. Each item becomes a memory write of the reviewer's own, a definition 
 also its promotion, and a procedure item a revision of the procedure
 ([definition and procedure items](#definition-and-procedure-items)); the correction
 itself writes no memory. The op is not served over MCP: a session that read a plan does not
-publish it. It is called over HTTP, through an SDK, or with `loom corrections accept`.
+publish it. It is called over HTTP, through an SDK, with `loom corrections accept`, or from
+the dashboard's Review queue ([the Review queue](../features/dashboard.md#the-review-queue)).
 
 ### Who accepts
 
@@ -902,7 +903,9 @@ accept a plan that holds such an item through the build that stored it.
 
 ## Without the dashboard
 
-No dashboard page shows corrections. The generated SDKs carry the seven ops
+The Review queue's Corrections tab lists corrections, opens one, cancels an open one and
+accepts or rejects a plan ([the Review queue](../features/dashboard.md#the-review-queue)); a
+host's own steps have no dashboard control. The generated SDKs carry the seven ops
 (`agent.client.knowledge.corrections_open(...)`, `.corrections_checkpoint(...)`,
 `.corrections_close(...)`, `.corrections_get(...)`, `.corrections_list(...)`,
 `.corrections_cancel(...)` and `.corrections_apply(...)` in Python). `loom corrections`

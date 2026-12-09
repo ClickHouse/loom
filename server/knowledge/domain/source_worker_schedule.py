@@ -41,6 +41,8 @@ _ERRORS: dict[str, tuple[str, bool]] = {
 ERROR_CODES = tuple(sorted(_ERRORS))
 MAX_BACKOFF_SECONDS = 6 * 3600  # not a setting: the longest a failing source waits
 MAX_CHECKPOINT_BYTES = 4096  # not a setting: the commit op's wire contract
+SILENT_SECONDS = 86_400  # not a setting: a day, past which a healthy source counts as silent
+EXPIRED_WEEK_SECONDS = 7 * 86_400  # not a setting: the week the source list counts expiries in
 
 
 def _text(value: Any) -> str:
@@ -169,13 +171,36 @@ def full(state: TurnState, *, version: int, full_interval: int, now: datetime) -
     )
 
 
+def verified_stamp(state: TurnState, *, created_at: datetime) -> datetime:
+    """When the source's connection was last verified: when its worker last ended a turn
+    without an error, or the source's creation when that never happened or its time does
+    not parse. A paused source has the stamp any other has."""
+    return _time(state.verified_at) or created_at
+
+
 def unverified_seconds(state: TurnState, *, created_at: datetime, now: datetime) -> float:
-    """Seconds since the source's connection was last verified: since its worker last
-    ended a turn without an error, or since the source's creation when that never
-    happened or its time does not parse. The worker's own statement, which bounds how
-    long a silent worker's copies are served; it is no evidence of a reader's
-    permission."""
-    return (now - (_time(state.verified_at) or created_at)).total_seconds()
+    """Seconds since the source's connection was last verified (`verified_stamp`). The
+    worker's own statement, which bounds how long a silent worker's copies are served;
+    it is no evidence of a reader's permission."""
+    return (now - verified_stamp(state, created_at=created_at)).total_seconds()
+
+
+def silent(
+    state: TurnState, *, created_at: datetime, paused: bool, now: datetime, max_age: int
+) -> bool:
+    """Whether the source is silent: it is not paused, its last turn ended ok or
+    importing, and nobody has verified it for more than SILENT_SECONDS and at most
+    `max_age`, the copy age bound, so its copies are still stored."""
+    if paused or state.status not in (OK, IMPORTING):
+        return False
+    return SILENT_SECONDS < unverified_seconds(state, created_at=created_at, now=now) <= max_age
+
+
+def expired_within(copies_expired_at: str, *, now: datetime) -> bool:
+    """Whether a source's copies were retired for their age (`copies_expired_at`, as the
+    state holds it) within the last EXPIRED_WEEK_SECONDS; False for an empty or unreadable time."""
+    at = _time(copies_expired_at)
+    return at is not None and (now - at).total_seconds() <= EXPIRED_WEEK_SECONDS
 
 
 def outcome(error: str, listing: str) -> tuple[str, str]:
@@ -300,6 +325,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
 __all__ = [
     "BLOCKED",
     "ERROR_CODES",
+    "EXPIRED_WEEK_SECONDS",
     "FAILED",
     "IMPORTING",
     "MAX_BACKOFF_SECONDS",
@@ -308,18 +334,22 @@ __all__ = [
     "NEEDS_RECONNECT",
     "OK",
     "REVOKED",
+    "SILENT_SECONDS",
     "TurnState",
     "backoff_seconds",
     "claimed_full",
     "due",
     "due_at",
     "ended",
+    "expired_within",
     "full",
     "interval_seconds",
     "needs_person",
     "outcome",
     "own_request",
     "shown",
+    "silent",
     "turn_state",
     "unverified_seconds",
+    "verified_stamp",
 ]

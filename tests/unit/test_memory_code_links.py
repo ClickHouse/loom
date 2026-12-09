@@ -60,6 +60,16 @@ def _free_leases(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _mirror_is_on_this_host(monkeypatch):
+    # the fakes' repositories have no mirror directory: a pass asks whether this host
+    # has one before it links or rechecks, and a test of a host without it says so
+    async def mirror_gap(org, namespace):
+        return ""
+
+    monkeypatch.setattr(code_links.code, "mirror_gap", mirror_gap)
+
+
+@pytest.fixture(autouse=True)
 def _mirror_holds_every_commit(monkeypatch):
     async def has(self, commit):
         return True
@@ -1014,6 +1024,34 @@ async def test_a_repository_that_fails_parks_its_memories_and_the_cursor_moves_o
 
 
 @pytest.mark.asyncio
+async def test_memories_of_a_repository_whose_mirror_is_not_here_wait_and_the_pass_says_why(
+    monkeypatch,
+) -> None:
+    """Linking reads each named file in the mirror. On a host without it nothing of the
+    repository is read: its memories wait behind the `*` marker for a pass on a host
+    that has the mirror, and the pass names the repository and why once, as no error."""
+    gap = "no_git_mirror: cloning o/code-a"
+
+    async def mirror_gap(org, cns):
+        return gap
+
+    async def link(*_a, **_kw):
+        raise AssertionError("a repository whose mirror is not here is not read")
+
+    monkeypatch.setattr(code_links.code, "mirror_gap", mirror_gap)
+    monkeypatch.setattr(code_links, "_link", link)
+    result = code_link_pass.PassResult()
+    memory = _row("m1", tags=["repo:a"]) | {"inputs": "i"}
+    for _ in range(2):  # two pages of the queue name the repository
+        waiting, linked = await code_links._link_repository("o", "code-a", [memory], {}, result)
+        assert linked == []
+        assert [(r["memory_id"], r["qualified_name"], r["state"]) for r in waiting] == [
+            ("m1", "*", "pending")
+        ]
+    assert result.skipped == [f"link o/code-a: {gap}"] and not result.errors
+
+
+@pytest.mark.asyncio
 async def test_an_empty_queue_moves_the_cursor_to_the_reads_cutoff(monkeypatch) -> None:
     cutoff = (9, 0, "", "", "", "", "", "")
 
@@ -1658,6 +1696,59 @@ async def test_a_repository_whose_recheck_fails_makes_the_pass_partial(monkeypat
     assert result.errors == ["recheck o/code-a: mirror unreadable"]
     assert ctx.count == 1
     assert ctx.first() == ("code-a:recheck", "RuntimeError", "mirror unreadable")
+
+
+@pytest.mark.asyncio
+async def test_a_repository_whose_mirror_is_not_on_this_host_is_skipped_not_failed(
+    monkeypatch,
+) -> None:
+    """Every step of a recheck reads the mirror. A host without one takes no lease and
+    rechecks nothing of that repository: the pass names it and why, rechecks the next,
+    and is a clean pass to the supervisor. So does the recheck `code.refresh` asks for.
+    The links stay at the head last checked, which `memory_links_behind` reads."""
+    import itertools
+    from contextlib import asynccontextmanager
+
+    from server.workers import pass_context
+
+    gap = "no_git_history: this host keeps no git mirrors (LOOM_GIT_HISTORY=none)"
+
+    async def namespaces():
+        return [("o", "code-a"), ("o", "code-b")]
+
+    async def mirror_gap(org, cns):
+        return gap if cns == "code-a" else ""
+
+    ran: list[str] = []
+    leased: list[str] = []
+
+    async def recheck(org, cns, budget, result):
+        ran.append(cns)
+
+    @asynccontextmanager
+    async def lease(name):
+        leased.append(name)
+        yield
+
+    monkeypatch.setattr(code_links.store, "code_namespaces", namespaces)
+    monkeypatch.setattr(code_links.code, "mirror_gap", mirror_gap)
+    monkeypatch.setattr(code_link_recheck, "_recheck_repository", recheck)
+    monkeypatch.setattr(code_link_pass.repository_locks, "lease", lease)
+    monkeypatch.setattr(code_link_recheck, "repo_for_namespace", lambda org, cns: object())
+    monkeypatch.setattr(code_link_recheck, "_passes", itertools.count())
+    monkeypatch.setattr(settings, "memory_code_links_enabled", True)
+    result = code_link_pass.PassResult()
+    ctx = pass_context.begin("memory_code_links")
+    try:
+        await code_link_recheck.recheck_all(result)
+    finally:
+        pass_context.clear()
+    assert ran == ["code-b"] and leased == [code_link_pass.lock_name("o", "code-b")]
+    assert result.skipped == [f"recheck o/code-a: {gap}"] and not result.errors
+    assert result.as_dict()["skipped"] == result.skipped and ctx.count == 0
+    refreshed = await code_link_recheck.recheck_repository("o", "code-a")
+    assert refreshed is not None and refreshed.skipped == result.skipped
+    assert ran == ["code-b"] and len(leased) == 1
 
 
 @pytest.mark.asyncio

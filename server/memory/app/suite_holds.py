@@ -85,9 +85,7 @@ async def held_now(
         )
     held, unanswered = suite_gate.held(rows, heads, answer)
     if unanswered:
-        raise BackendUnavailableError(
-            "the regression suites of the namespace could not be read; nothing was written"
-        )
+        raise BackendUnavailableError(suite_gate.SUITES_UNREAD)
     return held
 
 

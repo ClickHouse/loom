@@ -100,11 +100,11 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # Knowledge reads other than search, query and a citation check: a document, a listing, a
 # job's status. A dashboard page or an agent polling an ingest issues several in a row,
 # which the write-shaped knowledge.add bucket (burst 10) would refuse, and a read burst
-# would then refuse the namespace's next write. knowledge.inspect stays in knowledge.add:
-# it reports on the whole namespace, so the tight bucket bounds it. Every op named here is
-# `read_only` except five that change nothing and read above the viewer floor: the three
-# knowledge.suites reads (admin) and knowledge.corrections.get and
-# knowledge.corrections.list (writer).
+# would then refuse the namespace's next write. knowledge.inspect and
+# knowledge.schema_checks.list stay in knowledge.add: each reads the whole namespace, so
+# the tight bucket bounds it. Every op named here is `read_only` except five that change
+# nothing and read above the viewer floor: the three knowledge.suites reads (admin) and
+# knowledge.corrections.get and knowledge.corrections.list (writer).
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
         "knowledge.corrections.get",
@@ -117,6 +117,7 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
         "knowledge.outline",
         "knowledge.reads",
         "knowledge.reports.get",
+        "knowledge.schema_checks.get",
         "knowledge.source.inspect",
         "knowledge.source.list",
         "knowledge.source.live",
@@ -125,6 +126,7 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
         "knowledge.suites.get",
         "knowledge.suites.list",
         "knowledge.suites.results",
+        "knowledge.vector_search_status",
     }
 )
 

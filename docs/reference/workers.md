@@ -155,13 +155,13 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
   http://localhost:7777/v1/admin/workers.status | jq
 ```
 
-`GET /v1/admin/workers.status` (an `admin` token) lists every registered
+`GET /v1/admin/workers.status` (a platform admin's token) lists every registered
 worker, disabled ones included, with `enabled`, its interval and, for a disabled
 worker, `disabled_reason: disabled_by_setting`. It merges this process's
 in-process registry with the latest `loom.worker_status` row per worker, so a
 web-only container still reports the passes the workers container ran; its
 `store` block says how many rows came from the table and which instances
-reported them. The dashboard's admin **Health** view shows the same data, and
+reported them. The dashboard's **Health** view shows the same to a platform admin, and
 `/v1/health?include=workers` adds the supervisor's view of the process it asks.
 
 Every finished pass, idle ones included, writes one `loom.worker_status` row.
@@ -251,6 +251,7 @@ adding its row.
 | `knowledge_source_requests` | Starts the sync turn of each document source a sync request waits on (`server.knowledge.app.source_requests`). | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | fixed | 60 |
 | `knowledge_source_retire` | Finish queued source deletions, and queue the copies of an assigned source nobody verified within the copy age bound, even when source syncing or authentication is off. | always on |  | `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` | 900 |
 | `knowledge_source_sync` | Pulls each registered document source's changed files into its namespace's documents (`server.knowledge.app.source_sync`). | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` | 900 |
+| `knowledge_vector_index` | Build, verify and drop the document vector index of each namespace whose method asks for one. | always on |  | fixed | 60 |
 | `mcp_session_run_sweep` | Idle run sweeper: completes an MCP session's implicit run, and a run its client opened and never completed, once no request reaches it within its idle window. | always on |  | `LOOM_MCP_SESSION_RUN_SWEEP_INTERVAL_SECONDS` | 60 |
 | `memory_code_links` | Code link pass: link the memories written since the last pass to the code they name (and, on the first pass or after falling behind the queue, the ones written before), then follow every repository's… | `LOOM_MEMORY_CODE_LINKS_ENABLED` | True | `LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS` | 60 |
 | `memory_expiry_sweep` | Memory expiry sweep worker. | `LOOM_MEMORY_EXPIRY_SWEEP_ENABLED` | True | `LOOM_MEMORY_EXPIRY_SWEEP_INTERVAL_SECONDS` | 300 |

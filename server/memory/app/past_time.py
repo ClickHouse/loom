@@ -90,15 +90,22 @@ def instants_of(
     *,
     known_as_of: datetime | None,
     as_of: datetime | None,
+    as_of_basis: str | None = None,
     version: int | None = None,
     stated_dates_only: bool = False,
     todays: dict[str, Any] | None = None,
 ) -> Instants | None:
-    """The instants a point read is asked at, or None for a read with no time field.
-    `todays` names the arguments only today's state answers and their values: any that
-    is set beside a time field is refused, and so is `stated_dates_only` without one."""
+    """The instants a read is asked at, or None for a read with no time field.
+    `as_of_basis` is sent by an op that has the field: `knowledge_time` makes `as_of`
+    the record time. `todays` names the arguments only today's state answers and their
+    values: any that is set beside a time field is refused, and so is
+    `stated_dates_only` without one."""
     instants = resolve_instants(
-        known_as_of=known_as_of, as_of=as_of, version=version, now=utc_now()
+        known_as_of=known_as_of,
+        as_of=as_of,
+        as_of_basis=as_of_basis,
+        version=version,
+        now=utc_now(),
     )
     if instants is None:
         if stated_dates_only:
@@ -289,6 +296,8 @@ class ReadRule:
     world_served: tuple[str, ...] | None
     # It hides a head past its `expires_at`.
     expiry_applies: bool
+    # It hides a head past its `valid_to`.
+    ends_apply: bool = False
 
 
 # A read by key: any status of the head then, a live one about a world time.
@@ -351,7 +360,7 @@ def judge(
         instants.record_ns,
         instants.world,
         served=rule.record_served if instants.world is None else rule.world_served,
-        ends_apply=False,
+        ends_apply=rule.ends_apply,
         expiry_applies=rule.expiry_applies,
         stated_dates_only=stated_dates_only,
         anonymized_through=bounds.anonymized_through,
@@ -529,11 +538,16 @@ def _coverage(
     window: Window | None,
     counted: bool = False,
     every_kind: bool = False,
+    searched: Sequence[Kind] | None = None,
+    cut: bool = False,
 ) -> Coverage:
     """The coverage of `answers`. `counted` (a list) puts on each gap the number of
     answers it applies to. `every_kind` (a statement of what the namespace can answer
     for, which reads no content) names each kind after memory at the level
-    `KIND_LEVELS` gives it, and counts no basis: there is no answer to count."""
+    `KIND_LEVELS` gives it, and counts no basis: there is no answer to count.
+    `searched` (a search) names the kinds the search with no time field returns and
+    this one does not, each at its level and never as a gap, and says the order, the
+    vectors and the grants are today's; `cut` says candidates may be missing."""
     tally = _Tally()
     for answer in answers:
         for reason in answer.gaps:
@@ -560,7 +574,7 @@ def _coverage(
         gap("retention_window")
     if "pending" in tally.gaps or not instants.settled:
         gap("pending")
-    if "cut" in tally.gaps:
+    if "cut" in tally.gaps or cut:
         gap("cut")
     if "below_precision" in tally.gaps:
         gap("below_precision")
@@ -569,14 +583,16 @@ def _coverage(
     kinds = [kind_coverage(kind, retained_from=history.retained_from)]
     if every_kind:
         kinds += [kind_coverage(other) for other in KIND_LEVELS if other != kind]
+    kinds += [kind_coverage(other) for other in searched or ()]
     return build_coverage(
         instants,
         namespace=namespace,
         kinds=kinds,
         gaps=gaps,
-        todays=["access"],
+        todays=["access"] if searched is None else ["ranking", "vectors", "access"],
         retention_days=None if window is None else window.days,
         valid_basis=(None if instants.world is None or every_kind else ValidBasis(**tally.basis)),
+        searched=searched is not None,
     )
 
 
@@ -1322,6 +1338,168 @@ async def _under_one_fence(
             _READ_KEYS_MAX,
         )
     return PastPage(covered | beyond, tuple(listed), history, first.window, None)
+
+
+# How a search that passes a ceiling of one request asks for less.
+NARROW_SEARCH = "an agent, a user, a session, a type or a tag"
+
+
+@dataclass(frozen=True, slots=True)
+class RankedRead:
+    """The candidates of a search at another time that the guards serve."""
+
+    # In rank order: what each served candidate answers, with its whole version row. A
+    # refused text is among them, to be served as a hit with no text.
+    served: dict[KeyId, KeyAnswer]
+    # What the candidates a gap or an unstated date left out answer, without their rows:
+    # the coverage counts them.
+    left_out: tuple[KeyAnswer, ...]
+    history: HistoryStart
+    window: Window | None
+    # The candidates the rule kept, served or not, less each chosen one the guards then
+    # dropped: a search's pool at the time asked.
+    pool: int
+
+    def coverage(
+        self, instants: Instants, namespace: str, *, searched: Sequence[Kind], cut: bool
+    ) -> Coverage:
+        """What the search covers: its counts are of the hits and of the candidates a
+        gap left out."""
+        return _coverage(
+            instants,
+            namespace,
+            [*self.served.values(), *self.left_out],
+            history=self.history,
+            window=self.window,
+            counted=True,
+            searched=searched,
+            cut=cut,
+        )
+
+
+def _by_meaning(answer: KeyAnswer, rows: Sequence[MemoryRow]) -> bool:
+    """Whether a search may return the key by vector or by words: never one deleted
+    since the version it matched, one that is `high` in any version, or one a
+    consolidation wrote into, whose text may quote rows removed since."""
+    return (
+        not answer.high
+        and answer.since != "deleted"
+        and not any(_CONSOLIDATED in r.tags for r in rows)
+    )
+
+
+# Names the keys a search serves, in the order it serves them, from the candidates the
+# rule kept: each key with the version judged, read without its text, in rank order.
+Choose = Callable[[Sequence[tuple[KeyId, MemoryRow]]], Sequence[KeyId]]
+
+
+async def read_ranked(
+    org: str,
+    namespace: str,
+    instants: Instants,
+    ranked: Sequence[tuple[KeyId, str]],
+    *,
+    limit: int,
+    stated_dates_only: bool,
+    rule: ReadRule,
+    matches: Callable[[MemoryRow], bool],
+    choose: Choose | None = None,
+) -> RankedRead:
+    """The first `limit` of `ranked`, a search's candidates in rank order, each a key
+    with the content hash of the version a leg matched, that the guards of a read of
+    that key serve (`_guarded`: the head check, the retention window, the erasure fence,
+    the rule and the refusal probe).
+
+    The candidates' versions are read without text and judged by `rule`. A candidate is
+    kept when the rule answers `value` with a version of the matched hash, a search may
+    return it by meaning (`_by_meaning`) and `matches`, the search's content filters,
+    accepts that version. `choose` names, of the kept candidates, the keys to serve and
+    their order, of which the first `limit` are chosen; without it they are the kept
+    candidates in rank order. The text is read for the chosen candidates alone, before
+    the fence and the probe judge them: a kept candidate that is not chosen costs no
+    statement. A candidate a gap or an unstated date left out is counted, without its
+    row.
+
+    The caller has waited at the Postgres authority's barrier. The statements run under
+    the ceilings of a caller-shaped read. A store or a ledger that fails fails the
+    request."""
+    started_s, now = int(time.time()), utc_now()
+    scope = request_scope()
+    record_ns = instants.record_ns
+    matched = dict(ranked)
+
+    async def read_text(served: Sequence[tuple[KeyId, int]]) -> dict[tuple[KeyId, int], MemoryRow]:
+        with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
+            return await store.version_rows(org, namespace, served, scope=scope)
+
+    with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
+        bounds, heads, registration = await store.bounds_and_heads(
+            org, namespace, list(matched), record_ns, scope=scope
+        )
+        window = _window(registration, now)
+        walked = [
+            key
+            for key in matched
+            if head_verdict(heads.get(key), bounds.get(key), window, now) != "drop"
+        ]
+        versions = await store.versions_at(
+            org, namespace, walked, record_ns, scope=scope, text=False
+        )
+        history = await _history_start(org, namespace, record_ns, held=bool(versions))
+
+    def kept(key: KeyId, answer: KeyAnswer) -> bool:
+        row = answer.row
+        return (
+            answer.verdict == "value"
+            and row is not None
+            and str(row.content_sha256) == matched[key]
+            and _by_meaning(answer, versions.get(key, []))
+            and matches(row)
+        )
+
+    candidates: list[tuple[KeyId, MemoryRow]] = []
+    counted: list[KeyId] = []
+    for key in matched:
+        answer = judge(
+            key,
+            versions.get(key, []),
+            bounds.get(key),
+            heads.get(key),
+            instants,
+            window=window,
+            fence=Fence(),
+            stated_dates_only=stated_dates_only,
+            now=now,
+            rule=rule,
+        )
+        row = answer.row
+        if row is not None and kept(key, answer):
+            candidates.append((key, row))
+        elif not answer.dropped and (answer.gaps or answer.decision.date_not_stated):
+            counted.append(key)
+    chosen = list(choose(candidates) if choose else [key for key, _ in candidates])[:limit]
+    content = _Content(
+        {key: key for key in (*chosen, *counted)}, versions, bounds, heads, registration
+    )
+    answers, _, _ = await _guarded(
+        org,
+        namespace,
+        content,
+        instants,
+        stated_dates_only=stated_dates_only,
+        started_s=started_s,
+        now=now,
+        rule=rule,
+        read_text=read_text,
+    )
+    served = {key: answers[key] for key in chosen if kept(key, answers[key])}
+    left_out = tuple(
+        replace(answer, decision=replace(answer.decision, row=None))
+        for key in counted
+        if not (answer := answers[key]).dropped
+    )
+    pool = len(candidates) - (len(chosen) - len(served))
+    return RankedRead(served, left_out, history, window, pool)
 
 
 @dataclass(frozen=True, slots=True)

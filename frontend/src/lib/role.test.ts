@@ -3,7 +3,7 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { hasAdminClaim, hasOrgAdminClaim, hasPlatformAdminClaim, holdsAdminGrant, isNamespaceAdmin } from "./role";
 import { canUpdateNamespace, restrictedMisses } from "./namespaceUpdate";
 
-// Who sees the Admin drawer and who may call /v1/admin/*.
+// Who sees the Admin drawer, and which claim each admin surface and /v1/admin/* route takes.
 
 const viewerJwt: WhoAmI = {
   authenticated: true,
@@ -27,7 +27,7 @@ const row = (namespace: string, role: MyNamespaceEntry["role"], status?: "active
   is_new: false,
 });
 
-describe("hasAdminClaim (the /v1/admin/* gate)", () => {
+describe("hasAdminClaim (a flat ADMIN reaching registry ops on every namespace)", () => {
   it("is the JWT roles claim reaching ADMIN, case-insensitively", () => {
     expect(hasAdminClaim(adminJwt)).toBe(true);
     expect(hasAdminClaim(platform)).toBe(true);
@@ -62,7 +62,7 @@ describe("hasOrgAdminClaim (admin.users, ops.health, claim_release, org-wide aud
   });
 });
 
-describe("hasPlatformAdminClaim (Settings → Models & keys)", () => {
+describe("hasPlatformAdminClaim (/v1/admin/workers.status, /v1/admin/settings.*, Settings → Models & keys)", () => {
   it("is the JWT roles claim naming PLATFORM_ADMIN, case-insensitively", () => {
     expect(hasPlatformAdminClaim(platform)).toBe(true);
     expect(hasPlatformAdminClaim({ ...viewerJwt, roles: ["platform_admin"] })).toBe(true);

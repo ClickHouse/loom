@@ -82,9 +82,9 @@ class CodeRepoSummary(ProjectedRow):
     # adoption metadata without populated index counts or watermarks.
     readable: bool = True
     # How the namespace is joined and where the caller stands, so the Code view can
-    # render Join / Request access / Cancel without a second call. `my_status` is
-    # `member` when a live grant exists, `pending` when a request is on file, else
-    # `none`.
+    # render Join / Request access / Cancel without a second call. `my_status` is read
+    # from the caller's own rows (a delegated token's creator's): `member` when a live
+    # grant exists there, `pending` when a request is on file, else `none`.
     join_policy: str = "approval"
     # The access class for this row: "restricted" where its entry (a registry
     # access row winning over the configuration), the classification snapshot or
@@ -93,10 +93,12 @@ class CodeRepoSummary(ProjectedRow):
     # repository is a member, and must still see "restricted".
     classification: str = ""
     my_status: str = "none"
-    # The caller's role on the entry (`admin` = maintainer), so the card knows who may
-    # add a branch; where the entry came from (`config` = the operator's JSON,
-    # `registry` = added from the page); and a registry entry's first-index progress:
-    # queued → cloning → indexing → embedding → ready | error, with a JSON detail
+    # The caller's role on the entry (`admin` = maintainer): its own grant's (a delegated
+    # token's creator's), else, for a service account that inherits its creator's grants,
+    # the creator's on an entry that is not restricted, so the card knows who may add a
+    # branch; where the entry came from (`config` = the operator's JSON, `registry` =
+    # added from the page); and a registry entry's first-index progress: queued →
+    # cloning → indexing → embedding → ready | error, with a JSON detail
     # ({done, total, files_per_s, eta} while indexing, {chunks, embedded,
     # embedding_coverage} while embedding, {reason} on error) the card renders. Empty
     # for an entry the operator indexed. `embedding` is the index built but the vector

@@ -15,6 +15,8 @@ ClickHouse.
 - A database and a role that owns it (Loom creates the `loom` schema in it).
 - The role may run `pg_logical_emit_message` (the public may by default; the boot refuses
   otherwise and names the `GRANT`).
+- The role may create temporary tables (`TEMP` on the database; an owner can by default):
+  each boot checks a partial index's predicate on an empty temporary copy of its table.
 - For `LOOM_PG_DURABILITY=synchronous` (the default): at least one synchronous standby
   in another failure domain, so an acknowledged write survives the loss of the primary.
 - `wal_level = logical` if the database will also feed a replication tool; Loom itself
@@ -110,16 +112,22 @@ synchronous_standby_names = 'FIRST 1 (loom_standby)'
 | Check      | Refuses to start when                                                                                                                                                                                                                                                                           |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Connection | `LOOM_PG_DSN` is empty or Postgres does not answer                                                                                                                                                                                                                                              |
-| Migrations | an applied file of `schemas/pg_migrations/` was edited, or one this build lacks is older than its last                                                                                                                                                                                          |
+| Migrations | an applied file of `schemas/pg_migrations/` was edited, or one this build lacks is older than its last; the role may not create temporary tables (the boot names the `GRANT`)                                                                                                                   |
 | Durability | with `LOOM_PG_DURABILITY=synchronous`, `synchronous_standby_names` is empty; under any value, the role may not run `pg_logical_emit_message`                                                                                                                                                    |
 | Authority  | the deployment recorded the ClickHouse authority, this ClickHouse holds memory under it, or this Postgres belongs to another deployment                                                                                                                                                         |
 | Cell state | the first read of the cell state rows (`loom.cell_first`, `loom.tenancy_mode`, `loom.cell_self`, `loom.tenancy`) fails; with Postgres migrations pending the process boots gated and unready until a read lands ([troubleshooting](troubleshooting.md#a-process-with-loom_cell-unset-is-gated)) |
 
-A migration waits at most 5 s for a table lock and is tried five times; a boot that
-logs `Postgres migration <file> waited too long for a lock` four times and then fails
-with `LockNotAvailableError` found a long transaction holding the table: end it
-(`pg_stat_activity` names it) and start again. A boot that finds another boot
-migrating waits for it, without a limit, and starts once its migrations are done.
+A migration file and the check of a partial index's predicate each wait at most 5 s for
+a lock and are tried five times; the check waits only behind a session that holds or is
+waiting for its table's ACCESS EXCLUSIVE lock (such as an `ALTER TABLE` queued behind a
+long transaction). A boot that logs `... waited too long for a lock` four times for one
+of them (the line names the file, or the index with `predicate check`) and then fails
+with `LockNotAvailableError` found a long transaction: end it (`pg_stat_activity` names
+it) and start again. A concurrent index build waits without a limit, blocking no
+reader or writer, for every transaction that writes its table or is older than the
+build, whatever table that transaction reads; a boot that stays in a build waits for one
+of them, which `pg_stat_activity` names. A boot that finds another boot migrating waits
+for it, without a limit, and starts once its migrations are done.
 
 Every Loom connection sets `synchronous_commit = on` itself, whatever the server's
 default. The boot warns when fewer standbys are attached than a commit waits for, and

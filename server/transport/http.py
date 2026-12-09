@@ -194,7 +194,8 @@ def server_timing_header(elapsed_ms: int) -> str:
     """`Server-Timing` for this request: `app` is the
     handler's wall time; `ch` is the ClickHouse time the work bag summed
     from every statement's summary, with the statement count and bytes read
-    in its description. Absent bag → `app` alone. Never raises."""
+    in its description; `pg` is the time of the statements on pooled Postgres
+    connections, with their count. Absent bag → `app` alone. Never raises."""
     parts = [f"app;dur={int(elapsed_ms)}"]
     try:
         from server.core.request_work import current
@@ -206,6 +207,10 @@ def server_timing_header(elapsed_ms: int) -> str:
             n = bag.ch_statements
             plural = "s" if n != 1 else ""
             parts.append(f'ch;dur={bag.ch_elapsed_ms:.1f};desc="{n} statement{plural}, {size}"')
+        if bag is not None and bag.pg_statements:
+            n = bag.pg_statements
+            plural = "s" if n != 1 else ""
+            parts.append(f'pg;dur={bag.pg_elapsed_ms:.1f};desc="{n} statement{plural}"')
     except Exception:  # noqa: BLE001 — a header is never worth a failed response
         pass
     return ", ".join(parts)
@@ -213,8 +218,7 @@ def server_timing_header(elapsed_ms: int) -> str:
 
 def _stamp_timing(response: Response, elapsed_ms: int) -> None:
     """`Server-Timing` on a successful answer, which the browser's network
-    panel renders and the SDKs read: handler time, and the ClickHouse time
-    and bytes the work bag summed."""
+    panel renders and the SDKs read (`server_timing_header`)."""
     response.headers["Server-Timing"] = server_timing_header(elapsed_ms)
 
 
@@ -398,6 +402,8 @@ async def _resolve_branch_name(
         return await gates.with_branch_name(op, args, call.auth)
     except UnknownBranchError as e:
         raise _refuse(op, call, e.status_code, error_code=e.code, e=e, detail=e.extra) from e
+    except ActedForRefused as e:  # a refused subject, answered as `_authorize` answers it
+        raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e) from e
     except PermissionError as e:
         # Refused as `_authorize` refuses a code index whose check could not run: the
         # server's failure, worth a retry, never a branch that is not there.
@@ -1009,8 +1015,8 @@ def me_operation_name(path: str) -> str:
 
 async def me_route_measured(request: Request, call_next: Any) -> Response:
     """A `/v1/me/*` route is an operation. It gets the
-    request id, the query tag, the work bag, `Server-Timing` (`app`, `ch`
-    with statements and bytes) and one ledger row (`operation = me.<route>`,
+    request id, the query tag, the work bag, `Server-Timing`
+    (`server_timing_header`) and one ledger row (`operation = me.<route>`,
     `kind = request`, the verified subject the handler recorded on
     `request.state.loom_caller`), the same as every registered operation.
     Other paths pass straight through."""

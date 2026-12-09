@@ -911,9 +911,9 @@ describe("ReviewQueue", () => {
     seed("ns-a", "viewer");
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
-    // After Definitions, before Reports and Curator.
+    // After Definitions, before Reports, Curator and Corrections.
     const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
-    expect(tabs.slice(-4)).toEqual(["Definitions", "Stewardship", "Reports", "Curator"]);
+    expect(tabs.slice(-5)).toEqual(["Definitions", "Stewardship", "Reports", "Curator", "Corrections"]);
     expect(listStewardship).not.toHaveBeenCalled();
     await user.click(screen.getByRole("tab", { name: /Stewardship/ }));
     expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
@@ -953,7 +953,7 @@ describe("ReviewQueue", () => {
       render(<ReviewQueue />);
       await screen.findByText("value of city", {}, WAIT);
       const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
-      expect(tabs.slice(-3)).toEqual(["Stewardship", "Reports", "Curator"]);
+      expect(tabs.slice(-4)).toEqual(["Stewardship", "Reports", "Curator", "Corrections"]);
       expect(listReports).not.toHaveBeenCalled();
       await user.click(screen.getByRole("tab", { name: /Reports/ }));
       if (role) {
@@ -1003,6 +1003,66 @@ describe("ReviewQueue", () => {
     await userEvent.click(screen.getByRole("tab", { name: /Reports/ }));
     await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
     expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+  });
+
+  // Fails when the item a link marked on the Stewardship tab stays in the address of
+  // another tab, so a later return to the tab marks it again.
+  it("drops the item the Stewardship tab marks when the tab is left", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listStewardship).mockClear();
+    const item = "target_kind=memory&target_key=refund_window&target_agent=docs";
+    window.history.replaceState(null, "", `${QUEUE}?tab=stewardship&${item}`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(1), WAIT);
+    selected(/Stewardship/);
+    // The keys are the page's: the address keeps them while the tab is open.
+    expect(address()).toBe(`${QUEUE}?tab=stewardship&${item}`);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+    await userEvent.click(screen.getByRole("tab", { name: /Stewardship/ }));
+    expect(address()).toBe(`${QUEUE}?tab=stewardship`);
+  });
+
+  // Fails when the name a link filtered the Definitions tab to is not read, stays in the
+  // address of another tab (a later return would filter again), or outlives its Clear.
+  it("drops term when another tab opens", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listDefinitionDisputes).mockClear();
+    const named = `${QUEUE}?tab=definitions&term=active+user`;
+    window.history.replaceState(null, "", named);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(1), WAIT);
+    selected(/Definitions/);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[0][1]).toMatchObject({ term: "active user" });
+    // The key is the page's: the address keeps it while the tab is open.
+    expect(address()).toBe(named);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+    await userEvent.click(screen.getByRole("tab", { name: /Definitions/ }));
+    expect(address()).toBe(`${QUEUE}?tab=definitions`);
+    // The tab reads every name again, and shows no filter.
+    await waitFor(
+      () => expect(vi.mocked(listDefinitionDisputes).mock.lastCall?.[1]).toMatchObject({ term: null }),
+      WAIT,
+    );
+    expect(screen.queryByRole("button", { name: "Clear the name filter" })).toBeNull();
+  });
+
+  // Fails when Clear leaves the name in the address (a reload would filter again), or the
+  // tab stays filtered after it.
+  it("the name filter's Clear drops term from the address and reads every name", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listDefinitionDisputes).mockClear();
+    window.history.replaceState(null, "", `${QUEUE}?tab=definitions&term=active+user`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Clear the name filter" }, WAIT));
+    expect(address()).toBe(`${QUEUE}?tab=definitions`);
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2), WAIT);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[1][1]).toMatchObject({ term: null });
+    expect(screen.queryByRole("button", { name: "Clear the name filter" })).toBeNull();
   });
 
   it("shows Definitions to every role, its list read for an admin and its differing names for a reader", async () => {
@@ -1066,8 +1126,13 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     selected(/Curator/);
-    // The last tab of the row, after the tabs that hold decisions.
-    expect(screen.getAllByRole("tab").at(-1)).toHaveTextContent("Curator");
+    // After the tabs that hold decisions; Corrections, the record of investigations, is last.
+    expect(
+      screen
+        .getAllByRole("tab")
+        .slice(-2)
+        .map((t) => t.textContent),
+    ).toEqual(["Curator", "Corrections"]);
     // Read when the tab opens, for the namespace on screen.
     expect(await screen.findByRole("region", { name: "Proposals" }, WAIT)).toBeInTheDocument();
     expect(curatorStatus).toHaveBeenCalledTimes(1);
