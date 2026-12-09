@@ -145,8 +145,8 @@ cd "$CHECKOUT"
 
 if [[ -n "$BASE" ]]; then
   require_base "$BASE"
-  # every suffix compiler_tiers.SUFFIXES gives this tier, in any case as owns_path
-  # reads one: its watermark vouches for them
+  # every suffix compiler_tiers.SUFFIXES gives this tier, in upper or lower case as
+  # owns_path reads one: its watermark vouches for them
   window_files "$WORK" "$BASE" "$HEAD_SHA" '*.[pP][yY]' '*.[pP][yY][iI]'
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
     echo ">> no python changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
