@@ -369,10 +369,11 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
         "http://***@models.example/v2",
         # A token past any bound on the userinfo's length.
         f"https://x:{long_token}@models.example/v1",
-        # Unencoded in the password: httpx still reads userinfo up to the last `@` before
-        # the path, or the audit keeps the secret.
+        # Unencoded in the password: a client may not parse the URL, but the text is a
+        # secret the operator wrote, and the audit would keep it.
         "http://u:pa s3cret@models.example/v1",
         "http://user:p#s3cret@models.example/v1",
+        "https://user:ab/cd+ef==@models.example/v1",
         "http://user:p?s3cret@models.example/v1",
         # A later URL whose scheme the span of an earlier one took.
         "a://b http://u:s3cret@models.example/v1",
@@ -389,8 +390,8 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
     with pytest.raises(ValidationError, match="in the environment"):
         so.check_field("extraction_defer_agents", ["http://u:s3cret@models.example"])
     assert stored == {} and settings.local_llm_base_url == "http://localhost:11434/v1"
-    await so.change("local_llm_base_url", "http://127.0.0.1:8080/v1?user=a@b")
-    assert settings.local_llm_base_url == "http://127.0.0.1:8080/v1?user=a@b"
+    await so.change("local_llm_base_url", "http://127.0.0.1:8080/v1?user=a")
+    assert settings.local_llm_base_url == "http://127.0.0.1:8080/v1?user=a"
 
 
 @pytest.mark.parametrize(
@@ -410,7 +411,10 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
         ),
         ("a://b http://u:s3cret@h/v1", "a://b http://***@h/v1"),
         ("not 'https://a:b@h/x', nor ftp://c@d", "not 'https://***@h/x', nor ftp://***@d"),
-        ("http://host/v1?user=a@b", "http://host/v1?user=a@b"),
+        ("https://user:ab/cd+ef==@h/v1", "https://***@h/v1"),
+        # An `@` later in the URL is masked too: it hides more, never less.
+        ("http://host/v1?user=a@b", "http://***@b"),
+        ("see http://host/v1 or bob@example.org", "see http://host/v1 or bob@example.org"),
         ("user@host, mailto:a@b", "user@host, mailto:a@b"),
     ],
 )
