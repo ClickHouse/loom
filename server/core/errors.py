@@ -229,15 +229,15 @@ class PreconditionFailedError(LoomServerError):
     changes. A mismatch returns the live hash so the caller can retry without a
     separate read; for `approved_sha256`, show the current text again and approve
     that, never resend the returned hash unseen.
-    An allow of two definitions (`conflicts.resolve`) returns the second one's live hash
-    as `peer_current_sha256`. A copy rule's refusal carries no hash: delete the rule and
-    save another, or delete a rule first; for a schedule, save the rule without one
-    when the message says its revision is not stored, preview the revision the message
-    names, then consent to it. A service account's `memory.copy_rule.run` answers it
-    for a rule that is not due, with `next_due` (UTC): call again then; and where
-    scheduled and requested runs are turned off (`copy_rule_runs_enabled`), which an
-    operator changes. A category register's refusal carries no hash: list the
-    categories again.
+    An allow of two definitions and a confirm that two disagree (`conflicts.resolve`)
+    return the second one's live hash as `peer_current_sha256`. A copy rule's refusal
+    carries no hash: delete the rule and save another, or delete a rule first; for a
+    schedule, save the rule without one when the message says its revision is not
+    stored, preview the revision the message names, then consent to it. A service
+    account's `memory.copy_rule.run` answers it for a rule that is not due, with
+    `next_due` (UTC): call again then; and where scheduled and requested runs are
+    turned off (`copy_rule_runs_enabled`), which an operator changes. A category
+    register's refusal carries no hash: list the categories again.
     `knowledge.corrections.open` answers it with `reason:
     "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with
@@ -832,8 +832,8 @@ class AnalysisUnavailableError(LoomServerError):
 
 
 class AssistantUnavailableError(LoomServerError):
-    """The native assistant cannot answer: it is disabled, authentication is off,
-    or its provider, model price or credentials are missing. `detail.reason` names
+    """The native assistant cannot answer: it is disabled, or its provider, model
+    price or credentials are missing. `detail.reason` names
     the refusal; `/v1/health` reports a configured assistant that cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"

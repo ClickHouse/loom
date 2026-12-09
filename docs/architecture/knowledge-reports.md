@@ -506,7 +506,7 @@ the reference on `knowledge.reports.submit` with a 422, serves a report that hol
 without it, and refuses `knowledge.reports.evidence` on such a report with a 422, since
 it checks the stored list together with the added one. A retry that reaches a replica of
 this build is served. After a rollback an older build serves such a report without the
-reference, and the reporter cannot add evidence to it there (rule 144).
+reference, and the reporter cannot add evidence to it there (rule 145).
 
 ## Dashboard
 

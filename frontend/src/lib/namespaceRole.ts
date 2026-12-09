@@ -10,7 +10,7 @@ import { isPersonalCollection } from "./namespace";
  * what gates the write CTAs.
  *
  * Sources, in order:
- * - auth off (`authenticated: false` for the synthesised local identity):
+ * - auth off (`authenticated: false` for the server's single user, `authOffWhoami`):
  *   the operator is the user — admin everywhere;
  * - an ADMIN / ORG_ADMIN / PLATFORM_ADMIN claim the token wields (`wieldedRoles`):
  *   admin everywhere (the server honours the claim before any grant row);

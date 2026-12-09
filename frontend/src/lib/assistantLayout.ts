@@ -23,7 +23,6 @@ export type DockMode = "push" | "overlay" | "sheet" | "expanded";
 
 /** Why the assistant cannot answer, as the panel and the launcher word it. */
 export type AssistantReason =
-  | { kind: "auth_off" }
   | { kind: "org_wide" }
   | { kind: "narrowed"; scope: string }
   | { kind: "token_expires_soon"; leftS?: number }
@@ -33,7 +32,6 @@ export type AssistantReason =
 
 /** The launcher tooltip's few words for a reason. */
 export const SHORT_REASON: Record<AssistantReason["kind"], string> = {
-  auth_off: "needs auth on",
   org_wide: "this token spans every org",
   narrowed: "this token is narrowed",
   token_expires_soon: "this token expires too soon",

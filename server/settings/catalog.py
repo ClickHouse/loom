@@ -203,13 +203,14 @@ class AuthSettings(BaseModel):
         return {s.strip().lower() for s in (self.platform_admins or "").split(",") if s.strip()}
 
     # True: every operation requires a valid bearer JWT. False (laptop demos
-    # only): missing tokens are not rejected and the SPA synthesizes a local
-    # identity. identity_provider=single-user forces auth off regardless.
+    # only): missing tokens are not rejected, a call without one acts as the
+    # single user, and so does the dashboard. identity_provider=single-user
+    # forces auth off regardless.
     auth_required: bool = True
-    # The one namespace auth-off mode serves (SPA identity, dashboard bootstrap,
-    # MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a
-    # mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and
-    # rejected.
+    # Where an auth-off call that names no namespace lands, and the namespace the
+    # dashboard opens by default (provisioned at boot). Ignored when auth is
+    # required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-`
+    # and 24 hex digits) are reserved and rejected.
     default_namespace: str = "local"
 
     @field_validator("default_namespace")
@@ -1137,11 +1138,14 @@ class CodeSettings(BaseModel):
     code_sandbox_cpu_seconds: int = 7200
     # Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed
     # repository job may use, in MiB. Not address space: node reserves far more of
-    # that than it uses.
+    # that than it uses. Linux only: macOS refuses to lower the limit.
     code_sandbox_memory_mb: int = 16384
     # Processes and threads one job may run at once (RLIMIT_NPROC, set inside
     # the job's user namespace, so other jobs and the server do not count;
-    # Linux 5.14+, older kernels count the uid's tasks host-wide).
+    # Linux 5.14+, older kernels count the uid's tasks host-wide). macOS: processes
+    # beyond those the uid runs when the job starts, at most half of what its limit
+    # (the server's soft RLIMIT_NPROC, no higher than kern.maxprocperuid) leaves; a job
+    # is refused when its share is under 64 (or under this value, when it is lower).
     code_sandbox_max_pids: int = 2048
     # Set by deployments that ship the sandbox profiles: a repository job
     # refuses to run rather than run unsandboxed, and /v1/health reports the

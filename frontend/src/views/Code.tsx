@@ -99,7 +99,7 @@ import { CodeReindexDialog } from "../flows/CodeReindexDialog";
 import { joinTarget, withdrawTarget, leaveTarget, type JoinTarget } from "../lib/joinActions";
 import { freshness, type Fresh, lagLabel } from "../lib/codeFreshness";
 import { tierCards, type TierIcon } from "../lib/compilerTiers";
-import { branchState, branchOrder, buildCards, type CodeFacet } from "../lib/repositoryCard";
+import { branchState, branchOrder, buildCards, leavable, type CodeFacet } from "../lib/repositoryCard";
 import { RepositoryCard, BranchChip, FRESH_STATE, type CodeActions, type RecordActionProps } from "./RepositoryCard";
 import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./TrackerSources";
 import { TrackersPanel } from "./TrackersPanel";
@@ -338,7 +338,7 @@ function useJoinActions(onChanged: () => void) {
     await applyPlan({ join: targets, leave: [], withdraw: [] });
   };
   const leaveAll = async (branches: CodeRepoSummary[]) => {
-    const targets = branches.filter((b) => branchState(b) === "member");
+    const targets = branches.filter(leavable);
     if (targets.length === 0) return;
     if (
       !(await confirmAction({
@@ -976,15 +976,18 @@ function BranchesDialog({
   }, [group]);
   if (!group) return null;
   const rows = group.branches;
+  // Read through a role held with no grant of one's own (an inheriting service account's
+  // creator's): ticked, and not one a leave could end.
+  const inherited = rows.filter((b) => branchState(b) === "member" && !leavable(b));
   const plan = {
     join: rows.filter((b) => want.has(b.namespace) && (branchState(b) === "open" || branchState(b) === "approval")),
-    leave: rows.filter((b) => !want.has(b.namespace) && branchState(b) === "member"),
+    leave: rows.filter((b) => !want.has(b.namespace) && leavable(b)),
     withdraw: rows.filter((b) => !want.has(b.namespace) && branchState(b) === "pending"),
   };
   const requests = plan.join.filter((b) => branchState(b) === "approval").length;
   const changes = plan.join.length + plan.leave.length + plan.withdraw.length;
-  const selectable = rows.filter((b) => branchState(b) !== "closed");
-  const setAll = (on: boolean) => setWant(on ? new Set(selectable.map((b) => b.namespace)) : new Set());
+  const selectable = rows.filter((b) => branchState(b) !== "closed" && !inherited.includes(b));
+  const setAll = (on: boolean) => setWant(new Set([...inherited, ...(on ? selectable : [])].map((b) => b.namespace)));
   const rowWord = (b: CodeRepoSummary) => {
     const st = branchState(b);
     const on = want.has(b.namespace);
@@ -1016,7 +1019,7 @@ function BranchesDialog({
         </Button>
         <span className="text-text-muted">·</span>
         <span className="text-text-muted tabular">
-          {want.size} of {selectable.length} selected
+          {selectable.filter((b) => want.has(b.namespace)).length} of {selectable.length} selected
         </span>
       </div>
       {/* biome-ignore lint/a11y/useSemanticElements: the list of branch rows, named for assistive technology; its checkboxes carry their own labels */}
@@ -1032,7 +1035,7 @@ function BranchesDialog({
                 <div className="min-w-0 flex-1">
                   <Checkbox
                     checked={on}
-                    disabled={st === "closed"}
+                    disabled={st === "closed" || inherited.includes(b)}
                     onCheckedChange={(x) =>
                       setWant((prev) => {
                         const n = new Set(prev);

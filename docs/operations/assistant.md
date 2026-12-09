@@ -1,7 +1,8 @@
 # Native assistant setup
 
 The assistant runs inside Loom and uses the same dashboard, HTTP, MCP and SDK
-interfaces. Authentication, viewer access and a configured model route are required.
+interfaces. Viewer access to the namespace and a configured model route are required;
+with auth off, the single user asks.
 Changing configuration does not verify a provider or authorize a deployment.
 
 ## Configuration

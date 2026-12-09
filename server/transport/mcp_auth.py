@@ -38,7 +38,7 @@ from server.transport.mcp_op import invalid_private_request_id
 from server.transport.mcp_schemas import set_tool_loading
 
 if TYPE_CHECKING:
-    from server.auth.jwt import AuthInfo
+    from server.auth.jwt import AuthInfo, TokenError
 
 
 async def _may_read(auth: AuthInfo, org: str, ns: str) -> tuple[bool, bool]:
@@ -211,7 +211,7 @@ async def _plane_namespace(
     the UNKNOWN_NAMESPACE result when it names nothing, or None when it
     exists (the caller refuses as before). A repository's name the caller
     cannot read is refused on the real namespace; a commit-hash near miss
-    resolves only to a namespace the caller reads. A restricted namespace the
+    resolves only to a namespace the caller reads. A restricted or closed namespace the
     listings keep from the caller (`nr.kept_from`) counts as no name: given or
     matched, the call is answered as if it were not configured, but only on reads that
     all ran: where the gate's check or `kept_from`'s read on such a name failed, no other
@@ -446,6 +446,25 @@ def _not_on_mcp(response: Response, payload: Any, error: PermissionError) -> dic
         INVALID_REQUEST,
         "an end-user token calls the HTTP API (/v1/<op>), not MCP",
     )
+
+
+def _served_without_token(request: Request, error: TokenError) -> bool:
+    """Whether open mode serves a request whose bearer failed verification as one with no
+    token, so a client with a mis-templated header still works: not a person SCIM
+    refuses, and not an answer token or one delegated from one (`claims_answer_token`).
+    An answer's tool calls read under its viewer token for one namespace; served with no
+    token they would reach what the single user reaches, so that bearer is refused."""
+    from server.auth.answer_tokens import claims_answer_token
+    from server.auth.bearer import bearer_token
+    from server.auth.jwt import TokenError
+
+    if error.reason == "provisioning":
+        return False
+    try:
+        token = bearer_token(request.headers.get("authorization"))
+    except TokenError:
+        return True
+    return token is None or not claims_answer_token(token)
 
 
 def _token_refused(
