@@ -7,8 +7,8 @@ Docker, no database to run, and no API key needed to start.
 
 ## Run it
 
-It installs once the chdb-core release it pins is on PyPI, the release that publishes
-this package.
+It installs once the chdb-core release it pins is on PyPI; Loom publishes this package
+only then.
 
 ```bash
 uvx --python 3.13 clickhouse-loom-lite
