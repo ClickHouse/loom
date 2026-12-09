@@ -4,7 +4,7 @@ import type { NamespaceAuditFinding, NamespaceAuditResult, NamespaceAuditSeverit
 import { IconButton } from "../../../components/IconButton";
 import { AuditOverTimeSection, type WorklistStarter } from "./AuditOverTime";
 import { CardKey } from "./linked";
-import type { AuditOverTime } from "./overTime";
+import type { OverTimeRead } from "./overTime";
 import { useCardSection } from "./section";
 import { useStore } from "../../../lib/state";
 
@@ -89,9 +89,9 @@ export function AuditBody({
   result,
   worklist,
 }: {
-  result: NamespaceAuditResult & AuditOverTime;
+  result: NamespaceAuditResult & OverTimeRead;
   /** The worklist starter, which a worklist row of "Over time" runs. */
-  worklist?: WorklistStarter;
+  worklist: WorklistStarter;
 }) {
   const inspect = useStore((s) => s.inspect);
   const { prefix } = useCardSection();

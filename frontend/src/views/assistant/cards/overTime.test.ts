@@ -83,14 +83,14 @@ describe("overTime", () => {
   });
 
   it("takes the first stored day, not the first day of the window", () => {
-    // Three days stored of thirty, given oldest first: the model orders them itself.
+    // Three days stored of thirty.
     const model = overTime(
       history(
         [code("audit", "hash_keys"), code("audit", "never_above_zero")],
         [
-          day("2026-03-10", { "audit.hash_keys": 3 }),
-          day("2026-03-12", {}, { complete: false }),
           day("2026-03-20", { "audit.hash_keys": 8 }, { rose: ["audit.hash_keys"] }),
+          day("2026-03-12", {}, { complete: false }),
+          day("2026-03-10", { "audit.hash_keys": 3 }),
         ],
       ),
     );

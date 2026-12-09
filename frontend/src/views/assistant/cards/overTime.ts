@@ -45,7 +45,7 @@ export interface OverTime {
 
 /** What the audit card's data holds beside the audit's answer: the table, or why the
  *  stored counts were not read. Neither, in front of a server that does not serve them. */
-export interface AuditOverTime {
+export interface OverTimeRead {
   over_time?: OverTime;
   over_time_unread?: "failed" | "narrowed";
 }
@@ -65,8 +65,8 @@ function countOn(day: StoredFindingDay, key: string): number | null {
 }
 
 export function overTime(history: NamespaceFindingsHistory): OverTime {
-  // ISO dates order as text.
-  const days = [...history.days].sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : 0));
+  // The op answers the days newest first.
+  const days = history.days;
   const newest = days.at(0) ?? null;
   const first = days.at(-1) ?? null;
   const rows: OverTimeRow[] = [];

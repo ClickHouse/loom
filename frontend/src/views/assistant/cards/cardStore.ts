@@ -28,7 +28,7 @@ import { useStore } from "../../../lib/state";
 import { ask, cardReads, save, useChat } from "../chatStore";
 import { randomId } from "../conversations";
 import { narrowedToken, tokenReadScope } from "../tokenScope";
-import { type AuditOverTime, overTime } from "./overTime";
+import { type OverTimeRead, overTime } from "./overTime";
 import { starterOf, starterQuestion } from "./starterCatalog";
 import type { CardArgs, CardOp, TurnCard } from "./types";
 
@@ -88,11 +88,11 @@ export function useCardGate(namespace: string): (op: CardOp) => string | null {
  *  them to a token narrowed to one user or session, so such a token is not asked. A server
  *  that does not serve the op adds nothing; any other failure is said in the card and
  *  never fails it. */
-function readOverTime(scope: { org: string; namespace: string }, signal: AbortSignal): Promise<AuditOverTime> {
+function readOverTime(scope: { org: string; namespace: string }, signal: AbortSignal): Promise<OverTimeRead> {
   if (narrowedToken(storedToken())) return Promise.resolve({ over_time_unread: "narrowed" });
   return namespaceFindingsHistory(scope, { signal })
-    .then((history): AuditOverTime => ({ over_time: overTime(history) }))
-    .catch((e: unknown): AuditOverTime => (isOpAbsent(e) ? {} : { over_time_unread: "failed" }));
+    .then((history): OverTimeRead => ({ over_time: overTime(history) }))
+    .catch((e: unknown): OverTimeRead => (isOpAbsent(e) ? {} : { over_time_unread: "failed" }));
 }
 
 /** The audit and the stored counts, read together under one signal. The audit decides the
@@ -102,7 +102,7 @@ async function readAudit(
   scope: { org: string; namespace: string },
   windowSeconds: number | undefined,
   signal: AbortSignal,
-): Promise<NamespaceAuditResult & AuditOverTime> {
+): Promise<NamespaceAuditResult & OverTimeRead> {
   const stored = readOverTime(scope, signal);
   const audit = await auditNamespace(scope, { windowSeconds, sampleLimit: SAMPLE_LIMIT, signal });
   return { ...audit, ...(await stored) };

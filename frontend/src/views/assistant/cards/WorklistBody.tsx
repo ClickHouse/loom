@@ -103,7 +103,7 @@ const KINDS: Record<string, KindSpec> = {
 const specOf = (kind: string): KindSpec | null => (Object.hasOwn(KINDS, kind) ? KINDS[kind] : null);
 
 /** A wire name as words; a name of underscores alone shows as it is. */
-const kindWords = (kind: string) => sentenceCase(kind.replace(/_/g, " ").trim()) || kind;
+export const kindWords = (kind: string) => sentenceCase(kind.replace(/_/g, " ").trim()) || kind;
 
 /** A kind's heading: the card's label for a kind it knows, else the kind's words. */
 export const worklistKindLabel = (kind: string) => specOf(kind)?.label ?? kindWords(kind);

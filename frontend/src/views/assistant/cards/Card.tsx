@@ -30,7 +30,7 @@ import { AuditBody } from "./AuditBody";
 import { ROLE_LOADING } from "../../../lib/callReason";
 import { isFresh, readCard, startStarter, useCardGate } from "./cardStore";
 import { MentorBody } from "./MentorBody";
-import type { AuditOverTime } from "./overTime";
+import type { OverTimeRead } from "./overTime";
 import { askNow, asks, useStarterPrefs } from "./prefs";
 import { AUDIT_WINDOWS, MENTOR_WINDOWS, DEFAULT_WINDOW, starterOf } from "./starterCatalog";
 import { TuneBody } from "./TuneBody";
@@ -224,7 +224,7 @@ function Body({
     case "namespace.audit":
       return (
         <AuditBody
-          result={card.data as NamespaceAuditResult & AuditOverTime}
+          result={card.data as NamespaceAuditResult & OverTimeRead}
           worklist={{ open: () => start("namespace.worklist", {}), blocked: blockedFor("namespace.worklist") }}
         />
       );

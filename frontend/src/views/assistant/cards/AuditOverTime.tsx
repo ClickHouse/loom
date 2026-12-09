@@ -4,12 +4,12 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { SectionHeading, Unavailable } from "../../../components/ui";
 import { ExternalLink } from "../../../components/ui/ExternalLink";
 import { docsUrl } from "../../../lib/docsLinks";
-import { sentenceCase, utcDay } from "../../../lib/format";
+import { fmtInt, utcDay } from "../../../lib/format";
 import { useStore } from "../../../lib/state";
 import { useCardLinked } from "./linked";
-import type { AuditOverTime, OverTime, OverTimeRow } from "./overTime";
+import type { OverTime, OverTimeRead, OverTimeRow } from "./overTime";
 import { useCardSection } from "./section";
-import { worklistKindLabel } from "./WorklistBody";
+import { kindWords, worklistKindLabel } from "./WorklistBody";
 
 /**
  * The audit card's "Over time" section: the finding counts the curator's scheduled pass
@@ -33,14 +33,12 @@ const SOURCE_WORDS: Record<string, string> = { audit: "audit", validate: "valida
 /** The days an incomplete line names before "and N more". */
 const INCOMPLETE_NAMED = 3;
 
-const words = (code: string) => sentenceCase(code.replace(/_/g, " ").trim()) || code;
-
 /** A stored code as a person reads it. `auditLabel` is the audit card's own label for its
  *  codes. */
 function rowLabel(row: OverTimeRow, auditLabel: (code: string) => string): string {
   if (row.source === "audit") return auditLabel(row.code);
   if (row.source === "worklist") return worklistKindLabel(row.code);
-  return words(row.code);
+  return kindWords(row.code);
 }
 
 function Day({ day }: { day: string }) {
@@ -51,12 +49,12 @@ function Day({ day }: { day: string }) {
   );
 }
 
-const count = (n: number | null) => (n === null ? "not counted" : n.toLocaleString());
+const count = (n: number | null) => (n === null ? "not counted" : fmtInt(n));
 
 function changeText(change: number | null): string {
   if (change === null) return "—";
   if (change === 0) return "no change";
-  return `${change > 0 ? "+" : "-"}${Math.abs(change).toLocaleString()}`;
+  return `${change > 0 ? "+" : "-"}${fmtInt(Math.abs(change))}`;
 }
 
 const MUTED = "text-xs text-text-muted leading-relaxed";
@@ -68,12 +66,12 @@ export function AuditOverTimeSection({
   onOpenFinding,
   worklist,
 }: {
-  result: AuditOverTime;
+  result: OverTimeRead;
   /** The codes the audit above lists: a row of one of them opens it. */
   findingCodes: ReadonlySet<string>;
   auditLabel: (code: string) => string;
   onOpenFinding: (code: string) => void;
-  worklist?: WorklistStarter;
+  worklist: WorklistStarter;
 }) {
   const { prefix, level } = useCardSection();
   const model = result.over_time;
@@ -135,7 +133,7 @@ function Stored({
   findingCodes: ReadonlySet<string>;
   auditLabel: (code: string) => string;
   onOpenFinding: (code: string) => void;
-  worklist?: WorklistStarter;
+  worklist: WorklistStarter;
 }) {
   if (model.stored === 0 || model.newestDay === null) {
     if (!model.scheduled) return <TurnOn className="text-sm text-text-muted" />;
@@ -234,7 +232,7 @@ function Row({
   /** The audit above lists this row's code. */
   listed: boolean;
   onOpenFinding: (code: string) => void;
-  worklist?: WorklistStarter;
+  worklist: WorklistStarter;
 }) {
   const linked = useCardLinked();
   const [open, setOpen] = useState(false);
@@ -253,7 +251,7 @@ function Row({
         {label}
       </Button>
     );
-  else if (linked && row.source === "worklist" && worklist)
+  else if (linked && row.source === "worklist")
     name = (
       <Unavailable reason={worklist.blocked}>
         <Button type="empty" htmlType="button" onClick={worklist.open} aria-label={`Open the worklist: ${label}`}>
