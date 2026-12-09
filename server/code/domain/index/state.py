@@ -48,6 +48,11 @@ SHIPMENT_KEY = "index_shipment"
 SHIPMENT_CHAIN_KEY = "index_shipment_chain"
 # What that detail holds: (sha, committer time in unix seconds), the head first.
 _CHAIN = TypeAdapter(list[tuple[str, int]])
+# The shipment that failed after its apply had begun: the rounds it applied stay, so the
+# index holds rows of its commit under a head it never moved. Value = the batch id,
+# detail = the batch's commit; value '' once a complete snapshot, or that batch, has
+# been applied to its end. While it names a batch the entry takes no delta.
+SHIPMENT_FAILED_KEY = "index_shipment_failed"
 # A failed clone's reasons, as the mirror job writes them into the bootstrap stage's
 # `{"reason": ...}` detail; `code.repos` and `code.index_status` show only these, and
 # `CLONE_FAILED` for a reason in no shape the job writes.

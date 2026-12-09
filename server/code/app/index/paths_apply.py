@@ -60,6 +60,7 @@ from server.code.domain.index.path_snapshot import LivePaths, PathsHeader, PathS
 from server.code.domain.index.repos import externally_indexed, repo_for_namespace
 from server.code.domain.index.state import (
     SHIPMENT_CHAIN_KEY,
+    SHIPMENT_FAILED_KEY,
     SHIPMENT_KEY,
     IndexState,
     chain_detail,
@@ -206,6 +207,8 @@ class _Run:
     rules: Denylist = field(default_factory=Denylist)
     # `_digest` of the paths of the records applied so far, in this pass and before it.
     digest: int = 0
+    # Whether this pass reached the batch's records: from there on it may have written.
+    began: bool = False
 
     @property
     def cursor(self) -> str:
@@ -586,6 +589,16 @@ async def _keep_chain(run: _Run, state: IndexState) -> None:
         )
 
 
+async def _settle_failed(run: _Run, state: IndexState) -> None:
+    """Empty the mark of a shipment that failed part-way (`SHIPMENT_FAILED_KEY`) once the
+    index is whole again: this batch is a complete snapshot, or the marked batch itself,
+    and every record of it is applied. Written after the head, so the mark never goes
+    while the head is the one the failed shipment left."""
+    marked = _recorded(state, SHIPMENT_FAILED_KEY)
+    if marked and (run.header.complete or marked == str(run.batch["batch_id"])):
+        await run.repo.set_state(run.org, run.ns, SHIPMENT_FAILED_KEY, "")
+
+
 async def _finish(run: _Run) -> None:
     """The entry's state after a batch whose every record is applied. Each write can be
     repeated after a crash: the shipment row and the chain are written before the head,
@@ -612,6 +625,7 @@ async def _finish(run: _Run) -> None:
     if _recorded(state, "git_head") != header.commit_sha:
         how = "snapshot" if header.complete else f"delta from {header.base_sha[:12]}"
         await repo.set_state(org, ns, "git_head", header.commit_sha, detail=how)
+    await _settle_failed(run, state)
     if header.paths or header.complete:
         await _refresh_counts(run)
     await history_bound.publish_shipped(run.cfg, repo, header.chain)
@@ -622,14 +636,26 @@ async def _finish(run: _Run) -> None:
 async def _require_on_base(run: _Run) -> None:
     """A delta applies only on the commit it follows; a complete snapshot at any head.
     The head moves only when a batch finishes, so a delta that continues still passes,
-    and so does one whose finish was cut after it moved the head."""
+    and so does one whose finish was cut after it moved the head.
+
+    A delta is refused, too, while the entry's state names a shipment that failed after
+    its apply had begun (`SHIPMENT_FAILED_KEY`): that shipment left rows of its commit
+    under a head it never moved, so the head is not what the index holds. The marked
+    batch itself passes: its row may not have been failed, and it then goes on."""
     header = run.header
     if header.complete:
         return
     with sequential_reads():
         state: IndexState = await run.repo.all_state(run.org, run.ns)
+    batch_id = str(run.batch["batch_id"])
+    if _recorded(state, SHIPMENT_FAILED_KEY) not in ("", batch_id):
+        left = str((state.get(SHIPMENT_FAILED_KEY) or {}).get("detail") or "")[:12]
+        raise ValidationError(
+            f"index shipment refused: a shipment at {left or 'another commit'} failed "
+            "part-way and its rows are in this deployment's index; ship a complete snapshot"
+        )
     head = _recorded(state, "git_head")
-    finishing = _recorded(state, SHIPMENT_KEY) == str(run.batch["batch_id"])
+    finishing = _recorded(state, SHIPMENT_KEY) == batch_id
     if head == header.base_sha or (finishing and head == header.commit_sha):
         return
     raise ValidationError(
@@ -655,6 +681,7 @@ async def _apply(run: _Run) -> Outcome:
     run.rules = denylist_for(run.cfg)
     run.body = _Body(run.repo, run.org, run.ns, run.batch)
     run.digest = _cursor(str(run.batch["cursor"]))[2]
+    run.began = True
     for phase in (_apply_records, _retire_unlisted):
         if why_stopped := await phase(run):
             return why_stopped
@@ -670,8 +697,16 @@ async def _apply(run: _Run) -> Outcome:
 async def _mark_failed(run: _Run, e: BaseException, kind: str = "shipment") -> None:
     """The batch is failed with the error a caller may read, and the entry's ingest tier
     says so. The rounds it applied stay: the index holds rows of two commits until the
-    next complete snapshot."""
+    next complete snapshot, and until then the entry's state names the batch
+    (`SHIPMENT_FAILED_KEY`), so that no delta is applied on such an index.
+
+    The mark is written before the batch row, so a crash between the two leaves it. It
+    is written for a batch whose apply had begun, in this pass or, by its cursor, in an
+    earlier one: a batch that failed before that wrote no row."""
     message = caller_text(e)[:500]
+    if run.began or run.batch["cursor"]:
+        batch_id, commit = str(run.batch["batch_id"]), sha_text(run.batch["commit_sha"])
+        await run.repo.set_state(run.org, run.ns, SHIPMENT_FAILED_KEY, batch_id, detail=commit)
     try:
         run.batch = await run.repo.write_paths_batch(run.batch, status="failed", error=message)
     except Exception as mark_err:  # noqa: BLE001 — the batch stays pending; the rest apply

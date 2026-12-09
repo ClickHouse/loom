@@ -712,9 +712,13 @@ A batch fails, with the reason on its row and the `ingest` tier failing with kin
 gone or is not the content its hash names, the header no longer fits, a delta does not
 follow the indexed commit, or a complete snapshot's list is not the paths of its
 records. The rounds it applied stay, so the index holds rows of two commits until a
-complete snapshot is applied. A batch waits at its cursor while its namespace is being
-erased, while its org's model calls are held, and over a ClickHouse error that clears
-on its own.
+complete snapshot is applied. The entry's state says so: before the batch row is
+failed, `index_shipment_failed` takes the batch's id, with its commit in the detail,
+unless the batch failed before its apply began. While that row names a batch every
+delta is refused, since the head such a shipment left is not what the index holds. A
+complete snapshot applied to its end empties it. A batch waits at its cursor while its
+namespace is being erased, while its org's model calls are held, and over a ClickHouse
+error that clears on its own.
 
 ## The extractor stamp
 

@@ -154,6 +154,7 @@ def test_stored_index_errors_scip_errors_and_details_are_cut_on_read() -> None:
     # A shipment's chain is the apply's own record; the shipment row beside it is shown.
     assert shown("index_shipment_chain", '[["c0ffee",1700000300]]') == ""
     assert shown("index_shipment", '{"ahead": 2}') == '{"ahead": 2}'
+    assert shown("index_shipment_failed", "c0ffee") == "c0ffee"  # the failed batch's commit
 
 
 async def test_code_index_errors_cuts_a_row_an_older_build_wrote(monkeypatch) -> None:

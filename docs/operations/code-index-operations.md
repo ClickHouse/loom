@@ -1480,9 +1480,12 @@ What to watch:
 - `code.index_status`: `git_head` is the commit of the last applied shipment,
   `state.index_shipment` its batch id and what it was, `fast_tier_lag` how far the
   remote tip was ahead when it was built, and `tier_health` the `ingest` tier's last
-  outcome. `state.index_shipment_chain` names the commit whose first-parent chain this
-  deployment keeps, without the chain: while the row names `git_head`, the worker
-  resolves the entry's history bound from that chain on every pass
+  outcome. `state.index_shipment_failed` names a batch that failed after its apply had
+  begun, with its commit: until a complete snapshot is applied, the index holds rows of
+  that commit too and the entry takes no delta. `state.index_shipment_chain` names the
+  commit whose first-parent chain this deployment keeps, without the chain: while the
+  row names `git_head`, the worker resolves the entry's history bound from that chain on
+  every pass
   ([the bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)).
   The index is never stale by age
   ([freshness](../features/code-index/freshness.md#the-mirrors-own-age)).
@@ -1494,12 +1497,13 @@ What to watch:
 | ---------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | The indexer's build, extractor stamps or settings differ               | the upload is refused with both values; the index stays at the last one | run the indexer instance at this deployment's build with the same entry settings, then ship a snapshot |
 | A delta does not follow the indexed commit                             | the batch fails; nothing of it is applied                               | ship a complete snapshot                                                                               |
-| A batch fails half way (a line that is no record, a part that is gone) | the rounds it applied stay: the index holds rows of two commits         | ship a complete snapshot, which converges the index                                                    |
+| A batch fails half way (a line that is no record, a part that is gone) | its applied rounds stay, and `state.index_shipment_failed` names it     | ship a complete snapshot, which converges the index                                                    |
+| A delta arrives after a batch failed half way                          | the delta fails; nothing of it is applied                               | ship a complete snapshot                                                                               |
 | The embedding provider is down                                         | the batch applies with stub chunks, searchable lexically                | `code_embed_recovery` fills them once the provider answers                                             |
 | The entry is removed, or turned local, with batches pending            | the batches fail; an apply under way stops before its next round        | restore the entry, then ship a complete snapshot                                                       |
 | A batch completes after a later one of its namespace began to apply    | the batch fails; nothing of it is applied                               | ship it again                                                                                          |
 
-The first three are the `ingest` tier's record with kind `shipment`
+The first four are the `ingest` tier's record with kind `shipment`
 ([when a tier fails](#when-a-tier-fails)); the last two are on the batch alone, in the
 `error` `code.paths_status` returns. Upgrade this deployment before the indexer instance
 ([rollout](#rollout-and-shutdown)).

@@ -944,6 +944,143 @@ async def test_a_batch_whose_finish_was_cut_after_the_head_moved_is_finished(env
     assert await _apply(env, other) == "failed"
 
 
+# -- after a batch that failed part-way --------------------------------------------------
+
+
+def _mark(env: Any) -> tuple[str, str] | None:
+    """The entry's mark of a shipment that failed part-way: (batch id, its commit)."""
+    row: tuple[str, str] | None = env.store.state_of(ORG, NS).get("index_shipment_failed")
+    return row
+
+
+def _ship_lines(env: Any, n: int, lines: list[bytes], **overrides: Any) -> str:
+    """Stage batch `n` whose body is `lines`, as `_ship` stages records."""
+    payloads = list(fmt.slice_parts(lines, fmt.MAX_PART_CHARS))
+    head = kit.header(_cfg(), total_parts=len(payloads), **overrides)
+    env.store.stage(_id(n), head, payloads, at=n)
+    return _id(n)
+
+
+REFUSED_AFTER_B = (
+    "VALIDATION_FAILED: index shipment refused: a shipment at bbbbbbbbbbbb failed part-way "
+    "and its rows are in this deployment's index; ship a complete snapshot"
+)
+
+
+async def test_after_a_batch_fails_part_way_only_a_complete_snapshot_applies(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delta that fails in its second round leaves the rows of its first under a head
+    it never moved. A delta on that head would then apply over them: every path the
+    failed one changed and the next does not name would keep the failed one's content.
+    The entry's state names the failed batch, and until a complete snapshot is applied
+    no delta is."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    first = [_file("src/a.py", "f", commit=A), _file("src/b.py", "h", commit=A)]
+    assert await _apply(env, _ship(env, 1, first, commit_sha=A)) == "applied"
+    assert _mark(env) is None
+
+    changed, broken = _file("src/a.py", "f", "g", commit=B), _file("src/b.py", "h", "i", commit=B)
+    lines = [*fmt.encode_lines([changed]), _tampered(broken, content="def h(): pass\n")]
+    failed = _ship_lines(env, 2, lines, commit_sha=B, base_sha=A, paths=2)
+    assert await _apply(env, failed) == "failed"
+    assert env.store.batch(failed)["paths_applied"] == 1
+    assert _mark(env) == (failed, B)
+    state = env.store.state_of(ORG, NS)
+    assert state["git_head"][0] == A  # the head it never moved, over rows of commit B
+    assert sorted(r["name"] for r in env.store.live("code_symbols", ORG, NS)) == ["f", "g", "h"]
+
+    # a delta on that head is refused before it writes a row, and leaves the mark
+    written = len(env.store.inserts)
+    delta = _ship(env, 3, [_file("src/c.py", "k", commit=C)], commit_sha=C, base_sha=A)
+    assert await _apply(env, delta) == "failed"
+    assert env.store.batch(delta)["error"] == REFUSED_AFTER_B
+    assert len(env.store.inserts) == written and _mark(env) == (failed, B)
+    health = _health(env)
+    assert health is not None and health.failing and "ship a complete snapshot" in health.error
+
+    # a complete snapshot applies, and empties the mark once its head is written
+    whole = [*first, _file("src/c.py", "k", commit=C)]
+    assert await _apply(env, _ship(env, 4, whole, commit_sha=C)) == "applied"
+    assert _mark(env) == ("", "") and env.store.state_of(ORG, NS)["git_head"][0] == C
+    assert sorted(r["name"] for r in env.store.live("code_symbols", ORG, NS)) == ["f", "h", "k"]
+    # and a delta after it applies
+    after = _ship(env, 5, [_file("src/d.py", "m", commit=B)], commit_sha="d" * 40, base_sha=C)
+    assert await _apply(env, after) == "applied"
+    assert env.store.state_of(ORG, NS)["git_head"][0] == "d" * 40
+
+
+async def test_a_batch_that_wrote_no_row_leaves_no_mark(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delta refused at its base check, and a batch whose header no longer fits, fail
+    before a row could be written: the index is as it was, and the next delta applies."""
+    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
+    wrong = _ship(env, 2, [_file("src/b.py", "g", commit=C)], commit_sha=C, base_sha=B)
+    assert await _apply(env, wrong) == "failed"
+    assert "the batch follows bbbbbbbbbbbb" in env.store.batch(wrong)["error"]
+    unfit = _ship(env, 3, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
+    with monkeypatch.context() as upgraded:
+        upgraded.setattr(fmt, "__version__", "9.9.9")
+        assert await _apply(env, unfit) == "failed"
+    assert _mark(env) is None
+
+    right = _ship(env, 4, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
+    assert await _apply(env, right) == "applied"
+    assert env.store.state_of(ORG, NS)["git_head"][0] == B and _mark(env) is None
+
+
+async def test_a_batch_that_raises_inside_its_first_round_leaves_the_mark(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A round writes what it buffered even when it raises, so a batch that fails in its
+    first round, before any cursor is written, can have left rows too."""
+    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
+    delta = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
+
+    async def a_defect(*_a: Any, **_k: Any) -> Any:
+        raise KeyError("a defect")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(apply, "apply_snapshot", a_defect)
+        assert await _apply(env, delta) == "failed"
+    batch = env.store.batch(delta)
+    assert (batch["error"], batch["cursor"], batch["paths_applied"]) == ("KeyError", "", 0)
+    assert _mark(env) == (delta, B)
+
+
+async def test_a_batch_cut_in_an_earlier_pass_leaves_the_mark_however_it_fails(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch whose first pass applied a round, and whose next pass refuses it before
+    its records (the deployment was upgraded in between), has rows in the index all
+    the same: its cursor says so."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    batch_id = _ship(env, 1, [_file(f"src/f{i}.py", f"f{i}") for i in range(3)])
+    env.clock.allow(1)
+    assert await _apply(env, batch_id) == "partial"
+    assert _mark(env) is None  # a batch that is being applied is not marked
+    env.clock.allow(float("inf"))
+    with monkeypatch.context() as upgraded:
+        upgraded.setattr(fmt, "__version__", "9.9.9")
+        assert await _apply(env, batch_id) == "failed"
+    assert _mark(env) == (batch_id, C) and len(env.store.live("code_files", ORG, NS)) == 1
+
+
+async def test_the_marked_batch_itself_is_applied_to_its_end_and_clears_the_mark(env: Any) -> None:
+    """The mark is written before the batch row is failed. A crash between the two
+    leaves a pending batch that the mark names: it goes on, and its finish empties it."""
+    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
+    delta = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
+    await env.store.set_state(ORG, NS, "index_shipment_failed", delta, detail=B)
+    other = _ship(env, 3, [_file("src/c.py", "k", commit=B)], commit_sha=B, base_sha=A)
+    assert await _apply(env, other) == "failed"
+    assert env.store.batch(other)["error"] == REFUSED_AFTER_B
+
+    assert await _apply(env, delta) == "applied"
+    assert _mark(env) == ("", "") and env.store.state_of(ORG, NS)["git_head"][0] == B
+
+
 # -- the worker -------------------------------------------------------------------------
 
 

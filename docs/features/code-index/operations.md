@@ -1126,6 +1126,8 @@ A batch that fails in the apply keeps the reason in `error`, and the entry's `in
 tier reports it
 ([when a tier fails](../../operations/code-index-operations.md#when-a-tier-fails)). A
 delta that does not follow the indexed commit fails that way: ship a complete snapshot.
+So does every delta after a batch that failed part-way, whose rows stay in the index,
+until a complete snapshot is applied.
 A batch whose last part arrives after a later batch of its namespace began to apply
 fails with "the batch was started before a shipment that is already applied or being
 applied": ship it again.
