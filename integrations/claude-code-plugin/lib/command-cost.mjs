@@ -26,9 +26,9 @@
 //
 // - quick, whatever the repository: one of a closed list (`QUICK`,
 //   `READ_PROGRAMS`) of shell builtins and programs that read or move files,
-//   a git command that works on the checkout alone, an interpreter given its
-//   script inline, each named by its bare name. It adds nothing to the
-//   call's name.
+//   and a git command that works on the checkout alone, each named by its
+//   bare name; an interpreter given its script inline, by any path. It adds
+//   nothing to the call's name.
 // - timed: a bare program name that lib/command-flags.mjs counts, or one of
 //   `RUNNERS`, a build tool or a package runner, which that library leaves
 //   out for their flags. It is named by the program and the bare words that
@@ -38,18 +38,22 @@
 //   with no dot that is itself timed (`python -m pip` is not). A program
 //   written as a plain path is named by the path's last part (`./gradlew
 //   test` is `gradlew test`). Flags, paths and every later word are left
-//   out: two calls that differ in them are one. A runner, or a module that
-//   is one, followed by a word that is no bare word (`make -j8 check`,
-//   `npm --prefix web run build`, `make V=1 check`) has no name: the bare
-//   runner would say nothing of what ran. One with nothing or a redirect
-//   after it is the runner (`make`, `make > build.log`).
+//   out: two calls that differ in them are one. A name whose last word only
+//   carries another command, a runner, `run`, an interpreter or a word of
+//   `OTHER_COMMAND`, with more than a redirect after it (`make -j8 check`,
+//   `npm --prefix web run build`, `uv run --extra dev pytest`,
+//   `uv run python scripts/build.py`, `npx tsx build.ts`) is no name: it
+//   would say nothing of what ran. One with nothing or a redirect after it
+//   is the runner (`make`, `make > build.log`).
 // - of unknown cost: a wrapper, a shell or an interpreter given a script
 //   file, a program that acts outside the checkout, a wait. The call's time
 //   may be that command's, so the call is not noted.
 //
 // A call is not noted either where it is not read (a substitution, a loop),
 // where a `&` puts a part of it in the background, or where it names no
-// timed program or more than three.
+// timed program or more than three. Every command of a call's text names
+// it, whether or not the shell ran it: `make build || make clean` is a call
+// of both.
 //
 // The row keeps the longest time a call of the same programs took, whether
 // it failed or not, or the longest timeout such a call ran past where none
@@ -98,7 +102,7 @@ const wordSet = (words) => new Set(words.split(" "));
 // leaves out: a build tool and a package runner.
 export const RUNNERS = wordSet(
   "npm pnpm yarn cargo go make just rake tox nox invoke ninja cmake gradle mvn bazel " +
-    "uv poetry pdm hatch pipenv npx bunx deno bun",
+    "uv poetry pdm hatch pipenv npx bunx deno bun swift dart",
 );
 // A command whose time is not the repository's, beside the programs that
 // only read (`READ_PROGRAMS`): a shell builtin, a program that moves files
@@ -170,8 +174,10 @@ function lead(words) {
   } else if (!PROGRAM.test(program) || !timed(program)) return null;
   const head = named.length;
   while (named.length - head < MAX_SUBS && SUB.test(rest[0] || "")) named.push(rest.shift());
-  // A runner as the name's last word, with more than a redirect after it.
-  if (RUNNERS.has(named.at(-1)) && rest.length && !REDIRECT.test(rest[0])) return null;
+  // A last word that only carries another command, with more than a redirect after it.
+  const last = named.at(-1);
+  const carries = last === "run" || RUNNERS.has(last) || OTHER_COMMAND.has(last) || INTERPRETER.test(last);
+  if (carries && rest.length && !REDIRECT.test(rest[0])) return null;
   const name = named.join(" ");
   const plain = name.length <= MAX_LEAD && !named.some((word) => KEYWORDS.has(word)) && redactSecrets(name) === name;
   return plain ? name : null;
@@ -203,7 +209,8 @@ function cutAfter(payload) {
 /**
  * Note the shell call of `payload`, a PostToolUse or PostToolUseFailure of
  * the Bash tool, in the session's state: where the host gave the call's
- * time, the call took `MIN_WHOLE_SECONDS` or reached a timeout that long and
+ * time or the timeout it was moved to the background at, the call took
+ * `MIN_WHOLE_SECONDS` or reached a timeout that long and
  * no more than `MAX_SECONDS`, it ran in the foreground until it ended or
  * reached its timeout (a call the person stopped or moved to the background
  * has no time of its own), it has a name (`leadsOf`), and it ran in the
@@ -371,6 +378,13 @@ export function renderCall({ leads, seconds, over }) {
   return `${named} can take about ${seconds} s${needs}.`;
 }
 
+/** The program a name starts with, the module for an interpreter's:
+ *  `pytest` of `python -m pytest`. */
+const programOf = (name) => {
+  const [first, flag, module] = name.split(" ");
+  return flag === "-m" ? module : first;
+};
+
 /** The key of the row of the repository of `scope` (`resolveScope`), "" for a
  *  checkout with no remote: `<scope>/<kind>/<id>`. */
 export const commandsKey = (scope) => (scope?.repo?.id ? `repo:${scope.repo.id}/command-cost/shell` : "");
@@ -412,7 +426,7 @@ export function commandsPost(sessionId) {
     const next = calls.length ? revised(measured(calls), held.row?.entries || []) : null;
     if (!next) return null;
     const value = claim(held.repo, next);
-    const programs = [...new Set(next.flatMap((entry) => entry.leads.map((one) => one.split(" ")[0])))];
+    const programs = [...new Set(next.flatMap((entry) => entry.leads.map(programOf)))];
     return redactSecrets(value) === value ? rowPost(held, value, "command-cost", programs) : null;
   } catch {
     return null;

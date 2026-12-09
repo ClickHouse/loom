@@ -2471,9 +2471,10 @@ test run, or a build and an echo of its status. Each command of the call is one 
 - **Quick**, whatever the repository, and no part of the name: a shell builtin (`echo`,
   `export`, `source`), a program that reads or moves files, a git command that works on
   the checkout alone (`git status`, `git diff`, `git checkout`), and `python` given its
-  script inline (`-c`, `-`, a here-document). Each is quick by its bare name: `./test`
-  is the repository's script, and of unknown cost. A command that only assigns
-  variables adds nothing.
+  script inline (`-c`, `-`, a here-document). A builtin or a program is quick by its
+  bare name: `./test` is the repository's script, and of unknown cost. `python` given
+  an inline script is quick by any path. A command that only assigns variables adds
+  nothing.
 - **Timed**, and named by its program and at most two bare words that follow it at once:
   `cargo test`, `npm run build`, `make check`, `uv run pytest`. `python -m <module>`
   stands as the program, for a module with no dot that is itself timed
@@ -2482,9 +2483,12 @@ test run, or a build and an echo of its status. Each command of the call is one 
   (`./gradlew test` is `gradlew test`). Flags, paths and every later word are left
   out, so two calls that differ only in them are one. A build tool and a package runner
   are timed whatever they start, a script that deploys or publishes included
-  (`make deploy`, `npm publish`). One followed by a word that is no bare word has no
-  name, and its call is not noted (`make -j8 check`, `make V=1 check`,
-  `npm --prefix web run build`): the bare runner would say nothing of what ran. The
+  (`make deploy`, `npm publish`). A name whose last word only carries another command
+  (a runner, the word `run`, an interpreter, a wrapper or a shell), with more than a
+  redirect after it, is no name, and its call is not noted: `make -j8 check`,
+  `make V=1 check`, `npm --prefix web run build`, `uv run --extra dev pytest`,
+  `uv run python scripts/build.py`, `npx tsx build.ts`. It would say nothing of what
+  ran. The
   quick programs are a closed list, so any other program is timed, and the words after
   it, quoted or not, are read as its bare words.
 - **Of unknown cost**: a wrapper (`timeout`, `env`, `sudo`), a shell or an interpreter
@@ -2497,6 +2501,8 @@ and `python -m pytest` for a call that ran both. A call that is not read (a
 substitution, a loop, a shell keyword as a word, a later `cd`), that puts a part in the
 background with `&` (a `&>` or `|&` redirect reads as one), or that ran no timed program
 is not noted. Only the first stage of a pipeline is read (`| tail -20` is left out).
+Every command of the call's text names it, whether or not the shell ran it:
+`make build || make clean` is a call of both.
 
 **The row.** At the session's end one `memory.set` stores the repository's row, key
 `repo:<id>/command-cost/shell`, tagged `repo:<id>`, `source:<client>` and `command-cost`,

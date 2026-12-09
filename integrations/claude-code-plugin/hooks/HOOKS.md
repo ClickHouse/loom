@@ -2131,8 +2131,8 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     call ran, which leaves out a permission prompt. A call reached its
     timeout where its response holds `timedOutAfterMs` (the host moved it
     to the background) or its failure's text holds a line that starts
-    `Command timed out after`. A payload with no `duration_ms`, a call in
-    the background, one the person stopped (`is_interrupt`, or
+    `Command timed out after`. A payload with no `duration_ms` and no
+    `timedOutAfterMs`, a call in the background, one the person stopped (`is_interrupt`, or
     `interrupted` in the response) or moved to the background (a
     `backgroundTaskId` with no `timedOutAfterMs`), and one that took under
     60 s and reached no timeout that long are not noted.
@@ -2146,8 +2146,9 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     moves files, a git command that works on the checkout alone (`status`,
     `diff`, `log`, `show`, `add`, `stash`, `checkout`, `restore`, `branch`,
     `rev-parse`, `apply`, `reset`), and `python` given its script inline
-    (`-c`, `-`, a here-document), each by its bare name: `./test` is of
-    unknown cost. A command that only assigns variables adds nothing. A
+    (`-c`, `-`, a here-document). A builtin or a program is quick by its
+    bare name (`./test` is of unknown cost), and `python` given an inline
+    script by any path. A command that only assigns variables adds nothing. A
     timed one is named: a bare program
     name the command conventions count, or a build tool or a package
     runner they leave out (`RUNNERS`), with at most two bare words that
@@ -2158,8 +2159,11 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     the path's last part (`./gradlew test` is `gradlew test`); a first
     word with a `/` that is no plain path (a redirect's target, a value
     added to a variable) is of unknown cost. Flags, paths and every
-    later word are left out, and a runner followed by a word that is no
-    bare word has no name (`make -j8 check`, `make V=1 check`). The quick
+    later word are left out. A name whose last word only carries another
+    command (a runner, the word `run`, an interpreter or a word of
+    `OTHER_COMMAND`), with more than a redirect after it, is no name
+    (`make -j8 check`, `make V=1 check`, `uv run --extra dev pytest`,
+    `uv run python scripts/build.py`, `npx tsx build.ts`). The quick
     programs are a closed list (`QUICK`, `READ_PROGRAMS`): any other
     program is timed, and the words after it, quoted or not, are read as
     its bare words. Any other command is of unknown cost: a
@@ -2169,7 +2173,9 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     distinct timed programs, sorted (`leadsOf`), and is not noted where it
     is not read, holds a command of unknown cost, puts a part in the
     background with `&` (a `&>` or `|&` redirect reads as one), names no
-    timed program or more than three, or ran for over an hour. A call
+    timed program or more than three, or ran for over an hour. Every
+    command of the call's text names it, whether or not the shell ran it
+    (`make build || make clean` is a call of both). A call
     whose one timed program is a pytest run of one test file, in a session
     that has the test report, is the test cost row's, and is not noted. The call ran in the
     checkout of the row the session read: the payload's folder and the
@@ -2183,7 +2189,7 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     those of the checkout of the row it read, wherever it ends. The key is
     `repo:<id>/command-cost/shell`, tagged `repo:<id>`, `source:<client>`
     and `command-cost`, with `files: []`, `source_class: "external"` and
-    its programs as its entities. The value is one sentence:
+    its programs as its entities (the module for `python -m <module>`). The value is one sentence:
 
     ```text
     In the repository tagged repo:<id>, shell calls that take a minute or more: a call that ran `cargo test` can take about 310 s; a call that ran `npm run build` and `npm test` ran past a timeout of 120 s.

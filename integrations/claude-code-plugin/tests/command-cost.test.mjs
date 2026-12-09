@@ -73,6 +73,12 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     ["git diff --stat && make check", ["make check"]],
     ["python - <<'EOF' > repro.txt\nimport app\nEOF\nmake check", ["make check"]],
     ["python -c 'import app' && make check", ["make check"]],
+    // An interpreter given its script inline is quick by any path.
+    [".venv/bin/python -c 'import app' && make check", ["make check"]],
+    // Every command of the text names the call, whether or not the shell ran it.
+    ["make build || make clean", ["make build", "make clean"]],
+    ["swift build -c release", ["swift build"]],
+    ["dart test", ["dart test"]],
     // A bare runner before a redirect to a file is still the runner.
     ["make > build.log 2>&1", ["make"]],
     // A builtin or a reader beside the program adds nothing, whatever its operands.
@@ -120,6 +126,13 @@ test("a call with a command of unknown cost, in the background or with no timed 
     "cargo +nightly test",
     "gradle :app:test",
     "python -m tox -e py311",
+    // A name whose last word only carries another command.
+    "uv run python scripts/build.py",
+    "uv run bash deploy.sh",
+    "uv run --extra dev pytest",
+    "npx tsx build.ts",
+    "go run ./cmd/server",
+    "swift scripts/build.swift",
     // A name the secret redaction would change.
     `mytool login ${TOKEN}`,
     // A program that acts outside the checkout, a git command that does, a wait.
@@ -366,7 +379,8 @@ function afterCall(box, command, seconds, { error, movedMs, input = {}, cwd = bo
 
 const ask = (box, { prompt = BUG, extra } = {}) =>
   start("loom-record.mjs", "UserPromptSubmit", box.env(extra), { cwd: box.cwd, prompt });
-const endSession = (box) => start("loom-record.mjs", "SessionEnd", box.env(), { cwd: box.cwd, reason: "exit" });
+const endSession = (box, extra) =>
+  start("loom-record.mjs", "SessionEnd", box.env(extra), { cwd: box.cwd, reason: "exit" });
 const context = (r) => JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
 /** The session's noted calls. */
 const noted = (box) =>
@@ -460,16 +474,34 @@ test("a session's calls are noted after its bug report read the row, and its end
     { leads: ["make docs"], over: 500 },
     { leads: ["cargo build", "cargo test"], seconds: 400 },
   ]);
-  assert.deepEqual(
-    { ...stored, value: WIRE.requests["memory.set"].value, entities: ["cargo"] },
-    WIRE.requests["memory.set"],
-  );
   assert.deepEqual(stored.entities, ["make", "cargo"]);
-  assert.deepEqual(parseClaim(REPO, WIRE.requests["memory.set"].value), [ENTRIES[0]]);
   // The session's state went with the hand-off, and nothing was read again.
   assert.equal(fs.existsSync(box.calls), false);
   assert.equal(fs.existsSync(box.row), false);
   assert.equal(server.sent("memory.get").length, 1);
+});
+
+test("the row a session stores is the request the wire fixture holds", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  await ask(box);
+  await afterCall(box, "cargo test", 310);
+  await endSession(box);
+  await arrived(server, box, "memory.set");
+  assert.deepEqual(server.sent("memory.set"), [WIRE.requests["memory.set"]]);
+});
+
+test("the state of a session that ends with no credential goes with it", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  await ask(box);
+  await afterCall(box, "cargo test", 310);
+  assert.deepEqual([fs.existsSync(box.calls), fs.existsSync(box.row)], [true, true]);
+  // No hand-off runs with no credential: the launcher removes the state.
+  await endSession(box, { LOOM_API_KEY: "" });
+  await arrived(server, box);
+  assert.deepEqual([fs.existsSync(box.calls), fs.existsSync(box.row)], [false, false]);
+  assert.deepEqual(server.sent("memory.set"), []);
 });
 
 test("a later bug report carries the line, and the session's shorter calls change nothing", {
@@ -577,6 +609,10 @@ test("a pytest run of one test file is the test cost row's where the session has
     call(["mypy", "pytest"], 220),
     call(["mypy", "pytest"], 230),
   ]);
+  await endSession(box);
+  await arrived(server, box, "memory.set");
+  // The row's entities are the programs, the module for an interpreter's.
+  assert.deepEqual(server.sent("memory.set")[0].entities, ["pytest", "mypy"]);
 });
 
 test("the row's key names the repository, and a checkout with no remote has none", () => {
