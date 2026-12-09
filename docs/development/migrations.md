@@ -29,12 +29,13 @@ name (`server/core/schema/journal.py`, `migration_order`), so `1030_x.sql` runs 
 `220_y.sql`. Take the number after `main`'s last; of two open pull requests with one
 number, the one that merges second renumbers its file. Two files with one number still
 apply, but in the lexical order of their suffixes, which is not the order anyone
-intended. `tests/unit/test_migration_numeric_order.py` fails on a shared number and on a
-free number below a journal's last, other than `000` in the Postgres and router journals
-and the old free numbers it pins in the ClickHouse journal. A file that later takes a
-free number sits below the last file of a build that lacks it: a ClickHouse database that
-already ran the higher files runs it after them, unlike a fresh install, and on Postgres
-that build refuses the boot ([Postgres migrations](#postgres-migrations)).
+intended. `tests/unit/test_migration_numeric_order.py` fails on a shared number, on a
+free number below a journal's last, and on a file that takes one of the old free numbers
+it pins in the ClickHouse journal; `000` stays free in the Postgres and router journals.
+A file that later takes a free number sits below the last file of a build that lacks it:
+a ClickHouse database that already ran the higher files runs it after them, unlike a
+fresh install, and on Postgres that build refuses to boot once a newer build has applied
+it ([Postgres migrations](#postgres-migrations)).
 
 ## Rules for writing a migration
 

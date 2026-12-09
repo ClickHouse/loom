@@ -1,9 +1,12 @@
-"""Migration files run in numeric-prefix order, not lexicographic order:
-`1030_x.sql` follows `950_y.sql`."""
+"""Migration files run in numeric-prefix order, not lexicographic order (`1030_x.sql`
+follows `950_y.sql`), and each journal numbers its files without a gap."""
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
+
+import pytest
 
 from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR
 from server.core.schema.journal import (
@@ -22,16 +25,12 @@ CLICKHOUSE_OLD_GAPS = {
     74,
     75,
     116,
-    125,
-    126,
-    127,
+    *range(125, 128),
     129,
     131,
     136,
     143,
-    145,
-    146,
-    147,
+    *range(145, 148),
 }
 
 
@@ -74,26 +73,26 @@ def test_target_compares_numbers_not_names() -> None:
     assert through_target([Path("zzz.sql")], 10**6) == []
 
 
-def test_journals_number_without_gaps() -> None:
-    """A file that later takes a free number sits below the last file of a build that
-    lacks it: pg_migrate.plan refuses that build's boot, and a ClickHouse database that
-    already ran the higher files runs it after them, unlike a fresh install. Two files
-    with one number apply in the lexical order of their suffixes, which nobody intended."""
-    journals = {
-        PG_MIGRATIONS_DIR: {0},
-        ROUTER_MIGRATIONS_DIR: {0},
-        MIGRATIONS_DIR: CLICKHOUSE_OLD_GAPS,
-    }
-    for directory, old_gaps in journals.items():
-        numbers = []
-        for p in directory.glob("*.sql"):
-            n = migration_number(p.name)
-            assert n is not None, f"migration without a number prefix: {p.name}"
-            numbers.append(n)
-        repeated = sorted({n for n in numbers if numbers.count(n) > 1})
-        gaps = set(range(max(numbers))) - set(numbers)
-        assert not repeated and gaps == old_gaps, (
-            f"{directory.name} repeats {repeated}, leaves free {sorted(gaps - old_gaps)}, "
-            f"fills {sorted(old_gaps - gaps)}: take the number after origin/main's last; "
-            "of two open pull requests with one number, the one that merges second renumbers"
-        )
+@pytest.mark.parametrize(
+    "directory, old_gaps",
+    [(PG_MIGRATIONS_DIR, {0}), (ROUTER_MIGRATIONS_DIR, {0}), (MIGRATIONS_DIR, CLICKHOUSE_OLD_GAPS)],
+    ids=["postgres", "router", "clickhouse"],
+)
+def test_journals_number_without_gaps(directory: Path, old_gaps: set[int]) -> None:
+    """Each journal numbers its files without a gap (docs/development/migrations.md#numbering)."""
+    numbers = []
+    for p in directory.glob("*.sql"):
+        n = migration_number(p.name)
+        assert n is not None, f"migration without a number prefix: {p.name}"
+        numbers.append(n)
+    renumber = (
+        "take the number after origin/main's last; of two open pull requests with one "
+        "number, the one that merges second renumbers"
+    )
+    repeated = sorted(n for n, count in Counter(numbers).items() if count > 1)
+    assert not repeated, f"{directory.name} repeats {repeated}: {renumber}"
+    gaps = set(range(max(numbers))) - set(numbers)
+    assert gaps == old_gaps, (
+        f"{directory.name} leaves free {sorted(gaps - old_gaps)}, "
+        f"fills {sorted(old_gaps - gaps)}: {renumber}"
+    )
