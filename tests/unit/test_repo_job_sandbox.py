@@ -1129,6 +1129,7 @@ async def test_scip_full_hands_the_sandbox_an_absolute_checkout(
         ("mirror.git", "{cwd}/mirror.git"),
         ("../up/x.git", "{parent}/up/x.git"),
         ("file:///abs/x.git", "file:///abs/x.git"),
+        ("file://rel/x.git", "file://rel/x.git"),
         ("/abs/x.git", "/abs/x.git"),
         ("https://github.com/o/r.git", "https://github.com/o/r.git"),
         ("git@github.com:o/r.git", "git@github.com:o/r.git"),

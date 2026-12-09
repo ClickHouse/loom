@@ -286,16 +286,17 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
         await asyncio.to_thread(os.makedirs, tmp, PRIVATE_DIR_MODE)
         await asyncio.to_thread(set_repo_dir_mode, tmp)
         # The clone runs as a repository job: the empty target its one writable path.
+        remote = job_remote(cfg.git_remote)
         done = await run_job(
             ["git", "clone", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
             # `--no-local`: a clone from a local path copies its loose objects as they
             # are, and a checkout shares only the mirror's packs.
-            + ["--bare", "--quiet", "--no-local", *upload_pack_args(cfg.git_remote)]
-            + [job_remote(cfg.git_remote), tmp],
-            env=auth_env(cfg.github_token, cfg.git_remote),
+            + ["--bare", "--quiet", "--no-local", *upload_pack_args(remote)]
+            + [remote, tmp],
+            env=auth_env(cfg.github_token, remote),
             timeout_s=settings.code_bootstrap_clone_timeout_s,
             writable=[Path(tmp)],
-            **remote_access(cfg.git_remote, cfg.git_proxy_identity),
+            **remote_access(remote, cfg.git_proxy_identity),
         )
         if done.returncode != 0:
             # The reason reaches `/v1/health?include=mirrors` without a token: git's
